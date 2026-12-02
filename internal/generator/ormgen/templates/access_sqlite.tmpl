@@ -56,6 +56,11 @@ func sqliteAccessScopeOf(ctx context.Context) accessScope {
 // operation, for the system actor, and on a table no audience holds for a
 // caller with no grants.
 func sqliteAccessConditions(ctx context.Context, table string, args *[]any, write bool) []string {
+{{- if .HasSeats }}
+	if table == "seatOccupant" {
+		return nil
+	}
+{{- end }}
 	caller, ok := PrincipalOf(ctx)
 	if !ok {
 		return nil

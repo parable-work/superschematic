@@ -6,7 +6,8 @@ import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
 import { NotFoundError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
-import { HOLDS } from './row-rule.js';
+import { HOLDS, SEAT } from './row-rule.js';
+import { base62UUID, uuidValue } from './uuid.js';
 import { RulesRefusal, withRulesCore, type RulesCore, type RulesLayout } from './rules.js';
 import { openSqlite } from './sqlite.js';
 
@@ -305,6 +306,117 @@ describe("a row rule's list of ids on SQLite", () => {
       expect(await titles({ watchers: { [HOLDS]: '00000000-0000-4000-8000-0000000000a1' } })).toEqual([]);
       // A request's filter is JSON, whose member names no symbol: a list keeps no condition of its own.
       expect(await titles(JSON.parse(JSON.stringify({ watchers: { [HOLDS]: kim } })))).toEqual(['both', 'lee', 'none']);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("a row rule's seat of Seats on SQLite (#681)", () => {
+  const seatColumns = '"id", "title", "agent", "lead", "created_at", "updated_at"';
+  const seatDefinition: OrmDefinition = {
+    ...clockDefinition,
+    tables: {
+      problem: {
+        ...clockNote,
+        name: 'Problem',
+        table: 'problem',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'problem.id', key: true, required: true, uuid: true, filter: ['eq', 'in'] },
+          { name: 'title', column: 'title', field: 'title', qualified: 'problem.title', required: true, filter: ['eq'] },
+          { name: 'agent', column: 'agent', field: 'agent', qualified: 'problem.agent', uuid: true, filter: ['eq'] },
+          { name: 'lead', column: 'lead', field: 'lead', qualified: 'problem.lead', filter: ['eq'] },
+          { name: 'createdAt', column: 'created_at', field: 'createdAt', qualified: 'problem.created_at', required: true, timestamp: true, audit: 'createdAt' },
+          { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'problem.updated_at', required: true, timestamp: true, audit: 'updatedAt' },
+        ],
+        statements: {
+          ...clockNote.statements,
+          columns: seatColumns,
+          qualifiedColumns: 'problem.id, problem.title, problem.agent, problem.lead, problem.created_at, problem.updated_at',
+          getOne: `SELECT ${seatColumns} FROM problem WHERE id = ?1`,
+          findOne: 'SELECT %s FROM problem%s LIMIT 1',
+          findMany: 'SELECT %s FROM problem%s%s%s',
+          count: 'SELECT COUNT(*) FROM problem%s',
+        },
+        seats: {
+          table: 'problem_seats_occupants',
+          rowColumn: 'problem_seats_occupants.problem_id',
+          seatColumn: 'problem_seats_occupants.seat',
+          subjectColumn: 'problem_seats_occupants.subject',
+          seats: {
+            commander: {},
+            responsible: { fromField: 'agent' },
+            lead: { fromField: 'lead' },
+          },
+        },
+      },
+    },
+  };
+
+  interface SeatRepositories {
+    readonly problem: {
+      findMany(filter: Record<string | symbol, unknown>): Promise<{ rows: { title: string }[] }>;
+    };
+  }
+
+  test('matches occupants sub-table (canonical base62 UUIDs and text) and fromField columns, and strips SEAT over JSON', async () => {
+    const db = openSqlite(join(dir, 'seats.sqlite'));
+    try {
+      await db.exec(
+        'CREATE TABLE problem (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, agent TEXT, lead TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)\n' +
+          'CREATE TABLE problem_seats_occupants (id TEXT NOT NULL PRIMARY KEY, problem_id TEXT NOT NULL, seat TEXT NOT NULL, subject TEXT NOT NULL)'
+      );
+      const kimHyphen = '00000000-0000-4000-8000-0000000000a2';
+      const kimBase62 = base62UUID(uuidValue(kimHyphen)!);
+      const leeHyphen = '00000000-0000-4000-8000-0000000000a3';
+      const leeBase62 = base62UUID(uuidValue(leeHyphen)!);
+      const pool = sqliteOrmPool(db);
+      const insertProblem = (id: string, title: string, agent: string | null, lead: string | null) =>
+        pool.query({ text: "INSERT INTO problem VALUES (?1, ?2, ?3, ?4, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')", values: [id, title, agent, lead] });
+      const insertOcc = (id: string, pid: string, seat: string, subject: string) =>
+        pool.query({ text: 'INSERT INTO problem_seats_occupants VALUES (?1, ?2, ?3, ?4)', values: [id, pid, seat, subject] });
+
+      await insertProblem('00000000-0000-4000-8000-000000000001', 'occ-uuid', null, null);
+      await insertProblem('00000000-0000-4000-8000-000000000002', 'from-uuid', kimHyphen, null);
+      await insertProblem('00000000-0000-4000-8000-000000000003', 'from-text', null, 'alice');
+      await insertProblem('00000000-0000-4000-8000-000000000004', 'occ-text-07', null, null);
+      await insertProblem('00000000-0000-4000-8000-000000000005', 'occ-text-7', null, null);
+
+      await insertOcc('o1', '00000000-0000-4000-8000-000000000001', 'commander', kimBase62);
+      await insertOcc('o2', '00000000-0000-4000-8000-000000000001', 'responsible', leeBase62);
+      await insertOcc('o3', '00000000-0000-4000-8000-000000000004', 'commander', '07');
+      await insertOcc('o4', '00000000-0000-4000-8000-000000000005', 'commander', '7');
+      await insertOcc('o5', '00000000-0000-4000-8000-000000000003', 'responsible', 'bob');
+
+      const orm = sqliteOrm<SeatRepositories>(db, seatDefinition) as Orm<SeatRepositories>;
+      const titles = async (filter: Record<string | symbol, unknown>) => (await orm.problem.findMany(filter)).rows.map(r => r.title).sort();
+
+      // Occupant seat: matches both base62 and hyphenated (upper/lower) UUID callers.
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: kimBase62 } })).toEqual(['occ-uuid']);
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: kimHyphen } })).toEqual(['occ-uuid']);
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: kimHyphen.toUpperCase() } })).toEqual(['occ-uuid']);
+      // Plain text subjects "7" and "07" stay distinct (never canonicalized as UUIDs).
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: '07' } })).toEqual(['occ-text-07']);
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: '7' } })).toEqual(['occ-text-7']);
+      // UUID fromField: matches via agent column OR occupants row, and skips UUID fromField for non-UUID caller.
+      expect(await titles({ [SEAT]: { seat: 'responsible', subject: kimBase62 } })).toEqual(['from-uuid']);
+      expect(await titles({ [SEAT]: { seat: 'responsible', subject: kimHyphen } })).toEqual(['from-uuid']);
+      expect(await titles({ [SEAT]: { seat: 'responsible', subject: leeBase62 } })).toEqual(['occ-uuid']);
+      expect(await titles({ [SEAT]: { seat: 'responsible', subject: 'bob' } })).toEqual(['from-text']);
+      // Text fromField: matches lead column directly.
+      expect(await titles({ [SEAT]: { seat: 'lead', subject: 'alice' } })).toEqual(['from-text']);
+      // Empty subject matches no rows.
+      expect(await titles({ [SEAT]: { seat: 'commander', subject: '' } })).toEqual([]);
+      // Unknown seat throws.
+      await expect(titles({ [SEAT]: { seat: 'unknown', subject: kimBase62 } })).rejects.toThrow('no Seats seat');
+      // JSON round-trip strips the symbol so no HTTP filter can inject SEAT.
+      expect(await titles(JSON.parse(JSON.stringify({ [SEAT]: { seat: 'commander', subject: kimBase62 } })))).toEqual([
+        'from-text',
+        'from-uuid',
+        'occ-text-07',
+        'occ-text-7',
+        'occ-uuid',
+      ]);
     } finally {
       db.close();
     }

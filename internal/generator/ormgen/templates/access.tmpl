@@ -197,6 +197,11 @@ func AccessConditions(ctx context.Context, table string, args *[]any, offset int
 // accessConditions is AccessConditions, numbering placeholders on from
 // *paramNum and leaving it at the last.
 func accessConditions(ctx context.Context, table string, args *[]any, paramNum *int, write bool) []string {
+{{- if .HasSeats }}
+	if table == "seatOccupant" {
+		return nil
+	}
+{{- end }}
 	caller, ok := PrincipalOf(ctx)
 	if !ok {
 		return nil

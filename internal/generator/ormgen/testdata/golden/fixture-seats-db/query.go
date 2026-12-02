@@ -297,6 +297,56 @@ type ArrayDecimalFilter struct {
 	IsNull   *bool // true for IS NULL, false for IS NOT NULL
 }
 
+// seatOccupantFilter is the internal row-rule filter condition for a table's
+// Seats occupants sub-table (D104, D108), which no request's filter names.
+type seatOccupantFilter struct {
+	fkEq    string
+	seatCol string
+	subjCol string
+	seat    string
+	subject string
+}
+
+func (f *seatOccupantFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+	if f.subject == "" {
+		return []string{"FALSE"}
+	}
+	*args = append(*args, f.seat, f.subject)
+	return []string{
+		f.fkEq,
+		fmt.Sprintf("%s = $%d", f.seatCol, paramOffset+1),
+		fmt.Sprintf("%s = $%d", f.subjCol, paramOffset+2),
+	}
+}
+
+// seatCanonicalSubject returns subject in the canonical form Seats stores in
+// its occupants sub-table (D104): a 36-character hyphenated UUID in base62,
+// and any other text as it is.
+func seatCanonicalSubject(subject string) string {
+	if len(subject) == 36 && subject[8] == '-' && subject[13] == '-' && subject[18] == '-' && subject[23] == '-' {
+		hex := true
+		for i := 0; i < 36; i++ {
+			if i == 8 || i == 13 || i == 18 || i == 23 {
+				continue
+			}
+			c := subject[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				hex = false
+				break
+			}
+		}
+		if hex {
+			if id, err := ParseUserID(subject); err == nil {
+				return id.String()
+			}
+		}
+	}
+	return subject
+}
+
 // ErrPageKey is FindPage's error for an After that holds no primary key, or
 // whose row no longer exists in an order by a sort field, which reads the
 // row's value from the table (D60, amended). A key of another order is not
@@ -889,6 +939,8 @@ type ProblemFilter struct {
 	Status          *StateFilter[ProblemStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
+	// seatOccupant keeps the rows whose Seats occupants sub-table seats a subject (D104, D108).
+	seatOccupant *seatOccupantFilter
 	// AllOf keeps the rows every one of its filters finds, beside the
 	// filter's other conditions (D99): each filter's conditions are ANDed
 	// with them, so two AnyOf groups, each in a filter of its own, must
@@ -900,6 +952,28 @@ type ProblemFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []ProblemFilter
+}
+
+// ProblemSeatedIn is the filter of the Problem rows in which subject holds
+// seat: the condition a row rule names seat:<name> by (D104, D108), which no
+// request's filter can. A seat with fromField also matches rows whose column
+// holds subject.
+func ProblemSeatedIn(seat, subject string) *ProblemFilter {
+	canonical := seatCanonicalSubject(subject)
+	occupant := ProblemFilter{seatOccupant: &seatOccupantFilter{
+		fkEq:    `problem_seats_occupants.problem_id = problem.id`,
+		seatCol: `problem_seats_occupants.seat`,
+		subjCol: `problem_seats_occupants.subject`,
+		seat:    seat,
+		subject: canonical,
+	}}
+	switch seat {
+	case "responsible":
+		if id, err := ParseUserID(subject); err == nil {
+			return &ProblemFilter{AnyOf: []ProblemFilter{occupant, {Agent: &UUIDFilter{Eq: &id}}}}
+		}
+	}
+	return &occupant
 }
 
 // ProblemUpdate provides fields that can be updated
@@ -1258,6 +1332,16 @@ func (f *ProblemFilter) conditions(args *[]interface{}, paramOffset int) []strin
 				conditions = append(conditions, `problem._version IS NOT NULL`)
 			}
 		}
+	}
+	if f.seatOccupant != nil {
+		before := len(*args)
+		through := f.seatOccupant.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		where := ""
+		if len(through) > 0 {
+			where = " WHERE " + strings.Join(through, " AND ")
+		}
+		conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM problem_seats_occupants%s)`, where))
 	}
 
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each

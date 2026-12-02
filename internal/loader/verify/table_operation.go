@@ -542,15 +542,16 @@ func subjectMember(source *ir.TypeDef, c *sqlutil.ColumnModel) bool {
 		!c.Secret && !c.Encrypted && !c.Internal && !anchors && (c.Def == nil || !c.Def.Owned())
 }
 
-// checkRowRule holds a table operation's row rule to its table (D108): by
-// names members of the row that hold a subject, as a view names them (an
-// own field, a to-one relation's key, createdBy, the key itself), on a
-// route that requires a caller, since the rule compares the row with
-// who is calling. A read, a list, an update and a delete then reach only
-// the rows one member names the caller in. A create sets each member but
-// createdBy, which the repository stamps, to the caller: it returns those,
-// which the body may not carry, and refuses the key, which the table
-// generates, and a relation the path sets.
+// checkRowRule holds a table operation's row rule to its table or projection
+// (D108): by names members of the row that hold a subject, as a view names
+// them (an own field, a to-one relation's key, createdBy, the key itself), a
+// dotted path through relations, or a seat of the table's Seats behavior
+// (seat:<name>), on a route that requires a caller, since the rule compares
+// the row with who is calling. A read, a list, an update and a delete then
+// reach only the rows one member names the caller in. A create sets each
+// member but createdBy, which the repository stamps, to the caller: it returns
+// those, which the body may not carry, and refuses the key, which the table
+// generates, a relation the path sets, a dotted path, and a seat.
 func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result *tableView, key string, parents map[string]bool, r *Result) map[string]bool {
 	rule := op.TableOperation
 	if rule == nil || len(rule.By) == 0 {
@@ -561,10 +562,6 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 	}
 	if !op.HasUserClause() {
 		r.errorf("", "%s: its row rule reaches the rows that name the caller, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set (D108)", owner)
-	}
-	if result.projection {
-		r.errorf("", "%s: its row rule is over %s, a projection, and a rule is held to a table's own columns so far (D108); write the operation by hand", owner, result.source.Name)
-		return nil
 	}
 	var known []string
 	for i := range result.model.Columns {
@@ -579,6 +576,26 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 	sets := map[string]bool{}
 	seen := map[string]bool{}
 	for _, name := range rule.By {
+		if seat, ok := seatOfEntry(name); ok {
+			again := seen[name]
+			seen[name] = true
+			if again {
+				r.errorf("", "%s: by names %s twice", owner, name)
+				continue
+			}
+			if kind == ir.TableOperationCreate {
+				r.errorf("", "%s: by names %s, a seat of Seats, and a create's row rule sets each member it names to the caller, which a seat cannot; seat the caller through Seats' takeSeat, or write the create by hand (D108)", owner, name)
+				continue
+			}
+			if why := seatProblem(result.source, seat); why != "" {
+				r.errorf("", "%s: by names %q, %s", owner, name, why)
+				continue
+			}
+			if takelessName, takeless := takelessSeat(result.source, name); takeless {
+				r.warnf("", "%s: by names %q, and Seats' %s names no take permission: any caller may take it and so reach the row; name a take permission for %s (D104, D108)", owner, name, takelessName, takelessName)
+			}
+			continue
+		}
 		if strings.Contains(name, ".") {
 			again := seen[name]
 			seen[name] = true

@@ -233,6 +233,17 @@ export const problemTable: TableDefinition = {
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = problem.id", rows: "SELECT \"id\", \"title\", \"agent\", \"status\", \"status_entered_at\", \"_version\" FROM problem WHERE (id) IN (%s)" },
   },
+  seats: {
+    table: "problem_seats_occupants",
+    rowColumn: "problem_seats_occupants.problem_id",
+    seatColumn: "problem_seats_occupants.seat",
+    subjectColumn: "problem_seats_occupants.subject",
+    seats: {
+      "accountable": {},
+      "handles": {},
+      "responsible": { fromField: "agent" },
+    },
+  },
 };
 
 /**

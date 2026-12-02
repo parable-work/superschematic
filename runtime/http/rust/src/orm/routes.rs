@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::plan::{Plan, ROW_RULE_HOLDS};
+use super::plan::{Plan, ROW_RULE_HOLDS, ROW_RULE_SEAT};
 use super::run::{Client, Runner};
 use super::{
     Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, OrderBy, PageOptions,
@@ -570,6 +570,13 @@ fn path_of<'d>(
     Ok((steps, column))
 }
 
+const SEAT_PREFIX: &str = "seat:";
+
+enum RowRuleMember<'d> {
+    Column(Vec<String>, &'d Column),
+    Seat(String),
+}
+
 fn reach_of(
     operation: &TableOperation,
     definition: &Definition,
@@ -581,7 +588,22 @@ fn reach_of(
     }
     let mut members = Vec::with_capacity(operation.by.len());
     for member in &operation.by {
-        members.push(path_of(operation, definition, table, member)?);
+        if let Some(seat) = member.strip_prefix(SEAT_PREFIX) {
+            let has_seat = table
+                .seats
+                .as_ref()
+                .is_some_and(|seats| seats.seats.contains_key(seat));
+            if !has_seat {
+                return Err(ApiError::internal(format!(
+                    "table operation: the row rule of {} names {member}, which its repository keeps no Seats definition for; rebuild the database's types",
+                    operation.table
+                )));
+            }
+            members.push(RowRuleMember::Seat(seat.to_owned()));
+        } else {
+            let (steps, column) = path_of(operation, definition, table, member)?;
+            members.push(RowRuleMember::Column(steps, column));
+        }
     }
     if let (Some(permission), Some(principal)) = (&operation.override_permission, principal) {
         if principal
@@ -599,19 +621,31 @@ fn reach_of(
         return Ok(Reach::None);
     };
     let mut named = Vec::new();
-    for (steps, column) in members {
-        if column.uuid && parse_uuid(subject).is_none() {
-            continue;
+    for member in members {
+        match member {
+            RowRuleMember::Seat(seat) => {
+                let mut entry = Map::new();
+                entry.insert("seat".to_owned(), Value::String(seat));
+                entry.insert("subject".to_owned(), Value::from(subject));
+                let mut filter = Values::new();
+                filter.insert(ROW_RULE_SEAT.to_owned(), Value::Object(entry));
+                named.push(filter);
+            }
+            RowRuleMember::Column(steps, column) => {
+                if column.uuid && parse_uuid(subject).is_none() {
+                    continue;
+                }
+                // A list of ids holds the caller where it holds its id (#735).
+                let op = if column.list { ROW_RULE_HOLDS } else { "eq" };
+                let mut filter = condition(&column.name, op, Value::from(subject));
+                for step in steps.iter().rev() {
+                    let mut outer = Values::new();
+                    outer.insert(step.clone(), Value::Object(filter));
+                    filter = outer;
+                }
+                named.push(filter);
+            }
         }
-        // A list of ids holds the caller where it holds its id (#735).
-        let op = if column.list { ROW_RULE_HOLDS } else { "eq" };
-        let mut filter = condition(&column.name, op, Value::from(subject));
-        for step in steps.iter().rev() {
-            let mut outer = Values::new();
-            outer.insert(step.clone(), Value::Object(filter));
-            filter = outer;
-        }
-        named.push(filter);
     }
     if named.is_empty() {
         return Ok(Reach::None);
@@ -1040,7 +1074,7 @@ impl<C: Client> Routes<'_, C> {
         // path names rows of other tables, which a create does not set
         // (D156).
         for member in &operation.by {
-            if member.contains('.') {
+            if member.contains('.') || member.starts_with(SEAT_PREFIX) {
                 continue;
             }
             let column = table.column(member);

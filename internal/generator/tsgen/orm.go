@@ -312,6 +312,10 @@ type ORMTable struct {
 	// repository under its member; none for a table with none.
 	Uses []ORMUse
 
+	// Seats is the table's Seats behavior metadata for row-rule filtering
+	// (D104, D108); nil for tables that do not implement Seats.
+	Seats *sqlutil.SeatsModel
+
 	// Deadlines is a table whose behaviors arm deadlines (D103), whose
 	// repository runs a due one (runDeadline). NoUpserts is a table whose
 	// behaviors keep sub-tables or arm deadlines, whose repository has no
@@ -680,6 +684,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 					return nil, err
 				}
 			}
+			table.Seats = sqlutil.SeatsOf(schema, td)
 		}
 		if t.Search {
 			table.Search = t.SearchColumn

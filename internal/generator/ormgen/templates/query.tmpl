@@ -337,6 +337,84 @@ func uuidListArgs(ids []{{ .UUIDGoType }}) [][16]byte {
 	return out
 }
 {{- end }}
+{{- if .HasSeats }}
+
+// seatOccupantFilter is the internal row-rule filter condition for a table's
+// Seats occupants sub-table (D104, D108), which no request's filter names.
+type seatOccupantFilter struct {
+	fkEq    string
+	seatCol string
+	subjCol string
+	seat    string
+	subject string
+{{- if and .HeldByAccess .HasSQLiteRepositories }}
+	scope accessScope
+{{- end }}
+}
+
+func (f *seatOccupantFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+	if f.subject == "" {
+		return []string{"FALSE"}
+	}
+	*args = append(*args, f.seat, f.subject)
+	return []string{
+		f.fkEq,
+		fmt.Sprintf("%s = $%d", f.seatCol, paramOffset+1),
+		fmt.Sprintf("%s = $%d", f.subjCol, paramOffset+2),
+	}
+}
+{{- if .HasSQLiteRepositories }}
+
+func (f *seatOccupantFilter) sqliteConditions(args *[]any) []string {
+	if f == nil {
+		return nil
+	}
+{{- if .HeldByAccess }}
+	_ = f.scope
+{{- end }}
+	if f.subject == "" {
+		return []string{"FALSE"}
+	}
+	*args = append(*args, f.seat)
+	seatPos := len(*args)
+	*args = append(*args, f.subject)
+	subjPos := len(*args)
+	return []string{
+		f.fkEq,
+		fmt.Sprintf("%s = ?%d", f.seatCol, seatPos),
+		fmt.Sprintf("%s = ?%d", f.subjCol, subjPos),
+	}
+}
+{{- end }}
+
+// seatCanonicalSubject returns subject in the canonical form Seats stores in
+// its occupants sub-table (D104): a 36-character hyphenated UUID in base62,
+// and any other text as it is.
+func seatCanonicalSubject(subject string) string {
+	if len(subject) == 36 && subject[8] == '-' && subject[13] == '-' && subject[18] == '-' && subject[23] == '-' {
+		hex := true
+		for i := 0; i < 36; i++ {
+			if i == 8 || i == 13 || i == 18 || i == 23 {
+				continue
+			}
+			c := subject[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				hex = false
+				break
+			}
+		}
+		if hex {
+			if id, err := ParseUserID(subject); err == nil {
+				return id.String()
+			}
+		}
+	}
+	return subject
+}
+{{- end }}
 
 // ErrPageKey is FindPage's error for an After that holds no primary key, or
 // whose row no longer exists in an order by a sort field, which reads the
@@ -792,10 +870,15 @@ type {{ .TypeName }}Filter struct {
 	{{ .GoField }} *{{ .Target }}Filter
 	{{- end }}
 	{{- range .ManyRelations }}
+	{{- if .Internal }}
+	// {{ .GoField }} keeps the rows whose Seats occupants sub-table seats a subject (D104, D108).
+	{{ .GoField }} *{{ .Source }}Filter
+	{{- else }}
 	// {{ .GoField }} keeps the rows that some{{ if .SourceLive }} live{{ end }} {{ .Source }} row the filter
 	// finds points at by its {{ .Field }} (D108, D180): one condition, the key
 	// in the foreign keys of those rows.
 	{{ .GoField }} *{{ .Source }}Filter
+	{{- end }}
 	{{- end }}
 	{{- range .ReferencedBy }}
 	// {{ .FilterField }} filters on the presence or absence of a
@@ -840,6 +923,45 @@ type {{ .TypeName }}Filter struct {
 // list by (#735), which no request's filter can.
 func {{ $filterType }}Holding{{ .GoField }}(id {{ $.UUIDGoType }}) *{{ $filterType }}Filter {
 	return &{{ $filterType }}Filter{holds{{ .GoField }}: &id}
+}
+{{- end }}
+{{- with .Seats }}
+
+// {{ $filterType }}SeatedIn is the filter of the {{ $filterType }} rows in which subject holds
+// seat: the condition a row rule names seat:<name> by (D104, D108), which no
+// request's filter can. A seat with fromField also matches rows whose column
+// holds subject.
+func {{ $filterType }}SeatedIn(seat, subject string) *{{ $filterType }}Filter {
+	canonical := seatCanonicalSubject(subject)
+	occupant := {{ $filterType }}Filter{seatOccupant: &seatOccupantFilter{
+		fkEq:    {{ goRawString .FKEq }},
+		seatCol: {{ goRawString .SeatColumn }},
+		subjCol: {{ goRawString .SubjectColumn }},
+		seat:    seat,
+		subject: canonical,
+	}}
+{{- if .HasFromFields }}
+	switch seat {
+{{- range .Seats }}
+{{- if .FromGoField }}
+	case {{ printf "%q" .Name }}:
+{{- if .FromIsUUID }}
+		if id, err := ParseUserID(subject); err == nil {
+			return &{{ $filterType }}Filter{AnyOf: []{{ $filterType }}Filter{occupant, { {{- .FromGoField }}: &UUIDFilter{Eq: &id}}}}
+		}
+{{- else }}
+		if subject != "" {
+			if canonical != subject {
+				return &{{ $filterType }}Filter{AnyOf: []{{ $filterType }}Filter{occupant, { {{- .FromGoField }}: &StringFilter{In: []string{canonical, subject}}}}}
+			}
+			return &{{ $filterType }}Filter{AnyOf: []{{ $filterType }}Filter{occupant, { {{- .FromGoField }}: &StringFilter{Eq: &canonical}}}}
+		}
+{{- end }}
+{{- end }}
+{{- end }}
+	}
+{{- end }}
+	return &occupant
 }
 {{- end }}
 {{- if not .Released }}
@@ -1075,7 +1197,7 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 
 	{{- range .ManyRelations }}
 	if f.{{ .GoField }} != nil {
-		{{- if $.HeldByAccess }}
+		{{- if and $.HeldByAccess (not .Internal) }}
 		f.{{ .GoField }}.scope = f.scope
 		{{- end }}
 		before := len(*args)
@@ -1084,7 +1206,7 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 		{{- if .SourceLive }}
 		through = append(through, {{ goRawString .SourceLive }})
 		{{- end }}
-		{{- if $.HeldByAccess }}
+		{{- if and $.HeldByAccess (not .Internal) }}
 		through = append(through, f.scope.conditions({{ printf "%q" .Source }}, args, &paramNum)...)
 		{{- end }}
 		where := ""

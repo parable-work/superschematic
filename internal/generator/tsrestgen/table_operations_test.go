@@ -648,3 +648,34 @@ func TestTableOperationsStateMachineTransitions(t *testing.T) {
 		t.Errorf("router.ts missing transitions entry in tableOperations")
 	}
 }
+
+// TestProjectionRowRulesAreServed verifies that tsrestgen accepts read and list
+// @tableOperations over a projection with row rules (by and overridePermission, #681).
+func TestProjectionRowRulesAreServed(t *testing.T) {
+	fixture := trackerFixture(t, func(schema *ir.Schema) {
+		for _, set := range schema.OperationSets {
+			for _, op := range set.Operations {
+				if op.Name == "getNote" || op.Name == "listNotes" {
+					op.TableOperation.Projection = true
+				}
+			}
+		}
+	})
+	output := generateTracker(t, fixture)
+	byName := endpointsByName(output)
+	for _, name := range []string{"getNote", "listNotes"} {
+		route := byName[name].Table
+		if route == nil {
+			t.Fatalf("%s was not generated as a TableRoute", name)
+		}
+		if !reflect.DeepEqual(route.By, []string{"owner", "sharedWith"}) {
+			t.Errorf("%s By = %v, want [owner sharedWith]", name, route.By)
+		}
+		if route.Override != "notes.admin" {
+			t.Errorf("%s Override = %q, want notes.admin", name, route.Override)
+		}
+		if !strings.Contains(route.Literal(), "by: ['owner', 'sharedWith']") {
+			t.Errorf("%s literal missing by: %s", name, route.Literal())
+		}
+	}
+}

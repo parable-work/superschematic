@@ -5,7 +5,7 @@ import { FieldEncryptionError } from './fieldcrypt-error.js';
 import type { FieldCell, FieldKeyring, FieldKeys } from './fieldcrypt.js';
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition } from './queries.js';
-import { HOLDS } from './row-rule.js';
+import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
@@ -14,7 +14,7 @@ import type { SearchableDefinition } from './search-tables.js';
 import { rowFeatureMembers, type AttachmentsDefinition, type RowFeatureHost, type RowReferencesDefinition } from './rowfeatures.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
-import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
+import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
 
@@ -501,6 +501,28 @@ export interface TableDefinition {
   readonly party?: { readonly title?: string };
   /** What the table is to the conversations (D157): the conversations, or their messages; absent for any other table. */
   readonly conversations?: 'conversations' | 'messages';
+  /** The table's Seats behavior metadata for row-rule filtering (D104, D108); absent for a table that does not implement Seats. */
+  readonly seats?: SeatsDefinition;
+}
+
+/** One declared seat of a table's Seats behavior (D104, D108). */
+export interface SeatDefinition {
+  /** When set, the table's own column that holds an occupant of this seat instead of the occupants sub-table. */
+  readonly fromField?: string;
+}
+
+/** A table's Seats behavior metadata for row-rule filtering (D104, D108). */
+export interface SeatsDefinition {
+  /** The occupants sub-table, quoted for SQL where it must be. */
+  readonly table: string;
+  /** The occupants sub-table's FK column pointing at the parent row's key, qualified. */
+  readonly rowColumn: string;
+  /** The occupants sub-table's seat column, qualified. */
+  readonly seatColumn: string;
+  /** The occupants sub-table's subject column, qualified. */
+  readonly subjectColumn: string;
+  /** Declared seats by name. */
+  readonly seats: Readonly<Record<string, SeatDefinition>>;
 }
 
 /** One @event of a table (D153): its kind, its default urgency, the member a notice is titled by and the members its payload carries. */
@@ -2336,6 +2358,47 @@ class TableRepository implements PlainRepository<Values> {
       // A view's words are one condition, on its source's rows (D99).
       if (!this.def.searchProbe) conditions.push(...words);
       else if (words.length > 0) conditions.push(fill(this.def.searchProbe, this.whereOf(words)));
+    }
+    // A row rule's seat of the table's Seats behavior (D104, D108): the rows
+    // where the caller holds the named seat, a condition the rule alone writes (SEAT).
+    const seatFilter = (filter as Record<symbol, unknown>)[SEAT] as SeatFilter | null | undefined;
+    if (seatFilter !== undefined && seatFilter !== null) {
+      const seats = this.def.seats;
+      const seatDef = seats && Object.hasOwn(seats.seats, seatFilter.seat) ? seats.seats[seatFilter.seat] : undefined;
+      if (!seats || !seatDef) {
+        throw new Error(`orm: ${this.def.name} has no Seats seat ${JSON.stringify(seatFilter.seat)}`);
+      }
+      const subject = seatFilter.subject;
+      if (subject === '') {
+        conditions.push('FALSE');
+      } else {
+        const canonical = isHyphenatedUUID(subject) ? base62UUID(uuidValue(subject)!) : subject;
+        const seatParam = fill(c.placeholder, ++n);
+        args.push(seatFilter.seat);
+        const subjectParam = fill(c.placeholder, ++n);
+        args.push(canonical);
+        const exists = `EXISTS (SELECT 1 FROM ${seats.table} WHERE ${seats.rowColumn} = ${this.keyColumn().qualified} AND ${seats.seatColumn} = ${seatParam} AND ${seats.subjectColumn} = ${subjectParam})`;
+        const branches: string[] = [exists];
+        if (seatDef.fromField !== undefined && seatDef.fromField !== '') {
+          const fromCol = this.def.columns.find(col => col.name === seatDef.fromField);
+          if (fromCol) {
+            if (fromCol.uuid) {
+              if (uuidValue(subject) !== undefined) {
+                branches.push(fill(c.eq, fromCol.qualified, ++n));
+                args.push(this.encode(subject, fromCol, 'eq'));
+              }
+            } else {
+              branches.push(fill(c.eq, fromCol.qualified, ++n));
+              args.push(this.encode(canonical, fromCol, 'eq'));
+              if (canonical !== subject) {
+                branches.push(fill(c.eq, fromCol.qualified, ++n));
+                args.push(this.encode(subject, fromCol, 'eq'));
+              }
+            }
+          }
+        }
+        conditions.push(branches.length === 1 ? branches[0]! : fill(this.group, branches.join(c.or ?? ' OR ')));
+      }
     }
     // allOf's filters' conditions are the filter's own, ANDed (D99), each
     // one's placeholders numbered after the last.

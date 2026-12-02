@@ -24,6 +24,27 @@ use serde_json::Map;
 /// refused.
 pub const ROW_RULE_HOLDS: &str = "$holds";
 
+/// The filter member that keeps the rows whose seat of the `Seats` behavior
+/// is held by the caller (#681, D104, D108): the row rule's, never a
+/// request's.
+pub const ROW_RULE_SEAT: &str = "$seat";
+
+/// A subject's text as `Seats` stores it in its occupants sub-table (D104):
+/// a 36-character hyphenated UUID in base62, and any other text as it is.
+fn canonical_subject(subject: &str) -> String {
+    let hyphenated = subject.len() == 36
+        && subject.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    if hyphenated {
+        if let Ok(uuid) = uuid::Uuid::parse_str(subject) {
+            return uuid_to_base62(uuid);
+        }
+    }
+    subject.to_owned()
+}
+
 /// Fills a format string's `%s` and `%d`, in order, with `args`, and `%%`
 /// with `%`, as Go's `fmt.Sprintf` fills the statements `sqlutil` writes.
 /// A format that takes more arguments than it was given, or holds another
@@ -677,6 +698,96 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// The condition of the rows where the caller holds a seat of the table's
+    /// `Seats` behavior (#681, D104, D108): an `EXISTS` over the occupants
+    /// sub-table, ORed with the seat's `fromField` column when configured.
+    fn seat_condition(
+        &self,
+        table: &Table,
+        filter: &Values,
+        args: &mut Vec<Bound>,
+    ) -> Result<Option<String>, Error> {
+        let Some(value) = filter.get(ROW_RULE_SEAT).filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let c = &self.definition.clauses;
+        let seats = table
+            .seats
+            .as_ref()
+            .ok_or_else(|| invalid(format!("{} has no Seats behavior", table.name)))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(format!("{}: {ROW_RULE_SEAT} takes an object", table.name)))?;
+        let seat_name = obj
+            .get("seat")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("{}: {ROW_RULE_SEAT}.seat takes text", table.name)))?;
+        let subject = obj.get("subject").and_then(Value::as_str).ok_or_else(|| {
+            invalid(format!(
+                "{}: {ROW_RULE_SEAT}.subject takes text",
+                table.name
+            ))
+        })?;
+        let seat_def = seats
+            .seats
+            .get(seat_name)
+            .ok_or_else(|| invalid(format!("{} has no Seats seat {seat_name:?}", table.name)))?;
+        if subject.is_empty() {
+            return Ok(Some("FALSE".to_owned()));
+        }
+        let canonical = canonical_subject(subject);
+        args.push(Bound {
+            value: Value::String(seat_name.to_owned()),
+            marks: Marks::TEXT,
+        });
+        let seat_param = self.placeholder(args.len())?;
+        args.push(Bound {
+            value: Value::String(canonical.clone()),
+            marks: Marks::TEXT,
+        });
+        let subject_param = self.placeholder(args.len())?;
+        let exists = format!(
+            "EXISTS (SELECT 1 FROM {} WHERE {} = {} AND {} = {seat_param} AND {} = {subject_param})",
+            seats.table,
+            seats.row_column,
+            table.key_column().qualified,
+            seats.seat_column,
+            seats.subject_column,
+        );
+        let mut branches = vec![exists];
+        if let Some(from_field) = seat_def.from_field.as_deref().filter(|f| !f.is_empty()) {
+            if let Some(from_col) = table.column(from_field) {
+                if from_col.uuid {
+                    if let Some(id) = parse_uuid(subject) {
+                        args.push(Bound {
+                            value: Value::String(id.hyphenated().to_string()),
+                            marks: Marks::of(from_col),
+                        });
+                        branches.push(fill(&c.eq, &[&from_col.qualified, &args.len()])?);
+                    }
+                } else {
+                    args.push(Bound {
+                        value: Value::String(canonical.clone()),
+                        marks: Marks::of(from_col),
+                    });
+                    branches.push(fill(&c.eq, &[&from_col.qualified, &args.len()])?);
+                    if canonical != subject {
+                        args.push(Bound {
+                            value: Value::String(subject.to_owned()),
+                            marks: Marks::of(from_col),
+                        });
+                        branches.push(fill(&c.eq, &[&from_col.qualified, &args.len()])?);
+                    }
+                }
+            }
+        }
+        if branches.len() == 1 {
+            Ok(Some(branches.pop().unwrap_or_default()))
+        } else {
+            Ok(Some(fill(&c.group, &[&branches.join(&c.or)])?))
+        }
+    }
+
     /// The filter's conditions alone. A filter through a relation holds
     /// the target's rows to what the caller sees too, unless `access` is
     /// false, as a grant's path is: its steps are the role's to name.
@@ -904,6 +1015,8 @@ impl<'a> Plan<'a> {
                 conditions.extend(words);
             }
         }
+        // A row rule's seat of the table's Seats behavior (D104, D108).
+        conditions.extend(self.seat_condition(table, filter, args)?);
         // allOf's filters' conditions are the filter's own, ANDed (D99).
         if let Some(Value::Array(all)) = filter.get("allOf") {
             for each in all {
@@ -945,6 +1058,7 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let known = matches!(member.as_str(), "allOf" | "anyOf")
+                || (member == ROW_RULE_SEAT && table.seats.is_some())
                 || (member == "searchText" && table.search.is_some())
                 || table
                     .column(member)
@@ -4005,5 +4119,177 @@ mod tests {
             chunks[0].expected,
             vec![(0, "c-1".to_owned()), (1, "c-2".to_owned())]
         );
+    }
+
+    #[test]
+    fn seat_row_rule_plans_postgres_and_sqlite_with_and_without_from_field() {
+        let make_def = |dialect: &str, placeholder: &str| {
+            let eq = format!("%s = {placeholder}");
+            let json = serde_json::json!({
+                "dialect": dialect,
+                "clauses": {
+                    "eq": eq, "ne": "%s != $%d", "gt": "%s > $%d", "gte": "%s >= $%d",
+                    "lt": "%s < $%d", "lte": "%s <= $%d", "ilike": "%s ILIKE $%d",
+                    "in": "%s IN (%s)", "noneOf": "NOT (%s IN (%s))",
+                    "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                    "search": "%s ILIKE $%d", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                    "set": eq, "setNull": "%s = NULL", "pageKey": "page_key.%s",
+                    "placeholder": placeholder, "default": "DEFAULT",
+                    "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+                    "orderBy": " ORDER BY ", "orderTerm": "%s %s",
+                    "limit": " LIMIT %d", "offset": " OFFSET %d",
+                    "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL"
+                },
+                "defaultLimit": 100,
+                "tables": [{
+                    "name": "Problem",
+                    "table": "problem",
+                    "key": "id",
+                    "columns": [
+                        {"name": "id", "column": "id", "field": "id", "qualified": "problem.id", "key": true, "required": true, "uuid": true, "filter": ["eq"]},
+                        {"name": "agent", "column": "agent", "field": "agent", "qualified": "problem.agent", "uuid": true, "filter": ["eq"]},
+                        {"name": "lead", "column": "lead", "field": "lead", "qualified": "problem.lead", "filter": ["eq"]}
+                    ],
+                    "statements": {
+                        "columns": "\"id\", \"agent\", \"lead\"",
+                        "qualifiedColumns": "problem.id, problem.agent, problem.lead",
+                        "findMany": "SELECT %s FROM problem%s%s%s"
+                    },
+                    "seats": {
+                        "table": "problem_seats_occupants",
+                        "rowColumn": "problem_seats_occupants.problem_id",
+                        "seatColumn": "problem_seats_occupants.seat",
+                        "subjectColumn": "problem_seats_occupants.subject",
+                        "seats": {
+                            "commander": {},
+                            "responsible": {"fromField": "agent"},
+                            "lead": {"fromField": "lead"}
+                        }
+                    }
+                }]
+            });
+            Definition::parse(&json.to_string()).expect("definition")
+        };
+
+        let uuid_hyphen = "00000000-0000-4000-8000-0000000000a2";
+        let uuid_base62 = uuid_to_base62(parse_uuid(uuid_hyphen).unwrap());
+
+        for (dialect, placeholder, p1, p2, p3, p4) in [
+            ("postgres", "$%d", "$1", "$2", "$3", "$4"),
+            ("sqlite", "?%d", "?1", "?2", "?3", "?4"),
+        ] {
+            let def = make_def(dialect, placeholder);
+            let table = def.table("Problem").expect("table");
+            let session = Session::default();
+            let plan = Plan::new(&def, table, &session).expect("plan");
+
+            // 1. Occupants-only seat canonicalizes hyphenated UUID to base62.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "commander", "subject": uuid_hyphen.to_uppercase() }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("occupants seat");
+            let want_exists = format!(
+                "EXISTS (SELECT 1 FROM problem_seats_occupants WHERE problem_seats_occupants.problem_id = problem.id AND problem_seats_occupants.seat = {p1} AND problem_seats_occupants.subject = {p2})"
+            );
+            assert!(stmt.sql.contains(&want_exists), "{dialect}: {}", stmt.sql);
+            assert_eq!(stmt.args.len(), 2);
+            assert_eq!(stmt.args[0].value, Value::from("commander"));
+            assert_eq!(stmt.args[1].value, Value::from(uuid_base62.as_str()));
+
+            // 2. UUID fromField seat with UUID caller ORs EXISTS and problem.agent = $3.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "responsible", "subject": uuid_base62 }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("uuid fromField seat");
+            assert!(
+                stmt.sql
+                    .contains(&format!("({want_exists} OR problem.agent = {p3})")),
+                "{dialect}: {}",
+                stmt.sql
+            );
+            assert_eq!(stmt.args.len(), 3);
+            assert_eq!(stmt.args[2].value, Value::from(uuid_hyphen));
+
+            // 3. UUID fromField seat with non-UUID caller skips problem.agent and keeps EXISTS.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "responsible", "subject": "svc:oncall" }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("non-uuid caller on uuid fromField seat");
+            assert!(
+                !stmt.sql.contains("problem.agent ="),
+                "{dialect}: {}",
+                stmt.sql
+            );
+            assert_eq!(stmt.args[1].value, Value::from("svc:oncall"));
+
+            // 3b. Occupants subject keeps "07" distinct from "7" (never base62-normalized).
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "commander", "subject": "07" }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("leading-zero text subject");
+            assert_eq!(stmt.args[1].value, Value::from("07"));
+
+            // 4. String fromField seat with hyphenated UUID checks both canonical and raw.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "lead", "subject": uuid_hyphen }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("string fromField seat");
+            assert!(
+                stmt.sql.contains(&format!(
+                    "({want_exists} OR problem.lead = {p3} OR problem.lead = {p4})"
+                )),
+                "{dialect}: {}",
+                stmt.sql
+            );
+
+            // 5. Empty subject produces FALSE.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "commander", "subject": "" }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let (_, stmt) = plan
+                .find_many(Some(&filter), &FindOptions::default())
+                .expect("empty subject");
+            assert!(stmt.sql.contains("WHERE FALSE"), "{dialect}: {}", stmt.sql);
+
+            // 6. Unknown seat returns Error::Invalid.
+            let filter = serde_json::json!({
+                ROW_RULE_SEAT: { "seat": "ghost", "subject": "alice" }
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            assert!(matches!(
+                plan.find_many(Some(&filter), &FindOptions::default()),
+                Err(Error::Invalid(_))
+            ));
+        }
     }
 }

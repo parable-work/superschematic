@@ -1135,3 +1135,173 @@ func TestStateGuardConflictMapsTo409(t *testing.T) {
 		t.Fatalf("go test in generated API module failed: %v\n%s", err, out)
 	}
 }
+
+// TestTableOperationsRowRulesTextNonUUIDAndSeat verifies the #681 Go handler
+// additions:
+//   - text row rules (read/list/create, plain string, string scalar, dotted path)
+//   - mixed UUID + text row rules (skips UUID branch when subject is not a UUID)
+//   - create with non-Identity.UUID ID scalars (Identity.UserID and Identity.UserID[])
+//   - seat:<name> row rules emitting *orm.<Type>SeatedIn(...)
+//   - text-only APIs omit unused tableCallerID
+func TestTableOperationsRowRulesTextNonUUIDAndSeat(t *testing.T) {
+	// Part 1: tracker fixture modified with text row rule, mixed UUID+text rule,
+	// dotted text path, and create over string, Contact.Email, Identity.UserID,
+	// and Identity.UserID[].
+	api, db := loadFixturePair(t, trackerFixtures)
+	// Ensure Identity.UserID and Contact.Email are declared in db.Scalars.
+	if db.Scalars["Identity.UserID"] == nil {
+		db.Scalars["Identity.UserID"] = &ir.ScalarDef{
+			Name:              "Identity.UserID",
+			LanguagePrimitive: ir.LanguageString,
+			Format:            "uuid",
+			HasCustomParse:    true,
+			TypeMappings:      map[string]string{"go": "UUID"},
+		}
+	}
+	if db.Scalars["Contact.Email"] == nil {
+		db.Scalars["Contact.Email"] = &ir.ScalarDef{
+			Name:              "Contact.Email",
+			LanguagePrimitive: ir.LanguageString,
+			Format:            "email",
+			HasCustomParse:    true,
+		}
+	}
+	// Add handle (string), email (Contact.Email), accountId (Identity.UserID),
+	// and followers (Identity.UserID[]) to Note.
+	note := db.Types["Note"]
+	note.Fields = append(note.Fields,
+		&ir.FieldDef{Name: "handle", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		&ir.FieldDef{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: false},
+		&ir.FieldDef{Name: "accountId", TypeRef: ir.TypeRef{Name: "Identity.UserID"}, Required: true},
+		&ir.FieldDef{Name: "followers", TypeRef: ir.TypeRef{Name: "Identity.UserID", IsArray: true}, Required: false},
+	)
+	// Point Note operations at text, mixed UUID+text, dotted text, and non-UUID creates.
+	tableOperation(t, api, "getNote").TableOperation.By = []string{"handle"}
+	tableOperation(t, api, "listNotes").TableOperation.By = []string{"owner", "handle"}
+	tableOperation(t, api, "updateNote").TableOperation.By = []string{"issue.title"}
+	tableOperation(t, api, "createNote").TableOperation.By = []string{"handle", "email", "accountId", "followers"}
+
+	out := generatePairAPI(t, trackerFixtures, api, db)
+	unserved, err := apigen.UnservedTableOperations(out)
+	if err != nil {
+		t.Fatalf("UnservedTableOperations: %v", err)
+	}
+	for _, u := range unserved {
+		if strings.HasPrefix(u.Operation, "Notes.") {
+			t.Errorf("unexpected unserved Note operation: %+v", u)
+		}
+	}
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(out, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	tablesBytes, err := os.ReadFile(filepath.Join(outDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := string(tablesBytes)
+	for _, want := range []string{
+		`subject := runtimesession.GetPrincipalID(ctx)`,
+		`{Handle: &orm.StringFilter{Eq: &subject}}`,
+		`branches := []orm.NoteFilter{{Handle: &orm.StringFilter{Eq: &subject}}}`,
+		`if caller, named := tableCallerID(ctx); named {`,
+		`branches = append(branches, []orm.NoteFilter{{Owner: &orm.UUIDFilter{Eq: &caller}}}...)`,
+		`{Issue: &orm.IssueFilter{Title: &orm.StringFilter{Eq: &subject}}}`,
+		`callerEmail, err := fixturetrackerdb.ParseContactEmail(subject)`,
+		`callerAccountId, err := fixturetrackerdb.ParseIdentityUserID(subject)`,
+		`callerFollowers, err := fixturetrackerdb.ParseIdentityUserID(subject)`,
+		`row.Followers = []fixturetrackerdb.IdentityUserID{callerFollowers}`,
+	} {
+		if !strings.Contains(tables, want) {
+			t.Errorf("tables.go missing %q", want)
+		}
+	}
+	if !testing.Short() {
+		apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+		buildGoModule(t, apiDir)
+	}
+
+	// Part 2: seat:<name> row rules on fixture-seats-db (and verify no unused
+	// tableCallerID when an API only uses seat/text rules).
+	seatsPair := behaviorFixtures{"fixture-seats-api", "fixture-seats-db"}
+	seatsAPI, seatsDB := loadFixturePair(t, seatsPair)
+	seatsAPI.Types["ProblemView"] = &ir.TypeDef{
+		Name:   "ProblemView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-seats-db.Problem"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	seatsAPI.OperationSets = append(seatsAPI.OperationSets, &ir.OperationSet{
+		Name: "ProblemRows",
+		Operations: []*ir.FieldDef{
+			{
+				Name:       "getProblemRow",
+				HTTPMethod: "GET",
+				RestPath:   "problem-rows/{id}",
+				Auth:       true,
+				Required:   true,
+				Arguments:  []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+				TypeRef:    ir.TypeRef{Name: "ProblemView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationRead,
+					Database: "fixture-seats-db",
+					Type:     "Problem",
+					Key:      "id",
+					By:       []string{"seat:responsible"},
+				},
+			},
+			{
+				Name:       "listProblemRows",
+				HTTPMethod: "GET",
+				RestPath:   "problem-rows",
+				Auth:       true,
+				Required:   true,
+				TypeRef:    ir.TypeRef{Name: "ProblemView", IsArray: true},
+				Page:       &ir.OperationPage{DefaultLimit: 20, MaxLimit: 100},
+				TableOperation: &ir.TableOperation{
+					Kind:               ir.TableOperationList,
+					Database:           "fixture-seats-db",
+					Type:               "Problem",
+					By:                 []string{"seat:accountable"},
+					OverridePermission: "problems.admin",
+				},
+			},
+		},
+	})
+	seatsOut := generatePairAPI(t, seatsPair, seatsAPI, seatsDB)
+	seatsUnserved, err := apigen.UnservedTableOperations(seatsOut)
+	if err != nil {
+		t.Fatalf("seats UnservedTableOperations: %v", err)
+	}
+	if len(seatsUnserved) != 0 {
+		t.Fatalf("seats UnservedTableOperations = %+v, want empty", seatsUnserved)
+	}
+	seatsDir := t.TempDir()
+	if err := apigen.WriteAPI(seatsOut, seatsDir); err != nil {
+		t.Fatalf("WriteAPI seats: %v", err)
+	}
+	seatsTablesBytes, err := os.ReadFile(filepath.Join(seatsDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seatsTables := string(seatsTablesBytes)
+	for _, want := range []string{
+		`*orm.ProblemSeatedIn("responsible", subject)`,
+		`*orm.ProblemSeatedIn("accountable", subject)`,
+		`if !tableLifted(ctx, "problems.admin") {`,
+	} {
+		if !strings.Contains(seatsTables, want) {
+			t.Errorf("seats tables.go missing %q", want)
+		}
+	}
+	if strings.Contains(seatsTables, "func tableCallerID(") {
+		t.Errorf("seat-only tables.go should not emit unused tableCallerID")
+	}
+	if !testing.Short() {
+		apiDir, _ := writeFixtureModulesWith(t, seatsPair, seatsAPI, seatsDB, nil)
+		buildGoModule(t, apiDir)
+	}
+}

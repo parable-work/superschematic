@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { SEAT } from './row-rule.js';
 import {
   HttpProblem,
   SecretValue,
@@ -45,7 +46,12 @@ const teamColumns = [
 type Call = readonly [method: string, ...args: unknown[]];
 
 /** A fake of the repositories: one repository under member, whose methods answer what answers gives and record their calls. */
-function fake(member: string, columns: unknown, answers: Partial<Record<'findOne' | 'findPage' | 'createOne' | 'updateOne' | 'deleteOne', (...args: any[]) => unknown>> = {}) {
+function fake(
+  member: string,
+  columns: unknown,
+  answers: Partial<Record<'findOne' | 'findPage' | 'createOne' | 'updateOne' | 'deleteOne', (...args: any[]) => unknown>> = {},
+  extraDef: Record<string, unknown> = {}
+) {
   const calls: Call[] = [];
   const state: { actors: unknown[]; callers: unknown[]; transactions: number; failed?: unknown; open: boolean } = { actors: [], callers: [], transactions: 0, open: false };
   const method =
@@ -58,7 +64,7 @@ function fake(member: string, columns: unknown, answers: Partial<Record<'findOne
       return answer(...args);
     };
   const repository = {
-    def: { columns },
+    def: { columns, ...extraDef },
     findOne: method('findOne'),
     findPage: method('findPage'),
     createOne: method('createOne'),
@@ -573,6 +579,39 @@ describe('a row rule', () => {
       detail: 'Note: its userId names who it is for by id, and the caller has none',
     });
     expect([...anonymous.calls, ...service.calls]).toEqual([]);
+  });
+
+  test('a row rule by seat emits SEAT filter, mixes with UUID columns for non-UUID callers, and rejects unknown seats before override', async () => {
+    const seatsDef = {
+      seats: {
+        table: 'note_seats_occupants',
+        rowColumn: 'note_seats_occupants.note_id',
+        seatColumn: 'note_seats_occupants.seat',
+        subjectColumn: 'note_seats_occupants.subject',
+        seats: { commander: {}, responder: { fromField: 'userId' } },
+      },
+    };
+    const bySeat: TableOperation = { ...listNotes, by: ['userId', 'seat:commander'] };
+    const { orm, calls } = fake('note', noteColumns, { findPage: () => ({ rows: [note], next: null }) }, seatsDef);
+    // Non-UUID caller skips userId but keeps seat:commander.
+    await tableList(orm, bySeat, caller('svc:oncall'), request(), { limit: 10 });
+    expect(calls[0]![1]).toEqual({ allOf: [{ anyOf: [{ [SEAT]: { seat: 'commander', subject: 'svc:oncall' } }] }] });
+
+    // UUID caller gets both branches ORed.
+    await tableList(orm, bySeat, caller(sam), request(), { limit: 10 });
+    expect(calls[1]![1]).toEqual({ allOf: [{ anyOf: [{ userId: { eq: sam } }, { [SEAT]: { seat: 'commander', subject: sam } }] }] });
+
+    // Override permission lifts the seat rule.
+    await tableList(orm, bySeat, caller(sam, ['notes.admin']), request(), { limit: 10 });
+    expect(calls[2]![1]).toEqual({});
+
+    // Missing seat fails even when caller holds overridePermission, before any read.
+    const staleSeat: TableOperation = { ...readNote, by: ['seat:missing'] };
+    const stale = fake('note', noteColumns, { findOne: () => note }, seatsDef);
+    await expect(tableRead(stale.orm, staleSeat, caller(sam, ['notes.admin']), request({ id: 'n1' }))).rejects.toThrow(
+      "table operation: the row rule of Note names seat:missing, which its repository keeps no Seats definition for; rebuild the database's types"
+    );
+    expect(stale.calls).toEqual([]);
   });
 });
 

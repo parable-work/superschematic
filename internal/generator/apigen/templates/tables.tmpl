@@ -43,7 +43,7 @@ import (
 	runtimeresponse "{{ $.Naming.HTTPRuntimeGoModule }}/response"
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
 {{- end }}
-{{- if or .TablesRequireCaller .Tables.UsesRowRules .Tables.Reveals (and .Tables.Rules (not .HasBehaviorEndpoints)) }}
+{{- if or .TablesRequireCaller .Tables.UsesRowRules .Tables.UsesRowSubject .Tables.UsesRowLift .Tables.UsesRowCreate .Tables.Reveals (and .Tables.Rules (not .HasBehaviorEndpoints)) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 {{- if .Tables.Rules }}
@@ -360,10 +360,10 @@ func requireTableCaller(handler gohttp.HandlerFunc) gohttp.HandlerFunc {
 // tableCallerID is the request's caller as a row names them (D108): the
 // id their subject reads as, and false for a request with no caller and
 // for a caller whose subject is no id, which no row's member holds.
-func tableCallerID(ctx context.Context) ({{ .Deps.DatabaseTypesAlias }}.IdentityUUID, bool) {
+func tableCallerID(ctx context.Context) ({{ .Deps.DatabaseTypesAlias }}.{{ .Tables.CallerUUIDType }}, bool) {
 	subject := runtimesession.GetPrincipalID(ctx)
 	if subject == "" {
-		var none {{ .Deps.DatabaseTypesAlias }}.IdentityUUID
+		var none {{ .Deps.DatabaseTypesAlias }}.{{ .Tables.CallerUUIDType }}
 		return none, false
 	}
 	id, err := orm.ParseUserID(subject)

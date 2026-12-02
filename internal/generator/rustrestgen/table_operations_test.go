@@ -191,6 +191,84 @@ func TestProjectionTableOperationsAreServed(t *testing.T) {
 	}
 }
 
+// TestProjectionRowRulesAreServed verifies that rustrestgen accepts read and
+// list @tableOperations over a projection carrying row rules (#681).
+func TestProjectionRowRulesAreServed(t *testing.T) {
+	db, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	api, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-finances-api"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-api: %v", err)
+	}
+	set := api.OperationSets[0]
+	listOp := set.Operations[0]
+	listOp.Auth = true
+	listOp.Page = &ir.OperationPage{DefaultLimit: 25, MaxLimit: 100}
+	listOp.TableOperation = &ir.TableOperation{
+		Kind:               ir.TableOperationList,
+		Database:           "fixture-finances-db",
+		Type:               "TransactionListRow",
+		Projection:         true,
+		By:                 []string{"id"},
+		OverridePermission: "transactions.admin",
+	}
+	set.Operations = append(set.Operations, &ir.FieldDef{
+		Name:       "getTransaction",
+		HTTPMethod: "GET",
+		RestPath:   "transactions/{id}",
+		Auth:       true,
+		Arguments:  []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+		TypeRef:    ir.TypeRef{Name: "TransactionView"},
+		Required:   true,
+		TableOperation: &ir.TableOperation{
+			Kind:       ir.TableOperationRead,
+			Database:   "fixture-finances-db",
+			Type:       "TransactionListRow",
+			Key:        "id",
+			Projection: true,
+			By:         []string{"id"},
+		},
+	})
+
+	opts := Options{
+		SchemaName:   "fixture-finances-api",
+		Dependencies: map[string]*ir.Schema{"fixture-finances-db": db},
+		Naming:       naming.Default(),
+		Clock:        codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+	apiOut, err := apiOutputOf(api, apiSource{}, opts)
+	if err != nil {
+		t.Fatalf("apiOutputOf: %v", err)
+	}
+	output, err := Generate(api, apiOut, opts)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(output.UnservedTables) != 0 {
+		t.Fatalf("UnservedTables = %+v, want empty", output.UnservedTables)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "src", TablesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tablesRS := string(data)
+	for _, want := range []string{
+		`"type":"TransactionListRow"`,
+		`"by":["id"]`,
+		`"overridePermission":"transactions.admin"`,
+	} {
+		if !strings.Contains(tablesRS, want) {
+			t.Errorf("src/tables.rs missing %q:\n%s", want, tablesRS)
+		}
+	}
+}
+
 // TestTableOperationsStateMachineTransitions verifies that rustrestgen embeds
 // structured @stateMachine transition rules into update TableOperation JSON
 // literals in src/tables.rs (and omits them on non-update operations) (D118, #686).

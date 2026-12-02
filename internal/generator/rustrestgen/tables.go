@@ -140,9 +140,6 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		if op.Kind != ir.TableOperationRead && op.Kind != ir.TableOperationList {
 			return refuse("whose %s is over a projection", op.Kind)
 		}
-		if len(op.By) > 0 {
-			return refuse("whose row rule is over a projection")
-		}
 	}
 	if len(op.Behaviors) > 0 && op.Kind != ir.TableOperationCreate {
 		return refuse("whose %s takes create behavior parameters", op.Kind)

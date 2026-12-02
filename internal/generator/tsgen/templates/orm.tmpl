@@ -423,6 +423,19 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
   ],
 {{- end}}
+{{- with .Seats}}
+  seats: {
+    table: {{jsonString .Table}},
+    rowColumn: {{jsonString .RowColumn}},
+    seatColumn: {{jsonString .SeatColumn}},
+    subjectColumn: {{jsonString .SubjectColumn}},
+    seats: {
+{{- range .Seats}}
+      {{jsonString .Name}}: { {{- if .FromField}} fromField: {{jsonString .FromField}} {{end -}} },
+{{- end}}
+    },
+  },
+{{- end}}
 };
 {{- end}}
 {{- end}}

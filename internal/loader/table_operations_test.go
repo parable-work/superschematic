@@ -593,3 +593,163 @@ func TestAMergeFoldsOneRowIntoAnother(t *testing.T) {
 		t.Errorf("a merge with a row rule: %q", errs)
 	}
 }
+
+// TestRowRulesBySeatAndOverProjections checks the #681 verifier additions:
+// seat:<name> row rules (validation, takeless warning, duplicate, create
+// refusal, missing Seats/seat errors) and row rules over keyed projections
+// (allowed for read/list on own subject columns, dotted paths and seats
+// refused, writes refused).
+func TestRowRulesBySeatAndOverProjections(t *testing.T) {
+	services := filepath.Join("tsreader", "testdata", "services")
+	loaded, tracker := loadTracker(t)
+	seatsDB, err := LoadService(filepath.Join(services, "fixture-seats-db"))
+	if err != nil {
+		t.Fatalf("load fixture-seats-db: %v", err)
+	}
+	seatsAPI, err := LoadService(filepath.Join(services, "fixture-seats-api"))
+	if err != nil {
+		t.Fatalf("load fixture-seats-api: %v", err)
+	}
+
+	// Build a ProblemView and read/list/create @tableOperations on seatsAPI to
+	// exercise every seat:<name> verifier branch.
+	makeSeatsAPI := func(by []string, method, path string, withInput bool) (*ir.Schema, *verify.Result) {
+		api := copyOf(t, seatsAPI)
+		if api.Types["ProblemView"] == nil {
+			api.Types["ProblemView"] = &ir.TypeDef{
+				Name:   "ProblemView",
+				Role:   ir.RoleAPIView,
+				Source: &ir.SourceRef{Target: "fixture-seats-db.Problem"},
+				Fields: []*ir.FieldDef{
+					{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+					{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+				},
+			}
+		}
+		if api.Inputs == nil {
+			api.Inputs = map[string]*ir.TypeDef{}
+		}
+		op := &ir.FieldDef{
+			Name:           "opProblem",
+			HTTPMethod:     method,
+			RestPath:       path,
+			Auth:           true,
+			Required:       true,
+			TypeRef:        ir.TypeRef{Name: "ProblemView"},
+			TableOperation: &ir.TableOperation{By: by},
+		}
+		if method == "GET" && strings.Contains(path, "{id}") {
+			op.Arguments = []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}}
+		} else if method == "GET" {
+			op.TypeRef.IsArray = true
+			op.Page = &ir.OperationPage{DefaultLimit: 20, MaxLimit: 100}
+		}
+		if withInput {
+			api.Inputs["CreateProblemInput"] = &ir.TypeDef{
+				Name:   "CreateProblemInput",
+				Role:   ir.RoleAPIInput,
+				Source: &ir.SourceRef{Target: "fixture-seats-db.Problem"},
+				Fields: []*ir.FieldDef{
+					{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+				},
+			}
+			op.Arguments = []*ir.ArgumentDef{{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateProblemInput"}}}
+		}
+		api.OperationSets = append(api.OperationSets, &ir.OperationSet{
+			Name:       "ProblemOps",
+			Operations: []*ir.FieldDef{op},
+		})
+		res := verify.CheckTableOperations(api, verify.Input{Database: seatsDB})
+		return api, res
+	}
+
+	// 1. Valid seat with take permission ("responsible" has take: "problems.take") -> no errors, no warnings.
+	api, res := makeSeatsAPI([]string{"seat:responsible"}, "GET", "problems/{id}", false)
+	if len(res.Errors) != 0 {
+		t.Fatalf("valid seat read errors = %v, want none", res.Errors)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("seat with take permission warnings = %v, want none", res.Warnings)
+	}
+	op := api.OperationSets[len(api.OperationSets)-1].Operations[0]
+	if op.TableOperation.Kind != ir.TableOperationRead || !reflect.DeepEqual(op.TableOperation.By, []string{"seat:responsible"}) {
+		t.Errorf("filled tableOperation = %+v", op.TableOperation)
+	}
+
+	// 2. Valid takeless seat ("handles" has no take permission) -> no errors, emits takeless warning.
+	_, res = makeSeatsAPI([]string{"seat:handles"}, "GET", "problems", false)
+	if len(res.Errors) != 0 {
+		t.Fatalf("takeless seat list errors = %v, want none", res.Errors)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0].Error(), "names no take permission") {
+		t.Errorf("takeless seat warnings = %v, want take permission warning", res.Warnings)
+	}
+
+	// 3. Unknown seat -> error naming the table's seats.
+	_, res = makeSeatsAPI([]string{"seat:ghost"}, "GET", "problems/{id}", false)
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "which is not a seat of Problem's Seats") {
+		t.Errorf("unknown seat errors = %v", res.Errors)
+	}
+
+	// 4. Duplicate seat -> error.
+	_, res = makeSeatsAPI([]string{"seat:responsible", "seat:responsible"}, "GET", "problems/{id}", false)
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "by names seat:responsible twice") {
+		t.Errorf("duplicate seat errors = %v", res.Errors)
+	}
+
+	// 5. Seat on create -> refused.
+	_, res = makeSeatsAPI([]string{"seat:responsible"}, "POST", "problems", true)
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "which a seat cannot") {
+		t.Errorf("create with seat errors = %v", res.Errors)
+	}
+
+	// 6. Seat on a table that does not implement Seats -> refused.
+	trackerWithSeat := copyOf(t, loaded)
+	trackerOperation(t, trackerWithSeat, "getNote").TableOperation.By = []string{"seat:owner"}
+	res = verify.CheckTableOperations(trackerWithSeat, verify.Input{Database: tracker})
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Error(), "a seat of Seats, which Note does not implement") {
+		t.Errorf("seat on non-Seats table errors = %v", res.Errors)
+	}
+
+	// 7. Row rules over a keyed projection: read and list over own subject columns pass;
+	// dotted relation paths and seat:<name> are refused.
+	finDB, err := LoadService(filepath.Join(services, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	finAPI, err := LoadService(filepath.Join(services, "fixture-finances-api"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-api: %v", err)
+	}
+	checkProjectionBy := func(by []string) *verify.Result {
+		api := copyOf(t, finAPI)
+		set := api.OperationSets[0]
+		listOp := set.Operations[0]
+		listOp.Auth = true
+		listOp.Page = &ir.OperationPage{DefaultLimit: 25, MaxLimit: 100}
+		listOp.TableOperation = &ir.TableOperation{By: by, OverridePermission: "transactions.admin"}
+		set.Operations = append(set.Operations, &ir.FieldDef{
+			Name:           "getTransaction",
+			HTTPMethod:     "GET",
+			RestPath:       "transactions/{id}",
+			Auth:           true,
+			Arguments:      []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+			TypeRef:        ir.TypeRef{Name: "TransactionView"},
+			Required:       true,
+			TableOperation: &ir.TableOperation{By: by},
+		})
+		return verify.CheckTableOperations(api, verify.Input{Database: finDB})
+	}
+	res = checkProjectionBy([]string{"id"})
+	if len(res.Errors) != 0 {
+		t.Fatalf("projection read/list with own UUID row rule errors = %v, want none", res.Errors)
+	}
+	res = checkProjectionBy([]string{"account.id"})
+	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0].Error(), "is no relation of TransactionListRow") {
+		t.Errorf("projection with dotted path errors = %v, want no-relation error", res.Errors)
+	}
+	res = checkProjectionBy([]string{"seat:owner"})
+	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0].Error(), "a seat of Seats, which TransactionListRow does not implement") {
+		t.Errorf("projection with seat errors = %v, want Seats error", res.Errors)
+	}
+}

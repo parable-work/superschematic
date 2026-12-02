@@ -5,7 +5,7 @@ import type { RequestContext } from './operation.js';
 import type { MergeableRepository, PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized } from './problem.js';
-import { HOLDS } from './row-rule.js';
+import { HOLDS, SEAT } from './row-rule.js';
 import { revealed } from './secret.js';
 import { uuidValue } from './uuid.js';
 
@@ -543,17 +543,38 @@ function rowRuleSubject(principal: Principal | null | undefined): { readonly sub
   return principal.subject ? { subject: principal.subject } : {};
 }
 
+const SEAT_PREFIX = 'seat:';
+
+type RowRuleMember =
+  | { readonly kind: 'column'; readonly steps: string[]; readonly column: ColumnShape }
+  | { readonly kind: 'seat'; readonly seat: string };
+
 function reachOf(operation: TableOperation, repository: RepositoryShape, ctx: RequestContext): Values | typeof NO_ROW | undefined {
   const by = operation.by ?? [];
   if (by.length === 0) return undefined;
-  const members = by.map(member => pathOf(operation, repository, member));
+  const members: RowRuleMember[] = by.map(member => {
+    if (member.startsWith(SEAT_PREFIX)) {
+      const seat = member.slice(SEAT_PREFIX.length);
+      const seats = repository.def?.seats?.seats;
+      if (!seats || !Object.hasOwn(seats, seat)) {
+        throw new Error(`table operation: the row rule of ${operation.type} names ${member}, which its repository keeps no Seats definition for; rebuild the database's types`);
+      }
+      return { kind: 'seat', seat };
+    }
+    return { kind: 'column', ...pathOf(operation, repository, member) };
+  });
   const principal = ctx.principal;
   const override = operation.overridePermission;
   if (override !== undefined && principal?.permissions.some(granted => covers(granted, override))) return undefined;
   const { subject } = rowRuleSubject(principal);
   if (subject === undefined || subject === '') return NO_ROW;
   const named: Values[] = [];
-  for (const { steps, column } of members) {
+  for (const member of members) {
+    if (member.kind === 'seat') {
+      named.push({ [SEAT]: { seat: member.seat, subject } });
+      continue;
+    }
+    const { steps, column } = member;
     if (column.uuid === true && uuidValue(subject) === undefined) continue;
     // A list of ids holds the caller where it holds its id (#735), a
     // condition of the rule's alone.
@@ -834,7 +855,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
     // path names rows of other tables, which a create does not set (D156).
     const columns = columnsOf(repository);
     for (const member of operation.by ?? []) {
-      if (member.includes('.')) continue;
+      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
       const column = columns.find(candidate => candidate.name === member);
       if (column?.audit !== undefined) continue;
       const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);

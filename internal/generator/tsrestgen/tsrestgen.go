@@ -1753,9 +1753,6 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	if op.OverridePermission != "" && len(op.By) == 0 {
 		return refuse("whose overridePermission lifts a row rule it does not have")
 	}
-	if len(op.By) > 0 && op.Projection {
-		return refuse("whose row rule is over a projection")
-	}
 	if op.Kind == ir.TableOperationMerge {
 		if op.Projection {
 			return refuse("whose merge is over a projection")

@@ -110,8 +110,12 @@ type ORMOutput struct {
 	HasDecimalHistory  bool
 	HasDecimalFilters  bool
 	HasUUIDListFilters bool
-	NearestMetrics     []sqlutil.NearestMetric
-	DefaultNearestK    int
+	// HasSeats is true when a repository's table implements Seats (D104,
+	// D108): query.go then emits the internal seatOccupantFilter and
+	// seatCanonicalSubject helpers used by <Type>SeatedIn.
+	HasSeats        bool
+	NearestMetrics  []sqlutil.NearestMetric
+	DefaultNearestK int
 
 	// HasIntervalHistory is true when a versioned table has an INTERVAL or
 	// INTERVAL[] column; utils.go emits the helpers that read the interval
@@ -478,6 +482,13 @@ type Repository struct {
 	// which <Type>Holding<Field> sets and no request's filter names.
 	IDLists []IDList
 
+	// Seats is the table's Seats behavior metadata for row-rule filtering
+	// (D104, D108): query.go emits <Type>SeatedIn(seat, subject) which sets
+	// the unexported seatOccupant filter and, for a seat with fromField, ORs
+	// the fromField column condition. Nil for tables that do not implement
+	// Seats.
+	Seats *ORMSeats
+
 	// ManyRelations are the one-to-many relations a filter reaches through
 	// (D108, D180): the filter's <Name> keeps the rows some row of the
 	// relation's source points at, among those its source's filter finds.
@@ -593,6 +604,38 @@ type ManyRelation struct {
 	GoField    string
 	Probe      string
 	SourceLive string
+	// Internal marks an unexported internal sub-table filter (Seats
+	// occupants) that is not a declared schema relation.
+	Internal bool
+}
+
+// ORMSeats describes a table's Seats behavior for row-rule filtering (D104, D108).
+type ORMSeats struct {
+	Table         string
+	FKEq          string
+	SeatColumn    string
+	SubjectColumn string
+	Seats         []ORMSeat
+}
+
+// ORMSeat is one declared seat of a table's Seats config.
+type ORMSeat struct {
+	Name        string
+	FromGoField string
+	FromIsUUID  bool
+}
+
+// HasFromFields reports whether any seat of s is backed by a table column.
+func (s *ORMSeats) HasFromFields() bool {
+	if s == nil {
+		return false
+	}
+	for _, seat := range s.Seats {
+		if seat.FromGoField != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // FenceCAS describes one @fenced field for emitting UpdateOneIf<Field> (D119).
@@ -1340,6 +1383,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	}
 
 	attachManyRelations(repositories, tables, opts.Naming.Go.ORMRelationFilterSuffix)
+	attachSeats(schema, repositories)
 	attachHasManyBacks(repositories)
 	attachInboundReferences(repositories)
 	markNestedCycles(repositories)
@@ -1547,6 +1591,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
 		HasUUIDListFilters:       hasUUIDListFilters,
+		HasSeats:                 slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Seats != nil }),
 		NearestMetrics:           sqlutil.NearestMetrics(),
 		DefaultNearestK:          sqlutil.DefaultNearestK,
 		HistoryActorCTE:          sqlutil.HistoryActorCTE(opts.Naming.HistoryActorSetting),
@@ -2212,6 +2257,47 @@ type HasManyBack struct {
 	GoField     string
 	FilterField string
 	Pointer     bool
+}
+
+// attachSeats gives each repository whose table implements Seats the seat
+// metadata and internal occupants filter condition used by row rules (D104,
+// D108).
+func attachSeats(schema *ir.Schema, repositories []Repository) {
+	for i := range repositories {
+		repo := &repositories[i]
+		td := schema.Types[repo.TypeName]
+		seats := sqlutil.SeatsOf(schema, td)
+		if seats == nil || repo.Table == nil || repo.Table.KeyColumn() == nil {
+			continue
+		}
+		ormSeats := &ORMSeats{
+			Table:         seats.Table,
+			FKEq:          seats.RowColumn + " = " + repo.Table.KeyColumn().Qualified,
+			SeatColumn:    seats.SeatColumn,
+			SubjectColumn: seats.SubjectColumn,
+			Seats:         make([]ORMSeat, 0, len(seats.Seats)),
+		}
+		for _, s := range seats.Seats {
+			entry := ORMSeat{Name: s.Name}
+			if s.FromField != "" {
+				for _, f := range repo.Fields {
+					if f.Name == s.FromField {
+						entry.FromGoField = codegen.ToPascalCase(f.Name)
+						entry.FromIsUUID = f.FilterKind == sqlutil.FilterUUID
+						break
+					}
+				}
+			}
+			ormSeats.Seats = append(ormSeats.Seats, entry)
+		}
+		repo.Seats = ormSeats
+		repo.ManyRelations = append(repo.ManyRelations, ManyRelation{
+			ToMany:   sqlutil.ToMany{Source: "seatOccupant"},
+			GoField:  "seatOccupant",
+			Probe:    "EXISTS (SELECT 1 FROM " + seats.Table + "%s)",
+			Internal: true,
+		})
+	}
 }
 
 // attachHasManyBacks gives each hasMany relationship the relation of its

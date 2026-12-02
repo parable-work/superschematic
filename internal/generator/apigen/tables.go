@@ -168,12 +168,18 @@ type TablesInfo struct {
 	UsesTexts           bool
 	UsesMembers         bool
 	UsesStateTransition bool
-	// UsesRowRules: an operation holds a row rule (D108), so tables.go
-	// reads the request's caller; UsesRowLift, one names the permission
-	// that lifts it; UsesRowCreate, a create sets a member to the caller.
-	UsesRowRules  bool
-	UsesRowLift   bool
-	UsesRowCreate bool
+	// UsesRowRules: an operation parses the caller's UUID (tableCallerID);
+	// UsesRowSubject: an operation reads the raw principal subject for a
+	// text, seat, or non-UUID-scalar row rule;
+	// UsesRowLift, one names the permission that lifts it; UsesRowCreate, a
+	// create sets a member to the caller.
+	UsesRowRules   bool
+	UsesRowSubject bool
+	UsesRowLift    bool
+	UsesRowCreate  bool
+	// CallerUUIDType is the Go type name in the database's types package
+	// returned by orm.ParseUserID (typically "IdentityUUID").
+	CallerUUIDType string
 
 	// Reveals are the functions that open a view's members a reveal
 	// permission holds (D156, D180); UsesRevealKey, one names its row by a
@@ -377,7 +383,7 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 		dbTypes: newTypeMapper(db, nil, codegen.GoOptionalShapes{KeepZero: output.Naming.Go.KeepsOptionalZero()}),
 		alias:   output.Deps.DatabaseTypesAlias,
 		tables:  make(map[string]*sqlutil.TableModel, len(models)),
-		info:    &TablesInfo{Database: dbName, Rules: output.Deps.Rules},
+		info:    &TablesInfo{Database: dbName, Rules: output.Deps.Rules, CallerUUIDType: callerUUIDSymbol(db)},
 		views:   map[string]bool{},
 		rows:    map[string]bool{},
 	}
@@ -641,15 +647,69 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	return h, nil
 }
 
+// seatPrefix is the prefix a row-rule entry uses to name a seat of the table's
+// Seats behavior (D104, D108).
+const seatPrefix = "seat:"
+
+// callerUUIDSymbol returns the Go type name in the database's types package
+// returned by orm.ParseUserID (matching ormgen's resolveUserIDGoType /
+// resolveUUIDGoType). Defaults to "IdentityUUID".
+func callerUUIDSymbol(db *ir.Schema) string {
+	if db == nil {
+		return "IdentityUUID"
+	}
+	var tableNames []string
+	for name, td := range db.Types {
+		if td != nil && td.Role == ir.RoleDBTable && !td.JsonField && len(td.Fields) > 0 {
+			tableNames = append(tableNames, name)
+		}
+	}
+	sort.Strings(tableNames)
+	for _, name := range tableNames {
+		for _, f := range db.Types[name].Fields {
+			switch f.Name {
+			case "createdBy", "updatedBy", "deletedBy":
+				if def := db.Scalars[f.TypeRef.Name]; def != nil {
+					return codegen.BuildScalarTokens(f.TypeRef.Name).Symbol
+				}
+			}
+		}
+	}
+	for _, name := range tableNames {
+		for _, f := range db.Types[name].Fields {
+			if !f.Key {
+				continue
+			}
+			if def := db.Scalars[f.TypeRef.Name]; def != nil {
+				tokens := codegen.BuildScalarTokens(f.TypeRef.Name)
+				if codegen.BuildScalarTraits(def, tokens, def.TypeMappings["go"]).IsUUIDLike {
+					return tokens.Symbol
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(db.Scalars)) {
+		def := db.Scalars[name]
+		if def == nil {
+			continue
+		}
+		tokens := codegen.BuildScalarTokens(name)
+		if codegen.BuildScalarTraits(def, tokens, def.TypeMappings["go"]).IsUUIDLike {
+			return tokens.Symbol
+		}
+	}
+	return "IdentityUUID"
+}
+
 // reach are the statements that hold where, a filter of the operation's
 // table, to the rows its row rule reaches for the request's caller (D108):
-// the rows one of the rule's members holds the caller's id in, unless the
+// the rows one of the rule's members holds the caller's subject in, unless the
 // caller holds the rule's override permission. none are the statements
-// that answer a caller no row can name, one with no id. No statements for
-// an operation without a rule. A member that holds text is not served
-// yet: the Go handlers compare the caller with a UUID alone. A list of ids
-// holds the caller where it holds its id (#735), through the filter's
-// condition <Type>Holding<Field>, which no request's filter names.
+// that answer a caller no row can name, one with no subject or (for UUID-only
+// rules) no UUID id. No statements for an operation without a rule. A list of
+// ids holds the caller where it holds its id (#735), through the filter's
+// condition <Type>Holding<Field>; a seat of the table's Seats behavior holds
+// the caller through <Type>SeatedIn(seat, subject).
 func (b *tableBuilder) reach(owner string, result *tableView, to *ir.TableOperation, none []string) ([]string, error) {
 	if len(to.By) == 0 {
 		if to.OverridePermission != "" {
@@ -658,14 +718,27 @@ func (b *tableBuilder) reach(owner string, result *tableView, to *ir.TableOperat
 		return nil, nil
 	}
 	filter := "orm." + to.Type + "Filter"
-	var named []string
+	var uuidBranches []string
+	var subjectBranches []string
 	for _, name := range to.By {
+		if seatName, ok := strings.CutPrefix(name, seatPrefix); ok {
+			seats := sqlutil.SeatsOf(b.db, result.table)
+			if !seats.HasSeat(seatName) {
+				return nil, fmt.Errorf("apigen: operation %s: its row rule names %s, which is not a seat of %s's Seats; the loader holds a @tableOperation's rule to its table (D108)", owner, name, to.Type)
+			}
+			subjectBranches = append(subjectBranches, "*orm."+to.Type+"SeatedIn("+strconv.Quote(seatName)+", subject)")
+			continue
+		}
 		if strings.Contains(name, ".") {
-			condition, err := b.rulePath(owner, to.Type, name)
+			condition, isUUID, err := b.rulePath(owner, to.Type, name)
 			if err != nil {
 				return nil, err
 			}
-			named = append(named, condition)
+			if isUUID {
+				uuidBranches = append(uuidBranches, condition)
+			} else {
+				subjectBranches = append(subjectBranches, condition)
+			}
 			continue
 		}
 		column := result.column(name)
@@ -673,29 +746,60 @@ func (b *tableBuilder) reach(owner string, result *tableView, to *ir.TableOperat
 			return nil, fmt.Errorf("apigen: operation %s: its row rule names %s, which is no member of %s; the loader holds a @tableOperation's rule to its table (D108)", owner, name, to.Type)
 		}
 		if column.IsIDList() {
-			named = append(named, "*orm."+to.Type+"Holding"+codegen.ToPascalCase(column.Field)+"(caller)")
+			uuidBranches = append(uuidBranches, "*orm."+to.Type+"Holding"+codegen.ToPascalCase(column.Field)+"(caller)")
 			continue
 		}
-		if column.Filter != sqlutil.FilterUUID {
-			return nil, unserved("its row rule names %s, which holds text, and the Go server compares the caller with a member that holds a UUID alone so far (D108)", name)
+		switch column.Filter {
+		case sqlutil.FilterUUID:
+			member := codegen.ToPascalCase(column.Field)
+			if column.Relation != "" {
+				member += "ID"
+			}
+			uuidBranches = append(uuidBranches, "{"+member+": &orm.UUIDFilter{Eq: &caller}}")
+		case sqlutil.FilterString:
+			if column.Relation != "" {
+				return nil, unserved("its row rule names %s, a to-one relation whose key holds text, which the Go repositories keep no filter for (D108)", name)
+			}
+			subjectBranches = append(subjectBranches, "{"+codegen.ToPascalCase(column.Field)+": &orm.StringFilter{Eq: &subject}}")
+		default:
+			return nil, unserved("its row rule names %s, which the Go repositories keep no subject filter for (D108)", name)
 		}
-		member := codegen.ToPascalCase(column.Field)
-		if column.Relation != "" {
-			member += "ID"
-		}
-		named = append(named, "{"+member+": &orm.UUIDFilter{Eq: &caller}}")
 	}
-	b.info.UsesRowRules = true
 	open := "{"
 	if to.OverridePermission != "" {
 		b.info.UsesRowLift = true
 		open = "if !tableLifted(ctx, " + strconv.Quote(to.OverridePermission) + ") {"
 	}
-	lines := []string{open, "caller, named := tableCallerID(ctx)", "if !named {"}
-	lines = append(lines, none...)
-	return append(lines, "}",
-		"where.AllOf = append(where.AllOf, "+filter+"{AnyOf: []"+filter+"{"+strings.Join(named, ", ")+"}})",
-		"}"), nil
+	switch {
+	case len(subjectBranches) == 0:
+		b.info.UsesRowRules = true
+		lines := []string{open, "caller, named := tableCallerID(ctx)", "if !named {"}
+		lines = append(lines, none...)
+		return append(lines, "}",
+			"where.AllOf = append(where.AllOf, "+filter+"{AnyOf: []"+filter+"{"+strings.Join(uuidBranches, ", ")+"}})",
+			"}"), nil
+	case len(uuidBranches) == 0:
+		b.info.UsesRowSubject = true
+		lines := []string{open, "subject := runtimesession.GetPrincipalID(ctx)", `if subject == "" {`}
+		lines = append(lines, none...)
+		return append(lines, "}",
+			"where.AllOf = append(where.AllOf, "+filter+"{AnyOf: []"+filter+"{"+strings.Join(subjectBranches, ", ")+"}})",
+			"}"), nil
+	default:
+		// Mixed UUID and text/seat rules: if the caller's subject is not a
+		// UUID, skip the UUID branches and keep the text/seat branches.
+		b.info.UsesRowRules = true
+		b.info.UsesRowSubject = true
+		lines := []string{open, "subject := runtimesession.GetPrincipalID(ctx)", `if subject == "" {`}
+		lines = append(lines, none...)
+		return append(lines, "}",
+			"branches := []"+filter+"{"+strings.Join(subjectBranches, ", ")+"}",
+			"if caller, named := tableCallerID(ctx); named {",
+			"branches = append(branches, []"+filter+"{"+strings.Join(uuidBranches, ", ")+"}...)",
+			"}",
+			"where.AllOf = append(where.AllOf, "+filter+"{AnyOf: branches})",
+			"}"), nil
+	}
 }
 
 // rulePath is the filter of the rows of table whose row rule's path, a
@@ -705,15 +809,15 @@ func (b *tableBuilder) reach(owner string, result *tableView, to *ir.TableOperat
 // the last is a to-one relation of the table the step before reached, or a
 // one-to-many one (a @hasMany field, or another table's relation that
 // points back), whose member of the filter the ORM names after it; the
-// last is a member that holds a UUID.
-func (b *tableBuilder) rulePath(owner, table, path string) (string, error) {
+// last is a member that holds a UUID, a list of UUIDs, or text.
+func (b *tableBuilder) rulePath(owner, table, path string) (string, bool, error) {
 	steps := strings.Split(path, ".")
 	suffix := b.output.Naming.Go.ORMRelationFilterSuffix
 	at := b.tables[table]
 	var opens []string
 	for _, step := range steps[:len(steps)-1] {
 		if at == nil {
-			return "", fmt.Errorf("apigen: operation %s: its row rule's path %s steps through a table with no repository; the loader checks every step (D108)", owner, path)
+			return "", false, fmt.Errorf("apigen: operation %s: its row rule's path %s steps through a table with no repository; the loader checks every step (D108)", owner, path)
 		}
 		next := ""
 		for _, rel := range at.ToOne {
@@ -729,7 +833,7 @@ func (b *tableBuilder) rulePath(owner, table, path string) (string, error) {
 			}
 		}
 		if next == "" || b.tables[next] == nil {
-			return "", fmt.Errorf("apigen: operation %s: its row rule's path %s names %s, which is no relation of %s; the loader checks every step (D108)", owner, path, step, at.Type)
+			return "", false, fmt.Errorf("apigen: operation %s: its row rule's path %s names %s, which is no relation of %s; the loader checks every step (D108)", owner, path, step, at.Type)
 		}
 		opens = append(opens, codegen.ToPascalCase(step)+suffix+": &orm."+next+"Filter{")
 		at = b.tables[next]
@@ -743,22 +847,29 @@ func (b *tableBuilder) rulePath(owner, table, path string) (string, error) {
 		}
 	}
 	if column == nil {
-		return "", fmt.Errorf("apigen: operation %s: its row rule's path %s ends at %s, which is no member of %s; the loader checks every step (D108)", owner, path, last, at.Type)
+		return "", false, fmt.Errorf("apigen: operation %s: its row rule's path %s ends at %s, which is no member of %s; the loader checks every step (D108)", owner, path, last, at.Type)
 	}
 	if column.IsIDList() && len(opens) > 0 {
 		// The last step's filter is the list's condition (#735).
 		holding := "orm." + at.Type + "Holding" + codegen.ToPascalCase(column.Field) + "(caller)"
 		step := strings.TrimSuffix(opens[len(opens)-1], "&orm."+at.Type+"Filter{")
-		return "{" + strings.Join(opens[:len(opens)-1], "") + step + holding + strings.Repeat("}", len(opens)-1) + "}", nil
+		return "{" + strings.Join(opens[:len(opens)-1], "") + step + holding + strings.Repeat("}", len(opens)-1) + "}", true, nil
 	}
-	if column.Filter != sqlutil.FilterUUID {
-		return "", unserved("its row rule's path %s ends at %s, which holds text, and the Go server compares the caller with a member that holds a UUID alone so far (D108)", path, last)
+	switch column.Filter {
+	case sqlutil.FilterUUID:
+		member := codegen.ToPascalCase(column.Field)
+		if column.Relation != "" {
+			member += "ID"
+		}
+		return "{" + strings.Join(opens, "") + member + ": &orm.UUIDFilter{Eq: &caller}" + strings.Repeat("}", len(opens)) + "}", true, nil
+	case sqlutil.FilterString:
+		if column.Relation != "" {
+			return "", false, unserved("its row rule's path %s ends at %s, a to-one relation whose key holds text, which the Go repositories keep no filter for (D108)", path, last)
+		}
+		return "{" + strings.Join(opens, "") + codegen.ToPascalCase(column.Field) + ": &orm.StringFilter{Eq: &subject}" + strings.Repeat("}", len(opens)) + "}", false, nil
+	default:
+		return "", false, unserved("its row rule's path %s ends at %s, which the Go repositories keep no subject filter for (D108)", path, last)
 	}
-	member := codegen.ToPascalCase(column.Field)
-	if column.Relation != "" {
-		member += "ID"
-	}
-	return "{" + strings.Join(opens, "") + member + ": &orm.UUIDFilter{Eq: &caller}" + strings.Repeat("}", len(opens)) + "}", nil
 }
 
 // owner names the endpoint's operation as the loader does, Set.operation,
@@ -1583,7 +1694,13 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 	// The row rule's members name the caller in the new row (D108):
 	// createdBy as the repository stamps it, each other one set here,
 	// after the body's, which the loader holds from setting one.
-	var callers []string
+	type createCallerMember struct {
+		name   string
+		column *sqlutil.ColumnModel
+		held   string
+	}
+	var callerMembers []createCallerMember
+	allIdentityUUID := b.info.CallerUUIDType == "IdentityUUID"
 	for _, name := range operation.By {
 		column := body.column(name)
 		if column == nil {
@@ -1595,28 +1712,27 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 		if _, set := byMember[name]; set {
 			return fmt.Errorf("apigen: operation %s: its body %s sets %s, the member its row rule sets to the caller; the loader refuses it on a @tableOperation (D108)", owner, body.def.Name, name)
 		}
-		if column.IsIDList() {
-			// A list of ids holds the caller alone (#735).
-			if held := rowScalar(b.tables, column); held != uuidScalar {
-				return unserved("its row rule names %s, a list of %s, and a create of the Go server sets the caller as %s alone so far (D108)", name, held, uuidScalar)
-			}
-			callers = append(callers, "row."+codegen.ToPascalCase(column.Field)+" = []"+b.alias+".IdentityUUID{caller}")
-			continue
+		held := rowScalar(b.tables, column)
+		if held != uuidScalar || (!column.IsIDList() && column.Filter != sqlutil.FilterUUID) {
+			allIdentityUUID = false
 		}
-		if column.Filter != sqlutil.FilterUUID {
-			return unserved("its row rule names %s, which holds text, and the Go server names the caller by a UUID alone so far (D108)", name)
-		}
-		if held := rowScalar(b.tables, column); held != uuidScalar {
-			return unserved("its row rule names %s, which holds %s, and a create of the Go server sets the caller as %s alone so far (D108)", name, held, uuidScalar)
-		}
-		target, before, err := to(&ir.FieldDef{Name: name}, column)
-		if err != nil {
-			return err
-		}
-		callers = append(callers, before...)
-		callers = append(callers, assign(target.expr, target.held, "caller", goMember{}, "")...)
+		callerMembers = append(callerMembers, createCallerMember{name: name, column: column, held: held})
 	}
-	if len(callers) > 0 {
+	if len(callerMembers) > 0 && allIdentityUUID {
+		var callers []string
+		for _, cm := range callerMembers {
+			if cm.column.IsIDList() {
+				// A list of ids holds the caller alone (#735).
+				callers = append(callers, "row."+codegen.ToPascalCase(cm.column.Field)+" = []"+b.alias+".IdentityUUID{caller}")
+				continue
+			}
+			target, before, err := to(&ir.FieldDef{Name: cm.name}, cm.column)
+			if err != nil {
+				return err
+			}
+			callers = append(callers, before...)
+			callers = append(callers, assign(target.expr, target.held, "caller", goMember{}, "")...)
+		}
 		b.info.UsesRowRules, b.info.UsesRowCreate = true, true
 		h.Body = append(h.Body,
 			"caller, named := tableCallerID(ctx)",
@@ -1624,6 +1740,90 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 			"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
 			"}")
 		h.Body = append(h.Body, callers...)
+	} else if len(callerMembers) > 0 {
+		var callers []string
+		for _, cm := range callerMembers {
+			goField := codegen.ToPascalCase(cm.column.Field)
+			varName := "caller" + goField
+			switch {
+			case cm.column.IsIDList():
+				def, ok := b.dbTypes.findScalarDef(cm.held)
+				if !ok {
+					return unserved("its row rule names %s, a list of %s, which the database's types package has no parser for (D108)", cm.name, cm.held)
+				}
+				tokens := codegen.BuildScalarTokens(cm.held)
+				if !codegen.BuildScalarTraits(def, tokens, def.TypeMappings["go"]).IsUUIDLike {
+					return unserved("its row rule names %s, a list of %s, which is no UUID scalar (D108)", cm.name, cm.held)
+				}
+				callers = append(callers,
+					varName+", err := "+b.alias+".Parse"+tokens.Symbol+"(subject)",
+					"if err != nil {",
+					"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
+					"}",
+					"row."+goField+" = []"+b.alias+"."+tokens.Symbol+"{"+varName+"}")
+			case cm.column.Filter == sqlutil.FilterUUID:
+				def, ok := b.dbTypes.findScalarDef(cm.held)
+				if !ok {
+					return unserved("its row rule names %s, which holds %s, which the database's types package has no parser for (D108)", cm.name, cm.held)
+				}
+				tokens := codegen.BuildScalarTokens(cm.held)
+				if !codegen.BuildScalarTraits(def, tokens, def.TypeMappings["go"]).IsUUIDLike {
+					return unserved("its row rule names %s, which holds %s, which is no UUID scalar (D108)", cm.name, cm.held)
+				}
+				target, before, err := to(&ir.FieldDef{Name: cm.name}, cm.column)
+				if err != nil {
+					return err
+				}
+				callers = append(callers,
+					varName+", err := "+b.alias+".Parse"+tokens.Symbol+"(subject)",
+					"if err != nil {",
+					"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
+					"}")
+				callers = append(callers, before...)
+				callers = append(callers, assign(target.expr, target.held, varName, goMember{}, "")...)
+			case cm.column.Filter == sqlutil.FilterString:
+				target, before, err := to(&ir.FieldDef{Name: cm.name}, cm.column)
+				if err != nil {
+					return err
+				}
+				switch {
+				case cm.held == codegen.PrimitiveString:
+					callers = append(callers, before...)
+					callers = append(callers, assign(target.expr, target.held, "subject", goMember{}, "")...)
+				case b.dbTypes.isEnum(cm.held):
+					callers = append(callers, before...)
+					callers = append(callers, assign(target.expr, target.held, "subject", goMember{}, b.alias+"."+cm.held)...)
+				default:
+					def, ok := b.dbTypes.findScalarDef(cm.held)
+					if !ok || def.StructuredJSONType() != "" || def.IsAnyJSON() {
+						return unserved("its row rule names %s, which holds %s, which the Go server cannot set from the caller's subject (D108)", cm.name, cm.held)
+					}
+					tokens := codegen.BuildScalarTokens(cm.held)
+					traits := codegen.BuildScalarTraits(def, tokens, def.TypeMappings["go"])
+					if !def.HasCustomParse && (def.LanguagePrimitive != ir.LanguageString || traits.IsObjectLike) {
+						return unserved("its row rule names %s, which holds %s, which the database's types package has no parser for (D108)", cm.name, cm.held)
+					}
+					callers = append(callers,
+						varName+", err := "+b.alias+".Parse"+tokens.Symbol+"(subject)",
+						"if err != nil {",
+						"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
+						"}")
+					callers = append(callers, before...)
+					callers = append(callers, assign(target.expr, target.held, varName, goMember{}, "")...)
+				}
+			default:
+				return unserved("its row rule names %s, which holds %s, which the Go server cannot set from the caller's subject (D108)", cm.name, cm.held)
+			}
+		}
+		b.info.UsesRowSubject, b.info.UsesRowCreate = true, true
+		h.Body = append(h.Body,
+			"{",
+			"subject := runtimesession.GetPrincipalID(ctx)",
+			`if subject == "" {`,
+			"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
+			"}")
+		h.Body = append(h.Body, callers...)
+		h.Body = append(h.Body, "}")
 	}
 	if len(operation.Behaviors) > 0 {
 		behaviorLines, err := b.createBehaviorOpts(owner, body, operation)

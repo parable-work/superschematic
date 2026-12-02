@@ -327,6 +327,21 @@ type ormTable struct {
 	Party         *rustParty `json:"party,omitempty"`
 	Conversations string     `json:"conversations,omitempty"`
 	Agents        string     `json:"agents,omitempty"`
+	// Seats is the table's Seats behavior metadata for row-rule filtering
+	// (D104, D108).
+	Seats *ormSeats `json:"seats,omitempty"`
+}
+
+type ormSeats struct {
+	Table         string             `json:"table"`
+	RowColumn     string             `json:"rowColumn"`
+	SeatColumn    string             `json:"seatColumn"`
+	SubjectColumn string             `json:"subjectColumn"`
+	Seats         map[string]ormSeat `json:"seats"`
+}
+
+type ormSeat struct {
+	FromField string `json:"fromField,omitempty"`
 }
 
 // ormMerge is what merge_into of a table that implements Mergeable runs
@@ -757,6 +772,19 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			}
 		}
 		table.Behaviors = behaviors
+		if seats := sqlutil.SeatsOf(schema, schema.Types[t.Type]); seats != nil {
+			byName := make(map[string]ormSeat, len(seats.Seats))
+			for _, s := range seats.Seats {
+				byName[s.Name] = ormSeat{FromField: s.FromField}
+			}
+			table.Seats = &ormSeats{
+				Table:         seats.Table,
+				RowColumn:     seats.RowColumn,
+				SeatColumn:    seats.SeatColumn,
+				SubjectColumn: seats.SubjectColumn,
+				Seats:         byName,
+			}
+		}
 		for _, c := range t.Columns {
 			column, member, err := rustORMColumn(c, types[t.Type], uuidType, keyTypes, sqlutil.DDLPolicyOf(opts.Naming.OrDefault()))
 			if err != nil {

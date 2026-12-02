@@ -478,6 +478,37 @@ pub struct Table {
     /// every other.
     #[serde(default)]
     pub agents: Option<String>,
+    /// The table's `Seats` behavior metadata for row-rule filtering (D104,
+    /// D108); none for a table that does not implement `Seats`.
+    #[serde(default)]
+    pub seats: Option<SeatsDefinition>,
+}
+
+/// One declared seat of a table's `Seats` behavior (D104, D108).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatDefinition {
+    /// When set, the table's own column that holds an occupant of this seat
+    /// instead of the occupants sub-table.
+    #[serde(default)]
+    pub from_field: Option<String>,
+}
+
+/// A table's `Seats` behavior metadata for row-rule filtering (D104, D108).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatsDefinition {
+    /// The occupants sub-table, quoted for SQL where it must be.
+    pub table: String,
+    /// The occupants sub-table's FK column pointing at the parent row's key, qualified.
+    pub row_column: String,
+    /// The occupants sub-table's seat column, qualified.
+    pub seat_column: String,
+    /// The occupants sub-table's subject column, qualified.
+    pub subject_column: String,
+    /// Declared seats by name.
+    #[serde(default)]
+    pub seats: BTreeMap<String, SeatDefinition>,
 }
 
 /// What a `@party` table says of its parties (D157).
