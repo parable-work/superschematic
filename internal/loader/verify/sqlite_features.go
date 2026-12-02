@@ -97,21 +97,11 @@ func checkSQLiteVersioned(schema *ir.Schema, in Input, r *Result) {
 	}
 }
 
-// refuseSQLiteMergeRoutes refuses a @tableOperation merge (D147) of a
-// TypeScript server whose database lists sqlite first: the server then
-// opens its database on SQLite (its Deps.db a SqlDatabase), where the
-// TypeScript repositories refuse mergeInto (D182), so the route would
-// answer only that refusal. The Go and Rust servers serve no merge route,
-// and the Rust repositories' merge_into runs on SQLite, so neither is
-// refused here. An API whose config, or whose database's, the loader did
-// not read (in.DatabaseDialects nil) is left unchecked.
-func refuseSQLiteMergeRoutes(schema *ir.Schema, in Input, db string, owner string, op *ir.FieldDef, r *Result) {
-	if !in.TypeScriptServer || len(in.DatabaseDialects) == 0 || in.DatabaseDialects[0] != registry.SQLDialectSQLite {
-		return
-	}
-	if op.TableOperation == nil || op.TableOperation.Kind != ir.TableOperationMerge {
-		return
-	}
-	r.errorf("", "%s: a merge of %s (D147) on %s, whose first dialect is sqlite, so %s's TypeScript server opens it on SQLite, where the TypeScript repositories refuse mergeInto so far (D182). List postgres first in %s's outputs.sql.dialects, or leave the merge out of %s",
-		owner, op.TableOperation.Type, db, schema.Name, db, schema.Name)
-}
+// refuseSQLiteMergeRoutes previously refused a @tableOperation merge (D147)
+// of a TypeScript server whose database listed sqlite first. TypeScript
+// repositories now run mergeInto on SQLite files opened with openSqlite
+// under interactive transactions (D182, #611), so SQLite-first servers are
+// allowed at load time; servers deployed to Cloudflare Workers over D1
+// (which has no interactive transactions) are refused when planning Workers
+// entrypoints in servergen and at runtime via refuseOnD1.
+func refuseSQLiteMergeRoutes(_ *ir.Schema, _ Input, _ string, _ string, _ *ir.FieldDef, _ *Result) {}

@@ -1186,18 +1186,12 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				// the behaviors' core (D103).
 				s.Rules = s.Rules || o.TableBehaviors
 				if key := o.Deps.ORMFieldKeys; key != "" && api.Config != "" {
+					// On Postgres, ormOf parses the key secret with node:crypto;
+					// on SQLite and D1, sqliteOrm falls back to WebCrypto
+					// (fieldcrypt-web.ts), so main.ts, fetch.ts, scheduled.ts,
+					// drain.ts and table_deriver.ts all pass the secret as-is
+					// without importing node:crypto (D85, D182).
 					api.ORMFieldKeys = api.Config + "." + key
-					if d.SQLite {
-						// The repositories on SQLite take a keyring read
-						// already, which parseFieldKeys of the runtime's
-						// ./sqlite reads under Bun; a Worker has no
-						// node:crypto to read one with (D182).
-						if s.Workers {
-							return nil, fmt.Errorf("stack %s: server %s serves %s, whose database %s lists sqlite first and holds Encrypted<T> fields, and an environment places the server on Cloudflare Workers, where the database is a D1 binding: a Worker has no node:crypto to read the field keys with, so the repositories on D1 open no Encrypted<T> field yet (D85, D182)", in.Stack, in.Server, o.SchemaName, o.Deps.Database)
-						}
-						api.ORMFieldKeys = "parseFieldKeys(" + api.ORMFieldKeys + ")"
-						s.SQLiteFieldKeys = true
-					}
 				}
 				if d.ORM == "" {
 					stem := varStem(d.Service)
@@ -1229,6 +1223,13 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			if !api.ORM {
 				what, decisions := o.ORMOperations()
 				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose %s (%s) run through Deps.orm, the repositories of %s, and the %s opens none", in.Stack, s.Kind, in.Server, o.SchemaName, strings.TrimPrefix(what, "the "), decisions, o.Deps.Database, s.Kind)
+			}
+			if s.Workers && api.Database != nil && api.Database.SQLite {
+				for _, route := range o.TableRoutes() {
+					if route.Kind == ir.TableOperationMerge {
+						return nil, fmt.Errorf("stack %s: server %s serves %s, whose @tableOperation merge of %s (D147) runs on %s on Cloudflare Workers (D1), where D1 has no interactive transactions so mergeInto is refused (D182); run the server on Bun over a SQLite file, list postgres first in %s's outputs.sql.dialects, or leave the merge route out of %s", in.Stack, in.Server, o.SchemaName, route.Type, api.Database.Service, api.Database.Service, o.SchemaName)
+					}
+				}
 			}
 			api.Behaviors = true
 			// A table's files sign their URLs of the bucket the set names

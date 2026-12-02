@@ -280,9 +280,22 @@ export type * from './rowfeatures.js';
 // pending, handed to the environment's files slots, the text and preview
 // recorded with processed.
 export { DEFAULT_PROCESS_LIMIT, DEFAULT_PROCESS_MAX_BYTES, processFiles, type FileProcessingOptions, type FileProcessingRun } from './file-processing.js';
-export { FieldEncryptionError, type FieldEncryptionReason } from './fieldcrypt-error.js';
+export {
+  FIELD_ENVELOPE_VERSION,
+  FieldEncryptionError,
+  WebFieldKeyring,
+  fieldKeyId,
+  isFieldKeyring,
+  newRowKey,
+  parseWebFieldKeys,
+  parseWebFieldKeys as parseFieldKeys,
+  type FieldCell,
+  type FieldEncryptionReason,
+  type FieldKeyringLike,
+  type FieldKeys,
+} from './fieldcrypt-web.js';
 export { uuidFromDb, uuidToDb } from './uuid.js';
-export type { FieldKeyring, FieldKeys } from './fieldcrypt.js';
+export type { FieldKeyring } from './fieldcrypt.js';
 export {
   MAX_ATTEMPTS,
   RulesRefusal,
