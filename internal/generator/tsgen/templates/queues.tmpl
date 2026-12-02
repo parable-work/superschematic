@@ -47,6 +47,8 @@ export interface QueueField {
   readonly list?: boolean;
   /** The schema's default of an enum, which a message that leaves the member unset writes. */
   readonly default?: string;
+  /** The field declares Default<T, "now">, so an absent, null or empty value leaves its column to the database's clock. */
+  readonly defaultNow?: boolean;
   /** The column, or each element of its list, is a POINT, which a location, {lat, lon}, writes as (lon,lat). */
   readonly point?: boolean;
   /** The column, or each element of its list, is an INTERVAL, which a duration's text writes as its whole microseconds. */
@@ -88,8 +90,8 @@ export interface QueueStatements {
   readonly due?: string;
 }
 
-/** A queue of the database, whose messages are M. */
-export interface QueueDefinition<M> {
+/** A queue of the database, whose messages are M and whose enqueue accepts Enqueue. */
+export interface QueueDefinition<M, Enqueue = M> {
   /** The @queue class. */
   readonly name: string;
   /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
@@ -113,8 +115,15 @@ export interface QueueDefinition<M> {
   readonly sqliteStatements?: QueueStatements;
   /** The type of the queue's messages, which no definition sets. */
   readonly message?: M;
+  /** The type an enqueue accepts, which no definition sets. */
+  readonly enqueue?: (message: Enqueue) => void;
 }
 {{- range .WrittenQueues}}
+{{- if .DefaultNowFields}}
+
+/** What an enqueue of {{.Name}} accepts: Default<T, "now"> fields may be left out for the database's clock to fill in. */
+export type {{.Name}}Enqueue = Omit<{{.Name}}, {{range $i, $n := .DefaultNowFields}}{{if $i}} | {{end}}{{jsonString $n}}{{end}}> & Partial<Pick<{{.Name}}, {{range $i, $n := .DefaultNowFields}}{{if $i}} | {{end}}{{jsonString $n}}{{end}}>>;
+{{- end}}
 
 /**
  * {{.Name}}: a message whose handler fails is due again after {{.BackoffSeconds}}s, doubled
@@ -130,7 +139,7 @@ export interface QueueDefinition<M> {
 {{- end}}
 {{- end}}
  */
-export const {{.Const}}: QueueDefinition<{{.Name}}> = {
+export const {{.Const}}: QueueDefinition<{{.Name}}{{if .DefaultNowFields}}, {{.Name}}Enqueue{{end}}> = {
   name: {{jsonString .Name}},
 {{- if .Database}}
   database: {{jsonString .Database}},
@@ -143,7 +152,7 @@ export const {{.Const}}: QueueDefinition<{{.Name}}> = {
   retainSeconds: {{.RetainSeconds}},
   fields: [
 {{- range .Fields}}
-    { name: {{jsonString .Name}}, column: {{jsonString .Column}}{{if .JSON}}, json: true{{end}}{{if .Shape}}, shape: {{jsonString .Shape}}{{end}}{{if .List}}, list: true{{end}}{{if .Default}}, default: {{jsonString .Default}}{{end}}{{if .Point}}, point: true{{end}}{{if .Interval}}, interval: true{{end}}{{if .UUID}}, uuid: true{{end}}{{if .Timestamp}}, timestamp: true{{end}}{{if .Boolean}}, boolean: true{{end}} },
+    { name: {{jsonString .Name}}, column: {{jsonString .Column}}{{if .JSON}}, json: true{{end}}{{if .Shape}}, shape: {{jsonString .Shape}}{{end}}{{if .List}}, list: true{{end}}{{if .Default}}, default: {{jsonString .Default}}{{end}}{{if .DefaultNow}}, defaultNow: true{{end}}{{if .Point}}, point: true{{end}}{{if .Interval}}, interval: true{{end}}{{if .UUID}}, uuid: true{{end}}{{if .Timestamp}}, timestamp: true{{end}}{{if .Boolean}}, boolean: true{{end}} },
 {{- end}}
   ],
   statements: {

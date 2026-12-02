@@ -28,6 +28,8 @@ export interface QueueField {
   readonly list?: boolean;
   /** The schema's default of an enum, which a message that leaves the member unset writes. */
   readonly default?: string;
+  /** The field declares Default<T, "now">, so an absent, null or empty value leaves its column to the database's clock. */
+  readonly defaultNow?: boolean;
   /** The column, or each element of its list, is a POINT, which a location, {lat, lon}, writes as (lon,lat). */
   readonly point?: boolean;
   /** The column, or each element of its list, is an INTERVAL, which a duration's text writes as its whole microseconds. */
@@ -82,8 +84,8 @@ export interface QueueStatements {
   readonly due?: string;
 }
 
-/** A queue of a database, whose messages are M, as its types package's ./queues entry exports it. */
-export interface QueueDefinition<M> {
+/** A queue of a database, whose messages are M and whose enqueue accepts Enqueue, as its types package's ./queues entry exports it. */
+export interface QueueDefinition<M, Enqueue = M> {
   /** The @queue class. */
   readonly name: string;
   /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
@@ -107,6 +109,8 @@ export interface QueueDefinition<M> {
   readonly sqliteStatements?: QueueStatements;
   /** The type of the queue's messages, which no definition sets. */
   readonly message?: M;
+  /** The type an enqueue accepts, which no definition sets. */
+  readonly enqueue?: (message: Enqueue) => void;
 }
 
 /**
@@ -208,9 +212,9 @@ export function conflictOf(statements: QueueStatements): string {
   return statements.conflict ? ` ${statements.conflict}` : '';
 }
 
-/** What a message's member is, unset: absent or null. An enum with a default is also unset when empty, as in Go. */
+/** What a message's member is, unset: absent or null. An enum with a default or a Default<T, "now"> field is also unset when empty, as in Go. */
 export function unset(value: unknown, field: QueueField): boolean {
-  return value === undefined || value === null || (field.default !== undefined && value === '');
+  return value === undefined || value === null || ((field.default !== undefined || field.defaultNow === true) && value === '');
 }
 
 /** The nanoseconds in each unit of a duration's text, the scalar core's units. */

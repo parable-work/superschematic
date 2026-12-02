@@ -170,8 +170,9 @@ where
         values.push(SqlValue::Real(delay.as_secs_f64()));
     }
     for field in &queue.fields {
+        let default_now = queue.field_defaults_to_now(&field.name);
         let value = match members.get(&field.name) {
-            Some(value) if !unset(Some(value), field) => value.clone(),
+            Some(value) if !unset(Some(value), field, default_now) => value.clone(),
             _ => match &field.default {
                 Some(default) => Value::String(default.clone()),
                 None => continue,

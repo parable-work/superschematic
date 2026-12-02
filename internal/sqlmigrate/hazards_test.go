@@ -160,6 +160,10 @@ func TestHazardClasses(t *testing.T) {
 		{plan: "add-enqueue-on-change-backfill", op: "createTrigger", phase: Expand, want: []HazardClass{blockingClass},
 			reason: "stack queue backfill"},
 		{plan: "add-enqueue-on-change-backfill-per-key", op: "createTrigger", phase: Expand, want: []HazardClass{blockingClass}},
+		{plan: "change-enqueue-on-change-when-no-backfill", op: "replaceFunction", phase: Expand},
+		{plan: "change-enqueue-on-change-when-backfill", op: "replaceFunction", phase: Expand, want: []HazardClass{blockingClass},
+			reason: "backfillOnWhenChange"},
+		{plan: "change-enqueue-on-change-same-when-no-backfill", op: "replaceFunction", phase: Expand},
 
 		// A @stateMachine's guard refuses a write (D118): it is created in
 		// contract, a changed one is dropped in expand, before its function

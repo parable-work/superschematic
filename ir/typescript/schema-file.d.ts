@@ -276,6 +276,7 @@ export interface EnqueueCondition {
 
 export interface EnqueueOnChange {
   backfill?: boolean;
+  backfillOnWhenChange?: boolean;
   fields?: string[];
   message: { [key: string]: string };
   of?: string;

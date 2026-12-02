@@ -213,9 +213,13 @@ type change struct {
 	dedupe *QueueKey
 
 	// backfill is set on the creation of an @enqueueOnChange trigger with
-	// backfill on a table the previous model has (D88): the step runs the
-	// trigger's Backfill after creating it.
-	backfill bool
+	// backfill on a table the previous model has (D88), or on a trigger or
+	// trigger-function replacement whose When predicate changed with
+	// backfillOnWhenChange (#667): the step runs c.backfillSQL().
+	// whenBackfill distinguishes a when-change backfill from a creation
+	// backfill.
+	backfill     bool
+	whenBackfill bool
 
 	// unmodeled is what a table read from a database holds that the model
 	// has no form of, which the change drops by rebuilding the table (D116).
@@ -312,6 +316,16 @@ func rawSQLSubject(id string) string { return "rawSql/" + id }
 func roleSubject(table, name string) string { return "role/" + table + "/" + name }
 
 func seedRowSubject(table, key string) string { return "row/" + table + "/" + key }
+
+// backfillSQL is the backfill statement c runs when c.backfill is set:
+// the trigger's when-change backfill when whenBackfill is set, else its
+// creation backfill.
+func (c *change) backfillSQL() string {
+	if c.whenBackfill {
+		return c.trigger.BackfillOnWhenChange
+	}
+	return c.trigger.Backfill
+}
 
 // addHazard adds a hazard of class to c, or appends reason to the one c
 // already has of that class and reader.

@@ -104,18 +104,28 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 	case opCreateFunction:
 		return one(stepFor(c, c.function.Definition)), nil
 	case opReplaceFunction:
-		if c.oldFunc.Arguments != c.function.Arguments {
-			return one(stepFor(c,
-				"DROP FUNCTION "+q(c.function.Name)+"("+c.oldFunc.Arguments+")",
-				c.function.Definition)), nil
+		var statements []string
+		if c.backfill {
+			statements = append(statements, "LOCK TABLE "+q(c.trigger.Table)+" IN SHARE ROW EXCLUSIVE MODE")
 		}
-		return one(stepFor(c, c.function.Definition)), nil
+		if c.oldFunc.Arguments != c.function.Arguments {
+			statements = append(statements, "DROP FUNCTION "+q(c.function.Name)+"("+c.oldFunc.Arguments+")")
+		}
+		statements = append(statements, c.function.Definition)
+		if c.backfill {
+			statements = append(statements, c.backfillSQL())
+			return one(backfillStep(stepFor(c, statements...), c)), nil
+		}
+		return one(stepFor(c, statements...)), nil
 	case opCreateTrigger:
 		if c.backfill {
-			return one(backfillStep(stepFor(c, c.trigger.Definition, c.trigger.Backfill), c)), nil
+			return one(backfillStep(stepFor(c, c.trigger.Definition, c.backfillSQL()), c)), nil
 		}
 		return one(stepFor(c, c.trigger.Definition)), nil
 	case opReplaceTrigger:
+		if c.backfill {
+			return one(backfillStep(stepFor(c, "DROP TRIGGER "+q(c.trigger.Name)+" ON "+q(c.table), c.trigger.Definition, c.backfillSQL()), c)), nil
+		}
 		return one(stepFor(c, "DROP TRIGGER "+q(c.trigger.Name)+" ON "+q(c.table), c.trigger.Definition)), nil
 	case opSeedHistory:
 		return one(p.seedHistory(c)), nil
@@ -488,9 +498,19 @@ func backfillStep(step *Step, c *change) *Step {
 		blocking(step, c.trigger.BackfillNote)
 		return step
 	}
+	table := c.table
+	if table == "" {
+		table = c.trigger.Table
+	}
+	if !c.whenBackfill {
+		blocking(step, fmt.Sprintf(
+			"Backfilling %s enqueues a message for every row of %s that meets its conditions while the new trigger's lock blocks writes to %s; for a large table, add the trigger without backfill and run stack queue backfill.",
+			c.trigger.Name, table, table))
+		return step
+	}
 	blocking(step, fmt.Sprintf(
-		"Backfilling %s enqueues a message for every row of %s that meets its conditions while the new trigger's lock blocks writes to %s; for a large table, add the trigger without backfill and run stack queue backfill.",
-		c.trigger.Name, c.table, c.table))
+		"Backfilling %s after its when conditions changed enqueues a message for every row of %s that meets the new conditions while the step's lock blocks writes to %s; for a large table, change when without backfillOnWhenChange and run stack queue backfill.",
+		c.trigger.Name, table, table))
 	return step
 }
 

@@ -46,6 +46,7 @@ func (d *differ) diffFunctions() {
 			})
 			d.excludeHazard(c, tf)
 			d.replacedFunctions[tf.Name] = true
+			d.replaceFunctionChange[tf.Name] = c
 		}
 	}
 	for _, ff := range d.from.Functions {
@@ -237,8 +238,19 @@ func (d *differ) diffTriggers() {
 				op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
 				table: tt.Table, trigger: tt,
 			})
-			// A new table has no rows to backfill (D88).
-			c.backfill = tt.Backfill != "" && d.existing(c)
+			// A new table has no rows to backfill (D88). On SQLite, if a
+			// sibling event trigger already existed for the same
+			// @enqueueOnChange (e.g., adding insert to an existing update-only
+			// trigger), treat it as an existing declaration: backfill only
+			// when backfillOnWhenChange is set and When changed (#667).
+			if prev := d.prevEnqueueSibling(tt, prevTable, from); prev != nil {
+				if tt.BackfillOnWhenChange != "" && d.whenChanged(prev, tt) && d.existing(c) {
+					c.backfill = true
+					c.whenBackfill = true
+				}
+			} else {
+				c.backfill = tt.Backfill != "" && d.existing(c)
+			}
 			continue
 		}
 		matched[ft.Table+"/"+ft.Name] = true
@@ -249,6 +261,20 @@ func (d *differ) diffTriggers() {
 			})
 		}
 		if d.sameTrigger(ft, tt) {
+			// On Postgres, an @enqueueOnChange trigger's When predicate lives
+			// in its plpgsql function rather than in CREATE TRIGGER, so a When
+			// change leaves sameTrigger true and emits opReplaceFunction.
+			// Attach the backfill to that step so the lock, function update,
+			// and backfill execute atomically (#667).
+			if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(&change{table: tt.Table}) {
+				if _, fn, ok := parseTrigger(tt); ok {
+					if fc := d.replaceFunctionChange[fn]; fc != nil {
+						fc.backfill = true
+						fc.whenBackfill = true
+						fc.trigger = tt
+					}
+				}
+			}
 			continue
 		}
 		if seed != nil {
@@ -262,10 +288,14 @@ func (d *differ) diffTriggers() {
 		if _, fn, ok := parseTrigger(ft); ok && d.droppedFunctions[fn] {
 			phase = Contract
 		}
-		d.add(&change{
+		c := d.add(&change{
 			op: opReplaceTrigger, phase: phase, subject: triggerSubject(tt.Table, tt.Name),
 			table: tt.Table, trigger: tt, oldTrigger: ft,
 		})
+		if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(c) {
+			c.backfill = true
+			c.whenBackfill = true
+		}
 	}
 	for _, ft := range d.from.Triggers {
 		if matched[ft.Table+"/"+ft.Name] {
@@ -357,6 +387,88 @@ func (d *differ) sameTrigger(ft, tt *Trigger) bool {
 		fromFn = name
 	}
 	return fromTiming == toTiming && fromFn == toFn
+}
+
+// whenChanged reports whether an @enqueueOnChange trigger's When predicate
+// changed from ft to tt, after applying column renames on ft's table
+// (D88, #667).
+func (d *differ) whenChanged(ft, tt *Trigger) bool {
+	return renameInWhen(ft.When, ft.Table, d.renames) != tt.When
+}
+
+// prevEnqueueSibling returns a previous model's sibling event trigger for a
+// newly added SQLite @enqueueOnChange trigger (e.g., an existing _update or
+// _delete trigger when insert is added to on).
+func (d *differ) prevEnqueueSibling(tt *Trigger, prevTable string, from map[string]*Trigger) *Trigger {
+	var base, own string
+	for _, ev := range []string{ir.EnqueueOnInsert, ir.EnqueueOnUpdate, ir.EnqueueOnDelete} {
+		if b, ok := strings.CutSuffix(tt.Name, "_"+ev); ok {
+			base, own = b, ev
+			break
+		}
+	}
+	if base == "" {
+		return nil
+	}
+	for _, ev := range []string{ir.EnqueueOnInsert, ir.EnqueueOnUpdate, ir.EnqueueOnDelete} {
+		if ev == own {
+			continue
+		}
+		sibling := base + "_" + ev
+		candidates := []string{sibling}
+		if prefix := "trg_" + tt.Table + "_"; prevTable != tt.Table && strings.HasPrefix(sibling, prefix) {
+			candidates = append([]string{"trg_" + prevTable + "_" + strings.TrimPrefix(sibling, prefix)}, candidates...)
+		}
+		for _, name := range candidates {
+			candidates = append(candidates, d.prevEnqueueNames(name)...)
+		}
+		for _, name := range candidates {
+			if ft := from[prevTable+"/"+name]; ft != nil {
+				return ft
+			}
+		}
+	}
+	return nil
+}
+
+// renameInWhen applies column renames on prevTable to a canonical
+// Trigger.When predicate (column IS NULL / IS NOT NULL / = literal, joined
+// with AND).
+func renameInWhen(when, prevTable string, r *renames) string {
+	if when == "" {
+		return ""
+	}
+	cols := r.columnTo[prevTable]
+	if len(cols) == 0 {
+		return when
+	}
+	tokens := tokenizeSQL(when)
+	expectColumn := true
+	var b strings.Builder
+	for _, tok := range tokens {
+		if tok.kind == tokSpace || tok.kind == tokComment {
+			b.WriteString(tok.text)
+			continue
+		}
+		if expectColumn && tok.kind == tokIdent {
+			name := tok.value
+			if !strings.HasPrefix(tok.text, `"`) {
+				name = strings.ToLower(name)
+			}
+			if renamed, ok := cols[name]; ok {
+				b.WriteString(q(renamed))
+			} else {
+				b.WriteString(tok.text)
+			}
+			expectColumn = false
+			continue
+		}
+		if tok.kind == tokIdent && !strings.HasPrefix(tok.text, `"`) && strings.EqualFold(tok.text, "AND") {
+			expectColumn = true
+		}
+		b.WriteString(tok.text)
+	}
+	return b.String()
 }
 
 // pendingAlteration is a column type change or a generated column change

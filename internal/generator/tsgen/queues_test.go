@@ -74,9 +74,9 @@ func testQueuesWriteWhatTheGoORMWrites(t *testing.T, fixture string) {
 			wantPoint := gf.IsGeoPoint || gf.IsGeoPointList
 			wantInterval := gf.IsInterval || gf.IsIntervalList
 			if f.Name != gf.Name || f.Column != gf.QuotedDBName || f.JSON != gf.IsJSONField || f.List != gf.NativeList() || f.Default != gf.EnumDefault ||
-				f.Point != wantPoint || f.Interval != wantInterval {
-				t.Errorf("queue %s field %s: queues.ts writes %+v, the Go ORM column %s, JSON %v, list %v, default %q, point %v, interval %v",
-					q.Name, f.Name, f, gf.QuotedDBName, gf.IsJSONField, gf.NativeList(), gf.EnumDefault, wantPoint, wantInterval)
+				f.DefaultNow != gf.DefaultsToNow || f.Point != wantPoint || f.Interval != wantInterval {
+				t.Errorf("queue %s field %s: queues.ts writes %+v, the Go ORM column %s, JSON %v, list %v, default %q, defaultNow %v, point %v, interval %v",
+					q.Name, f.Name, f, gf.QuotedDBName, gf.IsJSONField, gf.NativeList(), gf.EnumDefault, gf.DefaultsToNow, wantPoint, wantInterval)
 			}
 		}
 		// On SQLite (D53, amended): the same statements, or none for the
@@ -89,7 +89,7 @@ func testQueuesWriteWhatTheGoORMWrites(t *testing.T, fixture string) {
 		}
 		for j, gf := range g.SQLiteFields {
 			f := q.Fields[j]
-			if f.Name != gf.Name || f.UUID != gf.UUID || f.Timestamp != gf.Timestamp || f.Boolean != gf.Boolean || f.Interval != gf.Interval || f.JSON != gf.JSON || f.List != gf.List {
+			if f.Name != gf.Name || f.UUID != gf.UUID || f.Timestamp != gf.Timestamp || f.Boolean != gf.Boolean || f.Interval != gf.Interval || f.JSON != gf.JSON || f.List != gf.List || f.DefaultNow != gf.DefaultNow {
 				t.Errorf("queue %s field %s: queues.ts marks %+v on SQLite, the Go ORM %+v", q.Name, f.Name, f, gf)
 			}
 		}
@@ -158,6 +158,52 @@ func TestQueueFieldShapes(t *testing.T) {
 		field, unsupported := queueField(schema, tc.field, sqlTypes)
 		if unsupported != "" || field.JSON != tc.json || field.Shape != tc.shape {
 			t.Errorf("field %s: JSON %v, shape %q (%s); want JSON %v, shape %q", tc.field.Name, field.JSON, field.Shape, unsupported, tc.json, tc.shape)
+		}
+	}
+}
+
+// TestQueueDefaultNowTypeAndField checks that a @queue message with
+// Default<T, "now"> fields marks defaultNow: true on those fields and exports
+// an Enqueue helper type where those fields are optional while keeping M
+// required on claimed messages (#667).
+func TestQueueDefaultNowTypeAndField(t *testing.T) {
+	schema := ir.NewSchema("clock-db", ir.SchemaKindDB)
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+	schema.Scalars["Temporal.Date"] = &ir.ScalarDef{Name: "Temporal.Date", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "DATE"}}
+	schema.Scalars["Temporal.Time"] = &ir.ScalarDef{Name: "Temporal.Time", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIME"}}
+	now := codegen.DefaultNow
+	schema.Types["Stamped"] = &ir.TypeDef{
+		Name:  "Stamped",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "label", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "at", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true, Default: &now},
+			{Name: "on", TypeRef: ir.TypeRef{Name: "Temporal.Date"}, Required: true, Default: &now},
+			{Name: "clock", TypeRef: ir.TypeRef{Name: "Temporal.Time"}, Required: true, Default: &now},
+		},
+	}
+	output, err := Generate(schema, Options{SchemaName: "clock-db", SQLite: true, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteTypes(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(dir, QueuesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`export type StampedEnqueue = Omit<Stamped, "at" | "on" | "clock"> & Partial<Pick<Stamped, "at" | "on" | "clock">>;`,
+		`export const stampedQueue: QueueDefinition<Stamped, StampedEnqueue> = {`,
+		`{ name: "at", column: "at", defaultNow: true, timestamp: true }`,
+		`{ name: "on", column: "\"on\"", defaultNow: true }`,
+		`{ name: "clock", column: "clock", defaultNow: true }`,
+	} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("queues.ts lacks %q:\n%s", want, text)
 		}
 	}
 }

@@ -220,6 +220,8 @@ func TestEnqueueOnChangeOf(t *testing.T) {
 		{map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": "id"}, "where": "x"}, `has no option "where"`},
 		{map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": "id"}, "backfill": "yes"}, "backfill is true or false"},
 		{map[string]any{"on": []any{"delete"}, "message": map[string]any{"a": "id"}, "backfill": true}, "on names neither insert nor update"},
+		{map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": "id"}, "backfillOnWhenChange": "yes"}, "backfillOnWhenChange is true or false"},
+		{map[string]any{"on": []any{"delete"}, "message": map[string]any{"a": "id"}, "backfillOnWhenChange": true}, "on names neither insert nor update"},
 	} {
 		_, err := enqueueOnChangeOf([]any{queue, tc.options})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -229,8 +231,8 @@ func TestEnqueueOnChangeOf(t *testing.T) {
 	if _, err := enqueueOnChangeOf([]any{"EmbedLineItem", map[string]any{}}); err == nil || !strings.Contains(err.Error(), "takes the @queue class") {
 		t.Errorf("enqueueOnChangeOf of a string queue = %v", err)
 	}
-	backfill, err := enqueueOnChangeOf([]any{queue, map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": "id"}, "backfill": true}})
-	if err != nil || !backfill.Backfill {
+	backfill, err := enqueueOnChangeOf([]any{queue, map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": "id"}, "backfill": true, "backfillOnWhenChange": true}})
+	if err != nil || !backfill.Backfill || !backfill.BackfillOnWhenChange {
 		t.Errorf("enqueueOnChangeOf with backfill (D88) = %+v, %v", backfill, err)
 	}
 }

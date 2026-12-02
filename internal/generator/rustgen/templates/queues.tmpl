@@ -25,7 +25,50 @@
 //!
 //! Queue {{.Name}} has no statements on SQLite: its {{.SQLiteUnsupported}}.
 {{- end}}{{end}}
+{{- if .HasEnqueueTypes}}
+
+use serde::Serialize;
+{{- if .QueuesUseBTreeMap}}
+use std::collections::BTreeMap;
+{{- end}}
+{{- if .QueuesUseHashMap}}
+use std::collections::HashMap;
+{{- end}}
+{{- if gt (len .Scalars) 0}}
+#[allow(unused_imports)]
+use crate::scalars::*;
+{{- end}}
+{{- if gt (len .Enums) 0}}
+#[allow(unused_imports)]
+use crate::enums::*;
+{{- end}}
+{{- if or (gt (len .Types) 0) (gt (len .ImportedTypes) 0)}}
+#[allow(unused_imports)]
+use crate::types::*;
+{{- end}}
+{{- range .TypeImports}}
+#[allow(unused_imports)]
+use {{.CrateModule}} as {{.Alias}};
+{{- end}}
+{{- end}}
 {{- range .WrittenQueues}}
+{{- if .EnqueueFields}}
+
+/// What an enqueue of `{{.Name}}` sets: each `Default<T, "now">` field is
+/// optional and left to the database's clock when `None`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct {{.Name}}Enqueue {
+{{- range .EnqueueFields}}
+{{- with rustDoc .Doc 1}}
+{{.}}
+{{- end}}
+{{- if or .SerdeRename .SkipIf}}
+    #[serde({{if .SerdeRename}}rename = "{{escapeString .SerdeRename}}"{{end}}{{if and .SerdeRename .SkipIf}}, {{end}}{{if .SkipIf}}skip_serializing_if = "{{.SkipIf}}"{{end}})]
+{{- end}}
+    pub {{.RustName}}: {{.RustType}},
+{{- end}}
+}
+{{- end}}
 
 /// The queue of `{{.Name}}` messages, whose descriptor this is.
 ///

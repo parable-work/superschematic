@@ -881,7 +881,8 @@
       "definition": "CREATE TRIGGER trg_order_line_enqueue_order_changed\n  AFTER INSERT OR UPDATE OR DELETE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_enqueue_order_changed()",
       "name": "trg_order_line_enqueue_order_changed",
       "origin": "OrderLine",
-      "table": "order_line"
+      "table": "order_line",
+      "when": "product_id IS NOT NULL"
     }
   ],
   "version": 1

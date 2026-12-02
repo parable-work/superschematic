@@ -873,12 +873,92 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			continue
 		}
 		definition := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(t.SQL), ";"))
+		when := ""
+		backfillOnWhenChange := ""
 		if sameSQL(definition, st.Definition) {
 			definition = st.Definition
+			when = st.When
+			backfillOnWhenChange = st.BackfillOnWhenChange
+		} else if st.When != "" || st.BackfillOnWhenChange != "" {
+			gotWhen, wantWhen := sqliteTriggerWhen(definition), sqliteTriggerWhen(st.Definition)
+			if sameSQL(gotWhen, wantWhen) {
+				when = st.When
+			} else {
+				when = gotWhen
+			}
+			backfillOnWhenChange = st.BackfillOnWhenChange
 		}
-		return &Trigger{Name: t.Name, Table: t.Table, Definition: definition, Origin: st.Origin, Backfill: st.Backfill, BackfillNote: st.BackfillNote, Refuses: sqliteTriggerRefuses(definition)}
+		return &Trigger{
+			Name:                 t.Name,
+			Table:                t.Table,
+			Definition:           definition,
+			Origin:               st.Origin,
+			Backfill:             st.Backfill,
+			BackfillOnWhenChange: backfillOnWhenChange,
+			When:                 when,
+			BackfillNote:         st.BackfillNote,
+			Refuses:              sqliteTriggerRefuses(definition),
+		}
 	}
 	return nil
+}
+
+// sqliteTriggerWhen extracts the user when-conditions portion of a SQLite
+// @enqueueOnChange trigger's WHEN clause (stripping the leading update
+// fields IS NOT guard, if present) and normalizes NEW."col" / OLD."col"
+// qualifiers into canonical column identifiers matching EnqueueTrigger.WhenSQL.
+func sqliteTriggerWhen(definition string) string {
+	lines := strings.Split(definition, "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "WHEN ") {
+			continue
+		}
+		clause := strings.TrimSpace(strings.TrimPrefix(trimmed, "WHEN "))
+		if strings.HasPrefix(clause, "(") {
+			depth := 0
+			end := -1
+			for i := 0; i < len(clause); i++ {
+				switch clause[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						end = i
+					}
+				}
+				if end >= 0 {
+					break
+				}
+			}
+			if end > 0 && strings.Contains(clause[:end+1], " IS NOT ") {
+				rest := strings.TrimSpace(clause[end+1:])
+				if rest == "" {
+					return ""
+				}
+				if after, ok := strings.CutPrefix(rest, "AND "); ok {
+					clause = strings.TrimSpace(after)
+				}
+			}
+		}
+		tokens := tokenizeSQL(clause)
+		var b strings.Builder
+		for i := 0; i < len(tokens); i++ {
+			tok := tokens[i]
+			// Rewrite NEW."col" / OLD."col" -> canonical q(col).
+			if tok.kind == tokIdent && !strings.HasPrefix(tok.text, `"`) &&
+				(strings.EqualFold(tok.text, "NEW") || strings.EqualFold(tok.text, "OLD")) &&
+				i+2 < len(tokens) && tokens[i+1].text == "." && tokens[i+2].kind == tokIdent {
+				b.WriteString(q(tokens[i+2].value))
+				i += 2
+				continue
+			}
+			b.WriteString(tok.text)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	return ""
 }
 
 // graphs carries each version graph of the schema whose member tables the

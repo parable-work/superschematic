@@ -194,12 +194,15 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		return noSQL(c), nil
 	case opCreateTrigger:
 		if c.backfill {
-			return one(backfillStep(sqliteStep(c, c.trigger.Definition, c.trigger.Backfill), c)), nil
+			return one(backfillStep(sqliteStep(c, c.trigger.Definition, c.backfillSQL()), c)), nil
 		}
 		return one(sqliteStep(c, c.trigger.Definition)), nil
 	case opReplaceTrigger:
 		// A trigger's statements are its definition: SQLite has no
 		// functions, so a new one replaces the trigger.
+		if c.backfill {
+			return one(backfillStep(sqliteStep(c, "DROP TRIGGER IF EXISTS "+qs(c.trigger.Name), c.trigger.Definition, c.backfillSQL()), c)), nil
+		}
 		return one(sqliteStep(c, "DROP TRIGGER IF EXISTS "+qs(c.trigger.Name), c.trigger.Definition)), nil
 	case opRenameTrigger:
 		// SQLite cannot rename a trigger, and its definition names its
@@ -389,11 +392,12 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 			statements = append(statements, t.Definition)
 		}
 	}
-	// A trigger the plan adds with backfill enqueues for the rows the
-	// copy kept, once every trigger is back (D88).
+	// A trigger the plan adds with backfill, or replaces with a
+	// when-change backfill, enqueues for the rows the copy kept, once
+	// every trigger is back (D88).
 	for _, c := range rb.changes {
-		if c.op == opCreateTrigger && c.backfill {
-			statements = append(statements, c.trigger.Backfill)
+		if (c.op == opCreateTrigger || c.op == opReplaceTrigger) && c.backfill {
+			statements = append(statements, c.backfillSQL())
 		}
 	}
 	step := &Step{

@@ -90,8 +90,14 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 				return nil, ArgErrorf(1, "@enqueueOnChange backfill is true or false; got %v", value)
 			}
 			def.Backfill = b
+		case "backfillOnWhenChange":
+			b, ok := value.(bool)
+			if !ok {
+				return nil, ArgErrorf(1, "@enqueueOnChange backfillOnWhenChange is true or false; got %v", value)
+			}
+			def.BackfillOnWhenChange = b
 		default:
-			return nil, ArgErrorf(1, "@enqueueOnChange has no option %q; it takes on, fields, when, message, backfill and of", key)
+			return nil, ArgErrorf(1, "@enqueueOnChange has no option %q; it takes on, fields, when, message, backfill, backfillOnWhenChange and of", key)
 		}
 	}
 	if err := CheckEnqueueOnChange(def); err != nil {
@@ -131,7 +137,7 @@ func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
 	if len(def.Fields) > 0 && !seen[ir.EnqueueOnUpdate] {
 		return fmt.Errorf("fields names the fields whose change makes an update enqueue, and on names no update")
 	}
-	if def.Backfill && !seen[ir.EnqueueOnInsert] && !seen[ir.EnqueueOnUpdate] {
+	if (def.Backfill || def.BackfillOnWhenChange) && !seen[ir.EnqueueOnInsert] && !seen[ir.EnqueueOnUpdate] {
 		return fmt.Errorf("backfill enqueues for the rows already there as an insert of each would, and on names neither insert nor update")
 	}
 	fields := map[string]bool{}

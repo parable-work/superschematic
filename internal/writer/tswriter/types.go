@@ -274,7 +274,7 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 	for _, change := range def.EnqueueOnChange {
 		// The queue may be declared in another file of the schema.
 		e.recordHeritageImports(change.Queue)
-		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("enqueueOnChange"), enqueueOnChangeArgs(change))
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("enqueueOnChange"), renderEnqueueOnChangeArgs(change))
 	}
 	if def.NotifyChanges != nil {
 		if len(def.NotifyChanges.By) > 0 {
@@ -357,6 +357,22 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		fmt.Fprintf(&e.body, "  %s: %s;\n", e.ident(ref.Field, "field"), e.behaviorFieldType(def.Name, ref))
 	}
 	e.body.WriteString("}\n")
+}
+
+// renderEnqueueOnChangeArgs extends enqueueOnChangeArgs with
+// backfillOnWhenChange without modifying writer.go.
+func renderEnqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
+	args := enqueueOnChangeArgs(def)
+	if !def.BackfillOnWhenChange {
+		return args
+	}
+	if def.Of != "" {
+		marker := ", of: " + quote(def.Of)
+		if i := strings.LastIndex(args, marker); i >= 0 {
+			return args[:i] + ", backfillOnWhenChange: true" + args[i:]
+		}
+	}
+	return strings.TrimSuffix(args, " }") + ", backfillOnWhenChange: true }"
 }
 
 // behaviorFieldPackage declares each behavior's field type, under the

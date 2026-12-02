@@ -149,3 +149,49 @@ func TestWritesRoleReviewOptions(t *testing.T) {
 		t.Errorf("api output missing userAdministration review config:\n%s", apiOut)
 	}
 }
+
+func TestWriteEnqueueOnChangeBackfillOnWhenChange(t *testing.T) {
+	doc := &schemafile.Document{
+		Name: "shop-db",
+		Kind: ir.SchemaKindDB,
+		Types: map[string]*ir.TypeDef{
+			"OrderShipped": {
+				Name: "OrderShipped",
+				Role: ir.RoleEmbeddedStruct,
+				Queue: &ir.QueueDef{
+					Key:         "orderId",
+					OnDuplicate: ir.QueueOnDuplicateReplace,
+				},
+				Fields: []*ir.FieldDef{
+					{Name: "orderId", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				},
+			},
+			"Order": {
+				Name: "Order",
+				Role: ir.RoleDBTable,
+				Fields: []*ir.FieldDef{
+					{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+					{Name: "note", TypeRef: ir.TypeRef{Name: "string"}},
+				},
+				EnqueueOnChange: []*ir.EnqueueOnChange{
+					{
+						Queue:                "OrderShipped",
+						On:                   []string{"insert", "update"},
+						When:                 []*ir.EnqueueCondition{{Field: "note", NotNull: true}},
+						Message:              map[string]string{"orderId": "id"},
+						Backfill:             true,
+						BackfillOnWhenChange: true,
+					},
+				},
+			},
+		},
+	}
+	out, err := WriteContext(doc, nil)
+	if err != nil {
+		t.Fatalf("WriteContext: %v", err)
+	}
+	got := string(out)
+	if !strings.Contains(got, `backfill: true, backfillOnWhenChange: true`) {
+		t.Errorf("expected backfill and backfillOnWhenChange in output:\n%s", got)
+	}
+}

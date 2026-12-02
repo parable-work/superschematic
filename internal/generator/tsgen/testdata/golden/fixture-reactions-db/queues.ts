@@ -30,6 +30,8 @@ export interface QueueField {
   readonly list?: boolean;
   /** The schema's default of an enum, which a message that leaves the member unset writes. */
   readonly default?: string;
+  /** The field declares Default<T, "now">, so an absent, null or empty value leaves its column to the database's clock. */
+  readonly defaultNow?: boolean;
   /** The column, or each element of its list, is a POINT, which a location, {lat, lon}, writes as (lon,lat). */
   readonly point?: boolean;
   /** The column, or each element of its list, is an INTERVAL, which a duration's text writes as its whole microseconds. */
@@ -71,8 +73,8 @@ export interface QueueStatements {
   readonly due?: string;
 }
 
-/** A queue of the database, whose messages are M. */
-export interface QueueDefinition<M> {
+/** A queue of the database, whose messages are M and whose enqueue accepts Enqueue. */
+export interface QueueDefinition<M, Enqueue = M> {
   /** The @queue class. */
   readonly name: string;
   /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
@@ -96,6 +98,8 @@ export interface QueueDefinition<M> {
   readonly sqliteStatements?: QueueStatements;
   /** The type of the queue's messages, which no definition sets. */
   readonly message?: M;
+  /** The type an enqueue accepts, which no definition sets. */
+  readonly enqueue?: (message: Enqueue) => void;
 }
 
 /**

@@ -65,6 +65,10 @@ type EnqueueTrigger struct {
 	// that creates the trigger on a table with rows also runs
 	// BackfillSQL, or SQLiteBackfillSQL.
 	Backfill bool
+	// BackfillOnWhenChange is the declaration's backfillOnWhenChange
+	// (D88, #667): a migration that changes When on an existing trigger
+	// also runs BackfillSQL, or SQLiteBackfillSQL.
+	BackfillOnWhenChange bool
 	// SourceKey is the table's quoted primary key column.
 	SourceKey string
 	// ReplaceKeys are, on a queue that replaces the ready message of a
@@ -227,7 +231,7 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 	spec := sqlutil.QueueSpecOf(queueDef, queue.QuotedName, columns, true)
 	t.Conflict = sqlutil.PostgresQueueStatements(spec).Conflict
 	t.SQLiteConflict = sqlutil.SQLiteQueueStatements(spec).Conflict
-	t.Backfill, t.SourceKey, t.ReplaceKeys = def.Backfill, source.PrimaryKey, nil
+	t.Backfill, t.BackfillOnWhenChange, t.SourceKey, t.ReplaceKeys = def.Backfill, def.BackfillOnWhenChange, source.PrimaryKey, nil
 	if q := queueDef.Queue; q.HasKey() && q.OnDuplicate == ir.QueueOnDuplicateReplace {
 		t.ReplaceKeys = []int{}
 		for _, field := range q.KeyFields() {
@@ -267,6 +271,21 @@ func enqueueThrough(td *ir.TypeDef, relation, field string, schema *ir.Schema, t
 		}
 	}
 	return nil, fmt.Errorf("the message reads %s.%s, and %s has no column of field %s", relation, field, target.Name, field)
+}
+
+// WhenSQL renders the declaration's When conditions in canonical column
+// form (without row prefix), or "" when When is empty. sqlmigrate records
+// it on Trigger.When so a migration detects when a trigger's When
+// predicate changed (D88, #667).
+func (t EnqueueTrigger) WhenSQL() string {
+	if len(t.When) == 0 {
+		return ""
+	}
+	conds := make([]string, len(t.When))
+	for i, w := range t.When {
+		conds[i] = w.sql(w.Column, "TRUE", "FALSE")
+	}
+	return strings.Join(conds, " AND ")
 }
 
 // BackfillSQL is the backfill's statement on Postgres (D88): one insert

@@ -55,6 +55,23 @@ type QueueInfo struct {
 	// SQLite in a database that lists the sqlite dialect, as queues.ts
 	// says it. Empty otherwise.
 	SQLiteUnsupported string
+
+	// EnqueueFields are the fields of <Name>Enqueue when the message has
+	// one or more Default<T, "now"> fields (D88), making those fields
+	// Option<T> so a caller can leave them None for the database's clock.
+	// Nil when no field declares Default<T, "now">.
+	EnqueueFields []QueueEnqueueField
+}
+
+// QueueEnqueueField is one field of a queue's <Name>Enqueue struct.
+type QueueEnqueueField struct {
+	RustName    string
+	RustType    string
+	SerdeRename string
+	SkipIf      string
+	Doc         string
+	UsesHashMap bool
+	UsesBTree   bool
 }
 
 // QueueDescriptor is a queue's descriptor (D65): the members of the
@@ -120,6 +137,11 @@ type QueueField struct {
 	// Default is the schema's default of an enum field, which a message
 	// that leaves the field unset writes, as the Go ORM writes it.
 	Default string `json:"default,omitempty"`
+
+	// DefaultNow is true for a required date, time or timestamp field that
+	// declares Default<T, "now"> (D88), whose column the database fills in
+	// when an enqueue leaves the member absent, null or empty.
+	DefaultNow bool `json:"defaultNow,omitempty"`
 
 	// Point is a location, or each element of a list, the column holds as a
 	// POINT or POINT[], and Interval a duration, or each element of a list,
@@ -305,7 +327,59 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if enum := schema.Enums[ref.Name]; enum != nil && f.Required && !ref.IsArray && !ref.IsMap && f.Default != nil {
 		field.Default = *f.Default
 	}
+	field.DefaultNow = f.Required && !ref.IsArray && !ref.IsMap && codegen.IsDefaultNow(ref.Name, f.Default)
 	return field, ""
+}
+
+// attachQueueEnqueueFields populates EnqueueFields on each written queue
+// whose message has one or more Default<T, "now"> fields, deriving the
+// Rust field types from the already-built types of the crate.
+func attachQueueEnqueueFields(queues []QueueInfo, types []TypeInfo) {
+	byName := make(map[string]TypeInfo, len(types))
+	for _, t := range types {
+		byName[t.Name] = t
+	}
+	for i := range queues {
+		q := &queues[i]
+		if q.Unsupported != "" {
+			continue
+		}
+		defaultNow := map[string]bool{}
+		for _, f := range q.Descriptor.Fields {
+			if f.DefaultNow {
+				defaultNow[f.Name] = true
+			}
+		}
+		if len(defaultNow) == 0 {
+			continue
+		}
+		ti, ok := byName[q.Name]
+		if !ok {
+			continue
+		}
+		fields := make([]QueueEnqueueField, 0, len(ti.Fields))
+		for _, tf := range ti.Fields {
+			ef := QueueEnqueueField{
+				RustName:    tf.RustName,
+				RustType:    tf.RustType,
+				SerdeRename: tf.SerdeRename,
+				Doc:         tf.Doc,
+				UsesHashMap: tf.IsMap && !tf.OrderedKeys,
+				UsesBTree:   tf.IsMap && tf.OrderedKeys,
+			}
+			switch {
+			case defaultNow[tf.Name]:
+				ef.RustType = "Option<" + tf.RustType + ">"
+				ef.SkipIf = "Option::is_none"
+			case !tf.Required && !tf.WriteNull:
+				ef.SkipIf = "Option::is_none"
+			case tf.SkipIfEmpty != "":
+				ef.SkipIf = tf.SkipIfEmpty
+			}
+			fields = append(fields, ef)
+		}
+		q.EnqueueFields = fields
+	}
 }
 
 // queueDocLines splits a comment into lines, or returns none for an empty
@@ -353,4 +427,38 @@ func (o *ModuleOutput) LeftOutQueues() []QueueInfo {
 		}
 	}
 	return out
+}
+
+// HasEnqueueTypes reports whether any written queue emits a <Name>Enqueue struct.
+func (o *ModuleOutput) HasEnqueueTypes() bool {
+	for _, q := range o.WrittenQueues() {
+		if len(q.EnqueueFields) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// QueuesUseHashMap reports whether any generated <Name>Enqueue struct holds a HashMap.
+func (o *ModuleOutput) QueuesUseHashMap() bool {
+	for _, q := range o.WrittenQueues() {
+		for _, f := range q.EnqueueFields {
+			if f.UsesHashMap {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// QueuesUseBTreeMap reports whether any generated <Name>Enqueue struct holds a BTreeMap.
+func (o *ModuleOutput) QueuesUseBTreeMap() bool {
+	for _, q := range o.WrittenQueues() {
+		for _, f := range q.EnqueueFields {
+			if f.UsesBTree {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -155,6 +155,67 @@ func TestQueuesOfOnlyLeftOutQueues(t *testing.T) {
 	}
 }
 
+// TestQueueDefaultNowDescriptorAndEnqueueStruct checks that a @queue message
+// with Default<T, "now"> fields marks defaultNow in queues.rs matching
+// queues.ts and emits a <Name>Enqueue struct where those fields are Option<T>
+// with skip_serializing_if = "Option::is_none" (#667).
+func TestQueueDefaultNowDescriptorAndEnqueueStruct(t *testing.T) {
+	schema := ir.NewSchema("clock-db", ir.SchemaKindDB)
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+	schema.Scalars["Temporal.Date"] = &ir.ScalarDef{Name: "Temporal.Date", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "DATE"}}
+	schema.Scalars["Temporal.Time"] = &ir.ScalarDef{Name: "Temporal.Time", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIME"}}
+	now := codegen.DefaultNow
+	schema.Types["Stamped"] = &ir.TypeDef{
+		Name:  "Stamped",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "label", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "at", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true, Default: &now},
+			{Name: "on", TypeRef: ir.TypeRef{Name: "Temporal.Date"}, Required: true, Default: &now},
+			{Name: "clock", TypeRef: ir.TypeRef{Name: "Temporal.Time"}, Required: true, Default: &now},
+		},
+	}
+
+	queues, err := RustQueues(schema, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := typeScriptDefinitions(t, schema)
+	if len(queues) != 1 || len(defs) != 1 {
+		t.Fatalf("queues=%d defs=%d, want 1", len(queues), len(defs))
+	}
+	if !reflect.DeepEqual(descriptorOf(t, queues[0]), defs["Stamped"]) {
+		t.Errorf("queues.rs descriptor differs from queues.ts:\nrust=%#v\nts=%#v", descriptorOf(t, queues[0]), defs["Stamped"])
+	}
+
+	output, err := Generate(schema, Options{SchemaName: "clock-db", SQLite: true, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteTypes(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(dir, "src", QueuesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"defaultNow": true`,
+		`pub struct StampedEnqueue {`,
+		`pub label: String,`,
+		`#[serde(skip_serializing_if = "Option::is_none")]`,
+		`pub at: Option<`,
+		`pub on: Option<`,
+		`pub clock: Option<`,
+	} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("queues.rs lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 // descriptorOf is the descriptor q's constant holds, read as JSON from its
 // raw string literal.
 func descriptorOf(t *testing.T, q QueueInfo) any {
@@ -174,7 +235,7 @@ func descriptorOf(t *testing.T, q QueueInfo) any {
 
 // definitionPattern matches a definition queues.ts exports: its message
 // and its object literal, which ends at a closing brace of its own line.
-var definitionPattern = regexp.MustCompile(`(?s)export const \w+: QueueDefinition<(\w+)> = (\{.*?\n\});`)
+var definitionPattern = regexp.MustCompile(`(?s)export const \w+: QueueDefinition<(\w+)(?:,\s*\w+)?> = (\{.*?\n\});`)
 
 // typeScriptDefinitions are the definitions the queues.ts of schema's
 // TypeScript types exports, by message, each read as data.

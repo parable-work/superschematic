@@ -1,0 +1,31 @@
+{
+  "dialect": "postgres",
+  "from": "3d822661598b669533fc3de61c39cf08fe984ebe802b0a2d9edb1c2077a08533",
+  "hash": "b12dac6fd82d4ccf41f5326aa50745c754a9de6dacf3e759b0bc75f9167ba2b6",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/order_enqueue_order_shipped",
+          "reason": "Backfilling trg_order_enqueue_order_shipped after its when conditions changed enqueues a message for every row of order that meets the new conditions while the step's lock blocks writes to order; for a large table, change when without backfillOnWhenChange and run stack queue backfill.",
+          "subject": "function/order_enqueue_order_shipped"
+        }
+      ],
+      "index": 1,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE \"order\" IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
+        "INSERT INTO order_shipped_queue (order_id, note)\nSELECT src.id, src.note\nFROM \"order\" AS src\nWHERE src.note IS NOT NULL\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()"
+      ],
+      "subject": "function/order_enqueue_order_shipped",
+      "transactional": true
+    }
+  ],
+  "to": "b157b261cca0bcaa4bf47119936e9cad89895580ae65ce96f3cb0eea4bf729a3",
+  "toModel": null,
+  "version": 1
+}

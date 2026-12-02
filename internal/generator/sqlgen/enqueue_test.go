@@ -125,6 +125,51 @@ func TestEnqueueTriggerLeavesADefaultedFieldToItsColumn(t *testing.T) {
 	}
 }
 
+// TestQueueDefaultNowDDL checks that Default<T, "now"> on a @queue message
+// emits CURRENT_TIMESTAMP / CURRENT_DATE / CURRENT_TIME on Postgres and
+// leaves those columns unmapped in @enqueueOnChange inserts (#667).
+func TestQueueDefaultNowDDL(t *testing.T) {
+	s := enqueueSchema("Task")
+	s.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+	s.Scalars["Temporal.Date"] = &ir.ScalarDef{Name: "Temporal.Date", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "DATE"}}
+	s.Scalars["Temporal.Time"] = &ir.ScalarDef{Name: "Temporal.Time", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIME"}}
+	now := "now"
+	s.Types["TaskGone"].Fields = append(s.Types["TaskGone"].Fields,
+		&ir.FieldDef{Name: "at", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true, Default: &now},
+		&ir.FieldDef{Name: "on", TypeRef: ir.TypeRef{Name: "Temporal.Date"}, Required: true, Default: &now},
+		&ir.FieldDef{Name: "clock", TypeRef: ir.TypeRef{Name: "Temporal.Time"}, Required: true, Default: &now},
+	)
+	out, err := Generate(s, Options{SchemaName: "tasks-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := out.EnqueueTriggers[0]
+	if strings.Join(e.Columns, ",") != "task_id,title" {
+		t.Errorf("the trigger insert sets %v, want task_id,title", e.Columns)
+	}
+	wantDefaults := map[string]string{
+		"at":    "CURRENT_TIMESTAMP",
+		"on":    "CURRENT_DATE",
+		"clock": "CURRENT_TIME",
+	}
+	found := map[string]string{}
+	for _, table := range out.Tables {
+		if table.Name != "task_gone_queue" {
+			continue
+		}
+		for _, c := range table.Columns {
+			if _, ok := wantDefaults[c.Name]; ok {
+				found[c.Name] = c.DefaultValue
+			}
+		}
+	}
+	for col, want := range wantDefaults {
+		if got := found[col]; got != want {
+			t.Errorf("queue column %s default = %q, want %q", col, got, want)
+		}
+	}
+}
+
 // throughSchema is a table of tasks, each of a project, whose inserts and
 // updates enqueue TaskSeen with the task's id and the value code names,
 // project.code: a value read through the task's relation to its project,

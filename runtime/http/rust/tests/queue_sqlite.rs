@@ -736,3 +736,92 @@ async fn the_next_due_time_on_sqlite_is_that_of_the_first_ready_message_that_wai
     legacy.sqlite_statements.as_mut().unwrap().next_due.clear();
     assert_eq!(db.queue(legacy).next_due().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_default_now_field_leaves_unset_values_to_sqlite_and_keeps_explicit_ones() {
+    let db = Db::open("default-now");
+    db.exec(
+        r#"CREATE TABLE stamped_queue (
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+            seq INTEGER NOT NULL,
+            at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            on_date TEXT NOT NULL DEFAULT (date('now')),
+            clock TEXT NOT NULL DEFAULT (time('now')),
+            state TEXT NOT NULL DEFAULT 'ready',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            due_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            claim_token TEXT,
+            claim_expires_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )"#,
+    );
+    let mut raw: Value = serde_json::from_str(&testdata("ping.json")).unwrap();
+    let rewrite = |v: &mut Value| {
+        if let Some(s) = v.as_str() {
+            *v = Value::String(s.replace("ping_queue", "stamped_queue").replace(
+                "RETURNING id, claim_token, attempts, sent_at",
+                "RETURNING id, claim_token, attempts, seq, at, on_date, clock",
+            ));
+        }
+    };
+    raw["name"] = json!("Stamped");
+    raw["table"] = json!("stamped_queue");
+    raw["retainSeconds"] = json!(3600);
+    raw["fields"] = json!([
+        {"name": "seq", "column": "seq"},
+        {"name": "at", "column": "at", "timestamp": true, "defaultNow": true},
+        {"name": "on", "column": "on_date", "defaultNow": true},
+        {"name": "clock", "column": "clock", "defaultNow": true},
+    ]);
+    for key in ["statements", "sqliteStatements", "sqliteAtStatements"] {
+        if let Some(obj) = raw[key].as_object_mut() {
+            for (_, v) in obj.iter_mut() {
+                rewrite(v);
+            }
+        }
+    }
+    let def = QueueDefinition::parse(&raw.to_string()).unwrap();
+    assert!(def.field_defaults_to_now("at"));
+    assert!(def.field_defaults_to_now("on"));
+    assert!(def.field_defaults_to_now("clock"));
+    assert!(!def.field_defaults_to_now("seq"));
+
+    // Omitted fields, null, and empty strings all take SQLite's DEFAULT.
+    db.enqueue(&def, &json!({"seq": 1}));
+    db.enqueue(&def, &json!({"seq": 2, "at": null, "on": "", "clock": ""}));
+    // Explicit values are written as given.
+    db.enqueue(
+        &def,
+        &json!({
+            "seq": 3,
+            "at": "2026-01-02T03:04:05.500Z",
+            "on": "2026-01-02",
+            "clock": "03:04:05",
+        }),
+    );
+
+    let queue = db.queue(def);
+    let mut claims = queue.claim(10, Duration::from_secs(60)).await.unwrap();
+    claims.sort_by_key(|c| c.message["seq"].as_i64().unwrap());
+    assert_eq!(claims.len(), 3);
+    for idx in [0, 1] {
+        let msg = &claims[idx].message;
+        let at = msg["at"].as_str().expect("at stamped");
+        let on = msg["on"].as_str().expect("on stamped");
+        let clock = msg["clock"].as_str().expect("clock stamped");
+        assert!(at.ends_with('Z') && at.contains('T'), "at = {at:?}");
+        assert_eq!(on.len(), 10, "on = {on:?}");
+        assert_eq!(clock.len(), 8, "clock = {clock:?}");
+    }
+    assert_eq!(
+        claims[2].message,
+        json!({
+            "seq": 3,
+            "at": "2026-01-02T03:04:05.500Z",
+            "on": "2026-01-02",
+            "clock": "03:04:05",
+        })
+    );
+}

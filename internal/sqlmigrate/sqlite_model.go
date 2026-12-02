@@ -125,12 +125,18 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		m.Triggers = append(m.Triggers, &Trigger{Name: o.TriggerName, Table: o.TableName, Definition: sqliteBumpTrigger(o), Origin: types[o.TableName]})
 	}
 	for _, e := range out.EnqueueTriggers {
+		when := e.WhenSQL()
 		for i, t := range e.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: e.Origin}
+			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: e.Origin, When: when}
 			// The first trigger is the insert's or the update's, which
 			// backfill needs one of (D88).
-			if e.Backfill && i == 0 {
-				trigger.Backfill = e.SQLiteBackfillSQL(qs)
+			if i == 0 {
+				if e.Backfill {
+					trigger.Backfill = e.SQLiteBackfillSQL(qs)
+				}
+				if e.BackfillOnWhenChange {
+					trigger.BackfillOnWhenChange = e.SQLiteBackfillSQL(qs)
+				}
 			}
 			m.Triggers = append(m.Triggers, trigger)
 		}

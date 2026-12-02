@@ -287,6 +287,11 @@ func TestSQLiteHazardClasses(t *testing.T) {
 		{plan: "change-enqueue-on-change", op: "createTrigger", phase: Expand},
 		{plan: "change-enqueue-on-change", op: "replaceTrigger", phase: Expand},
 		{plan: "drop-enqueue-on-change", op: "dropTrigger", phase: Contract},
+		{plan: "change-enqueue-on-change-when-no-backfill", op: "replaceTrigger", phase: Expand},
+		{plan: "change-enqueue-on-change-when-backfill", op: "replaceTrigger", subject: "trigger/order/trg_order_enqueue_order_shipped_insert", phase: Expand,
+			want: []HazardClass{blockingClass}, reason: "backfillOnWhenChange"},
+		{plan: "change-enqueue-on-change-when-backfill", op: "replaceTrigger", subject: "trigger/order/trg_order_enqueue_order_shipped_update", phase: Expand},
+		{plan: "change-enqueue-on-change-same-when-no-backfill", op: "replaceTrigger", phase: Expand},
 		{plan: "enqueue-on-change-rebuilt", op: "copyTable", phase: Contract, want: []HazardClass{blockingClass, dataDependent, copyTable},
 			reason: "cannot make note NOT NULL"},
 

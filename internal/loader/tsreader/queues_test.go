@@ -322,3 +322,53 @@ export abstract class Fill {}
 		t.Fatalf("load = %v, want @deriver refused in a DB schema", err)
 	}
 }
+
+func TestEnqueueOnChangeBackfillOnWhenChangeParsing(t *testing.T) {
+	dir := decoratorTestService(t, "DB", map[string]string{"src/a.schema.ts": `import { enqueueOnChange, queue } from "@superschematic/db";
+
+@queue()
+export abstract class NoteEvent {
+  orderId: string;
+}
+
+@enqueueOnChange(NoteEvent, {
+  on: ["insert", "update"],
+  when: [{ field: "note", notNull: true }],
+  message: { orderId: "id" },
+  backfill: true,
+  backfillOnWhenChange: true,
+})
+export abstract class Order {
+  id: string;
+  note?: string;
+}
+`})
+	schema, _, err := LoadService(dir)
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	got := schema.Types["Order"].EnqueueOnChange
+	if len(got) != 1 || !got[0].Backfill || !got[0].BackfillOnWhenChange {
+		t.Fatalf("EnqueueOnChange = %+v, want Backfill=true and BackfillOnWhenChange=true", got)
+	}
+
+	bad := decoratorTestService(t, "DB", map[string]string{"src/a.schema.ts": `import { enqueueOnChange, queue } from "@superschematic/db";
+
+@queue()
+export abstract class NoteEvent {
+  orderId: string;
+}
+
+@enqueueOnChange(NoteEvent, {
+  on: ["delete"],
+  message: { orderId: "id" },
+  backfillOnWhenChange: true,
+})
+export abstract class Order {
+  id: string;
+}
+`})
+	if _, _, err := LoadService(bad); err == nil || !strings.Contains(err.Error(), `and on names neither insert nor update`) {
+		t.Fatalf("LoadService(delete-only backfillOnWhenChange) = %v, want refusal", err)
+	}
+}

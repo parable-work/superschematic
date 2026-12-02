@@ -66,15 +66,16 @@ type Queue struct {
 // as 1 or 0, and a duration, or each element of a list of them, as its
 // canonical text.
 type SQLiteQueueField struct {
-	Name      string
-	Column    string
-	JSON      bool
-	List      bool
-	Default   string
-	UUID      bool
-	Timestamp bool
-	Boolean   bool
-	Interval  bool
+	Name       string
+	Column     string
+	JSON       bool
+	List       bool
+	Default    string
+	DefaultNow bool
+	UUID       bool
+	Timestamp  bool
+	Boolean    bool
+	Interval   bool
 }
 
 // queuesOf reads the schema's queues, sorted by name. It refuses a field
@@ -125,15 +126,16 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				}
 			}
 			q.SQLiteFields = append(q.SQLiteFields, SQLiteQueueField{
-				Name:      f.Name,
-				Column:    field.QuotedDBName,
-				JSON:      field.IsJSONField,
-				List:      field.NativeList(),
-				Default:   field.EnumDefault,
-				UUID:      kind == sqlutil.QueueKindUUID,
-				Timestamp: kind == sqlutil.QueueKindTimestamp,
-				Boolean:   kind == sqlutil.QueueKindBoolean,
-				Interval:  field.IsInterval || field.IsIntervalList,
+				Name:       f.Name,
+				Column:     field.QuotedDBName,
+				JSON:       field.IsJSONField,
+				List:       field.NativeList(),
+				Default:    field.EnumDefault,
+				DefaultNow: field.DefaultsToNow,
+				UUID:       kind == sqlutil.QueueKindUUID,
+				Timestamp:  kind == sqlutil.QueueKindTimestamp,
+				Boolean:    kind == sqlutil.QueueKindBoolean,
+				Interval:   field.IsInterval || field.IsIntervalList,
 			})
 		}
 		columns := make([]string, len(q.Fields))

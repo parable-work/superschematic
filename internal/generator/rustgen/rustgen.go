@@ -598,6 +598,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if output.Queues, err = RustQueues(schema, opts.SQLite); err != nil {
 		return nil, err
 	}
+	attachQueueEnqueueFields(output.Queues, output.Types)
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
 		return nil, err
 	}
