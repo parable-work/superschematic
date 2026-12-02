@@ -239,6 +239,7 @@ const jobLayout: RulesLayout = {
             { name: 'acquiredAt', field: 'leaseAcquiredAt', column: 'lease_acquired_at', type: 'Temporal.DateTime', convert: 'epochMillis' },
             { name: 'renewedAt', field: 'leaseRenewedAt', column: 'lease_renewed_at', type: 'Temporal.DateTime', convert: 'epochMillis' },
             { name: 'expiresAt', field: 'leaseExpiresAt', column: 'lease_expires_at', type: 'Temporal.DateTime', convert: 'epochMillis' },
+            { name: 'ttlMs', field: 'leaseTtlMs', column: 'lease_ttl_ms', type: 'Generic.Int64' },
             { name: 'expiries', field: 'leaseExpiries', column: 'lease_expiries', type: 'Generic.Int64' },
             { name: 'ended', field: 'leaseEnded', column: 'lease_ended', type: 'Generic.JSON' },
           ],
@@ -460,6 +461,7 @@ for (const dialect of dialects) {
   lease_acquired_at ${t.timestamp},
   lease_renewed_at ${t.timestamp},
   lease_expires_at ${t.timestamp},
+  lease_ttl_ms ${t.integer},
   lease_expiries ${t.integer},
   lease_ended ${t.json},
   _version ${t.version}
@@ -801,7 +803,7 @@ for (const dialect of dialects) {
       expect(acquired).toEqual({ token: 1, expiresAt: clock + 60000, heartbeatMs: 20000 });
       // The BIGINT token reads back a number on both dialects, and the expiry is armed.
       expect((await db.transaction(store => readRow(onJobs(store), 'Job', 'j1')))?.owned).toEqual({
-        Lease: { holder: 'wren', token: 1, acquiredAt: clock, renewedAt: clock, expiresAt: acquired.expiresAt, expiries: 0 },
+        Lease: { holder: 'wren', token: 1, acquiredAt: clock, renewedAt: clock, expiresAt: acquired.expiresAt, ttlMs: 60000, expiries: 0 },
       });
       expect(await db.transaction(store => readArmedDeadlines(onJobs(store), 'Job', 'j1'))).toEqual([{ useId: 'Lease', name: 'expire', at: acquired.expiresAt, payload: null }]);
       const version = async () => Number((await db.rows(`SELECT _version FROM job WHERE id = ${p(1)}`, ['j1']))[0]!._version);

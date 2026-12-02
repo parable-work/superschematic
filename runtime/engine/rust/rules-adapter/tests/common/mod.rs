@@ -669,6 +669,7 @@ pub fn job_table() -> Table {
             at("acquiredAt", "lease_acquired_at"),
             at("renewedAt", "lease_renewed_at"),
             at("expiresAt", "lease_expires_at"),
+            field("ttlMs", "lease_ttl_ms", "Generic.Int64"),
             field("expiries", "lease_expiries", "Generic.Int64"),
             field("ended", "lease_ended", "Generic.JSON"),
         ],
@@ -811,7 +812,7 @@ pub fn job_table() -> Table {
 pub fn job_ddl(postgres: bool) -> Vec<String> {
     let t = column_types(postgres);
     let mut ddl = vec![format!(
-        "CREATE TABLE \"job\" (id {key}, title {text} NOT NULL, revision {int}, status {text}, status_entered_at {ts}, lease_holder {text}, lease_token {int}, lease_acquired_at {ts}, lease_renewed_at {ts}, lease_expires_at {ts}, lease_expiries {int}, lease_ended {json}, retries_total {int}, retries_class_attempts {json}, retries_best_score {number}, retries_exhausted {boolean}, retries_stuck {boolean}, retries_retry_at {ts}, retries_failing_since {ts}, retries_keyed_by {text}, _version {version})",
+        "CREATE TABLE \"job\" (id {key}, title {text} NOT NULL, revision {int}, status {text}, status_entered_at {ts}, lease_holder {text}, lease_token {int}, lease_acquired_at {ts}, lease_renewed_at {ts}, lease_expires_at {ts}, lease_ttl_ms {int}, lease_expiries {int}, lease_ended {json}, retries_total {int}, retries_class_attempts {json}, retries_best_score {number}, retries_exhausted {boolean}, retries_stuck {boolean}, retries_retry_at {ts}, retries_failing_since {ts}, retries_keyed_by {text}, _version {version})",
         key = t.key,
         text = t.text,
         int = t.integer,

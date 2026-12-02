@@ -828,9 +828,9 @@
           "expect": {
             "result": {
               "member": {
-                "key": "a3",
+                "key": "a4",
                 "availability": "open",
-                "order": 3,
+                "order": null,
                 "preferred": true
               }
             }

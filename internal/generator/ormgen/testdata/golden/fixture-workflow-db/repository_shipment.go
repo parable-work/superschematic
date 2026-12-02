@@ -44,16 +44,6 @@ func (input *ShipmentCreate) row() *types.Shipment {
 	return row
 }
 
-// ShipmentStatusState is a state of Shipment's status Workflow.
-type ShipmentStatusState string
-
-// The values of ShipmentStatusState.
-const (
-	ShipmentStatusStatePending ShipmentStatusState = "pending"
-	ShipmentStatusStatePacked  ShipmentStatusState = "packed"
-	ShipmentStatusStateSent    ShipmentStatusState = "sent"
-)
-
 // ShipmentStatusTransitionParams are the parameters of status's transition.
 type ShipmentStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another
@@ -110,16 +100,6 @@ func (o shipmentStatusOperations) Transition(ctx context.Context, id types.Ident
 		return out, nil
 	})
 }
-
-// ShipmentPaymentStatusState is a state of Shipment's paymentStatus Workflow.
-type ShipmentPaymentStatusState string
-
-// The values of ShipmentPaymentStatusState.
-const (
-	ShipmentPaymentStatusStateUnpaid   ShipmentPaymentStatusState = "unpaid"
-	ShipmentPaymentStatusStatePaid     ShipmentPaymentStatusState = "paid"
-	ShipmentPaymentStatusStateRefunded ShipmentPaymentStatusState = "refunded"
-)
 
 // ShipmentPaymentStatusTransitionParams are the parameters of paymentStatus's
 // transition.

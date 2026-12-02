@@ -69,6 +69,56 @@ func TestCoreOperationsStateTheirPermissions(t *testing.T) {
 			t.Errorf("Timers' %s checks %v, want a permission: %v", op.Name, op.Permissions, want)
 		}
 	}
+	for _, tc := range []struct {
+		behavior string
+		want     map[string][]string
+	}{
+		{
+			behavior: "Budget",
+			want: map[string][]string{
+				"setLimit": {"limitPermission"},
+				"observe":  {"observePermission"},
+			},
+		},
+		{
+			behavior: "Lease",
+			want: map[string][]string{
+				"acquire":       {"acquirePermission"},
+				"release":       {"overridePermission"},
+				"expire":        {"overridePermission"},
+				"direct":        {"directPermission", "overridePermission"},
+				"expireHolder":  {"overridePermission"},
+				"resetExpiries": {"overridePermission"},
+			},
+		},
+		{
+			behavior: "Retries",
+			want: map[string][]string{
+				"recordAttempt": {"permission"},
+			},
+		},
+		{
+			behavior: "Schedules",
+			want: map[string][]string{
+				"setSchedule":    {"permission"},
+				"pauseSchedule":  {"permission"},
+				"resumeSchedule": {"permission"},
+				"cancelSchedule": {"permission"},
+				"reportRun":      {"permission"},
+				"listSchedules":  {"permission"},
+			},
+		},
+	} {
+		decl, ok := reg.Behavior(tc.behavior)
+		if !ok || !decl.StatesPermissions() {
+			t.Fatalf("%s states no operation's permissions", tc.behavior)
+		}
+		for _, op := range decl.Operations {
+			if got, want := op.Permissions, tc.want[op.Name]; !slices.Equal(got, want) {
+				t.Errorf("%s.%s checks %v, want %v", tc.behavior, op.Name, got, want)
+			}
+		}
+	}
 }
 
 // A declaration's references and its operations' permissions name members

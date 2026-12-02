@@ -263,14 +263,16 @@ func queuePending(s QueueSpec) string {
 }
 
 // queueDue is the condition on a message m of the table that a claim
-// takes it, with now the dialect's clock: ready and due, or claimed past
-// its claim's expiry. On a queue that serializes its keys, it is also the
-// head of its key's line: no other claim holds the key, and, for a ready
-// message, no ready one of the key comes before it: by due time and ID,
-// the order a claim takes them in, so the first due; or, on a queue that
-// keeps its lines in order, by when each was created and ID, due or not,
-// so the first written.
-func queueDue(s QueueSpec, m, now string) string {
+// takes it, with now the dialect's clock and tie the tie-breaking column:
+// ready and due, or claimed past its claim's expiry. On a queue that
+// serializes its keys, it is also the head of its key's line: no other
+// claim holds the key, and, for a ready message, no ready one of the key
+// comes before it: by due time and tie (id), the order a claim takes them
+// in, so the first due; or, on a queue that keeps its lines in order, by
+// when each was created and tie (id on Postgres, rowid on SQLite so
+// multiple messages written in the same millisecond keep insertion order),
+// due or not, so the first written.
+func queueDue(s QueueSpec, m, now, tie string) string {
 	due := fmt.Sprintf("(%[1]sstate = '%[2]s' AND %[1]sdue_at <= %[3]s) OR (%[1]sstate = '%[4]s' AND %[1]sclaim_expires_at <= %[3]s)", m, ir.QueueStateReady, now, ir.QueueStateClaimed)
 	if !s.Serializes() {
 		return due
@@ -282,7 +284,7 @@ func queueDue(s QueueSpec, m, now string) string {
 	return lines(
 		"("+due+")",
 		fmt.Sprintf("    AND NOT EXISTS (SELECT 1 FROM %s AS o WHERE %s AND o.id <> m.id", s.Table, QueueKeyEquals("o", "m", s.Keys)),
-		fmt.Sprintf("      AND (o.state = '%[1]s' OR (m.state = '%[2]s' AND o.state = '%[2]s' AND (o.%[3]s, o.id) < (m.%[3]s, m.id))))", ir.QueueStateClaimed, ir.QueueStateReady, order),
+		fmt.Sprintf("      AND (o.state = '%[1]s' OR (m.state = '%[2]s' AND o.state = '%[2]s' AND (o.%[3]s, o.%[4]s) < (m.%[3]s, m.%[4]s))))", ir.QueueStateClaimed, ir.QueueStateReady, order, tie),
 	)
 }
 
@@ -317,7 +319,7 @@ func PostgresQueueStatements(spec QueueSpec) QueueStatements {
 		claim = lines(
 			"WITH due AS (",
 			"  SELECT m.id FROM "+table+" AS m",
-			"  WHERE "+queueDue(spec, "m.", "now()"),
+			"  WHERE "+queueDue(spec, "m.", "now()", "id"),
 			"  ORDER BY m.due_at, m.id",
 			"  LIMIT $1",
 			"  FOR UPDATE OF m SKIP LOCKED",
@@ -551,20 +553,24 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 		),
 	}
 	if spec.Serializes() {
+		tie := "id"
+		if spec.InOrder {
+			tie = "rowid"
+		}
 		s.Claim = lines(
 			fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
 			"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
 			"WHERE id IN (",
 			"  SELECT m.id FROM "+table+" AS m",
-			"  WHERE "+queueDue(spec, "m.", c.now(3)),
-			"  ORDER BY m.due_at, m.id",
+			"  WHERE "+queueDue(spec, "m.", c.now(3), tie),
+			"  ORDER BY m.due_at, m."+tie,
 			"  LIMIT ?1",
 			")",
 			"RETURNING "+returned,
 		)
 		s.Due = lines(
 			"SELECT 1 FROM "+table+" AS m",
-			"WHERE "+queueDue(spec, "m.", c.now(1)),
+			"WHERE "+queueDue(spec, "m.", c.now(1), tie),
 			"LIMIT 1",
 		)
 	}

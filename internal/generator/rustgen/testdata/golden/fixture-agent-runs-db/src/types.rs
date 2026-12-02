@@ -448,6 +448,9 @@ pub struct AgentRun {
     /// When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
     #[serde(default, rename = "leaseExpiresAt", skip_serializing_if = "Option::is_none")]
     pub lease_expires_at: Option<TemporalDateTime>,
+    /// The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
+    #[serde(default, rename = "leaseTtlMs", skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_ms: Option<GenericInt64>,
     /// How many leases have expired or been abandoned since the last resetExpiries.
     #[serde(default, rename = "leaseExpiries", skip_serializing_if = "Option::is_none")]
     pub lease_expiries: Option<GenericInt64>,

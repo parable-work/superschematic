@@ -29,3 +29,15 @@ type {{.Name}} struct {
 }
 {{end}}
 {{- end}}
+{{- range .WorkflowStateEnums}}
+{{goComment "" .Doc}}
+type {{.Name}} string
+
+// The values of {{.Name}}.
+const (
+{{- $enum := .Name}}
+{{- range .Members}}
+	{{$enum}}{{.Name}} {{$enum}} = {{printf "%q" .Value}}
+{{- end}}
+)
+{{end}}

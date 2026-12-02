@@ -256,6 +256,7 @@ fn the_declaration_is_the_files() {
             .field("acquiredAt")
             .field("renewedAt")
             .field("expiresAt")
+            .field("ttlMs")
             .computed("active")
             .field("expiries")
             .field("ended")
@@ -787,7 +788,7 @@ fn an_acquire_takes_the_lease_and_a_heartbeat_renews_it() {
     );
     assert_eq!(
         leased(&host),
-        json!({"holder": "wren", "token": 1, "acquiredAt": START, "renewedAt": START, "expiresAt": 1_060_000, "expiries": 0})
+        json!({"holder": "wren", "token": 1, "acquiredAt": START, "renewedAt": START, "expiresAt": 1_060_000, "ttlMs": 60_000, "expiries": 0})
     );
     assert_eq!(armed(&host), Some(1_060_000));
     assert_eq!(active(&host, 1_059_999), json!(true));
@@ -2048,4 +2049,198 @@ fn expire_holder_needs_the_override_permission() {
         refused(expire_holder(&mut host, &otto(), START, json!({})))["message"],
         "operation expireHolder of behavior Lease: must have required property 'holder'"
     );
+}
+
+/// Holder subjects and direct's sentBy are canonicalized so hyphenated
+/// (lower or upper) and base62 UUIDs match across acquire, heartbeat,
+/// writes, release, expire, and expireHolder.
+#[test]
+fn canonical_subjects_match_across_uuid_forms() {
+    const HYPHENATED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const UPPER: &str = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+    const BASE62: &str = "TMXp8QPR6yGvKuV2GZQ10";
+
+    let hyphen = caller(HYPHENATED, &[]);
+    let upper = caller(UPPER, &[]);
+    let b62 = caller(BASE62, &[]);
+    let admin = caller(HYPHENATED, &["jobs.override"]);
+
+    let mut host = hosting(job(json!({
+        "ttlMs": 60_000,
+        "overridePermission": "jobs.override",
+    })));
+    // Acquire with hyphenated UUID; stored holder is canonical base62.
+    let acq = result(invoke(
+        &mut host,
+        &hyphen,
+        START,
+        "acquire",
+        json!({}),
+        None,
+    ));
+    assert_eq!(acq["token"], 1);
+    assert_eq!(leased(&host)["holder"], BASE62);
+    // Re-acquiring with base62 UUID sees held_by_caller.
+    assert_eq!(
+        veto_of(invoke(
+            &mut host,
+            &b62,
+            START + 1000,
+            "acquire",
+            json!({}),
+            None
+        ))
+        .0,
+        "held_by_caller"
+    );
+    // Update and heartbeat work as base62 and uppercase hyphenated UUID.
+    changed(update(
+        &mut host,
+        &b62,
+        START + 2000,
+        json!({"title": "Updated"}),
+        Some(1),
+    ));
+    let dir = result(invoke(
+        &mut host,
+        &admin,
+        START + 3000,
+        "direct",
+        json!({"name": "ping"}),
+        None,
+    ));
+    assert_eq!(dir["id"], 1);
+    let hb = result(invoke(
+        &mut host,
+        &upper,
+        START + 4000,
+        "heartbeat",
+        json!({}),
+        Some(1),
+    ));
+    assert_eq!(hb["directives"][0]["createdBy"], BASE62);
+    // Acknowledge and release work across UUID forms.
+    result(invoke(
+        &mut host,
+        &b62,
+        START + 5000,
+        "acknowledge",
+        json!({"ids": [1]}),
+        Some(1),
+    ));
+    result(invoke(
+        &mut host,
+        &b62,
+        START + 6000,
+        "release",
+        json!({}),
+        Some(1),
+    ));
+    assert_eq!(leased(&host).get("holder"), None);
+    assert_eq!(leased(&host).get("ttlMs"), None);
+
+    // expire({ holder }) matches hyphenated against canonical holder.
+    result(invoke(
+        &mut host,
+        &b62,
+        START + 10_000,
+        "acquire",
+        json!({}),
+        None,
+    ));
+    let exp = result(invoke(
+        &mut host,
+        &boss(),
+        START + 11_000,
+        "expire",
+        json!({"holder": HYPHENATED}),
+        None,
+    ));
+    assert_eq!(exp, json!({"expired": true, "reason": "holder"}));
+
+    // expireHolder({ holder }) matches hyphenated against canonical holder.
+    let mut table_host = tables::Host::new(
+        core(),
+        [job(
+            json!({"ttlMs": 60_000, "overridePermission": "jobs.override"}),
+        )],
+    );
+    changed(table_host.create("Job", &alice(), START, "j1", json!({"title": "One"})));
+    result(table_host.invoke("Job", &hyphen, START, "j1", "Lease", "acquire", json!({})));
+    assert_eq!(
+        table_host.owned("Job", "j1", "Lease", "holder"),
+        json!(BASE62)
+    );
+    let out = changed(expire_holder(
+        &mut table_host,
+        &boss(),
+        START + 1000,
+        json!({"holder": UPPER}),
+    ));
+    assert_eq!(
+        out.result,
+        json!({"expired": 1, "reasons": {"holder": 1}, "ids": ["j1"]})
+    );
+}
+
+/// ttlMs is stored at acquire and cleared on release/expiry, so after
+/// maxHoldField caps an acquire or renewal and is later raised, subsequent
+/// heartbeats renew by the acquire TTL rather than the capped length or
+/// config default.
+#[test]
+fn heartbeat_keeps_acquire_ttl_after_max_hold_caps_a_renewal() {
+    let mut host = Host::new(
+        core(),
+        job(json!({
+            "ttlMs": 60_000,
+            "maxHoldField": "timeLimitMs",
+            "overridePermission": "jobs.override",
+        })),
+    );
+    changed(host.create(
+        &alice(),
+        "j1",
+        json!({"title": "Build", "timeLimitMs": 20_000}),
+    ));
+    // Acquire with ttlMs 30_000; maxHold caps initial expiresAt to START + 20_000.
+    let acq = result(invoke(
+        &mut host,
+        &wren(),
+        START,
+        "acquire",
+        json!({"ttlMs": 30_000}),
+        None,
+    ));
+    assert_eq!(acq["expiresAt"], START + 20_000);
+    assert_eq!(leased(&host)["ttlMs"], 30_000);
+    // Raise timeLimitMs to 120_000: after_change restores renewedAt + 30_000 (not config's 60_000).
+    changed(update(
+        &mut host,
+        &boss(),
+        START + 5_000,
+        json!({"timeLimitMs": 120_000}),
+        None,
+    ));
+    assert_eq!(leased(&host)["expiresAt"], START + 30_000);
+    // Heartbeat at START + 10_000 renews by acquire TTL 30_000 -> START + 40_000.
+    let hb = result(invoke(
+        &mut host,
+        &wren(),
+        START + 10_000,
+        "heartbeat",
+        json!({}),
+        Some(1),
+    ));
+    assert_eq!(hb["expiresAt"], START + 40_000);
+    assert_eq!(leased(&host)["ttlMs"], 30_000);
+    // Release clears ttlMs.
+    result(invoke(
+        &mut host,
+        &wren(),
+        START + 11_000,
+        "release",
+        json!({}),
+        Some(1),
+    ));
+    assert_eq!(leased(&host).get("ttlMs"), None);
 }

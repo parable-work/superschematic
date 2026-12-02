@@ -251,6 +251,10 @@ pub struct WorkflowConfig {
     /// first names it, with its IR type as the type's spec gives it: what
     /// decides how its value names a subject.
     pub subject_types: Vec<(String, String)>,
+    /// Each non-seat by entry mapped to the backing own field name in
+    /// `TypeSpec::fields`: the entry itself for own/audit fields, or `<rel>Id`
+    /// when `entry` names a to-one relation.
+    pub by_fields: Vec<(String, String)>,
     /// Each seat a transition's by names (`seat:<name>`, D104), once, in the
     /// order the config first names it: what the guard asks Seats' rule
     /// whether the caller is seated in.
@@ -335,6 +339,7 @@ impl WorkflowConfig {
                 _ => WorkflowRepeat::Veto,
             },
             subject_types: Vec::new(),
+            by_fields: Vec::new(),
             seats: Vec::new(),
         };
         let declared = raw.outcomes.unwrap_or_default();
@@ -390,7 +395,8 @@ impl WorkflowConfig {
                 Some((state.clone(), outcome))
             })
             .collect();
-        (config.subject_types, config.seats) = by_entries(&config.transitions, target)?;
+        (config.subject_types, config.by_fields, config.seats) =
+            by_entries(&config.transitions, target)?;
         Ok(config)
     }
 
@@ -401,6 +407,16 @@ impl WorkflowConfig {
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, type_name)| type_name.as_str())
+    }
+
+    /// The own field name backing a transition's `by` entry: the entry itself
+    /// for own/audit fields, or `<rel>Id` when `entry` names a to-one relation.
+    pub fn subject_field<'a>(&'a self, entry: &'a str) -> &'a str {
+        self.by_fields
+            .iter()
+            .find(|(name, _)| name == entry)
+            .map(|(_, backing)| backing.as_str())
+            .unwrap_or(entry)
     }
 
     /// The seat a transition's by names, by its name; `None` for a seat no
@@ -457,16 +473,14 @@ impl WorkflowConfig {
     }
 }
 
-// What a config's by entries come to: each field with its IR type, and each
-// seat.
-type ByEntries = (Vec<(String, String)>, Vec<SeatRef>);
+// What a config's by entries come to: each entry with its IR type, each entry
+// mapped to its backing own field name, and each seat.
+type ByEntries = (Vec<(String, String)>, Vec<(String, String)>, Vec<SeatRef>);
 
 // by_entries holds each transition's by to the type, in config order, each
 // entry in order, refusing the first that breaks: a seat the type's Seats
-// lacks, or of a type that implements none (D104), a field the type lacks,
-// and a field of a type that holds no subject. It is each field a by names,
-// once, in the order the config first names it, with its IR type, and each
-// seat so.
+// lacks, or of a type that implements none (D104), a field or to-one relation
+// the type lacks, and a field of a type that holds no subject.
 fn by_entries(
     transitions: &[WorkflowTransition],
     target: &ConfigTarget<'_>,
@@ -474,6 +488,7 @@ fn by_entries(
     let fields = target.fields();
     let type_name = target.type_name();
     let mut found: Vec<(String, String)> = Vec::new();
+    let mut backing: Vec<(String, String)> = Vec::new();
     let mut seated: Vec<SeatRef> = Vec::new();
     for WorkflowTransition { from, to, by, .. } in transitions {
         for entry in by {
@@ -487,7 +502,18 @@ fn by_entries(
                 }
                 continue;
             }
-            let Some(field) = fields.iter().find(|field| field.name == *entry) else {
+            let field = fields
+                .iter()
+                .find(|field| field.name == *entry)
+                .or_else(|| {
+                    fields.iter().find(|field| {
+                        field
+                            .relation
+                            .as_ref()
+                            .is_some_and(|rel| rel.name == *entry)
+                    })
+                });
+            let Some(field) = field else {
                 let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
                 let names = if names.is_empty() {
                     "none".to_owned()
@@ -508,10 +534,11 @@ fn by_entries(
             }
             if !found.iter().any(|(name, _)| name == entry) {
                 found.push((entry.clone(), field.type_name.clone()));
+                backing.push((entry.clone(), field.name.clone()));
             }
         }
     }
-    Ok((found, seated))
+    Ok((found, backing, seated))
 }
 
 // The states and transitions of a config as a type holds it.
@@ -808,9 +835,10 @@ fn is_principal(view: &View<'_, WorkflowConfig>, by: &[String]) -> Hook<bool> {
     let named = by
         .iter()
         .filter(|entry| seats::seat_name(entry).is_none())
-        .any(|field| {
-            let type_name = config.subject_type(field).unwrap_or("string");
-            names_subject(type_name, view.own_field(field).as_ref(), subject)
+        .any(|entry| {
+            let backing = config.subject_field(entry);
+            let type_name = config.subject_type(entry).unwrap_or("string");
+            names_subject(type_name, view.own_field(backing).as_ref(), subject)
         });
     if named {
         return Ok(true);

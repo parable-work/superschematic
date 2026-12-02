@@ -52,6 +52,7 @@ func jobTable(retries, live bool) *rules.Table {
 			owned("acquiredAt", "leaseAcquiredAt", "lease_acquired_at", "Temporal.DateTime"),
 			owned("renewedAt", "leaseRenewedAt", "lease_renewed_at", "Temporal.DateTime"),
 			owned("expiresAt", "leaseExpiresAt", "lease_expires_at", "Temporal.DateTime"),
+			owned("ttlMs", "leaseTtlMs", "lease_ttl_ms", "Generic.Int64"),
 			owned("expiries", "leaseExpiries", "lease_expiries", "Generic.Int64"),
 			owned("ended", "leaseEnded", "lease_ended", "Generic.JSON"),
 		},
@@ -143,6 +144,7 @@ func createJobs(t *testing.T, db *rulestest.DB) {
   lease_acquired_at %s,
   lease_renewed_at %s,
   lease_expires_at %s,
+  lease_ttl_ms %s,
   lease_expiries %s,
   lease_ended %s,
   retries_total %s,
@@ -152,7 +154,7 @@ func createJobs(t *testing.T, db *rulestest.DB) {
   retries_retry_at %s,
   deleted_at %s,
   _version %s
-)`, types.Key, types.Text, types.Text, types.Integer, types.Timestamp, types.Timestamp, types.Timestamp, types.Integer, types.JSON,
+)`, types.Key, types.Text, types.Text, types.Integer, types.Timestamp, types.Timestamp, types.Timestamp, types.Integer, types.Integer, types.JSON,
 		types.Integer, types.JSON, types.Number, types.Boolean, types.Timestamp, types.Timestamp, types.Version))
 	for _, ddl := range db.BumpVersion("job") {
 		db.Exec(t, ddl)

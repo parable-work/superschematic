@@ -69,6 +69,31 @@ func rustBehaviorAttr(member behaviortypes.Member) string {
 	return "#[serde(" + strings.Join(parts, ", ") + ")]"
 }
 
+// rustOperationAttr is a behavior operation member's serde attribute: its
+// exact JSON key when the field's name differs, a default of None that is
+// omitted when None for optional members, and deserialize_optional_nullable
+// for optional, nullable members (`Option<Option<T>>`) so absent (`None`)
+// stays distinct from explicit JSON null (`Some(None)`).
+func rustOperationAttr(member behaviortypes.Member) string {
+	var parts []string
+	if !member.Required {
+		parts = append(parts, "default")
+	}
+	if strings.TrimPrefix(rustBehaviorField(member), "r#") != member.JSON {
+		parts = append(parts, "rename = "+rustutil.Quote(member.JSON))
+	}
+	if !member.Required && member.Shape.Nullable {
+		parts = append(parts, `deserialize_with = "deserialize_optional_nullable"`)
+	}
+	if !member.Required {
+		parts = append(parts, `skip_serializing_if = "Option::is_none"`)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "#[serde(" + strings.Join(parts, ", ") + ")]"
+}
+
 // rustBehaviorType is a behavior member's Rust type: an Option for a value
 // a read may leave out or hold null for.
 func rustBehaviorType(shape behaviortypes.Shape, required bool) string {
@@ -77,8 +102,13 @@ func rustBehaviorType(shape behaviortypes.Shape, required bool) string {
 
 // rustOperationType is the Rust type of a member of a behavior operation's
 // parameters or result, as src/orm.rs writes it: a JSON value is the HTTP
-// runtime's, which orm.rs names without a serde_json of its own.
+// runtime's, which orm.rs names without a serde_json of its own. An optional,
+// nullable member is `Option<Option<T>>` so absent (`None`) stays distinct
+// from explicit JSON null (`Some(None)`).
 func rustOperationType(shape behaviortypes.Shape, required bool) string {
+	if !required && shape.Nullable {
+		return "Option<Option<" + rustShapeValueType(shape, "orm::Value") + ">>"
+	}
 	return rustShapeType(shape, required, "orm::Value")
 }
 

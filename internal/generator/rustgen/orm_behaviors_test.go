@@ -429,6 +429,11 @@ func TestRepositoriesBindNoCoreWithoutTheBehaviorsCrates(t *testing.T) {
 	for _, want := range []string{
 		"//! Order and Shipment compose behaviors (D103), whose writes go",
 		"`[paths] rules_adapter_rust` and `rules_behaviors_rust`",
+		"pub status: OrderStatusState,",
+		"pub status: Option<orm::Text<OrderStatusState>>,",
+		"pub status: ShipmentStatusState,",
+		"pub payment_status: ShipmentPaymentStatusState,",
+		"pub payment_status: Option<orm::Text<ShipmentPaymentStatusState>>,",
 	} {
 		if !strings.Contains(orm, want) {
 			t.Errorf("src/%s lacks %q", ORMFile, want)
@@ -438,5 +443,60 @@ func TestRepositoriesBindNoCoreWithoutTheBehaviorsCrates(t *testing.T) {
 		if strings.Contains(orm, unwanted) {
 			t.Errorf("src/%s holds %q, and binds no core", ORMFile, unwanted)
 		}
+	}
+}
+
+func TestOptionalNullableBehaviorParamsUseOptionOption(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		wants   []string
+	}{
+		{
+			fixture: "fixture-pool-db",
+			wants: []string{
+				"fn deserialize_optional_nullable",
+				`#[serde(default, deserialize_with = "deserialize_optional_nullable", skip_serializing_if = "Option::is_none")]`,
+				"pub rank: Option<Option<i64>>,",
+				"pub vendor: Option<Option<String>>,",
+			},
+		},
+		{
+			fixture: "fixture-calendar-db",
+			wants: []string{
+				"fn deserialize_optional_nullable",
+				`#[serde(default, rename = "timeZone", deserialize_with = "deserialize_optional_nullable", skip_serializing_if = "Option::is_none")]`,
+				"pub hours: Option<Option<DeskCalendarSetOpeningHoursParamsHours>>,",
+				"pub time_zone: Option<Option<String>>,",
+			},
+		},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			reg := registry.New(naming.Default())
+			schema, err := loader.LoadService(filepath.Join(fixturesDir, tc.fixture), loader.WithRegistry(reg))
+			if err != nil {
+				t.Fatalf("load %s: %v", tc.fixture, err)
+			}
+			output, err := Generate(schema, Options{SchemaName: tc.fixture, SQLite: true, Registry: reg})
+			if err != nil {
+				t.Fatalf("generate rust types: %v", err)
+			}
+			dir := t.TempDir()
+			if err := SetLocalPaths(output, naming.LocalPaths{}, dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteTypes(output, dir); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "src", ORMFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			orm := string(data)
+			for _, want := range tc.wants {
+				if !strings.Contains(orm, want) {
+					t.Errorf("%s src/%s lacks %q", tc.fixture, ORMFile, want)
+				}
+			}
+		})
 	}
 }

@@ -14,7 +14,8 @@
 //! update, the detail kept in the sub-table, the Workflow status names among
 //! two; composed with Lease (an exhausted row's acquire, a non-holder's
 //! attempt); and the config and recordAttempt's parameters held to the
-//! declaration file's schemas, resultField refused last.
+//! declaration file's schemas, and resultField writing kept results through
+//! an update.
 
 mod support;
 
@@ -522,9 +523,11 @@ fn the_config_is_held_to_the_type() {
         refused(base(json!({"window": {"attempts": 2, "ms": 60000}}))),
         "window caps the attempts that start, a move into retryInto or Lease's acquire: the config names no retryInto, and the type has no Lease"
     );
+    // resultField names an own field of the type; a missing field is refused.
+    assert!(define(&core, &job(base(json!({"resultField": "report"})))).is_ok());
     assert_eq!(
-        refused(base(json!({"resultField": "report"}))),
-        "resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+        refused(base(json!({"resultField": "missing"}))),
+        "resultField \"missing\" is not a field of Job (its fields: title, revision, caps, report)"
     );
     // On a type with Lease, a backoff and a window wait for its acquire.
     assert!(define(
@@ -1150,4 +1153,102 @@ fn retries_and_lease_hold_each_other() {
         error["message"],
         "behavior Retries vetoes acquire of Job j1: its retries are exhausted, so it is not taken again"
     );
+}
+
+// ---- resultField ----
+
+/// resultField writes a kept result to the target own field via cx.update;
+/// unkept attempts leave the field alone; result is refused when resultField
+/// is not configured; and a behavior vetoing the update (such as StateRules
+/// freezing resultField) rolls back the attempt.
+#[test]
+fn result_field_writes_kept_results_through_update() {
+    // Without resultField configured, passing result is refused.
+    let mut bare = hosting(job(base(json!({}))), json!({"title": "Build"}));
+    let err = refused(attempt(&mut bare, START, json!({"result": {"score": 1}})));
+    assert_eq!(err["code"], "invalid_argument");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("resultField"),
+        "unexpected error: {err}"
+    );
+
+    // Plain resultField (no keepBest): every result on a kept attempt writes.
+    let mut host = hosting(
+        job(base(json!({"resultField": "report"}))),
+        json!({"title": "Build"}),
+    );
+    let r1 = result(attempt(
+        &mut host,
+        START,
+        json!({"result": {"summary": "v1"}}),
+    ));
+    assert_eq!(r1["kept"], true);
+    assert_eq!(host.row("j1").own["report"], json!({"summary": "v1"}));
+    // Omitting result leaves the existing value untouched.
+    let r2 = result(attempt(&mut host, START + 1000, json!({})));
+    assert_eq!(r2["kept"], true);
+    assert_eq!(host.row("j1").own["report"], json!({"summary": "v1"}));
+
+    // With keepBest + minDelta + neverRegress: only kept failed attempts write.
+    let mut best = hosting(
+        job(base(json!({
+            "classes": {"timeout": {"attempts": 10}},
+            "totalAttempts": 10,
+            "resultField": "report",
+            "keepBest": {
+                "minDelta": 5,
+                "neverRegress": ["tests"]
+            }
+        }))),
+        json!({"title": "Build"}),
+    );
+    let b1 = result(attempt(
+        &mut best,
+        START,
+        json!({"failure": "timeout", "score": 10, "predicates": {"tests": true}, "result": {"v": 10}}),
+    ));
+    assert_eq!(b1["kept"], true);
+    assert_eq!(best.row("j1").own["report"], json!({"v": 10}));
+
+    // Below minDelta -> not kept, report unchanged.
+    let b2 = result(attempt(
+        &mut best,
+        START + 1000,
+        json!({"failure": "timeout", "score": 12, "predicates": {"tests": true}, "result": {"v": 12}}),
+    ));
+    assert_eq!(b2["kept"], false);
+    assert_eq!(best.row("j1").own["report"], json!({"v": 10}));
+
+    // Predicate regression -> not kept, report unchanged.
+    let b3 = result(attempt(
+        &mut best,
+        START + 2000,
+        json!({"failure": "timeout", "score": 25, "predicates": {"tests": false}, "result": {"v": 25}}),
+    ));
+    assert_eq!(b3["kept"], false);
+    assert_eq!(best.row("j1").own["report"], json!({"v": 10}));
+
+    // Meets minDelta and keeps neverRegress -> kept, report updated.
+    let b4 = result(attempt(
+        &mut best,
+        START + 3000,
+        json!({"failure": "timeout", "score": 15, "predicates": {"tests": true}, "result": {"v": 15}}),
+    ));
+    assert_eq!(b4["kept"], true);
+    assert_eq!(best.row("j1").own["report"], json!({"v": 15}));
+
+    // A behavior vetoing the update of resultField (StateRules freeze)
+    // refuses recordAttempt and leaves both report and attempt counts alone.
+    let frozen_spec = job(base(json!({"resultField": "report"}))).with(UseSpec::on_type(
+        "StateRules",
+        json!({"states": {"queued": {"frozen": ["report"]}}}),
+    ));
+    let mut frozen = hosting(frozen_spec, json!({"title": "Build", "report": {"v": 0}}));
+    let veto = refused(attempt(&mut frozen, START, json!({"result": {"v": 99}})));
+    assert_eq!(veto["code"], "vetoed");
+    assert_eq!(frozen.row("j1").own["report"], json!({"v": 0}));
+    assert_eq!(owned(&frozen, "Retries")["total"], 0);
 }

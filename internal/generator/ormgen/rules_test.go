@@ -73,8 +73,11 @@ func TestATableWhoseFieldsAreBehaviorsLeavesTheOwnedFieldsOutOfItsInputs(t *test
 	if transition.GoName != "Transition" || transition.Params != "OrderStatusTransitionParams" || transition.ResultReturn() != "*OrderStatusTransitionResult" {
 		t.Fatalf("Order's status transition = %+v", transition)
 	}
-	if len(status.Enums) != 1 || status.Enums[0].Name != "OrderStatusState" || len(status.Enums[0].Members) != 3 || status.Enums[0].Members[1].Const != "OrderStatusStatePaid" {
-		t.Fatalf("Order's status enums = %+v, want OrderStatusState of draft, paid and shipped", status.Enums)
+	if len(order.StateEnums) != 1 || order.StateEnums[0].Name != "OrderStatusState" || len(order.StateEnums[0].Members) != 3 || order.StateEnums[0].Members[1].Const != "OrderStatusStatePaid" {
+		t.Fatalf("Order's state enums = %+v, want OrderStatusState of draft, paid and shipped", order.StateEnums)
+	}
+	if len(status.Enums) != 0 {
+		t.Fatalf("Order's status operation enums = %+v, want none (aliased in query.go)", status.Enums)
 	}
 	shipment := repositoryOf(t, output, "Shipment")
 	var methods []string
@@ -106,11 +109,25 @@ func TestATableWhoseFieldsAreBehaviorsLeavesTheOwnedFieldsOutOfItsInputs(t *test
 	for _, want := range []string{
 		"func (r *ShipmentRepository) Status() ShipmentStatusOperations",
 		"func (r *ShipmentRepository) PaymentStatus() ShipmentPaymentStatusOperations",
-		"ShipmentPaymentStatusStateRefunded ShipmentPaymentStatusState = \"refunded\"",
 		"func (r *ShipmentRepository) CreateOne(ctx context.Context, input *ShipmentCreate) (*types.Shipment, error)",
 	} {
 		if !strings.Contains(string(source), want) {
 			t.Errorf("repository_shipment.go has no %q", want)
+		}
+	}
+	querySource, err := os.ReadFile(filepath.Join(outDir, "query.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"type StateFilter[T ~string] struct",
+		"type OrderStatusState = types.OrderStatusState",
+		"ShipmentPaymentStatusStateRefunded = types.ShipmentPaymentStatusStateRefunded",
+		"*StateFilter[OrderStatusState]",
+		"*StateFilter[ShipmentPaymentStatusState]",
+	} {
+		if !strings.Contains(string(querySource), want) {
+			t.Errorf("query.go has no %q", want)
 		}
 	}
 	for _, unwanted := range []string{"UpdateOneIfVersion", "DeleteOneIfVersion", "versionMiss"} {
@@ -535,6 +552,47 @@ func TestRecurrenceDueUsesLocalDateTimeScalar(t *testing.T) {
 		}
 		if dueType != "types.TemporalLocalDateTime" {
 			t.Errorf("%s.Due type = %q, want types.TemporalLocalDateTime", structName, dueType)
+		}
+	}
+}
+
+func TestOptionalNullableBehaviorParamsUseOptionalWrapper(t *testing.T) {
+	read := func(fixture, file string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := WriteORM(generateFixture(t, fixture), dir); err != nil {
+			t.Fatalf("WriteORM(%s): %v", fixture, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatalf("read %s/%s: %v", fixture, file, err)
+		}
+		return string(data)
+	}
+
+	// Pool: AccountPoolMatch optional nullable properties use rules.Optional[T] with omitzero.
+	accountRepo := read("fixture-pool-db", "repository_account.go")
+	for _, want := range []string{
+		"rules.Optional[string]",
+		"rules.Optional[int64]",
+		"`json:\"rank,omitzero\"`",
+		"`json:\"vendor,omitzero\"`",
+	} {
+		if !strings.Contains(accountRepo, want) {
+			t.Errorf("repository_account.go lacks %q", want)
+		}
+	}
+
+	// Calendar: DeskCalendarSetOpeningHoursParams unwraps nullable oneOf into rules.Optional[T].
+	deskRepo := read("fixture-calendar-db", "repository_desk.go")
+	for _, want := range []string{
+		"rules.Optional[DeskCalendarSetOpeningHoursParamsHours]",
+		"rules.Optional[string]",
+		"`json:\"hours,omitzero\"`",
+		"`json:\"timeZone,omitzero\"`",
+	} {
+		if !strings.Contains(deskRepo, want) {
+			t.Errorf("repository_desk.go lacks %q", want)
 		}
 	}
 }

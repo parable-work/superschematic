@@ -321,14 +321,14 @@ func TestWorkflowTablesOnPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create order: %v", err)
 		}
-		if order.Title != "Desk" || order.Status != string(OrderStatusStateDraft) || order.Version != 1 || millis(order.StatusEnteredAt) < before {
+		if order.Title != "Desk" || order.Status != OrderStatusStateDraft || order.Version != 1 || millis(order.StatusEnteredAt) < before {
 			t.Fatalf("order = %+v, want Desk, draft since the create, at version 1", order)
 		}
 		shipment, err := db.Shipment.CreateOne(ctx, &ShipmentCreate{Reference: "S-1"})
 		if err != nil {
 			t.Fatalf("create shipment: %v", err)
 		}
-		if shipment.Reference != "S-1" || shipment.Status != string(ShipmentStatusStatePending) || shipment.PaymentStatus != string(ShipmentPaymentStatusStateUnpaid) || shipment.Version != 1 || millis(shipment.PaymentStatusEnteredAt) < before {
+		if shipment.Reference != "S-1" || shipment.Status != ShipmentStatusStatePending || shipment.PaymentStatus != ShipmentPaymentStatusStateUnpaid || shipment.Version != 1 || millis(shipment.PaymentStatusEnteredAt) < before {
 			t.Fatalf("shipment = %+v, want S-1, pending and unpaid since the create, at version 1", shipment)
 		}
 		// The columns are where D103's layout rule puts them: the value

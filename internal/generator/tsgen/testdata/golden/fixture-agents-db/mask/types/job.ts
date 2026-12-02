@@ -17,6 +17,7 @@ export function maskSecretsJob(value: Job): Job {
     leaseAcquiredAt: value.leaseAcquiredAt,
     leaseRenewedAt: value.leaseRenewedAt,
     leaseExpiresAt: value.leaseExpiresAt,
+    leaseTtlMs: value.leaseTtlMs,
     leaseExpiries: value.leaseExpiries,
     leaseEnded: value.leaseEnded,
     retriesTotal: value.retriesTotal,

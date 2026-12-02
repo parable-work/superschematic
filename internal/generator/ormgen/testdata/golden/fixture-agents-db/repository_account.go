@@ -508,15 +508,6 @@ func (o accountBudgetOperations) Observe(ctx context.Context, id types.IdentityU
 	})
 }
 
-// AccountStatusState is a state of Account's status Workflow.
-type AccountStatusState string
-
-// The values of AccountStatusState.
-const (
-	AccountStatusStateOpen AccountStatusState = "open"
-	AccountStatusStateOut  AccountStatusState = "out"
-)
-
 // AccountStatusTransitionParams are the parameters of status's transition.
 type AccountStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

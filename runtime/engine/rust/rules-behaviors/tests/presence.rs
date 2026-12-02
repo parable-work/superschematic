@@ -1001,7 +1001,7 @@ fn a_miss_needs_the_workers_override_and_a_failed_one_leaves_the_row_as_it_was()
     );
     assert_eq!(host.owned("Session", "s1", "Presence", "missed"), false);
     assert_eq!(status_of(&host), "idle");
-    assert_eq!(holder(&host, "j1"), DEVICE_HYPHENATED);
+    assert_eq!(holder(&host, "j1"), DEVICE);
     // The deadline stays armed for the worker to try again.
     assert_eq!(armed(&host), Some(T0 + 1000 + SHORT));
 }
@@ -1022,7 +1022,7 @@ fn a_miss_leaves_the_leases_while_another_row_of_the_principal_is_present() {
         host.owned("Session", "s1", "Presence", "released"),
         json!({})
     );
-    assert_eq!(holder(&host, "j1"), DEVICE_HYPHENATED);
+    assert_eq!(holder(&host, "j1"), DEVICE);
     // When that one is missed too, the leases go, the one renewed before
     // s2's create, the principal's last sight, among them.
     changed(host.fall_due(T0 + 5000 + SHORT, &worker).remove(0).2);

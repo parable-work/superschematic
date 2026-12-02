@@ -88,6 +88,7 @@ CREATE TABLE job (
   lease_acquired_at TIMESTAMPTZ,
   lease_renewed_at TIMESTAMPTZ,
   lease_expires_at TIMESTAMPTZ,
+  lease_ttl_ms BIGINT,
   lease_expiries BIGINT,
   lease_ended JSONB,
   retries_total BIGINT,
@@ -103,6 +104,7 @@ CREATE TABLE job (
   _version BIGINT DEFAULT 1 NOT NULL,
   CONSTRAINT ck_job_revision CHECK (revision >= -9007199254740991 AND revision <= 9007199254740991),
   CONSTRAINT ck_job_lease_token CHECK (lease_token >= -9007199254740991 AND lease_token <= 9007199254740991),
+  CONSTRAINT ck_job_lease_ttl_ms CHECK (lease_ttl_ms >= -9007199254740991 AND lease_ttl_ms <= 9007199254740991),
   CONSTRAINT ck_job_lease_expiries CHECK (lease_expiries >= -9007199254740991 AND lease_expiries <= 9007199254740991),
   CONSTRAINT ck_job_retries_total CHECK (retries_total >= -9007199254740991 AND retries_total <= 9007199254740991)
 );

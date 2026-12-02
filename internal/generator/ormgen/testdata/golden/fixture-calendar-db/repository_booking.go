@@ -67,7 +67,7 @@ type BookingHoldsRetakeHoldsResult struct {
 	// nothing, and with none priced it is { amount: 0, currency: null }. Null
 	// only when the priced items' currencies differ or the sum passes what a
 	// JSON number holds exactly.
-	Total json.RawMessage `json:"total"`
+	Total *BookingHoldsRetakeHoldsResultTotal `json:"total"`
 }
 
 // BookingHoldsRetakeHoldsResultItemsItem types an item of
@@ -94,6 +94,13 @@ type BookingHoldsRetakeHoldsResultItemsItem struct {
 	UnitPrice *int64 `json:"unitPrice,omitempty"`
 }
 
+// BookingHoldsRetakeHoldsResultTotal types
+// BookingHoldsRetakeHoldsResult.total.
+type BookingHoldsRetakeHoldsResultTotal struct {
+	Amount   int64   `json:"amount"`
+	Currency *string `json:"currency"`
+}
+
 // BookingHoldsListHoldsResult is what holds's listHolds returns.
 type BookingHoldsListHoldsResult struct {
 	Items []BookingHoldsListHoldsResultItemsItem `json:"items"`
@@ -102,7 +109,7 @@ type BookingHoldsListHoldsResult struct {
 	// nothing, and with none priced it is { amount: 0, currency: null }. Null
 	// only when the priced items' currencies differ or the sum passes what a
 	// JSON number holds exactly.
-	Total json.RawMessage `json:"total"`
+	Total *BookingHoldsListHoldsResultTotal `json:"total"`
 }
 
 // BookingHoldsListHoldsResultItemsItem types an item of
@@ -142,6 +149,12 @@ type BookingHoldsListHoldsResultItemsItemCheck struct {
 	Fits bool `json:"fits"`
 	// Reason is when it would not: why.
 	Reason *string `json:"reason,omitempty"`
+}
+
+// BookingHoldsListHoldsResultTotal types BookingHoldsListHoldsResult.total.
+type BookingHoldsListHoldsResultTotal struct {
+	Amount   int64   `json:"amount"`
+	Currency *string `json:"currency"`
 }
 
 // BookingHoldsOperations are the operations of Booking's holds, a Holds
@@ -209,18 +222,6 @@ func (o bookingHoldsOperations) ListHolds(ctx context.Context, id types.Identity
 		return out, nil
 	})
 }
-
-// BookingStatusState is a state of Booking's status Workflow.
-type BookingStatusState string
-
-// The values of BookingStatusState.
-const (
-	BookingStatusStateDraft     BookingStatusState = "draft"
-	BookingStatusStateHeld      BookingStatusState = "held"
-	BookingStatusStateBooked    BookingStatusState = "booked"
-	BookingStatusStateExpired   BookingStatusState = "expired"
-	BookingStatusStateCancelled BookingStatusState = "cancelled"
-)
 
 // BookingStatusTransitionParams are the parameters of status's transition.
 type BookingStatusTransitionParams struct {

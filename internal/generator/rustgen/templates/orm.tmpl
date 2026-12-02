@@ -252,6 +252,18 @@ pub enum {{.Name}} {
 {{- end}}
 }
 {{end}}
+{{- if .ORM.HasOptionalNullableOperationMembers}}
+/// Deserializes an optional, nullable behavior operation member, keeping absent
+/// (`None`) distinct from explicit JSON `null` (`Some(None)`) and a present
+/// value (`Some(Some(value))`).
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+{{end -}}
 {{- range .ORM.OperationStructs}}
 {{rustDoc .Doc 0}}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,7 +272,7 @@ pub struct {{.Name}} {
 {{- with rustDoc .Comment 1}}
 {{.}}
 {{- end}}
-{{- with rustBehaviorAttr .}}
+{{- with rustOperationAttr .}}
     {{.}}
 {{- end}}
     pub {{rustBehaviorField .}}: {{rustOperationType .Shape .Required}},

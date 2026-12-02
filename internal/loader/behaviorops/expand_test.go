@@ -112,3 +112,91 @@ func TestRecurrenceDueUsesLocalDateTimeScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestPerOperationPermissionsOnBudgetLeaseRetriesAndSchedules(t *testing.T) {
+	reg := registry.New(naming.Default())
+	db := ir.NewSchema("ops-db", ir.SchemaKindDB)
+	db.Types["Job"] = &ir.TypeDef{
+		Name: "Job",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{
+			{
+				Name:       "Budget",
+				Implements: true,
+				Config:     json.RawMessage(`{"meters":{"tokens":{"limit":1000}},"limitPermission":"jobs.limit","observePermission":"jobs.observe"}`),
+			},
+			{
+				Name:       "Lease",
+				Implements: true,
+				Config:     json.RawMessage(`{"ttlMs":60000,"acquirePermission":"jobs.acquire","overridePermission":"jobs.override","directPermission":"jobs.direct"}`),
+			},
+			{
+				Name:       "Retries",
+				Implements: true,
+				Config:     json.RawMessage(`{"classes":{"timeout":{"attempts":3}},"totalAttempts":3,"exhaustedState":"failed","limitsPermission":"jobs.caps","permission":"jobs.attempt"}`),
+			},
+			{
+				Name:       "Schedules",
+				Implements: true,
+				Config:     json.RawMessage(`{"max":4,"kinds":["after"],"outcomes":["ok"],"permission":"jobs.schedule"}`),
+			},
+			{
+				Name:       "Workflow",
+				Implements: true,
+				Config:     json.RawMessage(`{"states":["queued","failed"],"transitions":[{"from":"queued","to":"failed"}]}`),
+			},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	if _, err := behaviorfields.Expand(db, reg); err != nil {
+		t.Fatal(err)
+	}
+	api := ir.NewSchema("ops-api", ir.SchemaKindAPI)
+	api.OperationSets = []*ir.OperationSet{{
+		Name:               "JobOps",
+		BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Job"},
+	}}
+	if _, err := Expand(api, db, reg); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string][]string{}
+	for _, op := range api.OperationSets[0].Operations {
+		if op.BehaviorOperation != nil {
+			got[op.Name] = op.BehaviorOperation.Permissions
+		}
+	}
+	want := map[string][]string{
+		"budgetReserve":           nil,
+		"budgetCheckReserve":      nil,
+		"budgetRecordUsage":       nil,
+		"budgetSettle":            nil,
+		"budgetSetLimit":          {"jobs.limit"},
+		"budgetReserveFor":        nil,
+		"budgetSettleFor":         nil,
+		"budgetRecordUsageFor":    nil,
+		"budgetObserve":           {"jobs.observe"},
+		"leaseAcquire":            {"jobs.acquire"},
+		"leaseHeartbeat":          nil,
+		"leaseRelease":            {"jobs.override"},
+		"leaseExpire":             {"jobs.override"},
+		"leaseDirect":             {"jobs.direct", "jobs.override"},
+		"leaseAcknowledge":        nil,
+		"leaseExpireHolder":       {"jobs.override"},
+		"leaseResetExpiries":      {"jobs.override"},
+		"retriesRecordAttempt":    {"jobs.attempt"},
+		"schedulesSetSchedule":    {"jobs.schedule"},
+		"schedulesPauseSchedule":  {"jobs.schedule"},
+		"schedulesResumeSchedule": {"jobs.schedule"},
+		"schedulesCancelSchedule": {"jobs.schedule"},
+		"schedulesReportRun":      {"jobs.schedule"},
+		"schedulesListSchedules":  {"jobs.schedule"},
+	}
+	for name, wantPerms := range want {
+		if !slices.Equal(got[name], wantPerms) {
+			t.Errorf("%s permissions = %v, want %v", name, got[name], wantPerms)
+		}
+	}
+}

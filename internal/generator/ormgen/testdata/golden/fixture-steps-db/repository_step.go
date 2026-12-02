@@ -212,17 +212,6 @@ func (o stepDependenciesOperations) ListBlockers(ctx context.Context, id types.I
 	})
 }
 
-// StepStatusState is a state of Step's status Workflow.
-type StepStatusState string
-
-// The values of StepStatusState.
-const (
-	StepStatusStateTodo   StepStatusState = "todo"
-	StepStatusStateDoing  StepStatusState = "doing"
-	StepStatusStateDone   StepStatusState = "done"
-	StepStatusStateFailed StepStatusState = "failed"
-)
-
 // StepStatusTransitionParams are the parameters of status's transition.
 type StepStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

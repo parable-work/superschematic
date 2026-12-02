@@ -257,7 +257,7 @@ func TestTimersTablesOnPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return row.Status
+		return string(row.Status)
 	}
 	// claim makes the row's live message of name due and claims it, as a
 	// worker would, giving back any other message the claim took.

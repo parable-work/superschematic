@@ -1852,7 +1852,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -1928,7 +1929,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -2166,10 +2168,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "otto",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Retries": {
                   "total": 1,
@@ -2258,10 +2261,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "otto",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Retries": {
                   "total": 2,
@@ -2526,10 +2530,11 @@
                 "Lease": {
                   "token": 5,
                   "expiries": 0,
-                  "expiresAt": 1100000,
+                  "ttlMs": 60000,
                   "holder": "wren",
                   "acquiredAt": 1040000,
-                  "renewedAt": 1040000
+                  "renewedAt": 1040000,
+                  "expiresAt": 1100000
                 },
                 "Retries": {
                   "total": 2,
@@ -2626,10 +2631,11 @@
                 "Lease": {
                   "token": 5,
                   "expiries": 0,
-                  "expiresAt": 1100000,
+                  "ttlMs": 60000,
                   "holder": "wren",
                   "acquiredAt": 1040000,
-                  "renewedAt": 1040000
+                  "renewedAt": 1040000,
+                  "expiresAt": 1100000
                 },
                 "Retries": {
                   "total": 3,
@@ -4577,7 +4583,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -4644,7 +4651,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -4720,7 +4728,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -4809,7 +4818,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -4908,7 +4918,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -10057,7 +10068,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10124,7 +10136,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10188,7 +10201,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "running",
@@ -10246,7 +10260,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "running",
@@ -10311,7 +10326,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "running",
@@ -10373,7 +10389,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1010000,
-                  "expiresAt": 1070000
+                  "expiresAt": 1070000,
+                  "ttlMs": 60000
                 },
                 "Workflow": {
                   "status": "running",
@@ -10479,10 +10496,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "otto",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10553,10 +10571,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "otto",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10611,10 +10630,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "otto",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10791,10 +10811,11 @@
                 "Lease": {
                   "token": 5,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "alice",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -10862,10 +10883,11 @@
                 "Lease": {
                   "token": 5,
                   "expiries": 0,
-                  "expiresAt": 1070000,
+                  "ttlMs": 60000,
                   "holder": "alice",
                   "acquiredAt": 1010000,
-                  "renewedAt": 1010000
+                  "renewedAt": 1010000,
+                  "expiresAt": 1070000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -12067,7 +12089,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1010000
+                  "expiresAt": 1010000,
+                  "ttlMs": 10000
                 },
                 "Workflow": {
                   "status": "queued",
@@ -12126,7 +12149,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1010000
+                  "expiresAt": 1010000,
+                  "ttlMs": 10000
                 },
                 "Workflow": {
                   "status": "running",
@@ -12188,7 +12212,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1005000,
-                  "expiresAt": 1015000
+                  "expiresAt": 1015000,
+                  "ttlMs": 10000
                 },
                 "Workflow": {
                   "status": "running",
@@ -13987,26 +14012,7 @@
               "kind": "define"
             }
           },
-          "expect": {
-            "refused": {
-              "code": "invalid_schema",
-              "status": 422,
-              "class": "SchemaDocumentError",
-              "message": "type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)",
-              "details": {
-                "issues": [
-                  {
-                    "use": "Retries",
-                    "index": 0,
-                    "behavior": "Retries",
-                    "kind": "rule",
-                    "path": "/config",
-                    "message": "type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-                  }
-                ]
-              }
-            }
-          }
+          "expect": {}
         },
         {
           "kind": "check",

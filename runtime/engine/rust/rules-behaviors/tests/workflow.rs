@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::{
     merge_patch, Action, Answer, Behavior, Caller, ChangeSet, Code, Command, ConfigError,
     ConfigTarget, Core, Cx, Declaration, FieldSpec, GuardRequest, Hook, Outcome, PermissionMatcher,
-    ReadRequest, Refusal, Row, RowWrite, Source, TypeSpec, UseSpec, Veto, View,
+    ReadRequest, Refusal, RelationSpec, Row, RowWrite, Source, TypeSpec, UseSpec, Veto, View,
 };
 use superschematic_rules_behaviors::{core, Workflow};
 
@@ -2127,4 +2127,92 @@ fn a_new_version_may_change_finished_as_it_may_change_outcomes() {
         .shift_remove("finished");
     host.spec = spec(&closed);
     changed(host.publish(spec(&reopen_flow())));
+}
+
+#[test]
+fn by_accepts_to_one_relation_names_updated_by_and_deleted_by() {
+    const REVIEWER_HYPHEN: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const REVIEWER_BASE62: &str = "TMXp8QPR6yGvKuV2GZQ10";
+
+    let flow = json!({
+        "states": ["open", "reviewed", "archived", "purged"],
+        "transitions": [
+            {"from": "open", "to": "reviewed", "by": ["reviewer"]},
+            {"from": "reviewed", "to": "archived", "by": ["updatedBy"]},
+            {"from": "archived", "to": "purged", "by": ["deletedBy"]}
+        ]
+    });
+    let spec = TypeSpec::new("Ticket")
+        .with(workflow(flow))
+        .with_field(FieldSpec {
+            name: "reviewerId".into(),
+            type_name: "Identity.UUID".into(),
+            date_time: false,
+            schema: None,
+            relation: Some(RelationSpec {
+                name: "reviewer".into(),
+                type_name: "User".into(),
+            }),
+        })
+        .with_field(FieldSpec::new("updatedBy", "Identity.UserID"))
+        .with_field(FieldSpec::new("deletedBy", "Identity.UserID"));
+
+    let mut host = Host {
+        core: core(),
+        spec,
+        memory: Memory::default(),
+    };
+    changed(
+        host.run(
+            &alice(),
+            START,
+            Action::Create {
+                id: Some("t1".into()),
+                own: json!({
+                    "reviewerId": REVIEWER_BASE62,
+                    "updatedBy": "editor-1",
+                    "deletedBy": "eraser-1"
+                })
+                .as_object()
+                .cloned()
+                .expect("object"),
+                params: Map::new(),
+            },
+        ),
+    );
+
+    // Non-reviewer is refused (details.by still reports "reviewer").
+    let denied = refused(host.to(&alice(), "t1", json!({"to": "reviewed"})));
+    assert_eq!(denied["details"]["vetoCode"], json!("not_principal"));
+    assert_eq!(denied["details"]["vetoDetails"]["by"], json!(["reviewer"]));
+
+    // Reviewer matching by hyphenated UUID against base62 reviewerId succeeds.
+    let reviewer = Caller::new(REVIEWER_HYPHEN, Vec::<String>::new());
+    changed(host.to(&reviewer, "t1", json!({"to": "reviewed"})));
+
+    // updatedBy authorizes reviewed -> archived.
+    assert_eq!(
+        refused(host.to(&reviewer, "t1", json!({"to": "archived"})))["details"]["vetoCode"],
+        json!("not_principal")
+    );
+    changed(host.to(
+        &Caller::new("editor-1", Vec::<String>::new()),
+        "t1",
+        json!({"to": "archived"}),
+    ));
+
+    // deletedBy authorizes archived -> purged.
+    assert_eq!(
+        refused(host.to(
+            &Caller::new("editor-1", Vec::<String>::new()),
+            "t1",
+            json!({"to": "purged"})
+        ))["details"]["vetoCode"],
+        json!("not_principal")
+    );
+    changed(host.to(
+        &Caller::new("eraser-1", Vec::<String>::new()),
+        "t1",
+        json!({"to": "purged"}),
+    ));
 }

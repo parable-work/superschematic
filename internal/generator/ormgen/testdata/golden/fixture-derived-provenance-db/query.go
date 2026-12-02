@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -1314,6 +1324,16 @@ func (f *ArticleFilter) conditions(args *[]interface{}, paramOffset int) []strin
 	return conditions
 }
 
+// TicketStatusState is a state of Ticket's status Workflow.
+type TicketStatusState = types.TicketStatusState
+
+// The values of TicketStatusState.
+const (
+	TicketStatusStateNew      = types.TicketStatusStateNew
+	TicketStatusStateTriage   = types.TicketStatusStateTriage
+	TicketStatusStateAssigned = types.TicketStatusStateAssigned
+)
+
 // TicketFilter provides filtering for Ticket queries
 type TicketFilter struct {
 	Id                 *UUIDFilter
@@ -1324,7 +1344,7 @@ type TicketFilter struct {
 	DerivedHasStale    *BoolFilter
 	DerivedHasFailed   *BoolFilter
 	ProvenanceInReview *BoolFilter
-	Status             *StringFilter
+	Status             *StateFilter[TicketStatusState]
 	StatusEnteredAt    *DateTimeFilter
 	Version            *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -1757,19 +1777,19 @@ func (f *TicketFilter) conditions(args *[]interface{}, paramOffset int) []string
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`ticket.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`ticket.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`ticket.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1778,7 +1798,7 @@ func (f *TicketFilter) conditions(args *[]interface{}, paramOffset int) []string
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(ticket.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

@@ -37,8 +37,541 @@
       "clock": {
         "fixed": 1000000
       },
-      "types": [],
-      "steps": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 4,
+                    "exhaustedState": "failed",
+                    "resultField": "report"
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "report"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "report"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "j1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "j1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "score": 0.5,
+                "result": {
+                  "ok": true
+                }
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "failure": null,
+              "score": 0.5,
+              "kept": true,
+              "total": 0,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 0
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "ok": true
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "score": 0.5,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "result": {
+                  "ok": "again"
+                }
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "failure": null,
+              "score": null,
+              "kept": true,
+              "total": 0,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 0
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "ok": "again"
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "score": 0.5,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
       "skipped": [
         {
           "step": 1,
@@ -46,49 +579,24 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 2,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 3,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 4,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
           "step": 5,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 6,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 7,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 8,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 9,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 10,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
@@ -1228,7 +1736,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -1296,7 +1805,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -1374,7 +1884,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -14805,7 +15316,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -14886,7 +15398,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -14982,7 +15495,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -16444,7 +16958,8 @@
                   "holder": "hal",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -16525,7 +17040,8 @@
                   "holder": "hal",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -16595,7 +17111,8 @@
                   "holder": "hal",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -17336,7 +17853,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -17403,7 +17921,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -17477,7 +17996,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -17567,7 +18087,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -17641,8 +18162,977 @@
       "clock": {
         "fixed": 1000000
       },
-      "types": [],
-      "steps": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 10,
+                    "exhaustedState": "failed",
+                    "resultField": "report",
+                    "keepBest": {
+                      "minDelta": 0.1,
+                      "neverRegress": [
+                        "compiles"
+                      ]
+                    }
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 10,
+                  "exhaustedState": "failed",
+                  "resultField": "report",
+                  "keepBest": {
+                    "minDelta": 0.1,
+                    "neverRegress": [
+                      "compiles"
+                    ]
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 10,
+                  "exhaustedState": "failed",
+                  "resultField": "report",
+                  "keepBest": {
+                    "minDelta": 0.1,
+                    "neverRegress": [
+                      "compiles"
+                    ]
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "j1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "j1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "timeout",
+                "score": 0.5,
+                "predicates": {
+                  "compiles": true
+                },
+                "result": {
+                  "v": 1
+                }
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "failure": "timeout",
+              "score": 0.5,
+              "kept": true,
+              "total": 1,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 1
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": 1
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.5,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "timeout",
+                "score": 0.55,
+                "predicates": {
+                  "compiles": true
+                },
+                "result": {
+                  "v": 2
+                }
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "failure": "timeout",
+              "score": 0.55,
+              "kept": false,
+              "total": 2,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 2
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": 1
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 2,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 2
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.5,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.55,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "timeout",
+                "score": 0.9,
+                "predicates": {
+                  "compiles": false
+                },
+                "result": {
+                  "v": 3
+                }
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "result": {
+              "failure": "timeout",
+              "score": 0.9,
+              "kept": false,
+              "total": 3,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 3
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": 1
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 3,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 3
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.5,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.55,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000003",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.9,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": false
+                      },
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "invalid",
+                "score": 0.9,
+                "result": {
+                  "v": 4
+                }
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "failure": "invalid",
+              "score": 0.9,
+              "kept": false,
+              "total": 4,
+              "classAttempts": {
+                "invalid": 1,
+                "rejected": 0,
+                "timeout": 3
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": 1
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 4,
+                  "classAttempts": {
+                    "invalid": 1,
+                    "rejected": 0,
+                    "timeout": 3
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.5
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.5,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.55,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000003",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.9,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": false
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000004",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "invalid",
+                      "score": 0.9,
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "invalid",
+                "score": 0.9,
+                "predicates": {
+                  "compiles": true
+                },
+                "result": {
+                  "v": 5
+                }
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "failure": "invalid",
+              "score": 0.9,
+              "kept": true,
+              "total": 5,
+              "classAttempts": {
+                "invalid": 2,
+                "rejected": 0,
+                "timeout": 3
+              },
+              "exhausted": true,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": 5
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 5,
+                  "classAttempts": {
+                    "invalid": 2,
+                    "rejected": 0,
+                    "timeout": 3
+                  },
+                  "exhausted": true,
+                  "stuck": false,
+                  "bestScore": 0.9
+                },
+                "Workflow": {
+                  "status": "failed",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.5,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.55,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000003",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.9,
+                      "kept": false,
+                      "predicates": {
+                        "compiles": false
+                      },
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000004",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "invalid",
+                      "score": 0.9,
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000005",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "invalid",
+                      "score": 0.9,
+                      "kept": true,
+                      "predicates": {
+                        "compiles": true
+                      },
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
       "skipped": [
         {
           "step": 1,
@@ -17650,64 +19140,24 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 2,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 3,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 4,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 5,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 6,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 7,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
           "step": 8,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 9,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 10,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 11,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 12,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 13,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
@@ -17716,8 +19166,545 @@
       "clock": {
         "fixed": 1000000
       },
-      "types": [],
-      "steps": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 4,
+                    "exhaustedState": "failed",
+                    "resultField": "report"
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "report"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "report"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "j1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "j1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "score": 0.2,
+                "result": {
+                  "v": "success"
+                }
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "failure": null,
+              "score": 0.2,
+              "kept": true,
+              "total": 0,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 0
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": "success"
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.2
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "score": 0.2,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "timeout",
+                "score": 0.9,
+                "result": {
+                  "v": "failure"
+                }
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "failure": "timeout",
+              "score": 0.9,
+              "kept": false,
+              "total": 1,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 1
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "report": {
+                  "v": "success"
+                }
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false,
+                  "bestScore": 0.2
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "score": 0.2,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "score": 0.9,
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
       "skipped": [
         {
           "step": 1,
@@ -17725,39 +19712,14 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 2,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 3,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 4,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 5,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 6,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
           "step": 7,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 8,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
@@ -18235,7 +20197,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -18303,7 +20266,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -18382,7 +20346,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -18477,7 +20442,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 2,
@@ -18577,7 +20543,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 2,
@@ -19683,8 +21650,439 @@
       "clock": {
         "fixed": 1000000
       },
-      "types": [],
-      "steps": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 4,
+                    "exhaustedState": "failed",
+                    "resultField": "output"
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "output"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "output"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "j1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "j1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "result": "built"
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "failure": null,
+              "score": null,
+              "kept": true,
+              "total": 0,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 0
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "output": "built"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
       "skipped": [
         {
           "step": 1,
@@ -19692,54 +22090,34 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 2,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 3,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 4,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
           "step": 5,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 6,
           "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "own-field validation is the store's, and it refuses the patch this operation holds to an update's validation: output must be at most 20 characters."
         },
         {
           "step": 7,
           "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "own-field validation is the store's, and it refuses the patch this operation holds to an update's validation: expected a string"
         },
         {
           "step": 8,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 9,
           "call": "storage.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 10,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "storage.get is outside the reference host's surface; it changes nothing"
         },
         {
           "step": 11,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
@@ -19748,8 +22126,818 @@
       "clock": {
         "fixed": 1000000
       },
-      "types": [],
-      "steps": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Lease",
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "StateRules",
+                  "config": {
+                    "states": {
+                      "queued": {
+                        "frozen": [
+                          "output"
+                        ]
+                      }
+                    }
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 4,
+                    "exhaustedState": "failed",
+                    "resultField": "output"
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "StateRules",
+                "config": {
+                  "states": {
+                    "queued": {
+                      "frozen": [
+                        "output"
+                      ]
+                    }
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "output"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Lease",
+                "anchor": "type"
+              },
+              {
+                "behavior": "StateRules",
+                "config": {
+                  "states": {
+                    "queued": {
+                      "frozen": [
+                        "output"
+                      ]
+                    }
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "resultField": "output"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "j1",
+              "own": {
+                "title": "Build"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "j1",
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "result": "built"
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior StateRules vetoes update of Job j1: Job j1 is queued, which freezes output: it does not change while it is queued",
+              "details": {
+                "behavior": "StateRules",
+                "action": "update",
+                "reason": "Job j1 is queued, which freezes output: it does not change while it is queued",
+                "vetoCode": "frozen_fields",
+                "vetoDetails": {
+                  "state": "queued",
+                  "fields": [
+                    "output"
+                  ]
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 0,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 0
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "failure": "timeout"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "failure": "timeout",
+              "score": null,
+              "kept": false,
+              "total": 1,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 1
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 0,
+                  "expiries": 0
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Lease",
+              "operation": "acquire",
+              "params": {}
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "result": {
+              "token": 1,
+              "expiresAt": 1060000,
+              "heartbeatMs": 20000
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "wren",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "queued",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "running"
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "from": "queued",
+              "to": "running"
+            },
+            "row": {
+              "own": {
+                "title": "Build"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "wren",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "running",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Job",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "wren",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "j1",
+              "useId": "Retries",
+              "operation": "recordAttempt",
+              "params": {
+                "result": "built"
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "failure": null,
+              "score": null,
+              "kept": true,
+              "total": 1,
+              "classAttempts": {
+                "invalid": 0,
+                "rejected": 0,
+                "timeout": 1
+              },
+              "exhausted": false,
+              "stuck": false,
+              "hint": null
+            },
+            "row": {
+              "own": {
+                "title": "Build",
+                "output": "built"
+              },
+              "owned": {
+                "Lease": {
+                  "token": 1,
+                  "expiries": 0,
+                  "holder": "wren",
+                  "acquiredAt": 1000000,
+                  "renewedAt": 1000000,
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
+                },
+                "Retries": {
+                  "total": 1,
+                  "classAttempts": {
+                    "invalid": 0,
+                    "rejected": 0,
+                    "timeout": 1
+                  },
+                  "exhausted": false,
+                  "stuck": false
+                },
+                "Workflow": {
+                  "status": "running",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "subRows": {
+              "Retries": {
+                "attempts": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "at": 1000000,
+                      "failure": "timeout",
+                      "kept": false,
+                      "subject": "wren"
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "at": 1000000,
+                      "kept": true,
+                      "subject": "wren"
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Lease",
+                "name": "expire",
+                "at": 1060000,
+                "payload": null
+              }
+            ]
+          }
+        }
+      ],
       "skipped": [
         {
           "step": 1,
@@ -19757,64 +22945,24 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 2,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 3,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 4,
-          "call": "instances.create",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
           "step": 5,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 6,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 7,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
           "step": 8,
           "call": "storage.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 9,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 10,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 11,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 12,
-          "call": "instances.invoke",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "storage.get is outside the reference host's surface; it changes nothing"
         },
         {
           "step": 13,
           "call": "instances.get",
-          "reason": "the scenario stopped at step 2: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
+          "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
@@ -20291,7 +23439,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -20359,7 +23508,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -20427,7 +23577,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -20505,7 +23656,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -21955,7 +25107,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -22034,7 +25187,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 0,
@@ -22112,7 +25266,8 @@
                   "holder": "wren",
                   "acquiredAt": 1000000,
                   "renewedAt": 1000000,
-                  "expiresAt": 1060000
+                  "expiresAt": 1060000,
+                  "ttlMs": 60000
                 },
                 "Retries": {
                   "total": 1,
@@ -22363,7 +25518,111 @@
     {
       "name": "Retries: its config (node) > parseConfig holds the config to the type's fields and its Workflow's states",
       "clock": "wall",
-      "types": [],
+      "types": [
+        {
+          "name": "Job",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "output",
+              "type": "string"
+            },
+            {
+              "name": "report",
+              "type": "object"
+            },
+            {
+              "name": "caps",
+              "type": "object"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Job",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "queued",
+                      "running",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "queued",
+                        "to": "running"
+                      },
+                      {
+                        "from": "running",
+                        "to": "queued"
+                      },
+                      {
+                        "from": "running",
+                        "to": "done"
+                      },
+                      {
+                        "from": "running",
+                        "to": "failed"
+                      },
+                      {
+                        "from": "queued",
+                        "to": "failed"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Retries",
+                  "config": {
+                    "classes": {
+                      "timeout": {
+                        "attempts": 3
+                      },
+                      "invalid": {
+                        "attempts": 2
+                      },
+                      "rejected": "terminal"
+                    },
+                    "totalAttempts": 4,
+                    "exhaustedState": "failed",
+                    "limitsField": "caps",
+                    "resultField": "report",
+                    "from": [
+                      "running"
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "type": "string"
+                },
+                {
+                  "name": "report",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "caps",
+                  "type": "Generic.JSON"
+                }
+              ]
+            }
+          ]
+        }
+      ],
       "steps": [
         {
           "kind": "check",
@@ -23144,6 +26403,199 @@
               }
             }
           }
+        },
+        {
+          "kind": "check",
+          "step": 10,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "limitsField": "caps",
+                  "resultField": "report",
+                  "from": [
+                    "running"
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600009,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 11,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "queued",
+                      "to": "running"
+                    },
+                    {
+                      "from": "running",
+                      "to": "queued"
+                    },
+                    {
+                      "from": "running",
+                      "to": "done"
+                    },
+                    {
+                      "from": "running",
+                      "to": "failed"
+                    },
+                    {
+                      "from": "queued",
+                      "to": "failed"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed",
+                  "limitsField": "caps",
+                  "resultField": "report",
+                  "from": [
+                    "running"
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600010,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
         }
       ],
       "skipped": [
@@ -23156,16 +26608,6 @@
           "step": 9,
           "call": "schemas.define",
           "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
-        },
-        {
-          "step": 10,
-          "call": "schemas.define",
-          "reason": "the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-        },
-        {
-          "step": 11,
-          "call": "schemas.publish",
-          "reason": "the scenario stopped at step 10: the core refuses what the engine took: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
         }
       ]
     },

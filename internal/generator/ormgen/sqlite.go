@@ -235,7 +235,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 				}
 				out.Filters = append(out.Filters, SQLiteFilter{
 					Field:      "f." + codegen.ToPascalCase(rel.FieldName) + "ID",
-					Conditions: sqliteConditions("f."+codegen.ToPascalCase(rel.FieldName)+"ID", sqlutil.FilterUUID, c.Qualified, false, clauses),
+					Conditions: sqliteConditions("f."+codegen.ToPascalCase(rel.FieldName)+"ID", sqlutil.FilterUUID, c.Qualified, false, false, clauses),
 				})
 			}
 		default:
@@ -246,7 +246,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			if f.FilterKind != "" {
 				out.Filters = append(out.Filters, SQLiteFilter{
 					Field:      "f." + codegen.ToPascalCase(f.Name),
-					Conditions: sqliteConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, c.Qualified, c.Filter == sqlutil.FilterJSON, clauses),
+					Conditions: sqliteConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, c.Qualified, c.Filter == sqlutil.FilterJSON, f.StateEnum != "", clauses),
 				})
 			}
 			if !f.IsPrimaryKey && !f.IsAuditField && !f.IsInternalMetadata && !f.IsOwned {
@@ -334,8 +334,10 @@ func sqliteRefusal(repo *Repository) string {
 
 // sqliteConditions are the conditions of a filter of kind on the member
 // field over the column qualified, on SQLite: json is a Generic.JSON
-// column, whose values compare as JSON values (sqlutil.SQLiteJSONClauses).
-func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, json bool, clauses sqlutil.Clauses) []SQLiteCondition {
+// column, whose values compare as JSON values (sqlutil.SQLiteJSONClauses);
+// asString converts named ~string enum values (Workflow state filters) to
+// string when binding SQLite args.
+func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, json, asString bool, clauses sqlutil.Clauses) []SQLiteCondition {
 	on := func(clause string) string { return strings.Replace(clause, "%s", qualified, 1) }
 	placeholder := clauses.Placeholder
 	eq, ne, in, noneOf := on(clauses.Eq), on(clauses.Ne), on(clauses.In), on(clauses.NoneOf)
@@ -345,6 +347,9 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		placeholder = j.Value
 	}
 	value := func(expr string) string {
+		if asString {
+			return "string(" + expr + ")"
+		}
 		switch kind {
 		case sqlutil.FilterUUID:
 			return "sqliteUUIDText(" + expr + ")"

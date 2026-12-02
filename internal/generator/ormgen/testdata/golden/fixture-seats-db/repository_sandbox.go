@@ -45,20 +45,6 @@ func (input *SandboxCreate) row() *types.Sandbox {
 	return row
 }
 
-// SandboxStatusState is a state of Sandbox's status Workflow.
-type SandboxStatusState string
-
-// The values of SandboxStatusState.
-const (
-	SandboxStatusStatePending     SandboxStatusState = "pending"
-	SandboxStatusStateStarting    SandboxStatusState = "starting"
-	SandboxStatusStateRunning     SandboxStatusState = "running"
-	SandboxStatusStateStopping    SandboxStatusState = "stopping"
-	SandboxStatusStateStopped     SandboxStatusState = "stopped"
-	SandboxStatusStateFailed      SandboxStatusState = "failed"
-	SandboxStatusStateUnreachable SandboxStatusState = "unreachable"
-)
-
 // SandboxStatusTransitionParams are the parameters of status's transition.
 type SandboxStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

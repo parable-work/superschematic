@@ -123,6 +123,8 @@ export interface Job {
   leaseRenewedAt?: TemporalDateTime | null;
   /** When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free. */
   leaseExpiresAt?: TemporalDateTime | null;
+  /** The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free. */
+  leaseTtlMs?: GenericInt64 | null;
   /** How many leases have expired or been abandoned since the last resetExpiries. */
   leaseExpiries?: GenericInt64 | null;
   /** How and when the last lease ended (reason and at); absent while one is held. */

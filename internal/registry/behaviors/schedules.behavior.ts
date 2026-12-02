@@ -534,6 +534,7 @@ export abstract class Schedules<C extends SchedulesConfig> {
    * unchanged. A new name needs room under max, and a row in a state endOn
    * names takes none.
    * @writes
+   * @checks permission
    */
   abstract setSchedule(params: SetScheduleParams): SetScheduleResult;
 
@@ -542,6 +543,7 @@ export abstract class Schedules<C extends SchedulesConfig> {
    * latest one, and its deadline is cleared until it resumes. A paused one is
    * answered unchanged.
    * @writes
+   * @checks permission
    */
   abstract pauseSchedule(params: PauseScheduleParams): PauseScheduleResult;
 
@@ -551,6 +553,7 @@ export abstract class Schedules<C extends SchedulesConfig> {
    * active one is answered unchanged; a row in a state endOn names resumes
    * none.
    * @writes
+   * @checks permission
    */
   abstract resumeSchedule(params: ResumeScheduleParams): ResumeScheduleResult;
 
@@ -559,6 +562,7 @@ export abstract class Schedules<C extends SchedulesConfig> {
    * toward max; it stays, finished, for its latest run's report and a read. A
    * finished one is answered unchanged.
    * @writes
+   * @checks permission
    */
   abstract cancelSchedule(params: CancelScheduleParams): CancelScheduleResult;
 
@@ -570,12 +574,14 @@ export abstract class Schedules<C extends SchedulesConfig> {
    * replaced schedule's latest run, or of an attempt other than the latest,
    * or a repeat of the outcome recorded, is answered unchanged.
    * @writes
+   * @checks permission
    */
   abstract reportRun(params: ReportRunParams): ReportRunResult;
 
   /**
    * Lists the row's schedules by name in code point order, live and finished;
    * with name, only that one.
+   * @checks permission
    */
   abstract listSchedules(params: ListSchedulesParams): ListSchedulesResult;
 

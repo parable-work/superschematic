@@ -242,18 +242,6 @@ func (o taskApprovalsOperations) ListSignOffs(ctx context.Context, id types.Iden
 	})
 }
 
-// TaskStatusState is a state of Task's status Workflow.
-type TaskStatusState string
-
-// The values of TaskStatusState.
-const (
-	TaskStatusStatePlanned   TaskStatusState = "planned"
-	TaskStatusStateWorking   TaskStatusState = "working"
-	TaskStatusStateProving   TaskStatusState = "proving"
-	TaskStatusStateDone      TaskStatusState = "done"
-	TaskStatusStateCancelled TaskStatusState = "cancelled"
-)
-
 // TaskStatusTransitionParams are the parameters of status's transition.
 type TaskStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

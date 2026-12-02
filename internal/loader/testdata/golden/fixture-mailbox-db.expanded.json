@@ -265,6 +265,18 @@
           }
         },
         {
+          "name": "leaseTtlMs",
+          "description": "The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "behavior": {
+            "use": "Lease",
+            "behavior": "Lease",
+            "field": "ttlMs"
+          }
+        },
+        {
           "name": "leaseExpiries",
           "description": "How many leases have expired or been abandoned since the last resetExpiries.",
           "typeRef": {

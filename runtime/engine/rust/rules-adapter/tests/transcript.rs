@@ -214,7 +214,7 @@ const BUDGET_FLOOR: usize = 495;
 /// sub-table) and 54 checks (D104). The scenarios that give resultField
 /// stop at their define, and those that compose Queue are left out, with
 /// their reasons.
-const RETRIES_FLOOR: usize = 250;
+const RETRIES_FLOOR: usize = 282;
 
 /// core-retries-waits' floor: 158 steps of the scenarios written by hand
 /// (D104), 118 commands, each holding its row's version (24 of them

@@ -49,7 +49,7 @@ const TRANSCRIPTS: [(&str, usize); 40] = [
     ("core-lease", 474),
     ("core-presence", 141),
     ("core-budget", 495),
-    ("core-retries", 250),
+    ("core-retries", 282),
     ("core-retries-waits", 158),
     ("core-periods-and-presence", 77),
     ("core-seats", 88),

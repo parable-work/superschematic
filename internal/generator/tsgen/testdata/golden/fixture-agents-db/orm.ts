@@ -338,6 +338,7 @@ export interface JobRow {
   leaseAcquiredAt: T.TemporalDateTime | null;
   leaseRenewedAt: T.TemporalDateTime | null;
   leaseExpiresAt: T.TemporalDateTime | null;
+  leaseTtlMs: T.GenericInt64 | null;
   leaseExpiries: T.GenericInt64 | null;
   leaseEnded: T.GenericJSON | null;
   retriesTotal: T.GenericInt64 | null;
@@ -376,6 +377,7 @@ export interface JobFilter {
   leaseAcquiredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   leaseRenewedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   leaseExpiresAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
+  leaseTtlMs?: NumberFilter<T.GenericInt64> & NullFilter;
   leaseExpiries?: NumberFilter<T.GenericInt64> & NullFilter;
   leaseEnded?: JsonFilter<T.GenericJSON> & NullFilter;
   retriesTotal?: NumberFilter<T.GenericInt64> & NullFilter;
@@ -396,10 +398,10 @@ export interface JobFilter {
 }
 
 /** The members findOne and findMany order rows of Job by. */
-export type JobOrderField = "id" | "title" | "revision" | "leaseHolder" | "leaseToken" | "leaseAcquiredAt" | "leaseRenewedAt" | "leaseExpiresAt" | "leaseExpiries" | "leaseEnded" | "retriesTotal" | "retriesClassAttempts" | "retriesBestScore" | "retriesExhausted" | "retriesStuck" | "retriesRetryAt" | "retriesFailingSince" | "retriesKeyedBy" | "status" | "statusEnteredAt" | "_version";
+export type JobOrderField = "id" | "title" | "revision" | "leaseHolder" | "leaseToken" | "leaseAcquiredAt" | "leaseRenewedAt" | "leaseExpiresAt" | "leaseTtlMs" | "leaseExpiries" | "leaseEnded" | "retriesTotal" | "retriesClassAttempts" | "retriesBestScore" | "retriesExhausted" | "retriesStuck" | "retriesRetryAt" | "retriesFailingSince" | "retriesKeyedBy" | "status" | "statusEnteredAt" | "_version";
 
 /** The members findPage orders rows of Job by (D60, amended); ties break by id. */
-export type JobSortField = "id" | "title" | "revision" | "leaseHolder" | "leaseToken" | "leaseAcquiredAt" | "leaseRenewedAt" | "leaseExpiresAt" | "leaseExpiries" | "retriesTotal" | "retriesBestScore" | "retriesRetryAt" | "retriesFailingSince" | "retriesKeyedBy" | "status" | "statusEnteredAt";
+export type JobSortField = "id" | "title" | "revision" | "leaseHolder" | "leaseToken" | "leaseAcquiredAt" | "leaseRenewedAt" | "leaseExpiresAt" | "leaseTtlMs" | "leaseExpiries" | "retriesTotal" | "retriesBestScore" | "retriesRetryAt" | "retriesFailingSince" | "retriesKeyedBy" | "status" | "statusEnteredAt";
 
 /** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
 export type JobUniqueKey = readonly ["id"];
@@ -533,6 +535,7 @@ export const jobTable: TableDefinition = {
     { name: "leaseAcquiredAt", column: "lease_acquired_at", field: "leaseAcquiredAt", qualified: "job.lease_acquired_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "leaseRenewedAt", column: "lease_renewed_at", field: "leaseRenewedAt", qualified: "job.lease_renewed_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "leaseExpiresAt", column: "lease_expires_at", field: "leaseExpiresAt", qualified: "job.lease_expires_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "leaseTtlMs", column: "lease_ttl_ms", field: "leaseTtlMs", qualified: "job.lease_ttl_ms", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "leaseExpiries", column: "lease_expiries", field: "leaseExpiries", qualified: "job.lease_expiries", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "leaseEnded", column: "lease_ended", field: "leaseEnded", qualified: "job.lease_ended", json: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "retriesTotal", column: "retries_total", field: "retriesTotal", qualified: "job.retries_total", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -548,12 +551,12 @@ export const jobTable: TableDefinition = {
     { name: "_version", column: "_version", field: "_version", qualified: "job._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\"",
-    qualifiedColumns: "\"job\".\"id\", \"job\".\"title\", \"job\".\"revision\", \"job\".\"lease_holder\", \"job\".\"lease_token\", \"job\".\"lease_acquired_at\", \"job\".\"lease_renewed_at\", \"job\".\"lease_expires_at\", \"job\".\"lease_expiries\", \"job\".\"lease_ended\", \"job\".\"retries_total\", \"job\".\"retries_class_attempts\", \"job\".\"retries_best_score\", \"job\".\"retries_exhausted\", \"job\".\"retries_stuck\", \"job\".\"retries_retry_at\", \"job\".\"retries_failing_since\", \"job\".\"retries_keyed_by\", \"job\".\"status\", \"job\".\"status_entered_at\", \"job\".\"_version\"",
+    columns: "\"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"job\".\"id\", \"job\".\"title\", \"job\".\"revision\", \"job\".\"lease_holder\", \"job\".\"lease_token\", \"job\".\"lease_acquired_at\", \"job\".\"lease_renewed_at\", \"job\".\"lease_expires_at\", \"job\".\"lease_ttl_ms\", \"job\".\"lease_expiries\", \"job\".\"lease_ended\", \"job\".\"retries_total\", \"job\".\"retries_class_attempts\", \"job\".\"retries_best_score\", \"job\".\"retries_exhausted\", \"job\".\"retries_stuck\", \"job\".\"retries_retry_at\", \"job\".\"retries_failing_since\", \"job\".\"retries_keyed_by\", \"job\".\"status\", \"job\".\"status_entered_at\", \"job\".\"_version\"",
     selectColumn: "\"job\".\"%s\"",
-    getOne: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE id = $1",
+    getOne: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE id = $1",
     getOneFields: "SELECT %s FROM job WHERE id = $1",
-    getMany: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -571,18 +574,18 @@ export const jobTable: TableDefinition = {
     insert: "INSERT INTO job (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO job (%s) VALUES %s RETURNING %s",
     update: "UPDATE job SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\"",
+    returning: " RETURNING \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\"",
     updateMany: "UPDATE job SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM job WHERE id = $1",
     deleteMany: "DELETE FROM job%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },
   },
 };
 
@@ -1397,6 +1400,12 @@ export const fixtureAgentsDbRules: RulesLayout = {
               "column": "lease_expires_at",
               "type": "Temporal.DateTime",
               "convert": "epochMillis"
+            },
+            {
+              "name": "ttlMs",
+              "field": "leaseTtlMs",
+              "column": "lease_ttl_ms",
+              "type": "Generic.Int64"
             },
             {
               "name": "expiries",

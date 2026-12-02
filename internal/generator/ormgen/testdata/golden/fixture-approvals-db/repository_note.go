@@ -53,15 +53,6 @@ func (input *NoteCreate) row() *types.Note {
 	return row
 }
 
-// NoteStatusState is a state of Note's status Workflow.
-type NoteStatusState string
-
-// The values of NoteStatusState.
-const (
-	NoteStatusStateDraft     NoteStatusState = "draft"
-	NoteStatusStatePublished NoteStatusState = "published"
-)
-
 // NoteStatusTransitionParams are the parameters of status's transition.
 type NoteStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

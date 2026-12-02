@@ -415,6 +415,10 @@ type ModuleOutput struct {
 	// (D58), written as behaviors.go. Nil when no type composes one.
 	Behaviors []behaviortypes.Type
 
+	// WorkflowStateEnums are the state enums of field-anchored Workflow
+	// columns on DB tables (D104), written to behaviors.go when non-empty.
+	WorkflowStateEnums []behaviortypes.Enum
+
 	// StateMachines are the schema's @stateMachine declarations (D118),
 	// each with the terminal states and the moves its helpers in
 	// state_machines.go answer by. Nil when no type declares one.
@@ -581,6 +585,22 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	shapes := codegen.GoOptionalShapes{KeepZero: opts.Naming.Go.KeepsOptionalZero()}
 	output.Types = convertTypes(objectTypes, output.Scalars, false, enumLookup, importAliases, unionNames, shapes)
 	output.Types = append(output.Types, convertTypes(inputTypes, output.Scalars, true, enumLookup, importAliases, unionNames, shapes)...)
+	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
+		return nil, err
+	}
+	if workflowFields := buildWorkflowStateEnums(schema, output); len(workflowFields) > 0 {
+		for i := range output.Types {
+			fields := workflowFields[output.Types[i].Name]
+			if len(fields) == 0 {
+				continue
+			}
+			for j := range output.Types[i].Fields {
+				if enumName := fields[output.Types[i].Fields[j].Name]; enumName != "" {
+					output.Types[i].Fields[j].GoType = enumName
+				}
+			}
+		}
+	}
 	if err := annotateVariantFields(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}
@@ -663,9 +683,6 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		}
 	}
 
-	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
-		return nil, err
-	}
 	if output.StateMachines, err = buildStateMachines(schema, opts.Dependencies, output); err != nil {
 		return nil, err
 	}

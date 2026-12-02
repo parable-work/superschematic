@@ -46,9 +46,21 @@ func (input *DeskCreate) row() *types.Desk {
 // setOpeningHours.
 type DeskCalendarSetOpeningHoursParams struct {
 	// Hours is the instance's hours, or null for the config's.
-	Hours json.RawMessage `json:"hours,omitempty"`
+	Hours rules.Optional[DeskCalendarSetOpeningHoursParamsHours] `json:"hours,omitzero"`
 	// TimeZone is the instance's time zone, or null for the config's.
-	TimeZone json.RawMessage `json:"timeZone,omitempty"`
+	TimeZone rules.Optional[string] `json:"timeZone,omitzero"`
+}
+
+// DeskCalendarSetOpeningHoursParamsHours types
+// DeskCalendarSetOpeningHoursParams.hours.
+type DeskCalendarSetOpeningHoursParamsHours struct {
+	Fri [][]json.RawMessage `json:"fri,omitempty"`
+	Mon [][]json.RawMessage `json:"mon,omitempty"`
+	Sat [][]json.RawMessage `json:"sat,omitempty"`
+	Sun [][]json.RawMessage `json:"sun,omitempty"`
+	Thu [][]json.RawMessage `json:"thu,omitempty"`
+	Tue [][]json.RawMessage `json:"tue,omitempty"`
+	Wed [][]json.RawMessage `json:"wed,omitempty"`
 }
 
 // DeskCalendarSetOpeningHoursResult is what calendar's setOpeningHours

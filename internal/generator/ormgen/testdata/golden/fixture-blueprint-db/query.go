@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -867,13 +877,23 @@ type JobPage struct {
 // Filters and Update Structs
 // ========================================
 
+// BatchStatusState is a state of Batch's status Workflow.
+type BatchStatusState = types.BatchStatusState
+
+// The values of BatchStatusState.
+const (
+	BatchStatusStateRunning = types.BatchStatusStateRunning
+	BatchStatusStateDone    = types.BatchStatusStateDone
+	BatchStatusStateFailed  = types.BatchStatusStateFailed
+)
+
 // BatchFilter provides filtering for Batch queries
 type BatchFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	Topic           *StringFilter
 	Flags           *ArrayStringFilter
-	Status          *StringFilter
+	Status          *StateFilter[BatchStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// Jobs keeps the rows that some Job row the filter
@@ -1128,19 +1148,19 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`batch.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`batch.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`batch.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1149,7 +1169,7 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(batch.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1350,13 +1370,24 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	return conditions
 }
 
+// JobStatusState is a state of Job's status Workflow.
+type JobStatusState = types.JobStatusState
+
+// The values of JobStatusState.
+const (
+	JobStatusStateQueued  = types.JobStatusStateQueued
+	JobStatusStateRunning = types.JobStatusStateRunning
+	JobStatusStateDone    = types.JobStatusStateDone
+	JobStatusStateFailed  = types.JobStatusStateFailed
+)
+
 // JobFilter provides filtering for Job queries
 type JobFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	Step            *StringFilter
 	Topic           *StringFilter
-	Status          *StringFilter
+	Status          *StateFilter[JobStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// BatchID allows filtering by foreign key
@@ -1635,19 +1666,19 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`job.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`job.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`job.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1656,7 +1687,7 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(job.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

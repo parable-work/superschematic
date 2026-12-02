@@ -3359,19 +3359,24 @@ fn compare_record(checks: &mut Checks<'_>, expected: &Value, actual: &Value) {
     checks.eq("behaviors", expected_behaviors, &actual_behaviors);
 }
 
-// without_table_index_fields leaves table-only indexed columns (Derived's
-// hasStale and hasFailed, #597) out of actual when the recording predates
-// them and omits them from expected. Hand-written core scenarios list them
-// explicitly and compare them as written.
+// without_table_index_fields leaves table-only columns (Derived's hasStale
+// and hasFailed, #597; Lease's ttlMs, #588) out of actual when the recording
+// predates them and omits them from expected. Hand-written core scenarios
+// list them explicitly and compare them as written.
 fn without_table_index_fields(expected: &Value, actual: &Value) -> Value {
     let mut actual = actual.clone();
-    if let (Some(want), Some(got)) = (
-        expected.get("Derived").and_then(Value::as_object),
-        actual.get_mut("Derived").and_then(Value::as_object_mut),
-    ) {
-        for field in ["hasStale", "hasFailed"] {
-            if !want.contains_key(field) {
-                got.remove(field);
+    for (behavior, fields) in [
+        ("Derived", &["hasStale", "hasFailed"][..]),
+        ("Lease", &["ttlMs"][..]),
+    ] {
+        if let (Some(want), Some(got)) = (
+            expected.get(behavior).and_then(Value::as_object),
+            actual.get_mut(behavior).and_then(Value::as_object_mut),
+        ) {
+            for field in fields {
+                if !want.contains_key(*field) {
+                    got.remove(*field);
+                }
             }
         }
     }
@@ -3416,19 +3421,25 @@ fn compare_events(checks: &mut Checks<'_>, expected: &Value, actual: &Value) {
             _ => &[],
         };
         for part in parts {
-            checks.eq(
-                &at(&format!("change.{part}")),
-                change.get(*part).unwrap_or(&empty),
-                mine.get(*part).unwrap_or(&empty),
-            );
+            let want = change.get(*part).unwrap_or(&empty);
+            let got = mine.get(*part).unwrap_or(&empty);
+            if *part == "behaviors" {
+                let got = without_table_index_fields(want, got);
+                checks.eq(&at(&format!("change.{part}")), want, &got);
+            } else {
+                checks.eq(&at(&format!("change.{part}")), want, got);
+            }
         }
         if recorded["kind"].as_str() == Some("operation") {
             for part in ["data", "behaviors"] {
-                checks.eq(
-                    &at(&format!("change.patch.{part}")),
-                    change["patch"].get(part).unwrap_or(&empty),
-                    mine["patch"].get(part).unwrap_or(&empty),
-                );
+                let want = change["patch"].get(part).unwrap_or(&empty);
+                let got = mine["patch"].get(part).unwrap_or(&empty);
+                if part == "behaviors" {
+                    let got = without_table_index_fields(want, got);
+                    checks.eq(&at(&format!("change.patch.{part}")), want, &got);
+                } else {
+                    checks.eq(&at(&format!("change.patch.{part}")), want, got);
+                }
             }
         }
     }

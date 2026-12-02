@@ -775,9 +775,8 @@ fn pick_pushes_match_to_the_host_and_checks_it_again() {
         pick(&mut host, T0, json!({"match": {"vendor": "nobody"}})),
         json!({"member": null})
     );
-    // A null member is absent (D12): it asks the host for no equality, a
-    // member with no value is not what it keeps, and a prefer of nulls
-    // alone prefers every member.
+    // An explicit null member matches rows whose field has no value (null or
+    // absent): it pushes null (IS NULL) to the host and filters in keeps().
     host.tables.loose = false;
     assert_eq!(
         pick(
@@ -785,31 +784,37 @@ fn pick_pushes_match_to_the_host_and_checks_it_again() {
             T0,
             json!({"match": {"rank": null, "vendor": "openai"}})
         ),
-        member("a3", "open", json!(3), true)
+        member("a4", "open", Value::Null, true)
     );
     let last = host.tables.rows_read.last().cloned().expect("a read");
     assert_eq!(
         last,
         ReadRequest::rows(
             "Account",
-            Map::from_iter([("vendor".to_owned(), json!("openai"))]),
+            Map::from_iter([
+                ("rank".to_owned(), Value::Null),
+                ("vendor".to_owned(), json!("openai")),
+            ]),
             Vec::new(),
             None
         )
     );
+    // prefer with null prefers rows whose field has no value (a4 has no rank).
     assert_eq!(
-        pick(
-            &mut host,
-            T0,
-            json!({"prefer": {"vendor": null}, "exclude": ["a1"]})
-        ),
-        member("a2", "open", json!(2), true)
+        pick(&mut host, T0, json!({"prefer": {"rank": null}})),
+        member("a4", "open", Value::Null, true)
     );
-    // A null member of a name no own field has is absent too.
-    assert_eq!(
-        pick(&mut host, T0, json!({"match": {"nobody": null}})),
-        member("a1", "open", json!(1), true)
-    );
+    // A null member of an unknown field is refused like any other unknown field.
+    let refusal = refused(pick_as(
+        &mut host,
+        &alice(),
+        T0,
+        json!({"match": {"nobody": null}}),
+    ));
+    assert_eq!(refusal["code"], "invalid_argument");
+    assert!(refusal["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Account has no own field nobody")));
 }
 
 #[test]
@@ -1043,4 +1048,217 @@ fn pool_joins_a_type_with_rows_and_does_not_leave_one() {
     assert_eq!(publish(&with, &without, false), None);
     let narrower = pooled(json!({"order": "rank", "outForMs": 60_000, "recheckAfterMs": 1000}));
     assert_eq!(publish(&with, &narrower, true), None);
+}
+
+#[test]
+fn pick_matches_and_prefers_workflow_states_and_owned_fields() {
+    let wf = json!({
+        "states": ["warming", "active", "draining"],
+        "transitions": [
+            {"from": "warming", "to": "active"},
+            {"from": "active", "to": "draining"}
+        ]
+    });
+    let spec = account(vec![
+        UseSpec::on_field("status", "Workflow", wf),
+        UseSpec::on_type("Lease", json!({"ttlMs": 60_000})),
+        UseSpec::on_type("Pool", config()),
+    ]);
+    let mut host = hosting(
+        spec,
+        &[
+            ("a1", "anthropic", "account", Some(1)),
+            ("a2", "anthropic", "account", Some(2)),
+            ("a3", "anthropic", "account", Some(3)),
+        ],
+    );
+    // Transition a2 and a3 to active; leave a1 warming.
+    changed(host.invoke(
+        "Account",
+        &alice(),
+        T0,
+        "a2",
+        "status",
+        "transition",
+        json!({"to": "active"}),
+    ));
+    changed(host.invoke(
+        "Account",
+        &alice(),
+        T0,
+        "a3",
+        "status",
+        "transition",
+        json!({"to": "active"}),
+    ));
+    // Lease a2 to DANA (stored in canonical base62).
+    changed(host.invoke(
+        "Account",
+        &Caller::new(DANA_HYPHENATED, Vec::<String>::new()),
+        T0,
+        "a2",
+        "Lease",
+        "acquire",
+        json!({}),
+    ));
+
+    // Field-anchored Workflow state match (`status`) is filtered in memory and not pushed in `equal`.
+    assert_eq!(
+        pick(
+            &mut host,
+            T0,
+            json!({"match": {"status": "active", "vendor": "anthropic"}})
+        ),
+        member("a2", "open", json!(2), true)
+    );
+    let last = host.tables.rows_read.last().cloned().expect("a read");
+    let ReadRequest::Rows { equal, .. } = last else {
+        panic!("expected ReadRequest::Rows");
+    };
+    assert_eq!(
+        equal,
+        Map::from_iter([("vendor".to_owned(), json!("anthropic"))])
+    );
+
+    // Prefer by Workflow state picks active a2 over lower-rank warming a1.
+    assert_eq!(
+        pick(&mut host, T0, json!({"prefer": {"status": "active"}})),
+        member("a2", "open", json!(2), true)
+    );
+
+    // Qualified owned field Lease.holder matches across hyphenated/base62 UUID forms.
+    assert_eq!(
+        pick(
+            &mut host,
+            T0,
+            json!({"match": {"Lease.holder": DANA_HYPHENATED}})
+        ),
+        member("a2", "open", json!(2), true)
+    );
+
+    // Qualified owned field Lease.holder: null picks an unleased active member (a3).
+    assert_eq!(
+        pick(
+            &mut host,
+            T0,
+            json!({"match": {"status": "active", "Lease.holder": null}})
+        ),
+        member("a3", "open", json!(3), true)
+    );
+
+    // Unknown qualified owned field is refused.
+    let refusal = refused(pick_as(
+        &mut host,
+        &alice(),
+        T0,
+        json!({"match": {"Lease.missing": "x"}}),
+    ));
+    assert_eq!(refusal["code"], "invalid_argument");
+    assert!(refusal["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("Account has no owned field Lease.missing")));
+}
+
+#[test]
+fn pick_filters_rows_by_d156_audience() {
+    let spec = pooled(config())
+        .with_field(FieldSpec::new("effectiveAudience", "Identity.UUID"))
+        .with_field(FieldSpec::new("effectiveAgents", "string"));
+    let mut host = Host::new(core(), [spec]);
+
+    // a1: private to DANA (rank 1, agent access blocked).
+    changed(host.create(
+        "Account",
+        &alice(),
+        T0,
+        "a1",
+        json!({
+            "name": "a1",
+            "vendor": "anthropic",
+            "kind": "account",
+            "owner": DANA,
+            "rank": 1,
+            "effectiveAudience": [DANA],
+            "effectiveAgents": "none"
+        }),
+    ));
+    // a2: private to DANA (rank 2, agent readOnly allowed).
+    changed(host.create(
+        "Account",
+        &alice(),
+        T0,
+        "a2",
+        json!({
+            "name": "a2",
+            "vendor": "anthropic",
+            "kind": "account",
+            "owner": DANA,
+            "rank": 2,
+            "effectiveAudience": [DANA],
+            "effectiveAgents": "readOnly"
+        }),
+    ));
+    // a3: visible to everyone (effectiveAudience null, rank 3, agent followRole).
+    changed(host.create(
+        "Account",
+        &alice(),
+        T0,
+        "a3",
+        json!({
+            "name": "a3",
+            "vendor": "anthropic",
+            "kind": "account",
+            "owner": DANA,
+            "rank": 3,
+            "effectiveAgents": "followRole"
+        }),
+    ));
+
+    // DANA (hyphenated UUID) sees a1 (lowest rank).
+    let dana = Caller::new(DANA_HYPHENATED, Vec::<String>::new());
+    assert_eq!(
+        result(pick_as(&mut host, &dana, T0, json!({}))),
+        member("a1", "open", json!(1), true)
+    );
+
+    // An agent acting for DANA skips a1 (effectiveAgents: "none") and picks a2.
+    let agent_for_dana = Caller::new("agent-run-1", Vec::<String>::new())
+        .run_of("helper")
+        .acting_for(DANA_HYPHENATED);
+    assert_eq!(
+        result(pick_as(&mut host, &agent_for_dana, T0, json!({}))),
+        member("a2", "open", json!(2), true)
+    );
+
+    // Another user (bob) sees only the public member a3.
+    let bob = Caller::new("bob", Vec::<String>::new());
+    assert_eq!(
+        result(pick_as(&mut host, &bob, T0, json!({}))),
+        member("a3", "open", json!(3), true)
+    );
+
+    // A system caller (empty subject, no kind, no acting_for) sees every row.
+    assert_eq!(
+        result(pick_as(&mut host, &Caller::default(), T0, json!({}))),
+        member("a1", "open", json!(1), true)
+    );
+
+    // Mark a1 and a3 out: bob sees a3's until (not a1's earlier until); if a3 is
+    // excluded and a1 is invisible to bob, bob gets no until leak from a1.
+    mark_out(
+        &mut host,
+        T0,
+        "a1",
+        json!({"until": T0 + 10_000, "reason": "a1-out"}),
+    );
+    mark_out(
+        &mut host,
+        T0,
+        "a3",
+        json!({"until": T0 + 60_000, "reason": "a3-out"}),
+    );
+    assert_eq!(
+        result(pick_as(&mut host, &bob, T0, json!({}))),
+        json!({"member": null, "until": T0 + 60_000})
+    );
 }

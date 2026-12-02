@@ -1905,11 +1905,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "reserve",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/reserve",
@@ -1960,11 +1956,7 @@
             "key": "id",
             "use": "Budget",
             "behavior": "Budget",
-            "operation": "checkReserve",
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "operation": "checkReserve"
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/check-reserve",
@@ -2015,11 +2007,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "recordUsage",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/record-usage",
@@ -2070,11 +2058,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "settle",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/settle",
@@ -2127,8 +2111,7 @@
             "operation": "setLimit",
             "writes": true,
             "permissions": [
-              "accounts.limits",
-              "accounts.observe"
+              "accounts.limits"
             ]
           },
           "httpMethod": "POST",
@@ -2180,11 +2163,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "reserveFor",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/reserve-for",
@@ -2235,11 +2214,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "settleFor",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/settle-for",
@@ -2290,11 +2265,7 @@
             "use": "Budget",
             "behavior": "Budget",
             "operation": "recordUsageFor",
-            "writes": true,
-            "permissions": [
-              "accounts.limits",
-              "accounts.observe"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/record-usage-for",
@@ -2347,7 +2318,6 @@
             "operation": "observe",
             "writes": true,
             "permissions": [
-              "accounts.limits",
               "accounts.observe"
             ]
           },
@@ -2461,10 +2431,7 @@
             "use": "Lease",
             "behavior": "Lease",
             "operation": "acquire",
-            "writes": true,
-            "permissions": [
-              "jobs.override"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "job/{id}/lease/acquire",
@@ -2515,10 +2482,7 @@
             "use": "Lease",
             "behavior": "Lease",
             "operation": "heartbeat",
-            "writes": true,
-            "permissions": [
-              "jobs.override"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "job/{id}/lease/heartbeat",
@@ -2731,10 +2695,7 @@
             "use": "Lease",
             "behavior": "Lease",
             "operation": "acknowledge",
-            "writes": true,
-            "permissions": [
-              "jobs.override"
-            ]
+            "writes": true
           },
           "httpMethod": "POST",
           "restPath": "job/{id}/lease/acknowledge",

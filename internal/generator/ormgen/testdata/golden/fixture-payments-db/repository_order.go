@@ -475,17 +475,6 @@ func (o orderPaymentsOperations) SettleRefundFor(ctx context.Context, id types.I
 	})
 }
 
-// OrderStatusState is a state of Order's status Workflow.
-type OrderStatusState string
-
-// The values of OrderStatusState.
-const (
-	OrderStatusStateCart      OrderStatusState = "cart"
-	OrderStatusStateHeld      OrderStatusState = "held"
-	OrderStatusStatePlaced    OrderStatusState = "placed"
-	OrderStatusStateCancelled OrderStatusState = "cancelled"
-)
-
 // OrderStatusTransitionParams are the parameters of status's transition.
 type OrderStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

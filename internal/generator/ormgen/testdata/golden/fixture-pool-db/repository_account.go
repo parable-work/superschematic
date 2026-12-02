@@ -137,16 +137,16 @@ type AccountPoolPickParams struct {
 // AccountPoolMatch is the members of Account's Pool a pick keeps, or tries
 // first, by the values own fields of Account hold; every member when absent.
 type AccountPoolMatch struct {
-	// Kind is the value Account's kind holds.
-	Kind *string `json:"kind,omitempty"`
-	// Name is the value Account's name holds.
-	Name *string `json:"name,omitempty"`
-	// Owner is the value Account's owner holds.
-	Owner *string `json:"owner,omitempty"`
-	// Rank is the value Account's rank holds.
-	Rank *int64 `json:"rank,omitempty"`
-	// Vendor is the value Account's vendor holds.
-	Vendor *string `json:"vendor,omitempty"`
+	// Kind is the value Account's kind holds, or null to match no value.
+	Kind rules.Optional[string] `json:"kind,omitzero"`
+	// Name is the value Account's name holds, or null to match no value.
+	Name rules.Optional[string] `json:"name,omitzero"`
+	// Owner is the value Account's owner holds, or null to match no value.
+	Owner rules.Optional[string] `json:"owner,omitzero"`
+	// Rank is the value Account's rank holds, or null to match no value.
+	Rank rules.Optional[int64] `json:"rank,omitzero"`
+	// Vendor is the value Account's vendor holds, or null to match no value.
+	Vendor rules.Optional[string] `json:"vendor,omitzero"`
 }
 
 // AccountPoolPickResult is what pool's pick returns.

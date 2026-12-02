@@ -7066,19 +7066,7 @@
               }
             }
           ],
-          "error": {
-            "class": "SchemaDocumentError",
-            "code": "invalid_schema",
-            "message": "schema: /types/Job/behaviors/0/config: type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)",
-            "details": {
-              "issues": [
-                {
-                  "path": "/types/Job/behaviors/0/config",
-                  "message": "type Job: behavior Retries config: resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-                }
-              ]
-            }
-          }
+          "expect": null
         },
         {
           "engine": "e1",

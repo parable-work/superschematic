@@ -7,16 +7,14 @@
 use superschematic_rules_testkit::{ported, replay_path, scenario_path};
 
 /// The steps of `workqueue-retries.json` the replayer maps and compares:
-/// 290 of its 379, in 16 of its 21 scenarios. The 89 it skips: the 36 steps
+/// 338 of its 379, in 19 of its 21 scenarios. The 41 it skips: the 36 steps
 /// of the scenarios that compose Queue, which folds into @queue (D103,
-/// D104); the 52 of the five scenarios whose config gives resultField,
-/// which a table's Retries refuses (a kept result written through an update
-/// an operation makes waits for Revisions, D103 step 4), each stopping at
-/// its define with the core's reason; and the define the engine's requires
-/// check refused, a type with Retries and no Workflow, which the core
-/// refuses in its own words. The `open` steps that run count but compare
-/// nothing.
-const FLOOR: usize = 290;
+/// D104); the two own-field validation steps in the resultField validation
+/// scenario (own-field validation is the store's) and two `storage.get`
+/// steps; and the define the engine's requires check refused, a type with
+/// Retries and no Workflow, which the core refuses in its own words. The
+/// `open` steps that run count but compare nothing.
+const FLOOR: usize = 338;
 
 #[test]
 fn retries_scenarios_replay_on_the_core() {

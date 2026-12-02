@@ -51,17 +51,30 @@ macro_rules! cases {
             placed_at: Some(serde_json::from_value(json!("2026-10-14T12:00:00.125Z")).unwrap()),
         }))
         .expect("create the order");
+        assert_eq!(desk.status, OrderStatusState::Draft);
         let created = members(&desk);
         assert_eq!(created["title"], "Desk");
         assert_eq!(created["status"], "draft");
         assert!(created["statusEnteredAt"].is_string(), "{created}");
         assert_eq!(created["_version"], 1);
         assert_eq!(created["placedAt"], "2026-10-14T12:00:00.125Z");
+        let drafts = $run!(orders.find_many(
+            Some(&OrderFilter {
+                status: Some(Text::eq(OrderStatusState::Draft)),
+                ..Default::default()
+            }),
+            &FindOptions::default(),
+        ))
+        .expect("filter orders by narrowed workflow state");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].status, OrderStatusState::Draft);
         let parcel_row = $run!(shipments.create_one(&ShipmentCreate {
             id: None,
             reference: "S-1".to_owned(),
         }))
         .expect("create the shipment");
+        assert_eq!(parcel_row.status, ShipmentStatusState::Pending);
+        assert_eq!(parcel_row.payment_status, ShipmentPaymentStatusState::Unpaid);
         let parcel = members(&parcel_row);
         assert_eq!(parcel["status"], "pending");
         assert_eq!(parcel["paymentStatus"], "unpaid");

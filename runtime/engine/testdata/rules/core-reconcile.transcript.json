@@ -2790,7 +2790,8 @@
                   "holder": "wren",
                   "acquiredAt": 1002000,
                   "renewedAt": 1002000,
-                  "expiresAt": 1062000
+                  "expiresAt": 1062000,
+                  "ttlMs": 60000
                 },
                 "observed": {
                   "observed": "running",
@@ -2872,7 +2873,8 @@
                   "holder": "wren",
                   "acquiredAt": 1002000,
                   "renewedAt": 1002000,
-                  "expiresAt": 1062000
+                  "expiresAt": 1062000,
+                  "ttlMs": 60000
                 },
                 "observed": {
                   "observed": "stopped",
@@ -2963,7 +2965,8 @@
                   "holder": "wren",
                   "acquiredAt": 1002000,
                   "renewedAt": 1002000,
-                  "expiresAt": 1062000
+                  "expiresAt": 1062000,
+                  "ttlMs": 60000
                 },
                 "observed": {
                   "observed": "stopped",

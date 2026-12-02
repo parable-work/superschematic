@@ -714,11 +714,11 @@ func TestNarrowPool(t *testing.T) {
 	var members []string
 	for _, name := range SortedKeys(match) {
 		node := match[name].(map[string]any)
-		kind, _ := node["type"].(string)
-		members = append(members, name+":"+kind)
+		types := stringsOf(node["type"])
+		members = append(members, name+":"+strings.Join(types, "|"))
 	}
-	// A member takes no null, which the core reads as absent (D12).
-	if want := []string{"active:boolean", "kind:string", "name:string", "owner:string", "rank:integer", "weight:number"}; !slices.Equal(members, want) {
+	// Each member accepts its JSON type or null to match absent/null values.
+	if want := []string{"active:boolean|null", "kind:string|null", "name:string|null", "owner:string|null", "rank:integer|null", "weight:number|null"}; !slices.Equal(members, want) {
 		t.Errorf("AccountPoolMatch = %v, want %v", members, want)
 	}
 	refAt := func(schema any, path ...string) any {

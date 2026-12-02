@@ -76,7 +76,7 @@ func checkWorkflowConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 			read = true
 		}
 		for _, entry := range transition.By {
-			if reason := byProblem(schema, td, fields, entry); reason != "" {
+			if reason := workflowByProblem(schema, td, fields, entry); reason != "" {
 				r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: the transition from %q to %q names %q in by, %s", td.Name, ref.Field, transition.From, transition.To, entry, reason)
 				return
 			}
@@ -181,6 +181,55 @@ func workflowRulesProblem(raw json.RawMessage) string {
 // workflowOutcomeLeft is the core's reason for an outcome on a state a
 // transition leaves, after the state's name.
 const workflowOutcomeLeft = "which is not a terminal state: a transition leaves it, and only a terminal state has an outcome"
+
+// workflowByProblem extends byProblem for Workflow transitions' by (D104):
+// in addition to own subject fields, createdBy, and seat:<name>, Workflow's
+// by also accepts updatedBy and deletedBy (when declared on td as subject
+// fields) and to-one relation names whose target key holds a subject.
+func workflowByProblem(schema *ir.Schema, td *ir.TypeDef, fields []behaviorlayout.Column, entry string) string {
+	if seat, ok := seatOfEntry(entry); ok {
+		return seatProblem(td, seat)
+	}
+	fd := sqlutil.FieldNamed(td, entry)
+	if fd != nil && sqlutil.AuditField(entry) {
+		switch entry {
+		case sqlutil.AuditCreatedBy:
+			return byProblem(schema, td, fields, entry)
+		case sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy:
+			if sqlutil.IsTableRelation(schema, fd) {
+				// Relation-typed audit fields carry no subject string column.
+				return fmt.Sprintf("a relation: name the field that holds its key, %sId, when its target's key is a subject (D104)", entry)
+			}
+			if fd.TypeRef.IsArray || fd.TypeRef.IsMap {
+				return "a list: by names a field that holds one subject (" + subjectTypesNamed() + ")"
+			}
+			if fd.EncryptedAtRest {
+				return "which is encrypted at rest: the core reads no value of it"
+			}
+			if !slices.Contains(subjectTypes, fd.TypeRef.Name) {
+				return fmt.Sprintf("a %s field of %s: by names a field that holds a subject (%s)", fd.TypeRef.Name, td.Name, subjectTypesNamed())
+			}
+			return ""
+		default:
+			return "an audit field the writes stamp: by takes createdBy, updatedBy or deletedBy among the audit fields (D104)"
+		}
+	}
+	if fd != nil && !fd.Owned() && sqlutil.IsTableRelation(schema, fd) && !fd.TypeRef.IsArray {
+		keyField := entry + "Id"
+		for i := range fields {
+			if fields[i].Field == keyField {
+				if fd.EncryptedAtRest {
+					return "which is encrypted at rest: the core reads no value of it"
+				}
+				if !slices.Contains(subjectTypes, fields[i].Type) {
+					return fmt.Sprintf("a %s field of %s: by names a field that holds a subject (%s)", fields[i].Type, td.Name, subjectTypesNamed())
+				}
+				return ""
+			}
+		}
+	}
+	return byProblem(schema, td, fields, entry)
+}
 
 // byProblem is why entry, an entry of a Workflow transition's by on td,
 // names no field of td that holds a subject, or no seat of td's Seats, or
@@ -382,7 +431,12 @@ func writableByUses(td *ir.TypeDef) []byUse {
 			}
 		}
 	}
-	writable := func(field string) bool { return field != sqlutil.AuditCreatedBy && !constant[field] }
+	writable := func(field string) bool {
+		return field != sqlutil.AuditCreatedBy &&
+			field != sqlutil.AuditUpdatedBy &&
+			field != sqlutil.AuditDeletedBy &&
+			!constant[field]
+	}
 	// The field an entry names an input may carry: the entry itself, or
 	// the fromField of the seat it names; none for a seat with no
 	// fromField, which a by entry names directly and no input carries.

@@ -451,16 +451,6 @@ func (o ticketProvenanceOperations) Reject(ctx context.Context, id types.Identit
 	})
 }
 
-// TicketStatusState is a state of Ticket's status Workflow.
-type TicketStatusState string
-
-// The values of TicketStatusState.
-const (
-	TicketStatusStateNew      TicketStatusState = "new"
-	TicketStatusStateTriage   TicketStatusState = "triage"
-	TicketStatusStateAssigned TicketStatusState = "assigned"
-)
-
 // TicketStatusTransitionParams are the parameters of status's transition.
 type TicketStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

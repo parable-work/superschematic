@@ -45,10 +45,15 @@
 //! `pick({ match?, prefer?, exclude? })`, an operation of the table as a
 //! whole that writes nothing (a command without a row, D104), reads the
 //! members `match` keeps, its equalities over own fields pushed to the host
-//! as a read across the table's `equal` and checked again here, a page at a
-//! time, at most [`MAX_MEMBERS`] of them (`pool_too_large` past it, a
-//! refusal rather than an answer from the first pages, which would pick a
-//! worse member silently). A member is out while its availability is out,
+//! as a read across the table's `equal` (including explicit `null` as
+//! `IS NULL`) and checked again here alongside owned-field and
+//! field-anchored Workflow-state equalities, a page at a time, at most
+//! [`MAX_MEMBERS`] of them (`pool_too_large` past it, a refusal rather than
+//! an answer from the first pages, which would pick a worse member silently).
+//! On an `@audience` table (one whose own fields include `effectiveAudience`),
+//! rows invisible to the caller under D156 (`effectiveAudience` /
+//! `effectiveAgents`) are skipped before selection and before computing
+//! `until`. A member is out while its availability is out,
 //! or while its table's Capacity has no room ([`crate::capacity`], Budget's
 //! meters); `exclude` leaves out the keys the caller tried in this attempt.
 //! Of the rest, it answers the first of the open members `prefer` keeps,
@@ -61,11 +66,11 @@
 //! both ways; an excluded out member counts toward it, an excluded open one
 //! does not. A UUID field's value in `match` and `prefer`, and a key in
 //! `exclude`, compare in either form, by its base62 wire form
-//! ([`crate::subjects::canonical_subject`]). A null member of `match` or
-//! `prefer` is absent, as D12 has every optional value, since the Go, Rust
-//! and Python servers and SDKs send none: a pick asks for a field's value,
-//! never its absence. It needs no permission: what it answers is what a
-//! read of the table shows, and its route holds who calls.
+//! ([`crate::subjects::canonical_subject`]). An explicit `null` member of
+//! `match` or `prefer` matches rows whose field has no value (null or
+//! absent); omitting a member leaves it unconstrained. It needs no
+//! permission: what it answers is what a read of the table shows, and its
+//! route holds who calls.
 //!
 //! The recheck's deadline, armed by markOut, a check without room and its
 //! own fire, falls due on the worker: on a member no longer out it does
@@ -92,8 +97,8 @@ use std::cmp::Ordering;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook, KeyedRow,
-    SchemaIssue, Veto, View,
+    Behavior, Caller, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
+    KeyedRow, SchemaIssue, Veto, View,
 };
 
 use crate::capacity::{self, Room};
@@ -154,6 +159,19 @@ const CONFIG_KEYS: [&str; 4] = ["order", "outForMs", "permission", "recheckAfter
 // The IR types whose values a match compares in their base62 wire form.
 const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
 
+/// An owned field or field-anchored behavior value field that `match` and
+/// `prefer` may compare against (D104): either `<anchor>` for a field-anchored
+/// behavior's value field (such as `status` on `status: Workflow`), or
+/// `<use_id>.<field>` for any stored owned field of a use on the type (such as
+/// `Workflow.status`, `Lease.holder`, or `Pool.availability`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedMatchField {
+    pub name: String,
+    pub use_id: String,
+    pub field: String,
+    pub canonical_subject: bool,
+}
+
 /// Pool's config, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
@@ -162,11 +180,20 @@ pub struct PoolConfig {
     pub out_for_ms: i64,
     pub recheck_after_ms: i64,
     pub permission: Option<String>,
+    /// The Pool use's own id on this type.
+    pub use_id: String,
     /// The type's name and own fields as its spec gives them (name, IR
     /// type, whether it holds an instant): what match and prefer are held
     /// to at a pick's parameter check, and which of their values are UUIDs.
     pub type_name: String,
     pub fields: Vec<FieldSpec>,
+    /// Stored owned fields and field-anchored behavior value fields (such as
+    /// Workflow states) that match and prefer may also compare against.
+    pub owned_fields: Vec<OwnedMatchField>,
+    /// True when the type carries D156 per-record audience columns
+    /// (`effectiveAudience`), so `pick` filters out rows invisible to the
+    /// caller before selecting a member or computing `until`.
+    pub has_audience: bool,
 }
 
 impl PoolConfig {
@@ -207,6 +234,48 @@ impl PoolConfig {
             )
             .into());
         }
+        let mut owned_fields = Vec::new();
+        for entry in target.uses() {
+            let decl = target.declaration(&entry.behavior);
+            if let Some(anchor) = entry.field() {
+                let value_field = decl.and_then(|d| d.value.as_deref()).or_else(|| {
+                    (entry.behavior == crate::workflow::NAME).then_some(crate::workflow::STATUS)
+                });
+                if let Some(vf) = value_field {
+                    let stored = decl.is_none_or(|d| !d.computed.iter().any(|c| c == vf));
+                    if stored && !fields.iter().any(|f| f.name == anchor) {
+                        owned_fields.push(OwnedMatchField {
+                            name: anchor.to_owned(),
+                            use_id: entry.id().to_owned(),
+                            field: vf.to_owned(),
+                            canonical_subject: false,
+                        });
+                    }
+                }
+            }
+            if let Some(decl) = decl {
+                for field in &decl.fields {
+                    if decl.computed.iter().any(|c| c == field) {
+                        continue;
+                    }
+                    owned_fields.push(OwnedMatchField {
+                        name: format!("{}.{field}", entry.id()),
+                        use_id: entry.id().to_owned(),
+                        field: field.clone(),
+                        canonical_subject: entry.behavior == crate::lease::NAME
+                            && field == "holder",
+                    });
+                }
+            } else if entry.behavior == crate::workflow::NAME {
+                owned_fields.push(OwnedMatchField {
+                    name: format!("{}.{}", entry.id(), crate::workflow::STATUS),
+                    use_id: entry.id().to_owned(),
+                    field: crate::workflow::STATUS.to_owned(),
+                    canonical_subject: false,
+                });
+            }
+        }
+        let has_audience = fields.iter().any(|field| field.name == "effectiveAudience");
         Ok(PoolConfig {
             order,
             out_for_ms: raw
@@ -221,14 +290,23 @@ impl PoolConfig {
                 .get("permission")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            use_id: target.use_id().to_owned(),
             type_name: target.type_name().to_owned(),
             fields: fields.to_vec(),
+            owned_fields,
+            has_audience,
         })
     }
 
     // field is an own field of the type by its name.
     fn field(&self, name: &str) -> Option<&FieldSpec> {
         self.fields.iter().find(|field| field.name == name)
+    }
+
+    // owned_field is a stored owned field or field-anchored behavior value
+    // field by its match/prefer name.
+    fn owned_field(&self, name: &str) -> Option<&OwnedMatchField> {
+        self.owned_fields.iter().find(|field| field.name == name)
     }
 
     // holds_uuid reports whether an own field holds a UUID, whose values a
@@ -529,10 +607,13 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
         .filter_map(Value::as_str)
         .map(canonical_subject)
         .collect();
-    // match's equalities, each UUID in its base62 wire form, which the
-    // host binds as a command's value of the field.
+    // match's equalities over own fields, each UUID in its base62 wire form,
+    // which the host binds as a command's value of the field (explicit null as
+    // IS NULL). Owned-field and field-anchored Workflow-state equalities are
+    // checked in memory in keeps().
     let equal: Map<String, Value> = matched
         .iter()
+        .filter(|(field, _)| config.field(field).is_some())
         .map(|(field, value)| (field.clone(), wire(config, field, value)))
         .collect();
     let tables = cx.contract_tables(type_name, capacity::NAME)?;
@@ -558,10 +639,17 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
         }
     }
     let use_id = cx.use_id();
+    let caller = cx.caller();
     let mut members: Vec<Member<'_>> = Vec::new();
     for row in &rows {
+        // On an @audience table (D156), filter invisible rows before matching,
+        // capacity checks, selection and `until` calculation so hidden members
+        // are neither picked nor leaked through `until`.
+        if !visible_to_caller(config, caller, row) {
+            continue;
+        }
         // match again, so a host that answered more than equal asked still
-        // picks right.
+        // picks right, and owned-field / Workflow-state predicates are applied.
         if !keeps(config, &matched, row) {
             continue;
         }
@@ -626,10 +714,67 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
     })
 }
 
-// keeps reports whether a row's own fields hold every value a match or a
-// prefer names, a UUID field's in either form.
+// visible_to_caller reports whether caller may see row under D156 per-record
+// audience rules on an @audience table (`effectiveAudience` and
+// `effectiveAgents`). A system/background caller with no principal sees every
+// row; a caller sees rows whose effectiveAudience is null/absent or contains
+// its canonical subject (or acting_for when calling as an agent run), and an
+// agent run is excluded from rows whose effectiveAgents is "none".
+fn visible_to_caller(config: &PoolConfig, caller: &Caller, row: &KeyedRow) -> bool {
+    if !config.has_audience {
+        return true;
+    }
+    if caller.subject.is_empty() && caller.kind.is_none() && caller.acting_for.is_none() {
+        return true;
+    }
+    let is_agent = caller.kind.as_deref() == Some("agent");
+    if is_agent && row.row.own.get("effectiveAgents").and_then(Value::as_str) == Some("none") {
+        return false;
+    }
+    match row.row.own.get("effectiveAudience") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(audience)) => {
+            let mut subjects = Vec::new();
+            if !caller.subject.is_empty() {
+                subjects.push(canonical_subject(&caller.subject));
+            }
+            if is_agent {
+                if let Some(acting_for) = caller
+                    .acting_for
+                    .as_deref()
+                    .filter(|subject| !subject.is_empty())
+                {
+                    subjects.push(canonical_subject(acting_for));
+                }
+            }
+            audience.iter().any(|entry| {
+                entry
+                    .as_str()
+                    .is_some_and(|subject| subjects.contains(&canonical_subject(subject)))
+            })
+        }
+        Some(_) => false,
+    }
+}
+
+// keeps reports whether a row's own and owned fields hold every value a match
+// or a prefer names, a UUID or subject field's in either form, and null
+// matching an absent or null field.
 fn keeps(config: &PoolConfig, named: &Map<String, Value>, row: &KeyedRow) -> bool {
+    let default_open = Value::String(OPEN.to_owned());
     named.iter().all(|(field, value)| {
+        if let Some(owned) = config.owned_field(field) {
+            let mut held = row.row.owned(&owned.use_id, &owned.field);
+            if held.is_none() && owned.use_id == config.use_id && owned.field == "availability" {
+                held = Some(&default_open);
+            }
+            if owned.canonical_subject {
+                if let (Some(Value::String(held)), Value::String(value)) = (held, value) {
+                    return canonical_subject(held) == canonical_subject(value);
+                }
+            }
+            return values::equal(held, Some(value));
+        }
         let held = row.row.own.get(field);
         if config.holds_uuid(field) {
             if let (Some(Value::String(held)), Value::String(value)) = (held, value) {
@@ -673,17 +818,10 @@ fn number_of(value: &Value) -> Value {
     }
 }
 
-// named is a match's or a prefer's members that hold a value: a null member
-// is absent, as D12 has every optional value, in every server and SDK that
-// sends one, so a pick asks for a field's value, never its absence.
+// named is a match's or a prefer's members as given, preserving explicit null
+// values so callers may match fields with no value.
 fn named(value: Option<&Value>) -> Option<Map<String, Value>> {
-    value.and_then(Value::as_object).map(|members| {
-        members
-            .iter()
-            .filter(|(_, value)| !value.is_null())
-            .map(|(field, value)| (field.clone(), value.clone()))
-            .collect()
-    })
+    value.and_then(Value::as_object).cloned()
 }
 
 fn whole(value: &Value) -> Option<i64> {
@@ -819,8 +957,9 @@ fn reason_issues(at: &str, value: &Value, issues: &mut Issues) {
 
 // named_issues lists what a match or a prefer breaks of `{ type: object,
 // additionalProperties: { type: [string, number, boolean, null] } }`, then
-// of the type's own fields: each member that holds a value names an own
-// field, and none that holds an instant. A null member is absent (named).
+// of the type's own fields, field-anchored behavior value fields and stored
+// owned fields (`<use>.<field>`): each member names one of them, and none
+// that holds an instant. Explicit null is validated as a real match value.
 fn named_issues(config: &PoolConfig, key: &str, named: &Value, issues: &mut Issues) {
     let at = format!("/{key}");
     let Some(members) = named.as_object() else {
@@ -833,10 +972,21 @@ fn named_issues(config: &PoolConfig, key: &str, named: &Value, issues: &mut Issu
             issues.push(&path, "type", "must be string,number,boolean,null");
             continue;
         }
-        if value.is_null() {
-            continue;
-        }
         match config.field(field) {
+            Some(found) if found.date_time => issues.push(
+                &path,
+                "field",
+                format!("{field} holds an instant, which {key} compares no value of"),
+            ),
+            Some(_) => {}
+            None if config.owned_field(field).is_some() => {}
+            None if field.contains('.') => {
+                issues.push(
+                    &path,
+                    "field",
+                    format!("{} has no owned field {field}", config.type_name),
+                );
+            }
             None => {
                 let names: Vec<&str> = config
                     .fields
@@ -857,12 +1007,6 @@ fn named_issues(config: &PoolConfig, key: &str, named: &Value, issues: &mut Issu
                     ),
                 );
             }
-            Some(found) if found.date_time => issues.push(
-                &path,
-                "field",
-                format!("{field} holds an instant, which {key} compares no value of"),
-            ),
-            Some(_) => {}
         }
     }
 }

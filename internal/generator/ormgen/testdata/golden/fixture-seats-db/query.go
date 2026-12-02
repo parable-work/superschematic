@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -860,12 +870,23 @@ type SandboxPage struct {
 // Filters and Update Structs
 // ========================================
 
+// ProblemStatusState is a state of Problem's status Workflow.
+type ProblemStatusState = types.ProblemStatusState
+
+// The values of ProblemStatusState.
+const (
+	ProblemStatusStateOpen    = types.ProblemStatusStateOpen
+	ProblemStatusStateWorking = types.ProblemStatusStateWorking
+	ProblemStatusStateReview  = types.ProblemStatusStateReview
+	ProblemStatusStateDone    = types.ProblemStatusStateDone
+)
+
 // ProblemFilter provides filtering for Problem queries
 type ProblemFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	Agent           *UUIDFilter
-	Status          *StringFilter
+	Status          *StateFilter[ProblemStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -1070,19 +1091,19 @@ func (f *ProblemFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`problem.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`problem.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`problem.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1091,7 +1112,7 @@ func (f *ProblemFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(problem.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1274,11 +1295,25 @@ func (f *ProblemFilter) conditions(args *[]interface{}, paramOffset int) []strin
 	return conditions
 }
 
+// SandboxStatusState is a state of Sandbox's status Workflow.
+type SandboxStatusState = types.SandboxStatusState
+
+// The values of SandboxStatusState.
+const (
+	SandboxStatusStatePending     = types.SandboxStatusStatePending
+	SandboxStatusStateStarting    = types.SandboxStatusStateStarting
+	SandboxStatusStateRunning     = types.SandboxStatusStateRunning
+	SandboxStatusStateStopping    = types.SandboxStatusStateStopping
+	SandboxStatusStateStopped     = types.SandboxStatusStateStopped
+	SandboxStatusStateFailed      = types.SandboxStatusStateFailed
+	SandboxStatusStateUnreachable = types.SandboxStatusStateUnreachable
+)
+
 // SandboxFilter provides filtering for Sandbox queries
 type SandboxFilter struct {
 	Id                   *UUIDFilter
 	Name                 *StringFilter
-	Status               *StringFilter
+	Status               *StateFilter[SandboxStatusState]
 	StatusEnteredAt      *DateTimeFilter
 	Observed             *StringFilter
 	ObservedObservedAt   *DateTimeFilter
@@ -1438,19 +1473,19 @@ func (f *SandboxFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`sandbox.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`sandbox.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`sandbox.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1459,7 +1494,7 @@ func (f *SandboxFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(sandbox.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

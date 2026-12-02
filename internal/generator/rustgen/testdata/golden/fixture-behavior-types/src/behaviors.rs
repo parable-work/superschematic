@@ -105,6 +105,9 @@ pub struct JobLease {
     /// When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
     #[serde(default, rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
+    #[serde(default, rename = "ttlMs", skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<i64>,
     /// Whether a lease is held and has not expired.
     pub active: bool,
     /// How many leases have expired or been abandoned since the last resetExpiries.

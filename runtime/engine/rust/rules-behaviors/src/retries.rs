@@ -109,6 +109,7 @@ use crate::flow::{flow_of, leads};
 use crate::lease;
 use crate::moves::{self, StatusMove};
 use crate::schema::{self, Issues};
+use crate::subjects::canonical_subject;
 use crate::values::{date_time_text, equal};
 use crate::workflow;
 
@@ -243,6 +244,7 @@ pub struct RetriesConfig {
     pub total_attempts: i64,
     pub limits_field: Option<String>,
     pub limits_permission: Option<String>,
+    pub result_field: Option<String>,
     pub keep_best: Option<RetriesKeepBest>,
     pub stuck_after: Option<i64>,
     pub exhausted_state: String,
@@ -456,18 +458,12 @@ impl RetriesConfig {
                     .into(),
             );
         }
-        // What a table's Retries refuses, after every rule.
-        if result_field.is_some() {
-            return Err(
-                "resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"
-                    .into(),
-            );
-        }
         Ok(RetriesConfig {
             classes,
             total_attempts: raw.get("totalAttempts").and_then(whole).unwrap_or(0),
             limits_field,
             limits_permission: text("limitsPermission"),
+            result_field,
             keep_best: raw.get("keepBest").map(|keep| RetriesKeepBest {
                 min_delta: keep.get("minDelta").and_then(Value::as_f64).unwrap_or(0.0),
                 never_regress: moves::strings(keep.get("neverRegress")),
@@ -820,7 +816,10 @@ fn holds_lease(view: &View<'_, RetriesConfig>) -> bool {
         .get_of(lease::NAME, "expiresAt")
         .as_ref()
         .and_then(whole);
-    holder.as_ref().and_then(Value::as_str) == Some(view.caller().subject.as_str())
+    holder
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(|h| canonical_subject(h) == canonical_subject(&view.caller().subject))
         && expires.is_some_and(|expires| view.now() < expires)
 }
 
@@ -1167,7 +1166,7 @@ fn admit(cx: &Cx<'_, RetriesConfig>, state: &State, params: &Value) -> Hook<()> 
             None,
         )));
     }
-    if params.get("result").is_some() {
+    if params.get("result").is_some() && config.result_field.is_none() {
         return Err(params_refusal(
             cx,
             "/result",
@@ -1356,6 +1355,11 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
         match retry_at {
             Some(at) => cx.arm(RETRY, at, Value::Null)?,
             None => cx.clear(RETRY)?,
+        }
+    }
+    if kept {
+        if let (Some(field), Some(result)) = (&config.result_field, params.get("result")) {
+            cx.update(&json!({ field: result }))?;
         }
     }
     if exhausted {

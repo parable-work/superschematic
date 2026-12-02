@@ -27,6 +27,7 @@ func customTemplateFuncs() template.FuncMap {
 		"rustBehaviorAttr":    rustBehaviorAttr,
 		"rustBehaviorField":   rustBehaviorField,
 		"rustBehaviorType":    rustBehaviorType,
+		"rustOperationAttr":   rustOperationAttr,
 		"rustOperationType":   rustOperationType,
 
 		"rulesAdapterCrate":   func() string { return RulesAdapterCrate },

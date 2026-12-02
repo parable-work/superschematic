@@ -285,6 +285,7 @@ export abstract class Retries<C extends RetriesConfig> {
    * from states. Refused once the instance is exhausted, and without the
    * config's permission.
    * @writes
+   * @checks permission
    */
   abstract recordAttempt(params: RecordAttemptParams): RecordAttemptResult;
 

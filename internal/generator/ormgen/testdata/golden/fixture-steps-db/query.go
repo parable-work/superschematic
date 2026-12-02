@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -844,11 +854,21 @@ type StepPage struct {
 // Filters and Update Structs
 // ========================================
 
+// BatchStatusState is a state of Batch's status Workflow.
+type BatchStatusState = types.BatchStatusState
+
+// The values of BatchStatusState.
+const (
+	BatchStatusStateRunning = types.BatchStatusStateRunning
+	BatchStatusStateDone    = types.BatchStatusStateDone
+	BatchStatusStateFailed  = types.BatchStatusStateFailed
+)
+
 // BatchFilter provides filtering for Batch queries
 type BatchFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
-	Status          *StringFilter
+	Status          *StateFilter[BatchStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// Steps keeps the rows that some Step row the filter
@@ -1011,19 +1031,19 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`batch.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`batch.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`batch.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1032,7 +1052,7 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(batch.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1233,12 +1253,23 @@ func (f *BatchFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	return conditions
 }
 
+// StepStatusState is a state of Step's status Workflow.
+type StepStatusState = types.StepStatusState
+
+// The values of StepStatusState.
+const (
+	StepStatusStateTodo   = types.StepStatusStateTodo
+	StepStatusStateDoing  = types.StepStatusStateDoing
+	StepStatusStateDone   = types.StepStatusStateDone
+	StepStatusStateFailed = types.StepStatusStateFailed
+)
+
 // StepFilter provides filtering for Step queries
 type StepFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	Estimate        *Int64Filter
-	Status          *StringFilter
+	Status          *StateFilter[StepStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// BatchID allows filtering by foreign key
@@ -1482,19 +1513,19 @@ func (f *StepFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`step.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`step.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`step.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1503,7 +1534,7 @@ func (f *StepFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(step.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

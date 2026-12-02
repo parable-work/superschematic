@@ -49,18 +49,6 @@ func (input *TaskCreate) row() *types.Task {
 	return row
 }
 
-// TaskStatusState is a state of Task's status Workflow.
-type TaskStatusState string
-
-// The values of TaskStatusState.
-const (
-	TaskStatusStateTodo    TaskStatusState = "todo"
-	TaskStatusStateDoing   TaskStatusState = "doing"
-	TaskStatusStateDone    TaskStatusState = "done"
-	TaskStatusStateFailed  TaskStatusState = "failed"
-	TaskStatusStateDropped TaskStatusState = "dropped"
-)
-
 // TaskStatusTransitionParams are the parameters of status's transition.
 type TaskStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

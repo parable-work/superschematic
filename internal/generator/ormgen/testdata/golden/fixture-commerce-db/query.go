@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -869,13 +879,26 @@ type InventoryPage struct {
 // Filters and Update Structs
 // ========================================
 
+// CheckoutStatusState is a state of Checkout's status Workflow.
+type CheckoutStatusState = types.CheckoutStatusState
+
+// The values of CheckoutStatusState.
+const (
+	CheckoutStatusStateCart      = types.CheckoutStatusStateCart
+	CheckoutStatusStateHeld      = types.CheckoutStatusStateHeld
+	CheckoutStatusStatePlaced    = types.CheckoutStatusStatePlaced
+	CheckoutStatusStateExpired   = types.CheckoutStatusStateExpired
+	CheckoutStatusStateCancelled = types.CheckoutStatusStateCancelled
+	CheckoutStatusStateReturned  = types.CheckoutStatusStateReturned
+)
+
 // CheckoutFilter provides filtering for Checkout queries
 type CheckoutFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	HoldsState      *StringFilter
 	HoldsTotal      *StringFilter
-	Status          *StringFilter
+	Status          *StateFilter[CheckoutStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// WrapID allows filtering by foreign key
@@ -1137,19 +1160,19 @@ func (f *CheckoutFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`checkout.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`checkout.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`checkout.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1158,7 +1181,7 @@ func (f *CheckoutFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(checkout.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

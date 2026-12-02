@@ -158,7 +158,7 @@ macro_rules! cases {
         assert_eq!(new.slug, "new");
         assert_eq!(new.author, uuid(ALICE));
         assert_eq!(new.created_by, uuid(ALICE));
-        assert_eq!(new.status, "draft");
+        assert_eq!(new.status, NoteStatusState::Draft);
         assert!(new.status_entered_at.is_some());
         assert_eq!(new.version, 1);
 

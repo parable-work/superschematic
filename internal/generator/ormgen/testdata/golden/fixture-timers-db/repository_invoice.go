@@ -178,16 +178,6 @@ func (o invoiceTimersOperations) SnoozeTimer(ctx context.Context, id types.Ident
 	})
 }
 
-// InvoiceStatusState is a state of Invoice's status Workflow.
-type InvoiceStatusState string
-
-// The values of InvoiceStatusState.
-const (
-	InvoiceStatusStateDraft  InvoiceStatusState = "draft"
-	InvoiceStatusStateIssued InvoiceStatusState = "issued"
-	InvoiceStatusStateVoid   InvoiceStatusState = "void"
-)
-
 // InvoiceStatusTransitionParams are the parameters of status's transition.
 type InvoiceStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another
@@ -244,16 +234,6 @@ func (o invoiceStatusOperations) Transition(ctx context.Context, id types.Identi
 		return out, nil
 	})
 }
-
-// InvoicePaymentState is a state of Invoice's payment Workflow.
-type InvoicePaymentState string
-
-// The values of InvoicePaymentState.
-const (
-	InvoicePaymentStateUnpaid  InvoicePaymentState = "unpaid"
-	InvoicePaymentStateOverdue InvoicePaymentState = "overdue"
-	InvoicePaymentStatePaid    InvoicePaymentState = "paid"
-)
 
 // InvoicePaymentTransitionParams are the parameters of payment's transition.
 type InvoicePaymentTransitionParams struct {

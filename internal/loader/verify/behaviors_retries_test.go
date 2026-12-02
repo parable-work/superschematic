@@ -63,6 +63,14 @@ func TestRetriesConfigIsHeldToTheTable(t *testing.T) {
 		}, prefix + `limitsField "secretCaps" is encrypted at rest: the core reads no value of it`},
 		{"a resultField the table lacks", retries(map[string]any{"resultField": "result"}),
 			prefix + `resultField "result" is not a field of Job (its fields: ` + jobFields + ")"},
+		{"a resultField Workflow owns", retries(map[string]any{"resultField": "statusEnteredAt"}),
+			prefix + `resultField "statusEnteredAt" is a field Workflow owns: resultField names the table's own field`},
+		{"a resultField audit field", retries(map[string]any{"resultField": "createdBy"}),
+			prefix + `resultField "createdBy" is an audit field the writes stamp: resultField names the table's own field`},
+		{"a resultField encrypted at rest", func(doc map[string]any) {
+			addField(job(doc), taskField("secretResult", "string", map[string]any{"encryptedAtRest": true}))
+			retries(map[string]any{"resultField": "secretResult"})(doc)
+		}, prefix + `resultField "secretResult" is encrypted at rest: the core reads no value of it`},
 		{"a status that is no Workflow", retries(map[string]any{"status": "phase"}),
 			prefix + `status "phase" is not a Workflow of the type (its Workflows: status)`},
 		{"an exhaustedState the Workflow lacks", retries(map[string]any{"exhaustedState": "dead"}),
@@ -109,15 +117,15 @@ func TestRetriesConfigIsHeldToTheTable(t *testing.T) {
 			unleased(doc)
 			retries(map[string]any{"classes": plain, "retryInto": nil, "then": nil})(doc)
 		}, prefix + "window caps the attempts that start, a move into retryInto or Lease's acquire: the config names no retryInto, and the type has no Lease"},
-		{"resultField, last", retries(map[string]any{"resultField": "note"}),
-			prefix + "resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)"},
-		{"the first problem alone", retries(map[string]any{"keyField": "caps", "resultField": "note"}),
-			prefix + `keyField "caps" is a Generic.JSON field of Job: the value that keys the counts is one scalar`},
+		{"the first problem alone", retries(map[string]any{"keyField": "caps", "exhaustedState": "dead"}),
+			prefix + `exhaustedState "dead" is not a state of the type's Workflow (` + states + ")"},
 	})
 	holdAgentsAccepted(t, map[string]func(doc map[string]any){
 		"a JSON limitsField, a status and a from": retries(map[string]any{"limitsField": "caps", "status": "status", "from": []any{"running", "queued"}}),
-		"a backoff Lease's acquire waits for":     retries(map[string]any{"retryInto": nil, "then": nil, "window": nil}),
-		"a window Lease's acquire waits for":      retries(map[string]any{"classes": plain, "retryInto": nil, "then": nil}),
-		"a string keyField":                       retries(map[string]any{"keyField": "note"}),
+		"a resultField":                       retries(map[string]any{"resultField": "note"}),
+		"a JSON resultField":                  retries(map[string]any{"resultField": "caps"}),
+		"a backoff Lease's acquire waits for": retries(map[string]any{"retryInto": nil, "then": nil, "window": nil}),
+		"a window Lease's acquire waits for":  retries(map[string]any{"classes": plain, "retryInto": nil, "then": nil}),
+		"a string keyField":                   retries(map[string]any{"keyField": "note"}),
 	})
 }

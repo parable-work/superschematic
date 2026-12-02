@@ -44,6 +44,8 @@ export interface JobBehaviors {
     readonly renewedAt?: number;
     /** When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free. */
     readonly expiresAt?: number;
+    /** The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free. */
+    readonly ttlMs?: number;
     /** Whether a lease is held and has not expired. */
     readonly active: boolean;
     /** How many leases have expired or been abandoned since the last resetExpiries. */

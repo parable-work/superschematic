@@ -216,17 +216,6 @@ func (o jobDependenciesOperations) ListBlockers(ctx context.Context, id types.Id
 	})
 }
 
-// JobStatusState is a state of Job's status Workflow.
-type JobStatusState string
-
-// The values of JobStatusState.
-const (
-	JobStatusStateQueued  JobStatusState = "queued"
-	JobStatusStateRunning JobStatusState = "running"
-	JobStatusStateDone    JobStatusState = "done"
-	JobStatusStateFailed  JobStatusState = "failed"
-)
-
 // JobStatusTransitionParams are the parameters of status's transition.
 type JobStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

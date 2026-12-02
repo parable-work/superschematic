@@ -2,148 +2,262 @@
   "name": "Retries",
   "description": "Retries per failure class. Each attempt is recorded with recordAttempt: a success, or a failure of a class the config names, which counts against that class's cap and a total cap. A terminal class, a failure past a cap, or the same failure signature repeated stuckAfter times exhausts the instance, and its Workflow status moves to exhaustedState from the config's from states through Workflow's transition. Once exhausted, its status moves only to exhaustedState and its lease cannot be taken. A kept result, the best scoring one when keepBest is given, is written to resultField with the checks of an update. There is no backoff in time. Requires Workflow.",
   "configSchema": {
-    "type": "object",
     "additionalProperties": false,
-    "required": ["classes", "totalAttempts", "exhaustedState"],
     "properties": {
       "classes": {
-        "description": "The failure classes, by name: each its own cap of attempts, with an optional hint for the next attempt, or terminal, which exhausts the instance at its first failure.",
-        "type": "object",
-        "minProperties": 1,
-        "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$", "not": { "const": "totalAttempts" } },
         "additionalProperties": {
           "oneOf": [
             {
-              "type": "object",
               "additionalProperties": false,
-              "required": ["attempts"],
               "properties": {
-                "attempts": { "description": "How many failures of the class an instance may have.", "type": "integer", "minimum": 1 },
-                "hint": {
-                  "description": "What recordAttempt returns for a failure of the class, to steer the worker's next attempt.",
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2000
+                "attempts": {
+                  "description": "How many failures of the class an instance may have.",
+                  "minimum": 1,
+                  "type": "integer"
                 },
                 "backoff": {
-                  "description": "How long the row waits after a failure of the class before it runs again: firstMs after its first failure of the class since its last success, factor times longer after each next one, never longer than maxMs. The failure sets the row's retryAt; until then a transition into a state of retryInto, and Lease's acquire, are vetoed backing_off. A table's alone: an engine type refuses it.",
-                  "type": "object",
                   "additionalProperties": false,
-                  "required": ["firstMs", "maxMs"],
+                  "description": "How long the row waits after a failure of the class before it runs again: firstMs after its first failure of the class since its last success, factor times longer after each next one, never longer than maxMs. The failure sets the row's retryAt; until then a transition into a state of retryInto, and Lease's acquire, are vetoed backing_off. A table's alone: an engine type refuses it.",
                   "properties": {
-                    "firstMs": { "description": "The wait after the first failure, in milliseconds.", "type": "integer", "minimum": 1 },
-                    "maxMs": { "description": "The longest wait, in milliseconds, at least firstMs.", "type": "integer", "minimum": 1 },
-                    "factor": { "description": "How many times longer each next wait is; 2 when absent.", "type": "number", "minimum": 1 }
-                  }
+                    "factor": {
+                      "description": "How many times longer each next wait is; 2 when absent.",
+                      "minimum": 1,
+                      "type": "number"
+                    },
+                    "firstMs": {
+                      "description": "The wait after the first failure, in milliseconds.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxMs": {
+                      "description": "The longest wait, in milliseconds, at least firstMs.",
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "firstMs",
+                    "maxMs"
+                  ],
+                  "type": "object"
+                },
+                "hint": {
+                  "description": "What recordAttempt returns for a failure of the class, to steer the worker's next attempt.",
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string"
                 }
-              }
+              },
+              "required": [
+                "attempts"
+              ],
+              "type": "object"
             },
-            { "const": "terminal" }
+            {
+              "const": "terminal"
+            }
           ]
-        }
+        },
+        "description": "The failure classes, by name: each its own cap of attempts, with an optional hint for the next attempt, or terminal, which exhausts the instance at its first failure.",
+        "minProperties": 1,
+        "propertyNames": {
+          "not": {
+            "const": "totalAttempts"
+          },
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+        },
+        "type": "object"
       },
-      "totalAttempts": { "description": "How many failures of every class together an instance may have.", "type": "integer", "minimum": 1 },
-      "limitsField": {
-        "description": "An object field of the type with the instance's own caps: a class's name to a cap of at least 0, and totalAttempts to a total of at least 1. An unknown or terminal class, and a value that is not such an integer, is ignored. Once the instance exists, only a principal with limitsPermission changes it, and the holder of its active lease does not.",
-        "type": "string",
-        "minLength": 1
+      "exhaustedState": {
+        "description": "The state of the type's Workflow an exhausted instance moves to.",
+        "minLength": 1,
+        "type": "string"
       },
-      "limitsPermission": {
-        "description": "The permission a principal needs to change limitsField once the instance exists. Absent, the caps an instance is created with do not change.",
-        "type": "string",
-        "minLength": 1
-      },
-      "keepBest": {
-        "description": "Keeps the best scoring result rather than only a success's: a failed attempt's result is kept when its score beats the best kept one by at least minDelta and no neverRegress predicate that held for the kept one fails.",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "minDelta": { "description": "How much a score must beat the best kept one by; any amount above it when absent.", "type": "number", "minimum": 0 },
-          "neverRegress": {
-            "description": "Predicates an attempt reports that a kept result never loses: one true for the kept result must be true for the next one kept.",
-            "type": "array",
-            "uniqueItems": true,
-            "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" }
-          }
-        }
-      },
-      "stuckAfter": {
-        "description": "How many failures in a row, none of them kept, with the same signature exhaust the instance as stuck.",
-        "type": "integer",
-        "minimum": 1
-      },
-      "resultField": {
-        "description": "A field of the type a kept result is written to, with the checks of an update.",
-        "type": "string",
-        "minLength": 1
-      },
-      "exhaustedState": { "description": "The state of the type's Workflow an exhausted instance moves to.", "type": "string", "minLength": 1 },
       "from": {
         "description": "The states exhaustion moves the status from; every state but the terminal ones and exhaustedState when absent. A transition from each to exhaustedState must exist.",
-        "type": "array",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
         "minItems": 1,
-        "uniqueItems": true,
-        "items": { "type": "string", "minLength": 1 }
-      },
-      "permission": {
-        "description": "The permission a principal needs to record an attempt. Absent, any principal who may write the instance can.",
-        "type": "string",
-        "minLength": 1
-      },
-      "status": {
-        "description": "The field of the type whose Workflow exhaustedState, from, retryInto and then name states of. Implied when the type has one Workflow; needed when it has several. A Workflow anchored on the type is named Workflow. A table's alone: an engine type refuses it.",
-        "type": "string",
-        "minLength": 1
-      },
-      "retryInto": {
-        "description": "The states of the Workflow an attempt starts in: a transition into one waits until the row's retryAt has passed (backing_off) and for room in window (throttled), as Lease's acquire does. Needs a class with a backoff, or window. A table's alone: an engine type refuses it.",
         "type": "array",
-        "minItems": 1,
-        "uniqueItems": true,
-        "items": { "type": "string", "minLength": 1 }
-      },
-      "then": {
-        "description": "Moves the row's Workflow status when its backoff ends: a deadline armed at retryAt moves it to transition, through Workflow's transition, while the status is one of from; a move a guard vetoes, or that the deadline's caller may not make, leaves the status as it is. Needs a class with a backoff. A table's alone: an engine type refuses it.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["transition", "from"],
-        "properties": {
-          "transition": { "description": "The state to move to, through Workflow's transition.", "type": "string", "minLength": 1 },
-          "from": { "description": "The states the status moves from; in any other state it stays.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
-        }
+        "uniqueItems": true
       },
       "giveUpAfterMs": {
         "description": "Exhausts the row at its first failed attempt this many milliseconds or more after the first failure since its last success (failingSince), however much room its caps have left. A table's alone: an engine type refuses it.",
-        "type": "integer",
-        "minimum": 1000
+        "minimum": 1000,
+        "type": "integer"
       },
-      "window": {
-        "description": "Caps the attempts the row records in any ms milliseconds: while attempts of them fall in the last ms, a transition into a state of retryInto, and Lease's acquire, are vetoed throttled until the oldest of them leaves the window. An attempt that ran is recorded whatever the window holds. Each attempt's time is a row of the attempts sub-table. Needs retryInto, or Lease on the type. A table's alone: an engine type refuses it.",
-        "type": "object",
+      "keepBest": {
         "additionalProperties": false,
-        "required": ["attempts", "ms"],
+        "description": "Keeps the best scoring result rather than only a success's: a failed attempt's result is kept when its score beats the best kept one by at least minDelta and no neverRegress predicate that held for the kept one fails.",
         "properties": {
-          "attempts": { "description": "How many attempts the window holds.", "type": "integer", "minimum": 1 },
-          "ms": { "description": "How long the window is, in milliseconds.", "type": "integer", "minimum": 1000 }
-        }
+          "minDelta": {
+            "description": "How much a score must beat the best kept one by; any amount above it when absent.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "neverRegress": {
+            "description": "Predicates an attempt reports that a kept result never loses: one true for the kept result must be true for the next one kept.",
+            "items": {
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "type": "object"
       },
       "keyField": {
         "description": "An own field whose value keys every class's count: an attempt under another value than the last starts the counts, the total, exhaustion and the wait again, so { attempts: 1 } with keyField: \"version\" is one failure per version. A table's alone: an engine type refuses it.",
-        "type": "string",
-        "minLength": 1
+        "minLength": 1,
+        "type": "string"
+      },
+      "limitsField": {
+        "description": "An object field of the type with the instance's own caps: a class's name to a cap of at least 0, and totalAttempts to a total of at least 1. An unknown or terminal class, and a value that is not such an integer, is ignored. Once the instance exists, only a principal with limitsPermission changes it, and the holder of its active lease does not.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "limitsPermission": {
+        "description": "The permission a principal needs to change limitsField once the instance exists. Absent, the caps an instance is created with do not change.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "permission": {
+        "description": "The permission a principal needs to record an attempt. Absent, any principal who may write the instance can.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "resultField": {
+        "description": "A field of the type a kept result is written to, with the checks of an update.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "retryInto": {
+        "description": "The states of the Workflow an attempt starts in: a transition into one waits until the row's retryAt has passed (backing_off) and for room in window (throttled), as Lease's acquire does. Needs a class with a backoff, or window. A table's alone: an engine type refuses it.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "status": {
+        "description": "The field of the type whose Workflow exhaustedState, from, retryInto and then name states of. Implied when the type has one Workflow; needed when it has several. A Workflow anchored on the type is named Workflow. A table's alone: an engine type refuses it.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "stuckAfter": {
+        "description": "How many failures in a row, none of them kept, with the same signature exhaust the instance as stuck.",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "then": {
+        "additionalProperties": false,
+        "description": "Moves the row's Workflow status when its backoff ends: a deadline armed at retryAt moves it to transition, through Workflow's transition, while the status is one of from; a move a guard vetoes, or that the deadline's caller may not make, leaves the status as it is. Needs a class with a backoff. A table's alone: an engine type refuses it.",
+        "properties": {
+          "from": {
+            "description": "The states the status moves from; in any other state it stays.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "transition": {
+            "description": "The state to move to, through Workflow's transition.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "transition",
+          "from"
+        ],
+        "type": "object"
+      },
+      "totalAttempts": {
+        "description": "How many failures of every class together an instance may have.",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "window": {
+        "additionalProperties": false,
+        "description": "Caps the attempts the row records in any ms milliseconds: while attempts of them fall in the last ms, a transition into a state of retryInto, and Lease's acquire, are vetoed throttled until the oldest of them leaves the window. An attempt that ran is recorded whatever the window holds. Each attempt's time is a row of the attempts sub-table. Needs retryInto, or Lease on the type. A table's alone: an engine type refuses it.",
+        "properties": {
+          "attempts": {
+            "description": "How many attempts the window holds.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "ms": {
+            "description": "How long the window is, in milliseconds.",
+            "minimum": 1000,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempts",
+          "ms"
+        ],
+        "type": "object"
       }
-    }
+    },
+    "required": [
+      "classes",
+      "totalAttempts",
+      "exhaustedState"
+    ],
+    "type": "object"
   },
-  "requires": ["Workflow"],
+  "requires": [
+    "Workflow"
+  ],
   "fields": [
-    { "name": "total", "description": "Failures counted.", "type": "Generic.Int64" },
-    { "name": "classAttempts", "description": "Failures counted, by failure class.", "type": "Generic.JSON" },
-    { "name": "bestScore", "description": "The score of the kept result; absent when no scored result is kept.", "type": "number" },
-    { "name": "exhausted", "description": "Whether the instance has run out of attempts.", "type": "boolean" },
-    { "name": "stuck", "description": "Whether the instance failed with the same signature stuckAfter times in a row.", "type": "boolean" },
-    { "name": "retryAt", "description": "When the row may run again after its last failure, in epoch milliseconds, as its class's backoff gives it; absent when it may run at once. A table's alone: an engine type keeps none.", "type": "Temporal.DateTime" },
-    { "name": "failingSince", "description": "When the first failure since the row's last success was recorded, in epoch milliseconds, which giveUpAfterMs counts from; absent after a success, and without giveUpAfterMs. A table's alone: an engine type keeps none.", "type": "Temporal.DateTime" },
-    { "name": "keyedBy", "description": "The value of keyField the counts were made under, as text; absent without keyField. A table's alone: an engine type keeps none.", "type": "string" }
+    {
+      "name": "total",
+      "description": "Failures counted.",
+      "type": "Generic.Int64"
+    },
+    {
+      "name": "classAttempts",
+      "description": "Failures counted, by failure class.",
+      "type": "Generic.JSON"
+    },
+    {
+      "name": "bestScore",
+      "description": "The score of the kept result; absent when no scored result is kept.",
+      "type": "number"
+    },
+    {
+      "name": "exhausted",
+      "description": "Whether the instance has run out of attempts.",
+      "type": "boolean"
+    },
+    {
+      "name": "stuck",
+      "description": "Whether the instance failed with the same signature stuckAfter times in a row.",
+      "type": "boolean"
+    },
+    {
+      "name": "retryAt",
+      "description": "When the row may run again after its last failure, in epoch milliseconds, as its class's backoff gives it; absent when it may run at once. A table's alone: an engine type keeps none.",
+      "type": "Temporal.DateTime"
+    },
+    {
+      "name": "failingSince",
+      "description": "When the first failure since the row's last success was recorded, in epoch milliseconds, which giveUpAfterMs counts from; absent after a success, and without giveUpAfterMs. A table's alone: an engine type keeps none.",
+      "type": "Temporal.DateTime"
+    },
+    {
+      "name": "keyedBy",
+      "description": "The value of keyField the counts were made under, as text; absent without keyField. A table's alone: an engine type keeps none.",
+      "type": "string"
+    }
   ],
   "tables": [
     {
@@ -151,16 +265,56 @@
       "description": "One row per attempt the row recorded, keyed by its number, the order they were recorded in: when, its failure class (absent for a success), its score, whether its result was kept, its signature, its predicates and its detail, who recorded it, and the keyField value it counted under. The window, stuckAfter's streak, keepBest's neverRegress and a backoff's wait read it.",
       "key": "number",
       "fields": [
-        { "name": "number", "description": "The attempt's number on the row, from 1 in the order they were recorded, in ten digits zero-padded so the key's order is theirs.", "type": "string" },
-        { "name": "at", "description": "When it was recorded, in epoch milliseconds.", "type": "Temporal.DateTime" },
-        { "name": "failure", "description": "Its failure class; absent for a success.", "type": "string" },
-        { "name": "score", "description": "Its score; absent when it gave none.", "type": "number" },
-        { "name": "kept", "description": "Whether its result was kept.", "type": "boolean" },
-        { "name": "signature", "description": "What identified its failure, for stuckAfter.", "type": "string" },
-        { "name": "predicates", "description": "The named checks it passed or failed, for keepBest's neverRegress.", "type": "Generic.JSON" },
-        { "name": "detail", "description": "What recordAttempt was told about it, as it was given.", "type": "Generic.JSON" },
-        { "name": "subject", "description": "The subject of the caller who recorded it.", "type": "string" },
-        { "name": "keyedBy", "description": "The value of keyField it counted under, as text; absent without keyField.", "type": "string" }
+        {
+          "name": "number",
+          "description": "The attempt's number on the row, from 1 in the order they were recorded, in ten digits zero-padded so the key's order is theirs.",
+          "type": "string"
+        },
+        {
+          "name": "at",
+          "description": "When it was recorded, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "failure",
+          "description": "Its failure class; absent for a success.",
+          "type": "string"
+        },
+        {
+          "name": "score",
+          "description": "Its score; absent when it gave none.",
+          "type": "number"
+        },
+        {
+          "name": "kept",
+          "description": "Whether its result was kept.",
+          "type": "boolean"
+        },
+        {
+          "name": "signature",
+          "description": "What identified its failure, for stuckAfter.",
+          "type": "string"
+        },
+        {
+          "name": "predicates",
+          "description": "The named checks it passed or failed, for keepBest's neverRegress.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "detail",
+          "description": "What recordAttempt was told about it, as it was given.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "subject",
+          "description": "The subject of the caller who recorded it.",
+          "type": "string"
+        },
+        {
+          "name": "keyedBy",
+          "description": "The value of keyField it counted under, as text; absent without keyField.",
+          "type": "string"
+        }
       ]
     }
   ],
@@ -170,45 +324,128 @@
       "name": "recordAttempt",
       "description": "Records an attempt: a success without failure, or a failure of one of the config's classes, counted against its caps, and returns the class's hint. Decides whether its result is kept, and writes a kept result to resultField. Exhausts the instance at a terminal class, a failure past a cap or a stuck signature, moving its status to exhaustedState from the from states. Refused once the instance is exhausted, and without the config's permission.",
       "paramsSchema": {
-        "type": "object",
         "additionalProperties": false,
         "properties": {
-          "failure": { "description": "The failure class; a success when absent.", "type": "string", "minLength": 1 },
-          "score": { "description": "The attempt's score; higher is better.", "type": "number" },
-          "result": { "description": "The attempt's result, written to resultField when it is kept; needs resultField." },
-          "signature": { "description": "What identifies the failure, for stuckAfter: the same signature in a row is the same failure.", "type": "string", "minLength": 1, "maxLength": 512 },
-          "detail": { "description": "Anything about the attempt worth keeping, such as validation errors: recorded in the operation's event and nowhere else.", "type": "object" },
+          "detail": {
+            "description": "Anything about the attempt worth keeping, such as validation errors: recorded in the operation's event and nowhere else.",
+            "type": "object"
+          },
+          "failure": {
+            "description": "The failure class; a success when absent.",
+            "minLength": 1,
+            "type": "string"
+          },
           "predicates": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
             "description": "Named checks the attempt passed or failed, for keepBest's neverRegress; a predicate absent here counts as failed.",
-            "type": "object",
-            "additionalProperties": { "type": "boolean" }
+            "type": "object"
+          },
+          "result": {
+            "description": "The attempt's result, written to resultField when it is kept; needs resultField."
+          },
+          "score": {
+            "description": "The attempt's score; higher is better.",
+            "type": "number"
+          },
+          "signature": {
+            "description": "What identifies the failure, for stuckAfter: the same signature in a row is the same failure.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
           }
-        }
+        },
+        "type": "object"
       },
       "resultSchema": {
-        "type": "object",
         "additionalProperties": false,
-        "required": ["failure", "score", "kept", "total", "classAttempts", "exhausted", "stuck", "hint"],
         "properties": {
-          "failure": { "description": "The failure class; null for a success.", "type": ["string", "null"] },
-          "score": { "type": ["number", "null"] },
-          "kept": { "description": "Whether the attempt's result was kept.", "type": "boolean" },
-          "total": { "description": "Failures counted so far.", "type": "integer" },
-          "classAttempts": { "description": "Failures counted so far, by class.", "type": "object", "additionalProperties": { "type": "integer" } },
-          "exhausted": { "type": "boolean" },
-          "stuck": { "description": "Whether a repeated signature exhausted the instance.", "type": "boolean" },
-          "hint": { "description": "The failure class's hint; null for a success and a class without one.", "type": ["string", "null"] },
-          "retryAt": { "description": "When the row may run again, as its class's backoff gives it; absent when it may run at once. A table's alone: an engine type answers none.", "type": "integer" }
-        }
+          "classAttempts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Failures counted so far, by class.",
+            "type": "object"
+          },
+          "exhausted": {
+            "type": "boolean"
+          },
+          "failure": {
+            "description": "The failure class; null for a success.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hint": {
+            "description": "The failure class's hint; null for a success and a class without one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kept": {
+            "description": "Whether the attempt's result was kept.",
+            "type": "boolean"
+          },
+          "retryAt": {
+            "description": "When the row may run again, as its class's backoff gives it; absent when it may run at once. A table's alone: an engine type answers none.",
+            "type": "integer"
+          },
+          "score": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stuck": {
+            "description": "Whether a repeated signature exhausted the instance.",
+            "type": "boolean"
+          },
+          "total": {
+            "description": "Failures counted so far.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failure",
+          "score",
+          "kept",
+          "total",
+          "classAttempts",
+          "exhausted",
+          "stuck",
+          "hint"
+        ],
+        "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "permission"
+      ]
     }
   ],
   "vetoes": [
-    { "code": "exhausted", "description": "The instance's retries are exhausted: it takes no more attempts, its status moves only to exhaustedState, and it is not acquired or claimed again." },
-    { "code": "limits_fixed", "description": "The holder of the instance's active lease does not change limitsField: a worker never raises its own caps." },
-    { "code": "not_configured", "description": "The config names no limitsPermission, so limitsField does not change once the instance exists." },
-    { "code": "backing_off", "description": "A transition into a state of retryInto, or Lease's acquire, before the row's retryAt: its last attempt failed in a class with a backoff; details give retryAt. A table's alone: an engine type refuses backoff." },
-    { "code": "throttled", "description": "A transition into a state of retryInto, or Lease's acquire, while the window holds its attempts; details give until, when the oldest leaves it. A table's alone: an engine type refuses window." }
+    {
+      "code": "exhausted",
+      "description": "The instance's retries are exhausted: it takes no more attempts, its status moves only to exhaustedState, and it is not acquired or claimed again."
+    },
+    {
+      "code": "limits_fixed",
+      "description": "The holder of the instance's active lease does not change limitsField: a worker never raises its own caps."
+    },
+    {
+      "code": "not_configured",
+      "description": "The config names no limitsPermission, so limitsField does not change once the instance exists."
+    },
+    {
+      "code": "backing_off",
+      "description": "A transition into a state of retryInto, or Lease's acquire, before the row's retryAt: its last attempt failed in a class with a backoff; details give retryAt. A table's alone: an engine type refuses backoff."
+    },
+    {
+      "code": "throttled",
+      "description": "A transition into a state of retryInto, or Lease's acquire, while the window holds its attempts; details give until, when the oldest leaves it. A table's alone: an engine type refuses window."
+    }
   ]
 }

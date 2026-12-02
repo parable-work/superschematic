@@ -102,6 +102,23 @@ type ORMInfo struct {
 	HasVariants bool
 }
 
+// HasOptionalNullableOperationMembers reports whether any behavior operation
+// struct has an optional, nullable member using Option<Option<T>> and
+// deserialize_optional_nullable (D104).
+func (o *ORMInfo) HasOptionalNullableOperationMembers() bool {
+	if o == nil {
+		return false
+	}
+	for _, s := range o.OperationStructs {
+		for _, m := range s.Members {
+			if !m.Required && m.Shape.Nullable {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ORMUse is a use of a behavior on a table that has operations (D103), as
 // orm.rs types them: a struct of a method per operation, which each
 // dialect's repositories open, as the Go ORM's db.Order.Status() and the
@@ -684,6 +701,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			})
 		}
 		var behaviors *ormBehaviors
+		workflowStates := map[string]string{}
 		if layout != nil && layout.Types[t.Type] != nil {
 			l := layout.Types[t.Type]
 			behaviors = &ormBehaviors{Owned: []string{}, NoUpsert: l.Deadlines != nil}
@@ -728,6 +746,14 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				typed.Uses = ormUses(typed, ops)
 				info.OperationStructs = append(info.OperationStructs, ops.Structs...)
 				info.OperationEnums = append(info.OperationEnums, ops.Enums...)
+				for _, use := range ops.Uses {
+					if use.Anchored && use.Behavior == "Workflow" {
+						enumName := use.Base + "State"
+						if slices.ContainsFunc(ops.Enums, func(e behaviortypes.Enum) bool { return e.Name == enumName }) {
+							workflowStates[use.ID] = enumName
+						}
+					}
+				}
 			}
 		}
 		table.Behaviors = behaviors
@@ -735,6 +761,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			column, member, err := rustORMColumn(c, types[t.Type], uuidType, keyTypes, sqlutil.DDLPolicyOf(opts.Naming.OrDefault()))
 			if err != nil {
 				return nil, fmt.Errorf("rustgen: table %s: %w", t.Type, err)
+			}
+			if c.Def != nil && c.Def.Behavior != nil && c.Def.Behavior.Value && c.Def.Behavior.Behavior == "Workflow" {
+				if stateEnum := workflowStates[c.Def.Behavior.Use]; stateEnum != "" {
+					member.Type = stateEnum
+				}
 			}
 			table.Columns = append(table.Columns, column)
 			if behaviors != nil && c.Def.Owned() {

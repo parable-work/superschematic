@@ -81,6 +81,13 @@ export function validateJob(value: Job | null | undefined): ValidationResult {
     }
   }
 
+  if (value.leaseTtlMs !== null && value.leaseTtlMs !== undefined) {
+    const [valid, fieldErrors] = validateGenericInt64(value.leaseTtlMs);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "leaseTtlMs", fieldErrors);
+    }
+  }
+
   if (value.leaseExpiries !== null && value.leaseExpiries !== undefined) {
     const [valid, fieldErrors] = validateGenericInt64(value.leaseExpiries);
     if (!valid && fieldErrors) {
@@ -171,6 +178,7 @@ const JobKnownFields = new Set<string>([
   'leaseAcquiredAt',
   'leaseRenewedAt',
   'leaseExpiresAt',
+  'leaseTtlMs',
   'leaseExpiries',
   'leaseEnded',
   'retriesTotal',

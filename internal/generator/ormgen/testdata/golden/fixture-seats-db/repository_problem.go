@@ -206,17 +206,6 @@ func (o problemSeatsOperations) ListSeats(ctx context.Context, id types.Identity
 	})
 }
 
-// ProblemStatusState is a state of Problem's status Workflow.
-type ProblemStatusState string
-
-// The values of ProblemStatusState.
-const (
-	ProblemStatusStateOpen    ProblemStatusState = "open"
-	ProblemStatusStateWorking ProblemStatusState = "working"
-	ProblemStatusStateReview  ProblemStatusState = "review"
-	ProblemStatusStateDone    ProblemStatusState = "done"
-)
-
 // ProblemStatusTransitionParams are the parameters of status's transition.
 type ProblemStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

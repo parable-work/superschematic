@@ -83,6 +83,8 @@ type JobLease struct {
 	RenewedAt *int64 `json:"renewedAt,omitempty"`
 	// When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
 	ExpiresAt *int64 `json:"expiresAt,omitempty"`
+	// The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
+	TtlMs *int64 `json:"ttlMs,omitempty"`
 	// Whether a lease is held and has not expired.
 	Active bool `json:"active"`
 	// How many leases have expired or been abandoned since the last resetExpiries.

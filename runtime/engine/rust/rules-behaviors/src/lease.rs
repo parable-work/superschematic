@@ -117,9 +117,12 @@
 //! where it was, unless the old hold cut the last renewal short
 //! (`expiresAt` at the old hold), when the lease takes the renewal the
 //! config's ttl gives it under the new hold, which its heartbeats renew by
-//! from then on: the engine kept the acquire's ttl and renewed by it, so a
-//! raise never shortened a heartbeat's renewal, and the core, which keeps
-//! no ttl, reads the config's in its place (D104's Left for later).
+//! from then on: `acquire` stores the lease's `ttlMs`, so heartbeats and
+//! `maxHoldField` updates keep the acquire TTL even after a hold cap cuts a
+//! renewal short.
+//!
+//! Holder subjects are normalized with [`crate::subjects::canonical_subject`]
+//! on write and compare so hyphenated and base62 UUIDs match across routes.
 //!
 //! A field with no value reads as the engine's default wherever Lease reads
 //! its own state, `token` 0 and `expiries` 0, so a row that predates its use
@@ -147,6 +150,7 @@ use superschematic_rules::{
 use crate::declared;
 use crate::moves::{self, StatusMove};
 use crate::schema::{self, Issues};
+use crate::subjects::canonical_subject;
 use crate::values::{date_time_text, equal};
 
 /// The behavior's name, as its declaration has it.
@@ -369,6 +373,7 @@ struct Held {
     acquired_at: Option<i64>,
     renewed_at: Option<i64>,
     expires_at: Option<i64>,
+    ttl_ms: Option<i64>,
     expiries: i64,
 }
 
@@ -384,6 +389,7 @@ impl Held {
             acquired_at: millis("acquiredAt"),
             renewed_at: millis("renewedAt"),
             expires_at: millis("expiresAt"),
+            ttl_ms: millis("ttlMs"),
             expiries: millis("expiries").unwrap_or(0),
         }
     }
@@ -530,6 +536,7 @@ fn end(cx: &Cx<'_, LeaseConfig>, lease: &Held, expiries: i64, ended: &str) -> Ho
     cx.set("acquiredAt", Value::Null)?;
     cx.set("renewedAt", Value::Null)?;
     cx.set("expiresAt", Value::Null)?;
+    cx.set("ttlMs", Value::Null)?;
     cx.set("expiries", expiries)?;
     cx.set("ended", json!({ "reason": ended, "at": cx.now() }))?;
     for row in cx.sub_rows(DIRECTIVES)? {
@@ -573,7 +580,7 @@ fn holding(view: &View<'_, LeaseConfig>, lease: &Held, token: Option<i64>) -> Op
     let Some(holder) = &lease.holder else {
         return Some(said("it is not leased", "not_leased", None));
     };
-    if *holder != view.caller().subject {
+    if canonical_subject(holder) != canonical_subject(&view.caller().subject) {
         return Some(said(
             "another principal holds its lease",
             "not_holder",
@@ -604,7 +611,7 @@ fn releasing(view: &View<'_, LeaseConfig>, lease: &Held, token: Option<i64>) -> 
     };
     let config = view.config();
     let overridden = overrides(view)?;
-    if *holder != view.caller().subject && !overridden {
+    if canonical_subject(holder) != canonical_subject(&view.caller().subject) && !overridden {
         if let Some(permission) = &config.override_permission {
             return Err(forbidden(
                 view,
@@ -663,7 +670,11 @@ fn direct_guard(view: &View<'_, LeaseConfig>) -> Hook<Option<Veto>> {
 // check_guarded is a handler's own check that the guard let only the
 // holder of an active lease through: anything else is a defect.
 fn check_guarded(cx: &Cx<'_, LeaseConfig>, operation: &str, lease: &Held) -> Hook<()> {
-    let holds = lease.holder.as_deref() == Some(cx.caller().subject.as_str());
+    let caller = canonical_subject(&cx.caller().subject);
+    let holds = lease
+        .holder
+        .as_deref()
+        .is_some_and(|holder| canonical_subject(holder) == caller);
     if !holds || !lease.is_active(limit_of(cx), cx.now()) {
         return Err(cx.defect(format!("{operation} reached its handler without its guard")));
     }
@@ -955,7 +966,7 @@ impl Behavior for Lease {
                 return Ok(None);
             }
         }
-        let mine = *holder == view.caller().subject;
+        let mine = canonical_subject(holder) == canonical_subject(&view.caller().subject);
         let limit = limit_of(view);
         if lease.is_active(limit, view.now()) {
             if !mine {
@@ -1040,12 +1051,13 @@ impl Behavior for Lease {
         }
         let limit = limit_of(cx);
         let acquired = lease.acquired_at.unwrap_or(0);
+        let ttl = lease.ttl_ms.unwrap_or(config.ttl_ms);
         let cut =
             hold_limit(config, before).is_some_and(|old| lease.expires_at == Some(acquired + old));
         let expires_at = match (cut, lease.renewed_at) {
             (true, Some(renewed)) => match limit {
-                None => renewed + config.ttl_ms,
-                Some(limit) => (renewed + config.ttl_ms).min(acquired + limit),
+                None => renewed + ttl,
+                Some(limit) => (renewed + ttl).min(acquired + limit),
             },
             _ => lease.deadline(limit),
         };
@@ -1090,12 +1102,17 @@ fn acquire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     }
     let mut lease = held(cx);
     let limit = limit_of(cx);
+    let caller = canonical_subject(&cx.caller().subject);
     if lease.is_active(limit, cx.now()) {
         let until = lease.deadline(limit);
         let at = iso(until);
         let expires = Some(json!({ "expiresAt": until }));
         return Err(cx.veto(
-            if lease.holder.as_deref() == Some(cx.caller().subject.as_str()) {
+            if lease
+                .holder
+                .as_deref()
+                .is_some_and(|holder| canonical_subject(holder) == caller)
+            {
                 said(
                     format!("the caller already holds its lease, until {at}; heartbeat renews it"),
                     "held_by_caller",
@@ -1132,11 +1149,12 @@ fn acquire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
         None => now + ttl,
         Some(limit) => now + ttl.min(limit),
     };
-    cx.set("holder", cx.caller().subject.as_str())?;
+    cx.set("holder", caller.as_str())?;
     cx.set("token", token)?;
     cx.set("acquiredAt", now)?;
     cx.set("renewedAt", now)?;
     cx.set("expiresAt", expires_at)?;
+    cx.set("ttlMs", ttl)?;
     cx.set("ended", Value::Null)?;
     cx.arm(EXPIRE, expires_at, Value::Null)?;
     Ok(json!({ "token": token, "expiresAt": expires_at, "heartbeatMs": config.heartbeat_for(ttl) }))
@@ -1144,7 +1162,8 @@ fn acquire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
 
 // heartbeat: the guard holds it to the holder of an active lease, with its
 // token. Its acknowledge marks directives handled in the same write. It
-// renews by the length the last acquire or heartbeat gave the lease.
+// renews by the ttlMs acquire stored (falling back to the last renewal
+// length for rows predating ttlMs).
 fn heartbeat(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     let lease = held(cx);
     check_guarded(cx, HEARTBEAT, &lease)?;
@@ -1152,10 +1171,12 @@ fn heartbeat(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     if !ids.is_empty() {
         acknowledge_directives(cx, HEARTBEAT, "/acknowledge", &lease, &ids)?;
     }
-    let length = match (lease.expires_at, lease.renewed_at) {
-        (Some(expires), Some(renewed)) => expires - renewed,
-        _ => cx.config().ttl_ms,
-    };
+    let length = lease
+        .ttl_ms
+        .unwrap_or_else(|| match (lease.expires_at, lease.renewed_at) {
+            (Some(expires), Some(renewed)) => expires - renewed,
+            _ => cx.config().ttl_ms,
+        });
     let now = cx.now();
     let expires_at = match limit_of(cx) {
         None => now + length,
@@ -1192,7 +1213,10 @@ fn release(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
 }
 
 fn expire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
-    let holder = params.get("holder").and_then(Value::as_str);
+    let holder = params
+        .get("holder")
+        .and_then(Value::as_str)
+        .map(canonical_subject);
     let not_renewed_after = params.get("notRenewedAfter").and_then(whole);
     if holder.is_none() && not_renewed_after.is_some() {
         return Err(operation_params(
@@ -1209,10 +1233,10 @@ fn expire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     let limit = limit_of(cx);
     let active = lease.is_active(limit, cx.now());
     // A lease it does not expire is left as it was.
-    let spared = match (&lease.holder, holder) {
+    let spared = match (&lease.holder, &holder) {
         (None, _) => true,
         (Some(_), None) => active,
-        (Some(held), Some(holder)) => held != holder,
+        (Some(held), Some(holder)) => canonical_subject(held) != *holder,
     };
     // Or its holder renewed it after the time: the process holding it is
     // alive.
@@ -1241,12 +1265,14 @@ fn expire(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
 // reads go, not by how many it held.
 fn expire_holder(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     require_override(cx, "expire the leases of a holder on")?;
-    let holder = params
-        .get("holder")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let holder = canonical_subject(
+        params
+            .get("holder")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
     let (type_name, use_id) = (cx.type_name(), cx.use_id());
-    let value = Value::from(holder);
+    let value = Value::from(holder.as_str());
     let mut held = Vec::new();
     let mut after: Option<String> = None;
     loop {
@@ -1261,7 +1287,7 @@ fn expire_holder(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     let mut reasons: Map<String, Value> = Map::new();
     let mut waiting: Option<Stop> = None;
     for key in held {
-        let reason = match expire_held(cx, holder, params, &key) {
+        let reason = match expire_held(cx, &holder, params, &key) {
             Ok(Some(reason)) => reason,
             Ok(None) => continue,
             Err(stop) if stop.is_waiting() => {
@@ -1307,7 +1333,7 @@ fn expire_held(
             .get("notRenewedAfter")
             .and_then(whole)
             .is_some_and(|after| lease.renewed_at.or(lease.acquired_at).unwrap_or(0) > after);
-    if lease.holder.as_deref() != Some(holder) || renewed {
+    if lease.holder.as_deref().map(canonical_subject).as_deref() != Some(holder) || renewed {
         return Ok(None);
     }
     let answer = cx.call_on(type_name, key, use_id, EXPIRE, params)?;
@@ -1361,7 +1387,10 @@ fn direct(cx: &Cx<'_, LeaseConfig>, params: &Value) -> Hook<Value> {
     if let Some(dedupe_key) = dedupe_key {
         values.insert("dedupeKey".into(), Value::from(dedupe_key));
     }
-    values.insert("sentBy".into(), Value::from(cx.caller().subject.as_str()));
+    values.insert(
+        "sentBy".into(),
+        Value::from(canonical_subject(&cx.caller().subject)),
+    );
     values.insert("sentAt".into(), Value::from(cx.now()));
     cx.insert_row(DIRECTIVES, &key_of(number), values)?;
     Ok(json!({ "id": number, "created": true }))
@@ -1877,6 +1906,7 @@ mod tests {
             acquired_at: Some(1000),
             renewed_at: Some(1000),
             expires_at: Some(61_000),
+            ttl_ms: Some(60_000),
             expiries: 0,
         };
         assert!(lease.is_active(None, 60_999));

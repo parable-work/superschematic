@@ -508,18 +508,6 @@ func (o jobRetriesOperations) RecordAttempt(ctx context.Context, id types.Identi
 	})
 }
 
-// JobStatusState is a state of Job's status Workflow.
-type JobStatusState string
-
-// The values of JobStatusState.
-const (
-	JobStatusStateQueued  JobStatusState = "queued"
-	JobStatusStateRunning JobStatusState = "running"
-	JobStatusStateWaiting JobStatusState = "waiting"
-	JobStatusStateDone    JobStatusState = "done"
-	JobStatusStateFailed  JobStatusState = "failed"
-)
-
 // JobStatusTransitionParams are the parameters of status's transition.
 type JobStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another
@@ -729,6 +717,11 @@ func (r *JobRepository) upsertInputs(ctx context.Context, inputs []*JobCreate) (
 			value := types.TemporalDateTime(*at)
 			row.LeaseExpiresAt = &value
 		}
+		if value, ok := owned["Lease"]["ttlMs"]; ok {
+			if err := json.Unmarshal(value, &row.LeaseTtlMs); err != nil {
+				return nil, fmt.Errorf("upsert Job: the core's Lease.ttlMs %s: %w", value, err)
+			}
+		}
 		if value, ok := owned["Lease"]["expiries"]; ok {
 			if err := json.Unmarshal(value, &row.LeaseExpiries); err != nil {
 				return nil, fmt.Errorf("upsert Job: the core's Lease.expiries %s: %w", value, err)
@@ -807,6 +800,7 @@ var JobAllowedFields = map[string]bool{
 	"lease_acquired_at":      true,
 	"lease_renewed_at":       true,
 	"lease_expires_at":       true,
+	"lease_ttl_ms":           true,
 	"lease_expiries":         true,
 	"lease_ended":            true,
 	"retries_total":          true,
@@ -832,6 +826,7 @@ var JobQuotedFields = map[string]string{
 	"lease_acquired_at":      `lease_acquired_at`,
 	"lease_renewed_at":       `lease_renewed_at`,
 	"lease_expires_at":       `lease_expires_at`,
+	"lease_ttl_ms":           `lease_ttl_ms`,
 	"lease_expiries":         `lease_expiries`,
 	"lease_ended":            `lease_ended`,
 	"retries_total":          `retries_total`,
@@ -864,6 +859,7 @@ var jobSortColumns = map[JobSortField]struct {
 	JobSortByLeaseAcquiredAt:     {`job.lease_acquired_at`, `page_key.lease_acquired_at`, true},
 	JobSortByLeaseRenewedAt:      {`job.lease_renewed_at`, `page_key.lease_renewed_at`, true},
 	JobSortByLeaseExpiresAt:      {`job.lease_expires_at`, `page_key.lease_expires_at`, true},
+	JobSortByLeaseTtlMs:          {`job.lease_ttl_ms`, `page_key.lease_ttl_ms`, true},
 	JobSortByLeaseExpiries:       {`job.lease_expiries`, `page_key.lease_expiries`, true},
 	JobSortByRetriesTotal:        {`job.retries_total`, `page_key.retries_total`, true},
 	JobSortByRetriesBestScore:    {`job.retries_best_score`, `page_key.retries_best_score`, true},
@@ -958,6 +954,9 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 		if opts.Fields.LeaseExpiresAt {
 			fieldStrings = append(fieldStrings, "lease_expires_at")
 		}
+		if opts.Fields.LeaseTtlMs {
+			fieldStrings = append(fieldStrings, "lease_ttl_ms")
+		}
 		if opts.Fields.LeaseExpiries {
 			fieldStrings = append(fieldStrings, "lease_expiries")
 		}
@@ -1005,7 +1004,7 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 		query = fmt.Sprintf(`SELECT %s FROM job WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id = $1`
+		query = `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id = $1`
 	}
 
 	// Execute query
@@ -1025,6 +1024,7 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 	var tempLeaseAcquiredAt *types.TemporalDateTime
 	var tempLeaseRenewedAt *types.TemporalDateTime
 	var tempLeaseExpiresAt *types.TemporalDateTime
+	var tempLeaseTtlMs *types.GenericInt64
 	var tempLeaseExpiries *types.GenericInt64
 	var tempLeaseEnded []byte
 	var tempRetriesTotal *types.GenericInt64
@@ -1049,6 +1049,7 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 		var selectedLeaseAcquiredAt bool
 		var selectedLeaseRenewedAt bool
 		var selectedLeaseExpiresAt bool
+		var selectedLeaseTtlMs bool
 		var selectedLeaseExpiries bool
 		var selectedRetriesTotal bool
 		var selectedRetriesBestScore bool
@@ -1083,6 +1084,9 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 			case "lease_expires_at":
 				scanDest[i] = &tempLeaseExpiresAt
 				selectedLeaseExpiresAt = true
+			case "lease_ttl_ms":
+				scanDest[i] = &tempLeaseTtlMs
+				selectedLeaseTtlMs = true
 			case "lease_expiries":
 				scanDest[i] = &tempLeaseExpiries
 				selectedLeaseExpiries = true
@@ -1146,6 +1150,10 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 			if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.LeaseExpiresAt = tempLeaseExpiresAt
+			}
+			if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.LeaseTtlMs = tempLeaseTtlMs
 			}
 			if selectedLeaseExpiries && tempLeaseExpiries != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1217,6 +1225,8 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 
 			&tempLeaseExpiresAt,
 
+			&tempLeaseTtlMs,
+
 			&tempLeaseExpiries,
 
 			&tempLeaseEnded,
@@ -1265,6 +1275,10 @@ func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts 
 			if tempLeaseExpiresAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.LeaseExpiresAt = tempLeaseExpiresAt
+			}
+			if tempLeaseTtlMs != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.LeaseTtlMs = tempLeaseTtlMs
 			}
 			if tempLeaseExpiries != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1368,7 +1382,7 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -1395,6 +1409,7 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 		var tempLeaseAcquiredAt *types.TemporalDateTime
 		var tempLeaseRenewedAt *types.TemporalDateTime
 		var tempLeaseExpiresAt *types.TemporalDateTime
+		var tempLeaseTtlMs *types.GenericInt64
 		var tempLeaseExpiries *types.GenericInt64
 		var tempLeaseEnded []byte
 		var tempRetriesTotal *types.GenericInt64
@@ -1427,6 +1442,8 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 			&tempLeaseRenewedAt,
 
 			&tempLeaseExpiresAt,
+
+			&tempLeaseTtlMs,
 
 			&tempLeaseExpiries,
 
@@ -1474,6 +1491,9 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 		}
 		if tempLeaseExpiresAt != nil {
 			entity.LeaseExpiresAt = tempLeaseExpiresAt
+		}
+		if tempLeaseTtlMs != nil {
+			entity.LeaseTtlMs = tempLeaseTtlMs
 		}
 		if tempLeaseExpiries != nil {
 			entity.LeaseExpiries = tempLeaseExpiries
@@ -1561,6 +1581,9 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 		if opts.Fields.LeaseExpiresAt {
 			fieldStrings = append(fieldStrings, "lease_expires_at")
 		}
+		if opts.Fields.LeaseTtlMs {
+			fieldStrings = append(fieldStrings, "lease_ttl_ms")
+		}
 		if opts.Fields.LeaseExpiries {
 			fieldStrings = append(fieldStrings, "lease_expiries")
 		}
@@ -1607,7 +1630,7 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 		selectFields = buildSelectFieldsTyped(fieldStrings, "job")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version"`
+		selectFields = `"id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version"`
 		if opts == nil {
 			opts = &JobFindOptions{}
 		}
@@ -1640,6 +1663,7 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 	var tempLeaseAcquiredAt *types.TemporalDateTime
 	var tempLeaseRenewedAt *types.TemporalDateTime
 	var tempLeaseExpiresAt *types.TemporalDateTime
+	var tempLeaseTtlMs *types.GenericInt64
 	var tempLeaseExpiries *types.GenericInt64
 	var tempLeaseEnded []byte
 	var tempRetriesTotal *types.GenericInt64
@@ -1664,6 +1688,7 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 		var selectedLeaseAcquiredAt bool
 		var selectedLeaseRenewedAt bool
 		var selectedLeaseExpiresAt bool
+		var selectedLeaseTtlMs bool
 		var selectedLeaseExpiries bool
 		var selectedRetriesTotal bool
 		var selectedRetriesBestScore bool
@@ -1698,6 +1723,9 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 			case "lease_expires_at":
 				scanDest[i] = &tempLeaseExpiresAt
 				selectedLeaseExpiresAt = true
+			case "lease_ttl_ms":
+				scanDest[i] = &tempLeaseTtlMs
+				selectedLeaseTtlMs = true
 			case "lease_expiries":
 				scanDest[i] = &tempLeaseExpiries
 				selectedLeaseExpiries = true
@@ -1761,6 +1789,10 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 			if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.LeaseExpiresAt = tempLeaseExpiresAt
+			}
+			if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.LeaseTtlMs = tempLeaseTtlMs
 			}
 			if selectedLeaseExpiries && tempLeaseExpiries != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1833,6 +1865,8 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 
 			&tempLeaseExpiresAt,
 
+			&tempLeaseTtlMs,
+
 			&tempLeaseExpiries,
 
 			&tempLeaseEnded,
@@ -1881,6 +1915,10 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 			if tempLeaseExpiresAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.LeaseExpiresAt = tempLeaseExpiresAt
+			}
+			if tempLeaseTtlMs != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.LeaseTtlMs = tempLeaseTtlMs
 			}
 			if tempLeaseExpiries != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2052,6 +2090,9 @@ func jobFieldStrings(fields JobFields) []string {
 	if fields.LeaseExpiresAt {
 		fieldStrings = append(fieldStrings, "lease_expires_at")
 	}
+	if fields.LeaseTtlMs {
+		fieldStrings = append(fieldStrings, "lease_ttl_ms")
+	}
 	if fields.LeaseExpiries {
 		fieldStrings = append(fieldStrings, "lease_expiries")
 	}
@@ -2123,6 +2164,7 @@ func (r *JobRepository) findRows(ctx context.Context, method, query string, args
 		var tempLeaseAcquiredAt *types.TemporalDateTime
 		var tempLeaseRenewedAt *types.TemporalDateTime
 		var tempLeaseExpiresAt *types.TemporalDateTime
+		var tempLeaseTtlMs *types.GenericInt64
 		var tempLeaseExpiries *types.GenericInt64
 		var tempLeaseEnded []byte
 		var tempRetriesTotal *types.GenericInt64
@@ -2144,6 +2186,7 @@ func (r *JobRepository) findRows(ctx context.Context, method, query string, args
 		var selectedLeaseAcquiredAt bool
 		var selectedLeaseRenewedAt bool
 		var selectedLeaseExpiresAt bool
+		var selectedLeaseTtlMs bool
 		var selectedLeaseExpiries bool
 		var selectedRetriesTotal bool
 		var selectedRetriesBestScore bool
@@ -2178,6 +2221,9 @@ func (r *JobRepository) findRows(ctx context.Context, method, query string, args
 			case "lease_expires_at":
 				scanDest[i] = &tempLeaseExpiresAt
 				selectedLeaseExpiresAt = true
+			case "lease_ttl_ms":
+				scanDest[i] = &tempLeaseTtlMs
+				selectedLeaseTtlMs = true
 			case "lease_expiries":
 				scanDest[i] = &tempLeaseExpiries
 				selectedLeaseExpiries = true
@@ -2243,6 +2289,10 @@ func (r *JobRepository) findRows(ctx context.Context, method, query string, args
 		if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 			result.LeaseExpiresAt = tempLeaseExpiresAt
+		}
+		if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.LeaseTtlMs = tempLeaseTtlMs
 		}
 		if selectedLeaseExpiries && tempLeaseExpiries != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2348,7 +2398,7 @@ func (r *JobRepository) FindPage(ctx context.Context, filter *JobFilter, opts *J
 		}
 		column, ok := jobSortColumns[field]
 		if !ok {
-			return nil, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", string(field))
+			return nil, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseTtlMs, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", string(field))
 		}
 		if seen[field] {
 			return nil, fmt.Errorf("orm: Job sort repeats field %q", string(field))
@@ -2497,7 +2547,7 @@ var jobUniqueKeys = map[JobUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	JobUniqueById: {`(id)`, `id = job.id`, `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE (id) IN (%s)`, ``, []string{`id`}},
+	JobUniqueById: {`(id)`, `id = job.id`, `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // jobKeyOf is the text of row's values of the unique key on, as
@@ -2530,6 +2580,7 @@ func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, e
 	var tempLeaseAcquiredAt *types.TemporalDateTime
 	var tempLeaseRenewedAt *types.TemporalDateTime
 	var tempLeaseExpiresAt *types.TemporalDateTime
+	var tempLeaseTtlMs *types.GenericInt64
 	var tempLeaseExpiries *types.GenericInt64
 	var tempLeaseEnded []byte
 	var tempRetriesTotal *types.GenericInt64
@@ -2562,6 +2613,8 @@ func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, e
 		&tempLeaseRenewedAt,
 
 		&tempLeaseExpiresAt,
+
+		&tempLeaseTtlMs,
 
 		&tempLeaseExpiries,
 
@@ -2616,6 +2669,10 @@ func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, e
 	if tempLeaseExpiresAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 		result.LeaseExpiresAt = tempLeaseExpiresAt
+	}
+	if tempLeaseTtlMs != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.LeaseTtlMs = tempLeaseTtlMs
 	}
 	if tempLeaseExpiries != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2745,6 +2802,16 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			values = append(values, time.Time(*input.LeaseExpiresAt))
+		}
+	}
+	// Optional field: leaseTtlMs - only add if set
+	{
+		if input.LeaseTtlMs != nil {
+			fields = append(fields, `lease_ttl_ms`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.LeaseTtlMs)
 		}
 	}
 	// Optional field: leaseExpiries - only add if set
@@ -2898,7 +2965,7 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -3047,6 +3114,16 @@ func (r *JobRepository) upsertBatches(ctx context.Context, inputs []*types.Job, 
 				}
 				row = append(row, cell)
 			}
+			// Optional field: leaseTtlMs
+			{
+				cell := batchInsertCell{column: `lease_ttl_ms`}
+				if input.LeaseTtlMs != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.LeaseTtlMs
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 			// Optional field: leaseExpiries
 			{
 				cell := batchInsertCell{column: `lease_expiries`}
@@ -3178,7 +3255,7 @@ func (r *JobRepository) upsertBatches(ctx context.Context, inputs []*types.Job, 
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO job (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,

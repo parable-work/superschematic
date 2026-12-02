@@ -64,7 +64,7 @@ macro_rules! cases {
         let mine = AccountPoolMatch {
             kind: None,
             name: None,
-            owner: Some(OWNER.to_owned()),
+            owner: Some(Some(OWNER.to_owned())),
             rank: None,
             vendor: None,
         };

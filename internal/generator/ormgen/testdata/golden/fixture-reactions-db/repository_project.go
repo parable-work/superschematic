@@ -43,18 +43,6 @@ func (input *ProjectCreate) row() *types.Project {
 	return row
 }
 
-// ProjectStatusState is a state of Project's status Workflow.
-type ProjectStatusState string
-
-// The values of ProjectStatusState.
-const (
-	ProjectStatusStatePlanned   ProjectStatusState = "planned"
-	ProjectStatusStateActive    ProjectStatusState = "active"
-	ProjectStatusStateDone      ProjectStatusState = "done"
-	ProjectStatusStateFailed    ProjectStatusState = "failed"
-	ProjectStatusStateCancelled ProjectStatusState = "cancelled"
-)
-
 // ProjectStatusTransitionParams are the parameters of status's transition.
 type ProjectStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

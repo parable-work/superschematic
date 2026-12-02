@@ -94,7 +94,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-lease.transcript.json", 474},
 	{"../../engine/testdata/rules/core-presence.transcript.json", 141},
 	{"../../engine/testdata/rules/core-budget.transcript.json", 495},
-	{"../../engine/testdata/rules/core-retries.transcript.json", 250},
+	{"../../engine/testdata/rules/core-retries.transcript.json", 282},
 	{"../../engine/testdata/rules/core-retries-waits.transcript.json", 158},
 	{"../../engine/testdata/rules/core-periods-and-presence.transcript.json", 77},
 	{"../../engine/testdata/rules/core-seats.transcript.json", 88},

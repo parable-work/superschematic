@@ -242,6 +242,14 @@
             }
           },
           {
+            "json": "ttlMs",
+            "name": "TtlMs",
+            "doc": "The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.",
+            "shape": {
+              "kind": "integer"
+            }
+          },
+          {
             "json": "active",
             "name": "Active",
             "doc": "Whether a lease is held and has not expired.",

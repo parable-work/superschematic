@@ -45,16 +45,6 @@ func (input *OrderCreate) row() *types.Order {
 	return row
 }
 
-// OrderStatusState is a state of Order's status Workflow.
-type OrderStatusState string
-
-// The values of OrderStatusState.
-const (
-	OrderStatusStateDraft   OrderStatusState = "draft"
-	OrderStatusStatePaid    OrderStatusState = "paid"
-	OrderStatusStateShipped OrderStatusState = "shipped"
-)
-
 // OrderStatusTransitionParams are the parameters of status's transition.
 type OrderStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

@@ -34,14 +34,14 @@ type retriesClass struct {
 // each backoff's maxMs at least its firstMs; retryInto's states and then's
 // move held to the Workflow; something waiting for each wait (a backoff for
 // then, a backoff or a window for retryInto, a retryInto, a then or Lease
-// for a backoff, a retryInto or Lease for a window); and resultField, which
-// a table's Retries does not take, last. What only the IR shows is the
-// build's: a limitsField or keyField a behavior owns, a relation by its
-// name, an audit field, a list or a map and a field encrypted at rest. Each
-// problem is `type <T>: behavior Retries config: <reason>`, and like the
-// core it reports the first, in the core's order (classes in the canonical
-// config's). A config the configSchema refuses is reported by
-// checkTypeBehaviors and left alone here.
+// for a backoff, a retryInto or Lease for a window). What only the IR shows
+// is the build's: a limitsField, resultField or keyField a behavior owns, a
+// relation by its name, an audit field, a list or a map (for limitsField and
+// keyField) and a field encrypted at rest. Each problem is `type <T>:
+// behavior Retries config: <reason>`, and like the core it reports the
+// first, in the core's order (classes in the canonical config's). A config
+// the configSchema refuses is reported by checkTypeBehaviors and left alone
+// here.
 func checkRetriesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Classes        map[string]json.RawMessage `json:"classes"`
@@ -71,8 +71,24 @@ func checkRetriesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, u
 		}
 	}
 	if config.ResultField != nil {
-		if class, _, _, _ := fields.classify(*config.ResultField, true); class == fieldMissing {
-			fail("resultField %q is not a field of %s (its fields: %s)", *config.ResultField, td.Name, fields.names())
+		name := *config.ResultField
+		class, owner, _, fd := fields.classify(name, false)
+		switch class {
+		case fieldOwned:
+			fail("resultField %q is a field %s owns: resultField names the table's own field", name, owner)
+			return
+		case fieldRelation:
+			fail("resultField %q is a relation: name the field that holds its key, %sId", name, name)
+			return
+		case fieldAudit:
+			fail("resultField %q is an audit field the writes stamp: resultField names the table's own field", name)
+			return
+		case fieldMissing:
+			fail("resultField %q is not a field of %s (its fields: %s)", name, td.Name, fields.names())
+			return
+		}
+		if fd != nil && fd.EncryptedAtRest {
+			fail("resultField %q is encrypted at rest: the core reads no value of it", name)
 			return
 		}
 	}
@@ -156,8 +172,5 @@ func checkRetriesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, u
 	case window && len(config.RetryInto) == 0 && !leased:
 		fail("window caps the attempts that start, a move into retryInto or Lease's acquire: the config names no retryInto, and the type has no Lease")
 		return
-	}
-	if config.ResultField != nil {
-		fail("resultField writes a kept result to a field of the row through an update an operation makes, which waits for the core to run one (D103, step 4: Revisions)")
 	}
 }

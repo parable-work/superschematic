@@ -134,7 +134,7 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   { file: 'core-lease', floor: 474 },
   { file: 'core-presence', floor: 141 },
   { file: 'core-budget', floor: 495 },
-  { file: 'core-retries', floor: 250 },
+  { file: 'core-retries', floor: 282 },
   { file: 'core-retries-waits', floor: 158 },
   { file: 'core-periods-and-presence', floor: 77 },
   { file: 'core-seats', floor: 88 },

@@ -384,7 +384,8 @@
                   "holder": "wren",
                   "acquiredAt": 1767225600004,
                   "renewedAt": 1767225600004,
-                  "expiresAt": 1767225660004
+                  "expiresAt": 1767225660004,
+                  "ttlMs": 60000
                 }
               }
             },
@@ -478,7 +479,8 @@
                   "holder": "wren",
                   "acquiredAt": 1767225600006,
                   "renewedAt": 1767225600006,
-                  "expiresAt": 1767225660006
+                  "expiresAt": 1767225660006,
+                  "ttlMs": 60000
                 }
               }
             },
@@ -778,7 +780,8 @@
                   "holder": "wren",
                   "acquiredAt": 1767225600004,
                   "renewedAt": 1767225600004,
-                  "expiresAt": 1767225660004
+                  "expiresAt": 1767225660004,
+                  "ttlMs": 60000
                 }
               }
             },
@@ -831,7 +834,8 @@
                   "holder": "wren",
                   "acquiredAt": 1767225600004,
                   "renewedAt": 1767225600004,
-                  "expiresAt": 1767225660004
+                  "expiresAt": 1767225660004,
+                  "ttlMs": 60000
                 },
                 "Numbering": {
                   "seq": 2,
@@ -1104,7 +1108,8 @@
                   "holder": "wren",
                   "acquiredAt": 1767225600006,
                   "renewedAt": 1767225600006,
-                  "expiresAt": 1767225660006
+                  "expiresAt": 1767225660006,
+                  "ttlMs": 60000
                 },
                 "Numbering": {
                   "seq": 3,

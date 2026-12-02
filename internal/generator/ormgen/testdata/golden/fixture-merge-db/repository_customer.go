@@ -44,15 +44,6 @@ func (input *CustomerCreate) row() *types.Customer {
 	return row
 }
 
-// CustomerStatusState is a state of Customer's status Workflow.
-type CustomerStatusState string
-
-// The values of CustomerStatusState.
-const (
-	CustomerStatusStateActive CustomerStatusState = "active"
-	CustomerStatusStateClosed CustomerStatusState = "closed"
-)
-
 // CustomerStatusTransitionParams are the parameters of status's transition.
 type CustomerStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

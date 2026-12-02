@@ -6878,7 +6878,8 @@
                   "holder": "ana",
                   "acquiredAt": 1001000,
                   "renewedAt": 1001000,
-                  "expiresAt": 1031000
+                  "expiresAt": 1031000,
+                  "ttlMs": 30000
                 },
                 "status": {
                   "status": "urgent",
@@ -6945,7 +6946,8 @@
                   "holder": "ana",
                   "acquiredAt": 1001000,
                   "renewedAt": 1001000,
-                  "expiresAt": 1031000
+                  "expiresAt": 1031000,
+                  "ttlMs": 30000
                 },
                 "status": {
                   "status": "taken",
@@ -7017,7 +7019,8 @@
                   "holder": "ana",
                   "acquiredAt": 1001000,
                   "renewedAt": 1001000,
-                  "expiresAt": 1031000
+                  "expiresAt": 1031000,
+                  "ttlMs": 30000
                 },
                 "status": {
                   "status": "taken",
@@ -7088,7 +7091,8 @@
                   "holder": "ana",
                   "acquiredAt": 1001000,
                   "renewedAt": 1001000,
-                  "expiresAt": 1031000
+                  "expiresAt": 1031000,
+                  "ttlMs": 30000
                 },
                 "status": {
                   "status": "taken",
@@ -7193,10 +7197,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 1,
-                  "expiresAt": 1070000,
+                  "ttlMs": 30000,
                   "holder": "ana",
                   "acquiredAt": 1040000,
-                  "renewedAt": 1040000
+                  "renewedAt": 1040000,
+                  "expiresAt": 1070000
                 },
                 "status": {
                   "status": "queued",
@@ -7260,10 +7265,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 1,
-                  "expiresAt": 1070000,
+                  "ttlMs": 30000,
                   "holder": "ana",
                   "acquiredAt": 1040000,
-                  "renewedAt": 1040000
+                  "renewedAt": 1040000,
+                  "expiresAt": 1070000
                 },
                 "status": {
                   "status": "taken",
@@ -7327,10 +7333,11 @@
                 "Lease": {
                   "token": 3,
                   "expiries": 1,
-                  "expiresAt": 1070000,
+                  "ttlMs": 30000,
                   "holder": "ana",
                   "acquiredAt": 1040000,
-                  "renewedAt": 1040000
+                  "renewedAt": 1040000,
+                  "expiresAt": 1070000
                 },
                 "status": {
                   "status": "sent",

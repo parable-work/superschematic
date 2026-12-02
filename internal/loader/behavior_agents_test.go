@@ -100,7 +100,7 @@ func TestAgentsFixturesLoad(t *testing.T) {
 		return strings.Join(fields, ",")
 	}
 	for name, want := range map[string]string{
-		"Job": "leaseHolder:string,leaseToken:Generic.Int64,leaseAcquiredAt:Temporal.DateTime,leaseRenewedAt:Temporal.DateTime,leaseExpiresAt:Temporal.DateTime,leaseExpiries:Generic.Int64,leaseEnded:Generic.JSON," +
+		"Job": "leaseHolder:string,leaseToken:Generic.Int64,leaseAcquiredAt:Temporal.DateTime,leaseRenewedAt:Temporal.DateTime,leaseExpiresAt:Temporal.DateTime,leaseTtlMs:Generic.Int64,leaseExpiries:Generic.Int64,leaseEnded:Generic.JSON," +
 			"retriesTotal:Generic.Int64,retriesClassAttempts:Generic.JSON,retriesBestScore:number,retriesExhausted:boolean,retriesStuck:boolean,retriesRetryAt:Temporal.DateTime,retriesFailingSince:Temporal.DateTime,retriesKeyedBy:string," +
 			"status:string,statusEnteredAt:Temporal.DateTime",
 		"Session":   "presenceDeadline:Temporal.DateTime,presenceLastBeatAt:Temporal.DateTime,presenceMissed:boolean,presenceReleased:Generic.JSON,status:string,statusEnteredAt:Temporal.DateTime",
@@ -163,22 +163,22 @@ func TestAgentsFixturesLoad(t *testing.T) {
 		}
 	}
 	if want := []string{
-		"AccountActions.budgetReserve account/{id}/budget/reserve account_budget_reserve Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetCheckReserve account/{id}/budget/check-reserve account_budget_check_reserve Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetRecordUsage account/{id}/budget/record-usage account_budget_record_usage Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetSettle account/{id}/budget/settle account_budget_settle Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetSetLimit account/{id}/budget/set-limit account_budget_set_limit Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetReserveFor account/{id}/budget/reserve-for account_budget_reserve_for Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetSettleFor account/{id}/budget/settle-for account_budget_settle_for Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetRecordUsageFor account/{id}/budget/record-usage-for account_budget_record_usage_for Budget accounts.limits,accounts.observe",
-		"AccountActions.budgetObserve account/{id}/budget/observe account_budget_observe Budget accounts.limits,accounts.observe",
+		"AccountActions.budgetReserve account/{id}/budget/reserve account_budget_reserve Budget ",
+		"AccountActions.budgetCheckReserve account/{id}/budget/check-reserve account_budget_check_reserve Budget ",
+		"AccountActions.budgetRecordUsage account/{id}/budget/record-usage account_budget_record_usage Budget ",
+		"AccountActions.budgetSettle account/{id}/budget/settle account_budget_settle Budget ",
+		"AccountActions.budgetSetLimit account/{id}/budget/set-limit account_budget_set_limit Budget accounts.limits",
+		"AccountActions.budgetReserveFor account/{id}/budget/reserve-for account_budget_reserve_for Budget ",
+		"AccountActions.budgetSettleFor account/{id}/budget/settle-for account_budget_settle_for Budget ",
+		"AccountActions.budgetRecordUsageFor account/{id}/budget/record-usage-for account_budget_record_usage_for Budget ",
+		"AccountActions.budgetObserve account/{id}/budget/observe account_budget_observe Budget accounts.observe",
 		"AccountActions.statusTransition account/{id}/status/transition account_status_transition status ",
-		"JobActions.leaseAcquire job/{id}/lease/acquire job_lease_acquire Lease jobs.override",
-		"JobActions.leaseHeartbeat job/{id}/lease/heartbeat job_lease_heartbeat Lease jobs.override",
+		"JobActions.leaseAcquire job/{id}/lease/acquire job_lease_acquire Lease ",
+		"JobActions.leaseHeartbeat job/{id}/lease/heartbeat job_lease_heartbeat Lease ",
 		"JobActions.leaseRelease job/{id}/lease/release job_lease_release Lease jobs.override",
 		"JobActions.leaseExpire job/{id}/lease/expire job_lease_expire Lease jobs.override",
 		"JobActions.leaseDirect job/{id}/lease/direct job_lease_direct Lease jobs.override",
-		"JobActions.leaseAcknowledge job/{id}/lease/acknowledge job_lease_acknowledge Lease jobs.override",
+		"JobActions.leaseAcknowledge job/{id}/lease/acknowledge job_lease_acknowledge Lease ",
 		"JobActions.leaseExpireHolder job/lease/expire-holder job_lease_expire_holder Lease jobs.override",
 		"JobActions.leaseResetExpiries job/{id}/lease/reset-expiries job_lease_reset_expiries Lease jobs.override",
 		"JobActions.retriesRecordAttempt job/{id}/retries/record-attempt job_retries_record_attempt Retries ",

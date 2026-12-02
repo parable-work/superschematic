@@ -358,6 +358,11 @@ export abstract class Lease<C extends LeaseConfig> {
    * absent when the instance is free.
    */
   expiresAt: Temporal.DateTime;
+  /**
+   * The lease's TTL, in milliseconds, as acquire chose it; absent when the
+   * instance is free.
+   */
+  ttlMs: Generic.Int64;
   /** Whether a lease is held and has not expired. */
   @volatile active: unknown;
   /**
@@ -378,6 +383,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * instance has had maxExpiries expiries. Over a lease that expired, it
    * applies that expiry first.
    * @writes
+   * @checks acquirePermission
    */
   abstract acquire(params: AcquireParams): AcquireResult;
 
@@ -400,6 +406,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * counts as an expiry, and escalate applies at the one that reaches
    * maxExpiries.
    * @writes
+   * @checks overridePermission
    */
   abstract release(params: ReleaseParams): ReleaseResult;
 
@@ -413,6 +420,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * active or not, unless notRenewedAfter spares it. The engine's runner
    * calls it on every lapsed lease, every sweepMs.
    * @writes
+   * @checks overridePermission
    */
   abstract expire(params: ExpireParams): ExpireResult;
 
@@ -424,6 +432,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * refused when the config names neither; another behavior of the type sends
    * one with call(), as the principal it runs for, without either.
    * @writes
+   * @checks directPermission overridePermission
    */
   abstract direct(params: DirectParams): DirectResult;
 
@@ -441,6 +450,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * gone. With notRenewedAfter, an active lease renewed after that time is
    * spared. Needs overridePermission; refused when the config names none.
    * @writes
+   * @checks overridePermission
    * @scope schema
    */
   abstract expireHolder(params: ExpireHolderParams): ExpireHolderResult;
@@ -450,6 +460,7 @@ export abstract class Lease<C extends LeaseConfig> {
    * acquired again after maxExpiries. Needs overridePermission; refused when
    * the config names none.
    * @writes
+   * @checks overridePermission
    */
   abstract resetExpiries(): ResetExpiriesResult;
 

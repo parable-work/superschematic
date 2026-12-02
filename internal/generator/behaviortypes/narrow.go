@@ -849,6 +849,7 @@ func narrowLease(n *Narrowing, _ map[string]any, target Target) error {
 		typedField{"acquiredAt", integer(), false},
 		typedField{"renewedAt", integer(), false},
 		typedField{"expiresAt", integer(), false},
+		typedField{"ttlMs", integer(), false},
 		typedField{"active", boolean(), true},
 		typedField{"expiries", integer(), true},
 		typedField{"ended", ended, false},
@@ -1093,13 +1094,12 @@ var poolMatchTypes = map[string]string{
 // results and pick's member name; outUntil and checkedAt are epoch
 // milliseconds, and every field is absent on a row from before the use.
 // On a table, pick's match and prefer are the alias <Base>Match
-// (AccountPoolMatch), an optional member per own field of the table the
-// core compares (behaviorlayout.SpecFields): a scalar of poolMatchTypes or
-// an enum of the schema, typed by the JSON value it holds, and not a list,
-// a map, JSON, a date-time or a field encrypted at rest. A member takes no
-// null: the core reads a null one as absent, as D12 has every optional
-// value and as every server and SDK but TypeScript's would send it; pick's
-// member is the alias <Base>PickMember
+// (AccountPoolMatch), an optional, nullable member per own field of the
+// table the core compares (behaviorlayout.SpecFields): a scalar of
+// poolMatchTypes or an enum of the schema, typed by the JSON value it holds
+// or null (to match absent/null values), and not a list, a map, JSON, a
+// date-time or a field encrypted at rest, plus any field-anchored Workflow
+// state on the table; pick's member is the alias <Base>PickMember
 // (AccountPoolPickMember), or null, whose order is an integer when the
 // config's order field is a Generic.Int64 and a number otherwise.
 func narrowPool(n *Narrowing, config map[string]any, target Target) error {
@@ -1139,8 +1139,23 @@ func narrowPool(n *Narrowing, config map[string]any, target Target) error {
 		if !ok {
 			continue
 		}
-		description := fmt.Sprintf("The value %s's %s holds.", on, column.Field)
-		properties[column.Field] = map[string]any{"description": description, "type": kind}
+		description := fmt.Sprintf("The value %s's %s holds, or null to match no value.", on, column.Field)
+		properties[column.Field] = map[string]any{"description": description, "type": []any{kind, "null"}}
+	}
+	for _, use := range target.Instance.TableBehaviors() {
+		if use.Name != "Workflow" || use.Field == "" {
+			continue
+		}
+		var wf struct {
+			States []string `json:"states"`
+		}
+		if json.Unmarshal(use.Config, &wf) != nil || len(wf.States) == 0 {
+			continue
+		}
+		properties[use.Field] = map[string]any{
+			"description": fmt.Sprintf("The state %s's %s Workflow is in, or null to match no state.", on, use.Field),
+			"oneOf":       []any{EnumOf(wf.States), map[string]any{"type": "null"}},
+		}
 	}
 	// An object alias's doc is its schema's description, which the types
 	// the API and the repositories add carry.

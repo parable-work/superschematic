@@ -176,18 +176,18 @@ export interface AccountUses {
       params: {
         exclude?: string[];
         match?: {
-          kind?: string;
-          name?: string;
-          owner?: string;
-          rank?: number;
-          vendor?: string;
+          kind?: string | null;
+          name?: string | null;
+          owner?: string | null;
+          rank?: number | null;
+          vendor?: string | null;
         };
         prefer?: {
-          kind?: string;
-          name?: string;
-          owner?: string;
-          rank?: number;
-          vendor?: string;
+          kind?: string | null;
+          name?: string | null;
+          owner?: string | null;
+          rank?: number | null;
+          vendor?: string | null;
         };
       };
       result: {

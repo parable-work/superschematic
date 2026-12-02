@@ -12,6 +12,7 @@ import {
   runDeadline,
   runDelete,
   runOperation,
+  runTableOperation,
   runUpdate,
   withRulesCore,
   type CoreAnswers,
@@ -806,5 +807,57 @@ describe.skipIf(rulesCore === undefined)('behavior table fences (D119)', () => {
     expect(softSQL).toContain('"deleted_at" = ?1');
     expect(softSQL).toContain('"revision" = "revision" + 1');
     expect(softSQL).toContain('"row_fence" = "row_fence" + 1');
+  });
+});
+
+describe('optional parameter explicit null vs absent parity (D104)', () => {
+  test('runOperation and runTableOperation preserve explicit null while omitting undefined', async () => {
+    const seen: unknown[] = [];
+    const capturingCore: RulesCore = {
+      run(_spec, command) {
+        const wire = JSON.parse(JSON.stringify(command)) as { action: { params: unknown } };
+        seen.push(wire.action.params);
+        return { done: { changed: { rows: [], subRows: [], sharedRows: [], deadlines: [], events: [], signals: [], result: { ok: true } } } };
+      },
+    };
+    const poolLayout: RulesLayout = {
+      types: {
+        Account: {
+          type: 'Account',
+          table: 'account',
+          key: { field: 'id', column: 'id', type: 'Identity.UUID' },
+          version: '_version',
+          own: [
+            { field: 'vendor', column: 'vendor', type: 'string' },
+            { field: 'rank', column: 'rank', type: 'Generic.Int64' },
+          ],
+          uses: [{ id: 'Pool', behavior: 'Pool', fields: [], operations: [{ name: 'pick', writes: false, table: true }] }],
+          spec: { name: 'Account', uses: [{ behavior: 'Pool', config: { order: 'rank' } }] },
+        },
+        Desk: {
+          type: 'Desk',
+          table: 'desk',
+          key: { field: 'id', column: 'id', type: 'Identity.UUID' },
+          version: '_version',
+          own: [],
+          uses: [{ id: 'Calendar', behavior: 'Calendar', fields: [], operations: [{ name: 'setOpeningHours', writes: true }] }],
+          spec: { name: 'Desk', uses: [{ behavior: 'Calendar', config: {} }] },
+        },
+      },
+    };
+    const { store } = memoryStore('postgres', undefined);
+    const host: RulesHost = { core: capturingCore, layout: poolLayout, store, now: () => 5000, request: () => 'req' };
+
+    // Table operation (Pool.pick): explicit null stays null; undefined is omitted.
+    await runTableOperation(host, 'Account', 'Pool', 'pick', { match: { rank: null, vendor: undefined, kind: 'account' } }, alice);
+    expect(seen[0]).toEqual({ match: { rank: null, kind: 'account' } });
+    expect('rank' in (seen[0] as { match: Record<string, unknown> }).match).toBe(true);
+    expect('vendor' in (seen[0] as { match: Record<string, unknown> }).match).toBe(false);
+
+    // Row operation (Calendar.setOpeningHours): explicit null stays null; undefined is omitted.
+    await runOperation(host, 'Desk', key, 'Calendar', 'setOpeningHours', { hours: undefined, timeZone: null }, alice);
+    expect(seen[1]).toEqual({ timeZone: null });
+    expect('timeZone' in (seen[1] as Record<string, unknown>)).toBe(true);
+    expect('hours' in (seen[1] as Record<string, unknown>)).toBe(false);
   });
 });

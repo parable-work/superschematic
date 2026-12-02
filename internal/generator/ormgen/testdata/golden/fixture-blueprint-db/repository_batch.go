@@ -49,16 +49,6 @@ func (input *BatchCreate) row() *types.Batch {
 	return row
 }
 
-// BatchStatusState is a state of Batch's status Workflow.
-type BatchStatusState string
-
-// The values of BatchStatusState.
-const (
-	BatchStatusStateRunning BatchStatusState = "running"
-	BatchStatusStateDone    BatchStatusState = "done"
-	BatchStatusStateFailed  BatchStatusState = "failed"
-)
-
 // BatchStatusTransitionParams are the parameters of status's transition.
 type BatchStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

@@ -477,16 +477,6 @@ func (o refundPaymentsOperations) SettleRefundFor(ctx context.Context, id types.
 	})
 }
 
-// RefundStatusState is a state of Refund's status Workflow.
-type RefundStatusState string
-
-// The values of RefundStatusState.
-const (
-	RefundStatusStateRequested RefundStatusState = "requested"
-	RefundStatusStateApproved  RefundStatusState = "approved"
-	RefundStatusStateIssued    RefundStatusState = "issued"
-)
-
 // RefundStatusTransitionParams are the parameters of status's transition.
 type RefundStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

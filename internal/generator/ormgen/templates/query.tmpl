@@ -45,7 +45,17 @@ type StringFilter struct {
 	// IsNull is true for IS NULL, false for IS NOT NULL (D79).
 	IsNull *bool
 }
-
+{{ if .HasStateFilters }}
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+{{ end }}
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -720,6 +730,18 @@ type {{ $typeName }}HistoryOptions struct {
 {{- range .Repositories }}
 {{ $quotedTableName := .QuotedTableName }}
 {{ $quotedPrimaryKey := .QuotedPrimaryKey }}{{ $filterType := .TypeName }}
+{{- range .StateEnums }}
+
+{{ docComment "" .Doc }}
+type {{ .Name }} = types.{{ .Name }}
+
+// The values of {{ .Name }}.
+const (
+	{{- range .Members }}
+	{{ .Const }} = types.{{ .Const }}
+	{{- end }}
+)
+{{- end }}
 
 // {{ .TypeName }}Filter provides filtering for {{ .TypeName }} queries
 type {{ .TypeName }}Filter struct {
@@ -742,6 +764,8 @@ type {{ .TypeName }}Filter struct {
 	{{ toGoName .Name }} *DateTimeFilter
 	{{- else if .IsDateLike }}
 	{{ toGoName .Name }} *DateFilter
+	{{- else if .StateEnum }}
+	{{ toGoName .Name }} *StateFilter[{{ .StateEnum }}]
 	{{- else if and .IsStringLike (not .IsDateTimeLike) (not .IsDateLike) }}
 	{{ toGoName .Name }} *StringFilter
 	{{- else if .IsIntLike }}

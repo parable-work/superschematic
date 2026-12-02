@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -615,6 +625,7 @@ type JobFields struct {
 	LeaseAcquiredAt      bool
 	LeaseRenewedAt       bool
 	LeaseExpiresAt       bool
+	LeaseTtlMs           bool
 	LeaseExpiries        bool
 	LeaseEnded           bool
 	RetriesTotal         bool
@@ -657,6 +668,9 @@ func (f JobFields) ToStringSlice() []string {
 	}
 	if f.LeaseExpiresAt {
 		fields = append(fields, "lease_expires_at")
+	}
+	if f.LeaseTtlMs {
+		fields = append(fields, "lease_ttl_ms")
 	}
 	if f.LeaseExpiries {
 		fields = append(fields, "lease_expiries")
@@ -719,6 +733,7 @@ func (JobFields) All() JobFields {
 		LeaseAcquiredAt:      true,
 		LeaseRenewedAt:       true,
 		LeaseExpiresAt:       true,
+		LeaseTtlMs:           true,
 		LeaseExpiries:        true,
 		LeaseEnded:           true,
 		RetriesTotal:         true,
@@ -753,6 +768,7 @@ func (JobFields) WithoutAudit() JobFields {
 		LeaseAcquiredAt:      true,
 		LeaseRenewedAt:       true,
 		LeaseExpiresAt:       true,
+		LeaseTtlMs:           true,
 		LeaseExpiries:        true,
 		LeaseEnded:           true,
 		RetriesTotal:         true,
@@ -781,6 +797,7 @@ const (
 	JobOrderByLeaseAcquiredAt      JobOrderByField = "lease_acquired_at"
 	JobOrderByLeaseRenewedAt       JobOrderByField = "lease_renewed_at"
 	JobOrderByLeaseExpiresAt       JobOrderByField = "lease_expires_at"
+	JobOrderByLeaseTtlMs           JobOrderByField = "lease_ttl_ms"
 	JobOrderByLeaseExpiries        JobOrderByField = "lease_expiries"
 	JobOrderByLeaseEnded           JobOrderByField = "lease_ended"
 	JobOrderByRetriesTotal         JobOrderByField = "retries_total"
@@ -839,6 +856,7 @@ const (
 	JobSortByLeaseAcquiredAt     JobSortField = "leaseAcquiredAt"
 	JobSortByLeaseRenewedAt      JobSortField = "leaseRenewedAt"
 	JobSortByLeaseExpiresAt      JobSortField = "leaseExpiresAt"
+	JobSortByLeaseTtlMs          JobSortField = "leaseTtlMs"
 	JobSortByLeaseExpiries       JobSortField = "leaseExpiries"
 	JobSortByRetriesTotal        JobSortField = "retriesTotal"
 	JobSortByRetriesBestScore    JobSortField = "retriesBestScore"
@@ -870,13 +888,13 @@ func ParseJobSort(text string) (JobSort, error) {
 	terms := make([]JobSort, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
-			return JobSort{}, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", text)
+			return JobSort{}, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseTtlMs, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", text)
 		}
 		parsed := JobSort{Field: JobSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
 		switch parsed.Field {
-		case JobSortById, JobSortByTitle, JobSortByRevision, JobSortByLeaseHolder, JobSortByLeaseToken, JobSortByLeaseAcquiredAt, JobSortByLeaseRenewedAt, JobSortByLeaseExpiresAt, JobSortByLeaseExpiries, JobSortByRetriesTotal, JobSortByRetriesBestScore, JobSortByRetriesRetryAt, JobSortByRetriesFailingSince, JobSortByRetriesKeyedBy, JobSortByStatus, JobSortByStatusEnteredAt:
+		case JobSortById, JobSortByTitle, JobSortByRevision, JobSortByLeaseHolder, JobSortByLeaseToken, JobSortByLeaseAcquiredAt, JobSortByLeaseRenewedAt, JobSortByLeaseExpiresAt, JobSortByLeaseTtlMs, JobSortByLeaseExpiries, JobSortByRetriesTotal, JobSortByRetriesBestScore, JobSortByRetriesRetryAt, JobSortByRetriesFailingSince, JobSortByRetriesKeyedBy, JobSortByStatus, JobSortByStatusEnteredAt:
 		default:
-			return JobSort{}, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", text)
+			return JobSort{}, fmt.Errorf("orm: Job sorts by id, title, revision, leaseHolder, leaseToken, leaseAcquiredAt, leaseRenewedAt, leaseExpiresAt, leaseTtlMs, leaseExpiries, retriesTotal, retriesBestScore, retriesRetryAt, retriesFailingSince, retriesKeyedBy, status and statusEnteredAt, not %q", text)
 		}
 		if seen[parsed.Field] {
 			return JobSort{}, fmt.Errorf("orm: Job sort repeats field %q in %q", string(parsed.Field), text)
@@ -1425,11 +1443,20 @@ type WorkspacePage struct {
 // Filters and Update Structs
 // ========================================
 
+// AccountStatusState is a state of Account's status Workflow.
+type AccountStatusState = types.AccountStatusState
+
+// The values of AccountStatusState.
+const (
+	AccountStatusStateOpen = types.AccountStatusStateOpen
+	AccountStatusStateOut  = types.AccountStatusStateOut
+)
+
 // AccountFilter provides filtering for Account queries
 type AccountFilter struct {
 	Id              *UUIDFilter
 	Name            *StringFilter
-	Status          *StringFilter
+	Status          *StateFilter[AccountStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// WorkspaceID allows filtering by foreign key
@@ -1596,19 +1623,19 @@ func (f *AccountFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`account.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`account.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`account.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1617,7 +1644,7 @@ func (f *AccountFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(account.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1847,6 +1874,18 @@ func (f *AccountFilter) conditions(args *[]interface{}, paramOffset int) []strin
 	return conditions
 }
 
+// JobStatusState is a state of Job's status Workflow.
+type JobStatusState = types.JobStatusState
+
+// The values of JobStatusState.
+const (
+	JobStatusStateQueued  = types.JobStatusStateQueued
+	JobStatusStateRunning = types.JobStatusStateRunning
+	JobStatusStateWaiting = types.JobStatusStateWaiting
+	JobStatusStateDone    = types.JobStatusStateDone
+	JobStatusStateFailed  = types.JobStatusStateFailed
+)
+
 // JobFilter provides filtering for Job queries
 type JobFilter struct {
 	Id                   *UUIDFilter
@@ -1857,6 +1896,7 @@ type JobFilter struct {
 	LeaseAcquiredAt      *DateTimeFilter
 	LeaseRenewedAt       *DateTimeFilter
 	LeaseExpiresAt       *DateTimeFilter
+	LeaseTtlMs           *Int64Filter
 	LeaseExpiries        *Int64Filter
 	LeaseEnded           *StringFilter
 	RetriesTotal         *Int64Filter
@@ -1867,7 +1907,7 @@ type JobFilter struct {
 	RetriesRetryAt       *DateTimeFilter
 	RetriesFailingSince  *DateTimeFilter
 	RetriesKeyedBy       *StringFilter
-	Status               *StringFilter
+	Status               *StateFilter[JobStatusState]
 	StatusEnteredAt      *DateTimeFilter
 	Version              *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -2388,6 +2428,71 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 				conditions = append(conditions, `job.lease_expires_at IS NULL`)
 			} else {
 				conditions = append(conditions, `job.lease_expires_at IS NOT NULL`)
+			}
+		}
+	}
+	if f.LeaseTtlMs != nil {
+		if f.LeaseTtlMs.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms = $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Eq)
+		}
+		if f.LeaseTtlMs.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Ne)
+		}
+		if f.LeaseTtlMs.Gt != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms > $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Gt)
+		}
+		if f.LeaseTtlMs.Gte != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms >= $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Gte)
+		}
+		if f.LeaseTtlMs.Lt != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms < $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Lt)
+		}
+		if f.LeaseTtlMs.Lte != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms <= $%d`, paramNum))
+			*args = append(*args, *f.LeaseTtlMs.Lte)
+		}
+		if f.LeaseTtlMs.Between != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms >= $%d`, paramNum))
+			*args = append(*args, f.LeaseTtlMs.Between.Min)
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms <= $%d`, paramNum))
+			*args = append(*args, f.LeaseTtlMs.Between.Max)
+		}
+		if len(f.LeaseTtlMs.In) > 0 {
+			placeholders := make([]string, len(f.LeaseTtlMs.In))
+			for i, value := range f.LeaseTtlMs.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`job.lease_ttl_ms IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.LeaseTtlMs.NotIn) > 0 {
+			placeholders := make([]string, len(f.LeaseTtlMs.NotIn))
+			for i, value := range f.LeaseTtlMs.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(job.lease_ttl_ms IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.LeaseTtlMs.IsNull != nil {
+			if *f.LeaseTtlMs.IsNull {
+				conditions = append(conditions, `job.lease_ttl_ms IS NULL`)
+			} else {
+				conditions = append(conditions, `job.lease_ttl_ms IS NOT NULL`)
 			}
 		}
 	}
@@ -2920,19 +3025,19 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`job.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`job.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`job.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -2941,7 +3046,7 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(job.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -3124,6 +3229,17 @@ func (f *JobFilter) conditions(args *[]interface{}, paramOffset int) []string {
 	return conditions
 }
 
+// SessionStatusState is a state of Session's status Workflow.
+type SessionStatusState = types.SessionStatusState
+
+// The values of SessionStatusState.
+const (
+	SessionStatusStateIdle    = types.SessionStatusStateIdle
+	SessionStatusStateTurn    = types.SessionStatusStateTurn
+	SessionStatusStateMissing = types.SessionStatusStateMissing
+	SessionStatusStateClosed  = types.SessionStatusStateClosed
+)
+
 // SessionFilter provides filtering for Session queries
 type SessionFilter struct {
 	Id                 *UUIDFilter
@@ -3133,7 +3249,7 @@ type SessionFilter struct {
 	PresenceLastBeatAt *DateTimeFilter
 	PresenceMissed     *BoolFilter
 	PresenceReleased   *StringFilter
-	Status             *StringFilter
+	Status             *StateFilter[SessionStatusState]
 	StatusEnteredAt    *DateTimeFilter
 	Version            *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -3540,19 +3656,19 @@ func (f *SessionFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"session".status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"session".status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`"session".status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -3561,7 +3677,7 @@ func (f *SessionFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`("session".status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

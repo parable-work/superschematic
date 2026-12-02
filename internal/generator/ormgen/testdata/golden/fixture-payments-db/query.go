@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -975,6 +985,17 @@ type RefundPage struct {
 // Filters and Update Structs
 // ========================================
 
+// OrderStatusState is a state of Order's status Workflow.
+type OrderStatusState = types.OrderStatusState
+
+// The values of OrderStatusState.
+const (
+	OrderStatusStateCart      = types.OrderStatusStateCart
+	OrderStatusStateHeld      = types.OrderStatusStateHeld
+	OrderStatusStatePlaced    = types.OrderStatusStatePlaced
+	OrderStatusStateCancelled = types.OrderStatusStateCancelled
+)
+
 // OrderFilter provides filtering for Order queries
 type OrderFilter struct {
 	Id                  *UUIDFilter
@@ -988,7 +1009,7 @@ type OrderFilter struct {
 	PaymentsOverpaid    *Int64Filter
 	PaymentsCurrency    *StringFilter
 	PaymentsState       *StringFilter
-	Status              *StringFilter
+	Status              *StateFilter[OrderStatusState]
 	StatusEnteredAt     *DateTimeFilter
 	Version             *Int64Filter
 	// Refunds keeps the rows that some Refund row the filter
@@ -1695,19 +1716,19 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"order".status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"order".status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`"order".status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1716,7 +1737,7 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`("order".status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1917,6 +1938,16 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	return conditions
 }
 
+// RefundStatusState is a state of Refund's status Workflow.
+type RefundStatusState = types.RefundStatusState
+
+// The values of RefundStatusState.
+const (
+	RefundStatusStateRequested = types.RefundStatusStateRequested
+	RefundStatusStateApproved  = types.RefundStatusStateApproved
+	RefundStatusStateIssued    = types.RefundStatusStateIssued
+)
+
 // RefundFilter provides filtering for Refund queries
 type RefundFilter struct {
 	Id                  *UUIDFilter
@@ -1930,7 +1961,7 @@ type RefundFilter struct {
 	PaymentsOverpaid    *Int64Filter
 	PaymentsCurrency    *StringFilter
 	PaymentsState       *StringFilter
-	Status              *StringFilter
+	Status              *StateFilter[RefundStatusState]
 	StatusEnteredAt     *DateTimeFilter
 	Version             *Int64Filter
 	// OrderID allows filtering by foreign key
@@ -2641,19 +2672,19 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`refund.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`refund.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`refund.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -2662,7 +2693,7 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(refund.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

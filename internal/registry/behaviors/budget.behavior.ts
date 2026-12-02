@@ -398,6 +398,7 @@ export abstract class Budget<C extends BudgetConfig> implements /** hasRoom: whe
    * when the config names none, and below what the instance has used and
    * reserved.
    * @writes
+   * @checks limitPermission
    */
   abstract setLimit(params: SetLimitParams): SetLimitResult;
 
@@ -437,6 +438,7 @@ export abstract class Budget<C extends BudgetConfig> implements /** hasRoom: whe
    * enclosing scope. Needs observePermission. A table's alone: an engine type
    * refuses it.
    * @writes
+   * @checks observePermission
    */
   abstract observe(params: ObserveParams): ObserveResult;
 

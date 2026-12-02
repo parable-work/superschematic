@@ -706,6 +706,9 @@ pub struct AgentRunRow {
     /// When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
     #[serde(default, rename = "leaseExpiresAt")]
     pub lease_expires_at: Option<TemporalDateTime>,
+    /// The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
+    #[serde(default, rename = "leaseTtlMs")]
+    pub lease_ttl_ms: Option<GenericInt64>,
     /// How many leases have expired or been abandoned since the last resetExpiries.
     #[serde(default, rename = "leaseExpiries")]
     pub lease_expiries: Option<GenericInt64>,
@@ -737,7 +740,7 @@ pub struct AgentRunRow {
     #[serde(default, rename = "retriesKeyedBy")]
     pub retries_keyed_by: Option<String>,
     /// The state the instance is in.
-    pub status: String,
+    pub status: AgentRunStatusState,
     /// When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition.
     #[serde(default, rename = "statusEnteredAt")]
     pub status_entered_at: Option<TemporalDateTime>,
@@ -1105,6 +1108,8 @@ pub struct AgentRunFilter {
     pub lease_renewed_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "leaseExpiresAt", skip_serializing_if = "Option::is_none")]
     pub lease_expires_at: Option<orm::Ordered<TemporalDateTime>>,
+    #[serde(rename = "leaseTtlMs", skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_ms: Option<orm::Ordered<GenericInt64>>,
     #[serde(rename = "leaseExpiries", skip_serializing_if = "Option::is_none")]
     pub lease_expiries: Option<orm::Ordered<GenericInt64>>,
     #[serde(rename = "leaseEnded", skip_serializing_if = "Option::is_none")]
@@ -1126,7 +1131,7 @@ pub struct AgentRunFilter {
     #[serde(rename = "retriesKeyedBy", skip_serializing_if = "Option::is_none")]
     pub retries_keyed_by: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<orm::Text<String>>,
+    pub status: Option<orm::Text<AgentRunStatusState>>,
     #[serde(rename = "statusEnteredAt", skip_serializing_if = "Option::is_none")]
     pub status_entered_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -7043,6 +7048,25 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "leaseTtlMs",
+          "column": "lease_ttl_ms",
+          "field": "leaseTtlMs",
+          "qualified": "agent_run.lease_ttl_ms",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "leaseExpiries",
           "column": "lease_expiries",
           "field": "leaseExpiries",
@@ -7939,9 +7963,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -7960,11 +7984,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = $1",
@@ -7975,7 +7999,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
         }
       },
       "behaviors": {
@@ -7985,6 +8009,7 @@ pub const POSTGRES: &str = r#"{
           "leaseAcquiredAt",
           "leaseRenewedAt",
           "leaseExpiresAt",
+          "leaseTtlMs",
           "leaseExpiries",
           "leaseEnded",
           "retriesTotal",
@@ -16210,6 +16235,25 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "leaseTtlMs",
+          "column": "lease_ttl_ms",
+          "field": "leaseTtlMs",
+          "qualified": "agent_run.lease_ttl_ms",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "leaseExpiries",
           "column": "lease_expiries",
           "field": "leaseExpiries",
@@ -17106,9 +17150,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -17127,11 +17171,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = ?1",
@@ -17142,7 +17186,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
         }
       },
       "behaviors": {
@@ -17152,6 +17196,7 @@ pub const SQLITE: &str = r#"{
           "leaseAcquiredAt",
           "leaseRenewedAt",
           "leaseExpiresAt",
+          "leaseTtlMs",
           "leaseExpiries",
           "leaseEnded",
           "retriesTotal",

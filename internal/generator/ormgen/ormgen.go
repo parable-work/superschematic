@@ -510,6 +510,7 @@ type Repository struct {
 	// any other table.
 	HasBehaviors bool
 	Uses         []RepositoryUse
+	StateEnums   []GoEnum
 	OwnedFields  []RepositoryOwnedField
 	CoreOwn      []CoreOwnColumn
 
@@ -722,6 +723,10 @@ type Field struct {
 	// ir.FieldDef.GivenAtCreate: Aliased's name): <Type>Create holds it,
 	// which the core hands the behavior, and <Type>Update does not.
 	IsGivenAtCreate bool
+	// StateEnum is the Go enum type name (e.g. OrderStatusState) when the
+	// field is a field-anchored Workflow state column narrowed to its states
+	// on types.<Type> and <Type>Filter (D104).
+	StateEnum string
 
 	// Sortable is true when FindPage can order the table's rows by the
 	// field's column (D60, amended), as sqlutil's column says
@@ -795,13 +800,13 @@ type FilterCondition struct {
 // FilterConditions are the conditions of the field's filter, in the order
 // sqlutil.FilterOps gives its kind's operations.
 func (f Field) FilterConditions() []FilterCondition {
-	return filterConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, f.SQL.Filter)
+	return filterConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, f.SQL.Filter, f.StateEnum != "")
 }
 
 // FilterConditions are the conditions of the relationship's foreign key
 // filter, f.<Field>ID, a UUID filter.
 func (r Relationship) FilterConditions() []FilterCondition {
-	return filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter)
+	return filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter, false)
 }
 
 // goFilterKind is the Go ORM's filter of a column of kind: kind, but for a
@@ -853,8 +858,9 @@ func (f Field) CalendarLayout() string {
 }
 
 // filterConditions are the conditions of a filter of kind on the member
-// field, over its column's conditions sql.
-func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterConditions) []FilterCondition {
+// field, over its column's conditions sql. asString converts named ~string
+// enum values (Workflow state filters) to string when binding SQL args.
+func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterConditions, asString bool) []FilterCondition {
 	uuid := kind == sqlutil.FilterUUID
 	uuidList := kind == sqlutil.FilterUUIDList
 	min, max := "Min", "Max"
@@ -879,6 +885,8 @@ func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterC
 				c.Member, c.SQL, c.Value = "Eq", sql.Eq, "*"+field+".Eq"
 				if uuid {
 					c.Value = field + ".Eq.ToUUID()"
+				} else if asString {
+					c.Value = "string(*" + field + ".Eq)"
 				}
 			}
 		case sqlutil.FilterContains:
@@ -889,6 +897,8 @@ func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterC
 			c.Member, c.SQL, c.Value = "Ne", sql.Ne, "*"+field+".Ne"
 			if uuid {
 				c.Value = field + ".Ne.ToUUID()"
+			} else if asString {
+				c.Value = "string(*" + field + ".Ne)"
 			}
 		case sqlutil.FilterGt:
 			c.Member, c.SQL, c.Value = "Gt", sql.Gt, "*"+field+".Gt"
@@ -904,12 +914,16 @@ func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterC
 			c.Member, c.SQL, c.Loop, c.Value = "In", sql.In, "value", "value"
 			if uuid {
 				c.Loop, c.Value = "id", "id.ToUUID()"
+			} else if asString {
+				c.Value = "string(value)"
 			}
 		case sqlutil.FilterNotIn:
 			// The template's list form, over NotIn.
 			c.Op, c.Member, c.SQL, c.Loop, c.Value = sqlutil.FilterIn, "NotIn", sql.NotIn, "value", "value"
 			if uuid {
 				c.Loop, c.Value = "id", "id.ToUUID()"
+			} else if asString {
+				c.Value = "string(value)"
 			}
 		case sqlutil.FilterBetween:
 			c.Member, c.SQL, c.SQL2, c.Min, c.Max = "Between", sql.Gte, sql.Lte, min, max

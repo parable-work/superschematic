@@ -190,17 +190,22 @@ type GoStruct struct {
 }
 
 // GoStructMember is one member of a GoStruct: its Go name, its JSON key,
-// its Go type, its description, and whether the JSON may leave it out.
+// its Go type, its description, whether the JSON may leave it out, and
+// whether it uses omitzero (for rules.Optional[T] optional nullable params).
 type GoStructMember struct {
 	Name     string
 	JSON     string
 	Type     string
 	Doc      string
 	Optional bool
+	OmitZero bool
 }
 
 // Tag is the member's struct tag.
 func (m GoStructMember) Tag() string {
+	if m.OmitZero {
+		return fmt.Sprintf("`json:%q`", m.JSON+",omitzero")
+	}
 	if m.Optional {
 		return fmt.Sprintf("`json:%q`", m.JSON+",omitempty")
 	}
@@ -486,6 +491,13 @@ func (r Repository) PrimaryKey() Field {
 		}
 	}
 	return Field{}
+}
+
+// HasStateFilters reports whether any repository has a field-anchored
+// Workflow state column narrowed to its enum (D104), so query.go emits
+// StateFilter[T ~string].
+func (o *ORMOutput) HasStateFilters() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return len(r.StateEnums) > 0 })
 }
 
 // HasDeadlines reports whether a table's behaviors arm deadlines, whose
@@ -934,6 +946,33 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			}
 			names[name] = fmt.Sprintf("the behavior %s on %s.%s", use.Behavior, repo.TypeName, member)
 		}
+		// Narrow field-anchored Workflow columns on <Type>Filter and alias the
+		// state enum from types.<Enum> in query.go rather than re-declaring a
+		// distinct type in repository_<table>.go (D104).
+		if use.Anchor != "" && use.Behavior == "Workflow" {
+			stateName := base + "State"
+			var kept []GoEnum
+			for _, e := range ru.Enums {
+				if e.Name == stateName {
+					repo.StateEnums = append(repo.StateEnums, e)
+					for i := range repo.Fields {
+						if repo.Fields[i].Name == use.Anchor {
+							repo.Fields[i].StateEnum = e.Name
+							repo.Fields[i].GoType = "types." + e.Name
+						}
+					}
+					for i := range repo.OrderedMembers {
+						if !repo.OrderedMembers[i].IsRelationship && repo.OrderedMembers[i].Field != nil && repo.OrderedMembers[i].Field.Name == use.Anchor {
+							repo.OrderedMembers[i].Field.StateEnum = e.Name
+							repo.OrderedMembers[i].Field.GoType = "types." + e.Name
+						}
+					}
+					continue
+				}
+				kept = append(kept, e)
+			}
+			ru.Enums = kept
+		}
 		repo.Uses = append(repo.Uses, ru)
 	}
 	return nil
@@ -967,27 +1006,51 @@ func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.Scal
 // pointer; and anything else, a union, an object of no named members or
 // no schema at all, json.RawMessage. isStruct reports a struct name.
 func (b *goTypeBuilder) typeOf(schema any, name, doc string) (goType string, isStruct bool, err error) {
+	valueType, isStruct, nullable, err := b.valueTypeOf(schema, name, doc)
+	if err != nil {
+		return "", false, err
+	}
+	if nullable && valueType != "json.RawMessage" && !strings.HasPrefix(valueType, "*") && !strings.HasPrefix(valueType, "[]") {
+		return "*" + valueType, false, nil
+	}
+	return valueType, isStruct, nil
+}
+
+// valueTypeOf returns the non-null Go value type of a narrowed schema and
+// whether the schema also permits null (including two-branch oneOf/anyOf with
+// {"type": "null"}).
+func (b *goTypeBuilder) valueTypeOf(schema any, name, doc string) (valueType string, isStruct, nullable bool, err error) {
 	s, ok := schema.(map[string]any)
 	if !ok {
-		return "json.RawMessage", false, nil
+		return "json.RawMessage", false, false, nil
 	}
 	if ref, ok := s[behaviortypes.RefKey].(string); ok {
 		nullable, _ := s["nullable"].(bool)
 		named, isStruct, err := b.alias(ref)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
-		if nullable && named != "json.RawMessage" {
-			return "*" + named, false, nil
+		if named == "json.RawMessage" {
+			return named, false, false, nil
 		}
-		return named, isStruct, nil
+		return named, isStruct, nullable, nil
 	}
 	if _, ok := s["const"]; ok {
-		return "json.RawMessage", false, nil
+		return "json.RawMessage", false, false, nil
+	}
+	if inner, ok := behaviortypes.UnwrapNullableUnion(s); ok {
+		innerType, isStruct, _, err := b.valueTypeOf(behaviortypes.WithoutDescription(inner), name, doc)
+		if err != nil {
+			return "", false, false, err
+		}
+		if innerType == "json.RawMessage" {
+			return innerType, false, false, nil
+		}
+		return innerType, isStruct, true, nil
 	}
 	for _, union := range []string{"anyOf", "oneOf", "allOf", "not"} {
 		if _, ok := s[union]; ok {
-			return "json.RawMessage", false, nil
+			return "json.RawMessage", false, false, nil
 		}
 	}
 	nullable, kinds := schemaKinds(s)
@@ -998,39 +1061,33 @@ func (b *goTypeBuilder) typeOf(schema any, name, doc string) (goType string, isS
 	}
 	if _, ok := s["enum"]; ok {
 		if len(kinds) != 1 || kinds[0] != "string" {
-			return "json.RawMessage", false, nil
+			return "json.RawMessage", false, false, nil
 		}
 	}
 	if len(kinds) == 0 {
 		if _, ok := s["properties"]; !ok {
-			return "json.RawMessage", false, nil
+			return "json.RawMessage", false, false, nil
 		}
 		kinds = []string{"object"}
 	}
 	if len(kinds) > 1 {
-		return "json.RawMessage", false, nil
-	}
-	pointer := func(t string) string {
-		if nullable {
-			return "*" + t
-		}
-		return t
+		return "json.RawMessage", false, false, nil
 	}
 	if scalar, ok := s[behaviortypes.ScalarKey].(string); ok && scalar != "" && b.scalars[scalar] != nil {
 		switch kinds[0] {
 		case "string", "integer", "number", "boolean":
-			return pointer("types." + codegen.BuildScalarTokens(scalar).Symbol), false, nil
+			return "types." + codegen.BuildScalarTokens(scalar).Symbol, false, nullable, nil
 		}
 	}
 	switch kinds[0] {
 	case "string":
-		return pointer("string"), false, nil
+		return "string", false, nullable, nil
 	case "integer":
-		return pointer("int64"), false, nil
+		return "int64", false, nullable, nil
 	case "number":
-		return pointer("float64"), false, nil
+		return "float64", false, nullable, nil
 	case "boolean":
-		return pointer("bool"), false, nil
+		return "bool", false, nullable, nil
 	case "array":
 		var items any = true
 		if declared, ok := s["items"]; ok {
@@ -1038,28 +1095,27 @@ func (b *goTypeBuilder) typeOf(schema any, name, doc string) (goType string, isS
 		}
 		elem, _, err := b.typeOf(items, name+"Item", fmt.Sprintf("%s types an item of %s.", name+"Item", name))
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
-		return "[]" + elem, false, nil
+		return "[]" + elem, false, nullable, nil
 	case "object":
 		properties, _ := s["properties"].(map[string]any)
 		if len(properties) == 0 {
-			return "json.RawMessage", false, nil
+			return "json.RawMessage", false, false, nil
 		}
 		if err := b.object(s, properties, name, doc); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
-		if nullable {
-			return "*" + name, false, nil
-		}
-		return name, true, nil
+		return name, true, nullable, nil
 	}
-	return "json.RawMessage", false, nil
+	return "json.RawMessage", false, false, nil
 }
 
 // object adds the struct name an object schema is, its members in the
-// order of their keys: a required member by value, an optional one a
-// pointer, or a slice or json.RawMessage, left out of the JSON when unset.
+// order of their keys: a required member by value (or pointer if nullable),
+// an optional non-nullable member a pointer (or slice / json.RawMessage) with
+// omitempty, and an optional nullable member rules.Optional[T] with omitzero
+// so explicit null stays distinct from absent.
 func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) error {
 	if err := b.claim(name); err != nil {
 		return err
@@ -1083,12 +1139,18 @@ func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) e
 		}
 		seen[member] = property
 		path := name + member
-		goType, _, err := b.typeOf(behaviortypes.WithoutDescription(properties[property]), path, fmt.Sprintf("%s types %s.%s.", path, name, property))
+		valueType, _, nullable, err := b.valueTypeOf(behaviortypes.WithoutDescription(properties[property]), path, fmt.Sprintf("%s types %s.%s.", path, name, property))
 		if err != nil {
 			return err
 		}
 		optional := !required[property]
-		if optional && !strings.HasPrefix(goType, "*") && !strings.HasPrefix(goType, "[]") && goType != "json.RawMessage" {
+		goType := valueType
+		omitZero := false
+		switch {
+		case optional && nullable && valueType != "json.RawMessage":
+			goType = "rules.Optional[" + valueType + "]"
+			omitZero = true
+		case (optional || nullable) && !strings.HasPrefix(goType, "*") && !strings.HasPrefix(goType, "[]") && goType != "json.RawMessage":
 			goType = "*" + goType
 		}
 		members = append(members, GoStructMember{
@@ -1097,6 +1159,7 @@ func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) e
 			Type:     goType,
 			Doc:      memberDoc(member, behaviortypes.DescriptionOf(properties[property])),
 			Optional: optional,
+			OmitZero: omitZero,
 		})
 	}
 	b.structs[index].Members = members

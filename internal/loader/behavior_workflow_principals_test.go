@@ -196,15 +196,6 @@ func TestWorkflowByIsHeldToTheTable(t *testing.T) {
 	}{
 		{"a seat", func(_, q map[string]any) { answeredBy(q, []any{"seat:reviewer"}) },
 			prefix + `"seat:reviewer" in by, a seat of Seats, which Question does not implement`},
-		{"a relation by its name", func(doc, q map[string]any) {
-			person(doc)
-			addField(q, questionField("owner", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
-			answeredBy(q, []any{"owner"})
-		}, prefix + `"owner" in by, a relation: name the field that holds its key, ownerId, when its target's key is a subject (D104)`},
-		{"another audit field", func(_, q map[string]any) {
-			addField(q, questionField("updatedBy", "Identity.UUID", nil))
-			answeredBy(q, []any{"updatedBy"})
-		}, prefix + `"updatedBy" in by, an audit field the writes stamp: by takes createdBy among the audit fields (D104)`},
 		{"no field", func(_, q map[string]any) { answeredBy(q, []any{"askee"}) },
 			prefix + `"askee" in by, which is not a field of Question (its fields: prompt, askedOf, createdBy)`},
 		{"a field a behavior owns", func(_, q map[string]any) { answeredBy(q, []any{"statusEnteredAt"}) },
@@ -258,6 +249,16 @@ func TestWorkflowByIsHeldToTheTable(t *testing.T) {
 		{"an Identity.UserID field", func(_, q map[string]any) {
 			addField(q, questionField("reviewer", "Identity.UserID", nil))
 			answeredBy(q, []any{"reviewer", "createdBy"})
+		}},
+		{"a to-one relation name", func(doc, q map[string]any) {
+			person(doc)
+			addField(q, questionField("owner", "Person", map[string]any{"relation": map[string]any{"type": "Person"}}))
+			answeredBy(q, []any{"owner"})
+		}},
+		{"updatedBy and deletedBy audit fields", func(_, q map[string]any) {
+			addField(q, questionField("updatedBy", "Identity.UUID", nil))
+			addField(q, questionField("deletedBy", "Identity.UUID", nil))
+			answeredBy(q, []any{"updatedBy", "deletedBy"})
 		}},
 		{"a relation's key", func(doc, q map[string]any) {
 			person(doc)

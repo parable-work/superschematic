@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -845,12 +855,22 @@ type ShipmentPage struct {
 // Filters and Update Structs
 // ========================================
 
+// OrderStatusState is a state of Order's status Workflow.
+type OrderStatusState = types.OrderStatusState
+
+// The values of OrderStatusState.
+const (
+	OrderStatusStateDraft   = types.OrderStatusStateDraft
+	OrderStatusStatePaid    = types.OrderStatusStatePaid
+	OrderStatusStateShipped = types.OrderStatusStateShipped
+)
+
 // OrderFilter provides filtering for Order queries
 type OrderFilter struct {
 	Id              *UUIDFilter
 	Title           *StringFilter
 	PlacedAt        *DateTimeFilter
-	Status          *StringFilter
+	Status          *StateFilter[OrderStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -1083,19 +1103,19 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"order".status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`"order".status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`"order".status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1104,7 +1124,7 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`("order".status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1287,13 +1307,33 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	return conditions
 }
 
+// ShipmentStatusState is a state of Shipment's status Workflow.
+type ShipmentStatusState = types.ShipmentStatusState
+
+// The values of ShipmentStatusState.
+const (
+	ShipmentStatusStatePending = types.ShipmentStatusStatePending
+	ShipmentStatusStatePacked  = types.ShipmentStatusStatePacked
+	ShipmentStatusStateSent    = types.ShipmentStatusStateSent
+)
+
+// ShipmentPaymentStatusState is a state of Shipment's paymentStatus Workflow.
+type ShipmentPaymentStatusState = types.ShipmentPaymentStatusState
+
+// The values of ShipmentPaymentStatusState.
+const (
+	ShipmentPaymentStatusStateUnpaid   = types.ShipmentPaymentStatusStateUnpaid
+	ShipmentPaymentStatusStatePaid     = types.ShipmentPaymentStatusStatePaid
+	ShipmentPaymentStatusStateRefunded = types.ShipmentPaymentStatusStateRefunded
+)
+
 // ShipmentFilter provides filtering for Shipment queries
 type ShipmentFilter struct {
 	Id                     *UUIDFilter
 	Reference              *StringFilter
-	Status                 *StringFilter
+	Status                 *StateFilter[ShipmentStatusState]
 	StatusEnteredAt        *DateTimeFilter
-	PaymentStatus          *StringFilter
+	PaymentStatus          *StateFilter[ShipmentPaymentStatusState]
 	PaymentStatusEnteredAt *DateTimeFilter
 	Version                *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -1449,19 +1489,19 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`shipment.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`shipment.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1470,7 +1510,7 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1556,19 +1596,19 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		if f.PaymentStatus.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status = $%d`, paramNum))
-			*args = append(*args, *f.PaymentStatus.Eq)
+			*args = append(*args, string(*f.PaymentStatus.Eq))
 		}
 		if f.PaymentStatus.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentStatus.Ne)
+			*args = append(*args, string(*f.PaymentStatus.Ne))
 		}
 		if len(f.PaymentStatus.In) > 0 {
 			placeholders := make([]string, len(f.PaymentStatus.In))
 			for i, value := range f.PaymentStatus.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1577,7 +1617,7 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			for i, value := range f.PaymentStatus.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.payment_status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}

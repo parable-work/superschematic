@@ -134,17 +134,6 @@ func (o sessionPresenceOperations) Miss(ctx context.Context, id types.IdentityUU
 	})
 }
 
-// SessionStatusState is a state of Session's status Workflow.
-type SessionStatusState string
-
-// The values of SessionStatusState.
-const (
-	SessionStatusStateIdle    SessionStatusState = "idle"
-	SessionStatusStateTurn    SessionStatusState = "turn"
-	SessionStatusStateMissing SessionStatusState = "missing"
-	SessionStatusStateClosed  SessionStatusState = "closed"
-)
-
 // SessionStatusTransitionParams are the parameters of status's transition.
 type SessionStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

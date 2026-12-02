@@ -217,7 +217,7 @@ const BUDGET_FLOOR: usize = 495;
 /// the five whose config gives resultField from their define on, the define
 /// the engine's requires check refused, opens, and reads of rows and of the
 /// event log. An adapter's replay holds its own count to this one.
-const RETRIES_FLOOR: usize = 250;
+const RETRIES_FLOOR: usize = 282;
 
 /// The steps `core-retries-waits.transcript.json` holds, of the
 /// hand-written `core-retries-waits.json`'s 159 (D104): 36 define and

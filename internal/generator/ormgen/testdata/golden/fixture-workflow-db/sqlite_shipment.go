@@ -102,17 +102,17 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status = ?%d`, len(*args)))
 		}
 		if f.Status.Ne != nil {
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.status IN (%s)`, strings.Join(placeholders, ", ")))
@@ -120,7 +120,7 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 		if len(f.Status.NotIn) > 0 {
 			placeholders := make([]string, len(f.Status.NotIn))
 			for i, value := range f.Status.NotIn {
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -194,17 +194,17 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.PaymentStatus != nil {
 		if f.PaymentStatus.Eq != nil {
-			*args = append(*args, *f.PaymentStatus.Eq)
+			*args = append(*args, string(*f.PaymentStatus.Eq))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status = ?%d`, len(*args)))
 		}
 		if f.PaymentStatus.Ne != nil {
-			*args = append(*args, *f.PaymentStatus.Ne)
+			*args = append(*args, string(*f.PaymentStatus.Ne))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if len(f.PaymentStatus.In) > 0 {
 			placeholders := make([]string, len(f.PaymentStatus.In))
 			for i, value := range f.PaymentStatus.In {
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status IN (%s)`, strings.Join(placeholders, ", ")))
@@ -212,7 +212,7 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 		if len(f.PaymentStatus.NotIn) > 0 {
 			placeholders := make([]string, len(f.PaymentStatus.NotIn))
 			for i, value := range f.PaymentStatus.NotIn {
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.payment_status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))

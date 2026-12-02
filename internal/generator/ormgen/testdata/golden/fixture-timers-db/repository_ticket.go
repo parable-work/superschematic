@@ -182,17 +182,6 @@ func (o ticketTimersOperations) SnoozeTimer(ctx context.Context, id types.Identi
 	})
 }
 
-// TicketStatusState is a state of Ticket's status Workflow.
-type TicketStatusState string
-
-// The values of TicketStatusState.
-const (
-	TicketStatusStateOpen      TicketStatusState = "open"
-	TicketStatusStateWaiting   TicketStatusState = "waiting"
-	TicketStatusStateEscalated TicketStatusState = "escalated"
-	TicketStatusStateClosed    TicketStatusState = "closed"
-)
-
 // TicketStatusTransitionParams are the parameters of status's transition.
 type TicketStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

@@ -60,7 +60,7 @@ func TestLayoutOfLeaseRetriesPresenceAndBudget(t *testing.T) {
 		deadlines string
 	}{
 		{"Job", []string{
-			"Lease Lease lease [holder lease_holder, token lease_token, acquiredAt lease_acquired_at, renewedAt lease_renewed_at, expiresAt lease_expires_at, expiries lease_expiries, ended lease_ended] " +
+			"Lease Lease lease [holder lease_holder, token lease_token, acquiredAt lease_acquired_at, renewedAt lease_renewed_at, expiresAt lease_expires_at, ttlMs lease_ttl_ms, expiries lease_expiries, ended lease_ended] " +
 				"[acquire writes, heartbeat writes, release writes, expire writes, direct writes, acknowledge writes, expireHolder writes table, resetExpiries writes] " +
 				"[directives job_lease_directives job_id number (token, name, data, dedupeKey, sentBy, sentAt, acknowledgedAt)]",
 			"Retries Retries retries [total retries_total, classAttempts retries_class_attempts, bestScore retries_best_score, exhausted retries_exhausted, stuck retries_stuck, retryAt retries_retry_at, failingSince retries_failing_since, keyedBy retries_keyed_by] " +

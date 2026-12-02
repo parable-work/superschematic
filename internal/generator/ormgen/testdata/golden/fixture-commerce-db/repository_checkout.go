@@ -67,7 +67,7 @@ type CheckoutHoldsRetakeHoldsResult struct {
 	// nothing, and with none priced it is { amount: 0, currency: null }. Null
 	// only when the priced items' currencies differ or the sum passes what a
 	// JSON number holds exactly.
-	Total json.RawMessage `json:"total"`
+	Total *CheckoutHoldsRetakeHoldsResultTotal `json:"total"`
 }
 
 // CheckoutHoldsRetakeHoldsResultItemsItem types an item of
@@ -94,6 +94,13 @@ type CheckoutHoldsRetakeHoldsResultItemsItem struct {
 	UnitPrice *int64 `json:"unitPrice,omitempty"`
 }
 
+// CheckoutHoldsRetakeHoldsResultTotal types
+// CheckoutHoldsRetakeHoldsResult.total.
+type CheckoutHoldsRetakeHoldsResultTotal struct {
+	Amount   int64   `json:"amount"`
+	Currency *string `json:"currency"`
+}
+
 // CheckoutHoldsListHoldsResult is what holds's listHolds returns.
 type CheckoutHoldsListHoldsResult struct {
 	Items []CheckoutHoldsListHoldsResultItemsItem `json:"items"`
@@ -102,7 +109,7 @@ type CheckoutHoldsListHoldsResult struct {
 	// nothing, and with none priced it is { amount: 0, currency: null }. Null
 	// only when the priced items' currencies differ or the sum passes what a
 	// JSON number holds exactly.
-	Total json.RawMessage `json:"total"`
+	Total *CheckoutHoldsListHoldsResultTotal `json:"total"`
 }
 
 // CheckoutHoldsListHoldsResultItemsItem types an item of
@@ -142,6 +149,12 @@ type CheckoutHoldsListHoldsResultItemsItemCheck struct {
 	Fits bool `json:"fits"`
 	// Reason is when it would not: why.
 	Reason *string `json:"reason,omitempty"`
+}
+
+// CheckoutHoldsListHoldsResultTotal types CheckoutHoldsListHoldsResult.total.
+type CheckoutHoldsListHoldsResultTotal struct {
+	Amount   int64   `json:"amount"`
+	Currency *string `json:"currency"`
 }
 
 // CheckoutHoldsOperations are the operations of Checkout's holds, a Holds
@@ -209,19 +222,6 @@ func (o checkoutHoldsOperations) ListHolds(ctx context.Context, id types.Identit
 		return out, nil
 	})
 }
-
-// CheckoutStatusState is a state of Checkout's status Workflow.
-type CheckoutStatusState string
-
-// The values of CheckoutStatusState.
-const (
-	CheckoutStatusStateCart      CheckoutStatusState = "cart"
-	CheckoutStatusStateHeld      CheckoutStatusState = "held"
-	CheckoutStatusStatePlaced    CheckoutStatusState = "placed"
-	CheckoutStatusStateExpired   CheckoutStatusState = "expired"
-	CheckoutStatusStateCancelled CheckoutStatusState = "cancelled"
-	CheckoutStatusStateReturned  CheckoutStatusState = "returned"
-)
 
 // CheckoutStatusTransitionParams are the parameters of status's transition.
 type CheckoutStatusTransitionParams struct {

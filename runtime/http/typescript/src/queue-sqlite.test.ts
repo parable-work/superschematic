@@ -749,4 +749,70 @@ describe('the enqueue in an ORM transaction and the claims over a SqlDatabase (D
       clock: '03:04:05',
     });
   });
+
+  test('in-order serialized queue breaks same-millisecond ties by rowid rather than random UUID (#588)', async () => {
+    interface RowEvent {
+      rowKey: string;
+      seq: number;
+    }
+    const [db] = database();
+    await db
+      .prepare(createTable('row_event_queue', 'row_key TEXT NOT NULL,\n  seq INTEGER NOT NULL,'))
+      .run();
+    const head = `((m.state = 'ready' AND m.due_at <= ${NOW}) OR (m.state = 'claimed' AND m.claim_expires_at <= ${NOW}))
+    AND NOT EXISTS (SELECT 1 FROM row_event_queue AS o WHERE o.row_key = m.row_key AND o.id <> m.id
+      AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.created_at, o.rowid) < (m.created_at, m.rowid))))`;
+    const base = statements('row_event_queue', ['row_key', 'seq'], false);
+    const inOrderStatements: QueueStatements = {
+      ...base,
+      claim: `UPDATE row_event_queue SET state = 'claimed', attempts = attempts + 1, claim_token = ${UUID},
+  claim_expires_at = ${IN('?2')}, updated_at = ${NOW}
+WHERE id IN (
+  SELECT m.id FROM row_event_queue AS m
+  WHERE ${head}
+  ORDER BY m.due_at, m.rowid
+  LIMIT ?1
+)
+RETURNING id, claim_token, attempts, row_key, seq`,
+      due: `SELECT 1 FROM row_event_queue AS m\nWHERE ${head}\nLIMIT 1`,
+    };
+    const def: QueueDefinition<RowEvent> = {
+      ...ping,
+      name: 'RowEvent',
+      table: 'row_event_queue',
+      retainSeconds: 0,
+      fields: [
+        { name: 'rowKey', column: 'row_key' },
+        { name: 'seq', column: 'seq' },
+      ],
+      statements: inOrderStatements,
+      sqliteStatements: inOrderStatements,
+    };
+
+    // Insert 3 events for the same row_key with identical millisecond timestamps
+    // and descending UUIDs so an id tie-breaker would claim them backwards (3, 2, 1).
+    const sameTime = '2026-01-01T00:00:00.000Z';
+    for (const [id, seq] of [
+      ['ffffffff-ffff-4fff-8fff-ffffffffffff', 1],
+      ['88888888-8888-4888-8888-888888888888', 2],
+      ['00000000-0000-4000-8000-000000000000', 3],
+    ] as const) {
+      await db
+        .prepare(
+          'INSERT INTO row_event_queue (id, row_key, seq, state, attempts, due_at, created_at, updated_at) VALUES (?1, ?2, ?3, \'ready\', 0, ?4, ?4, ?4)'
+        )
+        .bind(id, 'row-1', seq, sameTime)
+        .run();
+    }
+
+    const q = sqliteQueue(db, def);
+    const seen: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const claimed = await q.claim(10);
+      expect(claimed).toHaveLength(1);
+      seen.push(claimed[0]!.message.seq);
+      await q.complete(claimed[0]!.id, claimed[0]!.token);
+    }
+    expect(seen).toEqual([1, 2, 3]);
+  });
 });

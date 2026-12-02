@@ -379,6 +379,16 @@ func (b *typeBuilder) shape(schema any, name, where string) (Shape, error) {
 	if _, ok := s["const"]; ok {
 		return Shape{Kind: KindJSON}, nil
 	}
+	if inner, ok := UnwrapNullableUnion(s); ok {
+		typed, err := b.shape(WithoutDescription(inner), name, where)
+		if err != nil {
+			return Shape{}, err
+		}
+		if typed.Kind != KindJSON {
+			typed.Nullable = true
+		}
+		return typed, nil
+	}
 	for _, union := range []string{"anyOf", "oneOf", "allOf", "not"} {
 		if _, ok := s[union]; ok {
 			return Shape{Kind: KindJSON}, nil
@@ -549,6 +559,50 @@ func (b *typeBuilder) enum(name string) error {
 	b.t.Aliases = append(b.t.Aliases, alias)
 	b.t.Enums = append(b.t.Enums, enum)
 	return nil
+}
+
+// UnwrapNullableUnion unwraps a two-branch oneOf or anyOf whose sole other
+// branch is {"type": "null"}, returning the non-null branch schema.
+func UnwrapNullableUnion(s map[string]any) (map[string]any, bool) {
+	for _, forbid := range []string{"type", "properties", "const", "enum", "allOf", "not"} {
+		if _, ok := s[forbid]; ok {
+			return nil, false
+		}
+	}
+	var members []any
+	for _, key := range []string{"oneOf", "anyOf"} {
+		if list, ok := s[key].([]any); ok {
+			if members != nil {
+				return nil, false
+			}
+			members = list
+		}
+	}
+	if len(members) != 2 {
+		return nil, false
+	}
+	isNullSchema := func(v any) bool {
+		m, ok := v.(map[string]any)
+		if !ok || m["type"] != "null" {
+			return false
+		}
+		for k := range m {
+			if k != "type" && k != "description" {
+				return false
+			}
+		}
+		return true
+	}
+	firstNull, secondNull := isNullSchema(members[0]), isNullSchema(members[1])
+	if firstNull == secondNull {
+		return nil, false
+	}
+	other := members[0]
+	if firstNull {
+		other = members[1]
+	}
+	inner, ok := other.(map[string]any)
+	return inner, ok
 }
 
 // typesOf reads a schema's type: whether it takes null, and its other

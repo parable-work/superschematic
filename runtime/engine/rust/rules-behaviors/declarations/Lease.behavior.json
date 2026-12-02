@@ -189,6 +189,11 @@
       "type": "Temporal.DateTime"
     },
     {
+      "name": "ttlMs",
+      "description": "The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.",
+      "type": "Generic.Int64"
+    },
+    {
       "name": "active",
       "description": "Whether a lease is held and has not expired.",
       "volatile": true
@@ -292,7 +297,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "acquirePermission"
+      ]
     },
     {
       "name": "heartbeat",
@@ -382,7 +390,10 @@
         "additionalProperties": false,
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "overridePermission"
+      ]
     },
     {
       "name": "expire",
@@ -425,7 +436,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "overridePermission"
+      ]
     },
     {
       "name": "direct",
@@ -472,7 +486,11 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "directPermission",
+        "overridePermission"
+      ]
     },
     {
       "name": "acknowledge",
@@ -564,7 +582,10 @@
         "type": "object"
       },
       "writes": true,
-      "scope": "schema"
+      "scope": "schema",
+      "permissions": [
+        "overridePermission"
+      ]
     },
     {
       "name": "resetExpiries",
@@ -586,7 +607,10 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "permissions": [
+        "overridePermission"
+      ]
     }
   ],
   "preconditionSchema": {

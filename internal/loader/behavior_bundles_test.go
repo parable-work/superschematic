@@ -55,7 +55,7 @@ var bundleCases = []bundleCase{
 		fixture: mailboxDBFixture, table: "Message",
 		bundles: []string{"Mailbox"},
 		uses:    []string{"StateRules@#Mailbox", "Lease@#Mailbox", "Workflow@status#Mailbox"},
-		owned:   []string{"leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseExpiries", "leaseEnded", "status", "statusEnteredAt"},
+		owned:   []string{"leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "status", "statusEnteredAt"},
 		added:   []string{"MessageDeadline", "MessageLeaseDirectives"},
 	},
 	{

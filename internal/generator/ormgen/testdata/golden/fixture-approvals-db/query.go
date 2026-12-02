@@ -46,6 +46,16 @@ type StringFilter struct {
 	IsNull *bool
 }
 
+// StateFilter provides filtering operations for field-anchored Workflow state columns.
+type StateFilter[T ~string] struct {
+	Eq     *T
+	In     []T
+	Ne     *T
+	NotIn  []T
+	ILike  *string // Case-insensitive LIKE
+	IsNull *bool
+}
+
 // Int64Filter provides filtering operations for integer fields
 type Int64Filter struct {
 	Eq *int64
@@ -926,6 +936,15 @@ type TaskPage struct {
 // Filters and Update Structs
 // ========================================
 
+// NoteStatusState is a state of Note's status Workflow.
+type NoteStatusState = types.NoteStatusState
+
+// The values of NoteStatusState.
+const (
+	NoteStatusStateDraft     = types.NoteStatusStateDraft
+	NoteStatusStatePublished = types.NoteStatusStatePublished
+)
+
 // NoteFilter provides filtering for Note queries
 type NoteFilter struct {
 	Id              *UUIDFilter
@@ -936,7 +955,7 @@ type NoteFilter struct {
 	Pinned          *BoolFilter
 	Views           *FloatFilter
 	CreatedBy       *UUIDFilter
-	Status          *StringFilter
+	Status          *StateFilter[NoteStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -1380,19 +1399,19 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`note.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`note.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`note.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -1401,7 +1420,7 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(note.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
@@ -1584,6 +1603,18 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 	return conditions
 }
 
+// TaskStatusState is a state of Task's status Workflow.
+type TaskStatusState = types.TaskStatusState
+
+// The values of TaskStatusState.
+const (
+	TaskStatusStatePlanned   = types.TaskStatusStatePlanned
+	TaskStatusStateWorking   = types.TaskStatusStateWorking
+	TaskStatusStateProving   = types.TaskStatusStateProving
+	TaskStatusStateDone      = types.TaskStatusStateDone
+	TaskStatusStateCancelled = types.TaskStatusStateCancelled
+)
+
 // TaskFilter provides filtering for Task queries
 type TaskFilter struct {
 	Id              *UUIDFilter
@@ -1595,7 +1626,7 @@ type TaskFilter struct {
 	Urgent          *BoolFilter
 	Attempts        *FloatFilter
 	CreatedBy       *UUIDFilter
-	Status          *StringFilter
+	Status          *StateFilter[TaskStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
@@ -2103,19 +2134,19 @@ func (f *TaskFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		if f.Status.Eq != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`task.status = $%d`, paramNum))
-			*args = append(*args, *f.Status.Eq)
+			*args = append(*args, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
 			paramNum++
 			conditions = append(conditions, fmt.Sprintf(`task.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Status.Ne)
+			*args = append(*args, string(*f.Status.Ne))
 		}
 		if len(f.Status.In) > 0 {
 			placeholders := make([]string, len(f.Status.In))
 			for i, value := range f.Status.In {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`task.status IN (%s)`, strings.Join(placeholders, ", ")))
 		}
@@ -2124,7 +2155,7 @@ func (f *TaskFilter) conditions(args *[]interface{}, paramOffset int) []string {
 			for i, value := range f.Status.NotIn {
 				paramNum++
 				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
+				*args = append(*args, string(value))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(task.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
