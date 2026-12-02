@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,11 +68,9 @@ func TestTypeScriptWorkersEntrypointGolden(t *testing.T) {
 	}
 }
 
-// TestTypeScriptWorkersRefusals: a server some environment places on
-// Workers whose API's database lists postgres first, which a Worker reaches
-// through no D1 binding, or which authenticates with the identity runtime
-// is refused, saying why, and so is a job on Cron Triggers whose API's
-// database lists postgres first (D64).
+// TestTypeScriptWorkersRefusals checks planning of Workers entrypoints: plain,
+// D1, Hyperdrive, identity over Hyperdrive, identity over D1 (D92, #670), and
+// deriver refusal on Workers.
 func TestTypeScriptWorkersRefusals(t *testing.T) {
 	input := func(edit func(*tsrestgen.APIOutput, *envgen.ConfigOutput)) servergen.TypeScriptInput {
 		output := &tsrestgen.APIOutput{
@@ -79,6 +78,7 @@ func TestTypeScriptWorkersRefusals(t *testing.T) {
 			PackageName:  "@schemas/shop-api-api",
 			HasEnvConfig: true,
 			Jobs:         []tsrestgen.JobInfo{{Name: "Reindex", Method: "reindex"}},
+			Derivers:     []tsrestgen.DeriverInfo{{Name: "FillStats", Member: "fillStats"}},
 		}
 		config := &envgen.ConfigOutput{SchemaName: "shop-api"}
 		edit(output, config)
@@ -118,37 +118,107 @@ func TestTypeScriptWorkersRefusals(t *testing.T) {
 	if s, err := servergen.PlanTypeScript(input(postgresDB)); err != nil || len(s.PostgresDatabases()) != 1 || !s.NodeCompat() {
 		t.Fatalf("a server on Workers over a Postgres database = %+v, %v", s, err)
 	}
-	// An API over the user model in that database, whose identity store
-	// runs on the Hyperdrive pool, hashing with the runtime's portable
-	// argon2id (D92); over a sqlite-first one, a D1 binding on Workers, it
-	// is refused, where on Bun it runs over the file (D116).
+	// An API over the user model in a Postgres database runs its identity
+	// store on the Hyperdrive pool, hashing with the runtime's portable
+	// argon2id (D92).
 	identity := func(o *tsrestgen.APIOutput, c *envgen.ConfigOutput) {
 		postgresDB(o, c)
-		o.Identity = &tsrestgen.IdentityInfo{AuthDB: "shop-db"}
+		o.Identity = &tsrestgen.IdentityInfo{AuthDB: "shop-db", DescriptorModule: "@schemas/shop-db-types/identity"}
 	}
-	if s, err := servergen.PlanTypeScript(input(identity)); err != nil || !s.Identity() || s.PostgresDatabases()[0].Store == "" {
+	if s, err := servergen.PlanTypeScript(input(identity)); err != nil || !s.Identity() || !s.NodeCompat() || s.PostgresDatabases()[0].Store == "" || !slices.Equal(s.WorkersIdentityStoreImports(), []string{"postgresIdentityStore"}) {
 		t.Fatalf("a server on Workers over the user model in a Postgres database = %+v, %v", s, err)
 	}
-	for _, tc := range []struct {
-		name string
-		edit func(*tsrestgen.APIOutput, *envgen.ConfigOutput)
-		job  bool
-		want string
-	}{
-		{"the identity runtime over D1", func(o *tsrestgen.APIOutput, c *envgen.ConfigOutput) {
-			sqliteDB(o, c)
-			o.Identity = &tsrestgen.IdentityInfo{AuthDB: "shop-db"}
-		}, false, "server shop-api serves shop-api, which authenticates with the identity runtime over shop-db, its authDb, whose DB service lists sqlite first, and an environment places the server on Cloudflare Workers, where the database is a D1 binding: an identity store runs on a SQLite file or on Postgres, and none over D1 is built (D50, D92)"},
+	// An API over the user model in a sqlite-first database runs its
+	// identity store on D1 with d1IdentityStore, with Node's modules for
+	// node:crypto and node:net (D92, #670).
+	d1Identity := func(o *tsrestgen.APIOutput, c *envgen.ConfigOutput) {
+		sqliteDB(o, c)
+		o.Identity = &tsrestgen.IdentityInfo{AuthDB: "shop-db", DescriptorModule: "@schemas/shop-db-types/identity"}
+	}
+	if s, err := servergen.PlanTypeScript(input(d1Identity)); err != nil || !s.Identity() || !s.NodeCompat() || len(s.SQLiteDatabases()) != 1 || s.SQLiteDatabases()[0].Store == "" || !slices.Equal(s.WorkersIdentityStoreImports(), []string{"d1IdentityStore"}) || !slices.Equal(s.IdentityStoreImports(), []string{"sqlDatabaseIdentityStore"}) {
+		t.Fatalf("a server on Workers over the user model in a D1 database = %+v, %v", s, err)
+	}
+	// A deriver still cannot run on Workers.
+	in := input(none)
+	in.Deriver = &servergen.DeriverInput{Name: "FillStats"}
+	if _, err := servergen.PlanTypeScript(in); err == nil || !strings.Contains(err.Error(), "a Workers entrypoint is built for a server, a job or a worker alone") {
+		t.Fatalf("PlanTypeScript(deriver on Workers) = %v, want Workers refusal", err)
+	}
+}
+
+// TestTypeScriptWorkersD1IdentityWiring checks that a Workers server whose
+// authDb lists sqlite first emits d1IdentityStore in fetch.ts, keeps
+// sqlDatabaseIdentityStore in main.ts for local Bun runs, and enables
+// nodeModules in bundle.ts for the identity runtime's node: imports (D92, #670).
+func TestTypeScriptWorkersD1IdentityWiring(t *testing.T) {
+	in := servergen.TypeScriptInput{
+		Stack:   "edge-stack",
+		Server:  "shop-api",
+		Dir:     t.TempDir(),
+		Workers: true,
+		APIs: []servergen.TypeScriptAPIInput{{
+			Output: &tsrestgen.APIOutput{
+				SchemaName:   "shop-api",
+				PackageName:  "@schemas/shop-api-api",
+				HasEnvConfig: true,
+				Deps:         tsrestgen.DepsInfo{Database: "shop-db", Dialect: "sqlite"},
+				Identity:     &tsrestgen.IdentityInfo{AuthDB: "shop-db", DescriptorModule: "@schemas/shop-db-types/identity"},
+			},
+			Routes: &apigen.APIOutput{SchemaName: "shop-api"},
+			Config: &envgen.ConfigOutput{
+				SchemaName: "shop-api",
+				Derived:    []envgen.DerivedField{{Key: "SHOP_DB_DATABASE", Kind: ir.EdgeSQL, Service: "shop-db", From: "authDb", Dialect: "sqlite"}},
+			},
+			Implementation: servergen.TypeScriptImplementation{Package: "@schemas/shop-api-implementation"},
+		}},
+	}
+	s, err := servergen.PlanTypeScript(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.WriteTypeScript(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	fetch, err := os.ReadFile(filepath.Join(in.Dir, servergen.TypeScriptFetchFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := s.SQLiteDatabases()[0]
+	for _, want := range []string{
+		"import { parseIdentityConfigJSON, d1IdentityStore, type IdentityConfig } from '@superschematic/http-runtime/identity';",
+		"import { identityDescriptor as " + db.Descriptor + " } from '@schemas/shop-db-types/identity';",
+		"const " + db.Var + " = d1Database('SHOP_DB_DATABASE', shopApiConfig.SHOP_DB_DATABASE);",
+		"const " + db.Store + " = d1IdentityStore(" + db.Var + ", " + db.Descriptor + ");",
+		"shopApiApi.identityService({ store: " + db.Store + ", config: identityConfig('SHOP_API_IDENTITY', values) })",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in := input(tc.edit)
-			if tc.job {
-				in.Job = &servergen.JobInput{Name: "Reindex"}
-			}
-			if _, err := servergen.PlanTypeScript(in); err == nil || !strings.Contains(err.Error(), "stack edge-stack: "+tc.want) {
-				t.Fatalf("PlanTypeScript = %v, want it to say %q", err, tc.want)
-			}
-		})
+		if !strings.Contains(string(fetch), want) {
+			t.Errorf("fetch.ts does not hold %q:\n%s", want, fetch)
+		}
+	}
+	for _, forbid := range []string{"postgresIdentityStore", "hyperdrivePool", "withHyperdrive", "from 'pg'"} {
+		if strings.Contains(string(fetch), forbid) {
+			t.Errorf("D1 identity fetch.ts unexpectedly contains %q:\n%s", forbid, fetch)
+		}
+	}
+	mainFile, err := os.ReadFile(filepath.Join(in.Dir, servergen.TypeScriptMainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mainFile), "sqlDatabaseIdentityStore(") || strings.Contains(string(mainFile), "d1IdentityStore") {
+		t.Errorf("main.ts should still wire sqlDatabaseIdentityStore for Bun:\n%s", mainFile)
+	}
+	bundleFile, err := os.ReadFile(filepath.Join(in.Dir, servergen.TypeScriptBundleFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"import { builtinModules } from 'node:module';",
+		"const nodeModules: BunPlugin =",
+		"plugins: [nodeModules",
+	} {
+		if !strings.Contains(string(bundleFile), want) {
+			t.Errorf("bundle.ts for D1 identity Worker missing %q:\n%s", want, bundleFile)
+		}
 	}
 }
 

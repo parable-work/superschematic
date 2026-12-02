@@ -179,7 +179,7 @@ func TestMigrateTheOriginThroughItsHyperdriveConfig(t *testing.T) {
 // TestMigrateTheOriginRefusals: the runner refuses, before it runs
 // anything, an origin the shell does not hold, one that is no postgres://
 // connection string, a Hyperdrive config the account does not hold, one
-// that reaches another database, host, port or user, and one that caches
+// that reaches another database, host or port, and one that caches
 // reads while the database's settings do not say it may; Production's
 // settings say so, so its caching config passes. PrepareMigrations refuses
 // a deploy whose shell holds no origin before the deploy changes anything.
@@ -205,9 +205,13 @@ func TestMigrateTheOriginRefusals(t *testing.T) {
 			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.Database = "finances_old" },
 			want: "database finances-db's Hyperdrive config " + stagingHyperdrive + " reaches database finances_old of db.example.com:5432 as finances, and HYPERDRIVE_ORIGIN_FINANCES_DB reaches database finances of db.example.com:5432 as finances: a deploy would migrate one database while its Workers read another",
 		},
-		"another user": {
-			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "app" },
-			want: "reaches database finances of db.example.com:5432 as app",
+		"another host": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.Host = "replica.example.com" },
+			want: "reaches database finances of replica.example.com:5432 as finances",
+		},
+		"another port": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.Port = 6543 },
+			want: "reaches database finances of db.example.com:6543 as finances",
 		},
 		"caching on": {
 			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Caching.Disabled = false },
@@ -243,5 +247,142 @@ func TestMigrateTheOriginRefusals(t *testing.T) {
 	err := preparer.PrepareMigrations(context.Background(), f.request(t, "Staging", ir.MigrationExpand).Run, new(bytes.Buffer))
 	if err == nil || !strings.Contains(err.Error(), "set HYPERDRIVE_ORIGIN_FINANCES_DB") {
 		t.Errorf("PrepareMigrations with no origin = %v", err)
+	}
+}
+
+// TestMigrateTheOriginWithSeparateMigratorUser (D92, #670): HYPERDRIVE_ORIGIN_<DB>
+// may connect as a DDL-privileged migrator role different from the Hyperdrive
+// config's least-privilege app role as long as host, port and database match.
+func TestMigrateTheOriginWithSeparateMigratorUser(t *testing.T) {
+	f := newOriginFixture(t)
+	const migratorOrigin = "postgres://migrator:mig-s3cret@db.example.com:5432/finances?sslmode=require"
+	f.shell[cloudflare.OriginEnv("finances-db")] = migratorOrigin
+	f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "finances_app"
+	req := f.request(t, "Staging", ir.MigrationExpand,
+		registry.MigrationPlan{Service: "finances-db", Plan: json.RawMessage(ledgerPlan), Steps: 2, Servers: []string{"finances-api"}})
+	if err := f.runner(t).Migrate(context.Background(), req); err != nil {
+		t.Fatalf("Migrate with separate migrator user = %v", err)
+	}
+	if len(f.runs) != 1 || f.runs[0].databaseURL != migratorOrigin {
+		t.Fatalf("runs = %+v, want 1 run with migrator DATABASE_URL", f.runs)
+	}
+	log := req.Log.(*bytes.Buffer).String()
+	if !strings.Contains(log, "on database finances of db.example.com:5432 as migrator, through Hyperdrive config "+stagingHyperdrive) {
+		t.Errorf("unexpected log:\n%s", log)
+	}
+	if strings.Contains(log, "mig-s3cret") {
+		t.Errorf("log leaked migrator password:\n%s", log)
+	}
+}
+
+// TestMigrateTheOriginVerifiesAllPerAPIConfigs (D92, #670): when a database
+// declares per-API configs in hyperdriveByAPI beside (or instead of) hyperdrive,
+// checkOrigin verifies every referenced config id against the origin's host,
+// port, database and caching policy while allowing distinct Postgres roles per
+// config and a separate migrator role on the origin connection string.
+func TestMigrateTheOriginVerifiesAllPerAPIConfigs(t *testing.T) {
+	steps := registry.MigrationPlan{Service: "finances-db", Plan: json.RawMessage(ledgerPlan), Steps: 1}
+	makeRequest := func(t *testing.T, f *originFixture, dbSettings map[string]any) registry.MigrationRequest {
+		t.Helper()
+		s := ledgerStack()
+		reportingAPI := ir.ServiceRef{Name: "reporting-api", Kind: ir.SchemaKindAPI}
+		s.Deploy = append(s.Deploy, reportingAPI)
+		s.Environments[0].Settings[0].Values = dbSettings
+		services := append(ledgerServices(), stack.Service{
+			Name:         reportingAPI.Name,
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageTypeScript,
+			Dependencies: []ir.ServiceRef{financesDB},
+			Operations:   []stack.Operation{{Name: "Reports.summary"}},
+		})
+		resolved, err := stack.Resolve(f.reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return registry.MigrationRequest{
+			Run:      registry.Run{Environment: resolved},
+			Database: "finances-db",
+			Phase:    ir.MigrationExpand,
+			Plans:    []registry.MigrationPlan{steps},
+			Log:      new(bytes.Buffer),
+		}
+	}
+	addConfig := func(f *originFixture, id, user string) *cloudflare.HyperdriveConfig {
+		cfg := &cloudflare.HyperdriveConfig{ID: id, Name: "cfg-" + user}
+		cfg.Origin.Host, cfg.Origin.Port, cfg.Origin.Database, cfg.Origin.User, cfg.Origin.Scheme = "db.example.com", 5432, "finances", user, "postgres"
+		cfg.Caching.Disabled = true
+		f.cloud.hyperdrive[id] = cfg
+		return cfg
+	}
+
+	settings := map[string]any{
+		"hyperdrive": stagingHyperdrive,
+		"hyperdriveByAPI": map[string]any{
+			"reporting-api":                 reportingHyperdrive,
+			"finances-api-embed-line-items": embedHyperdrive,
+		},
+	}
+
+	// All three configs point to the same host, port and database with distinct users,
+	// while the migrator connects as a fourth DDL role.
+	f := newOriginFixture(t)
+	f.shell[cloudflare.OriginEnv("finances-db")] = "postgres://migrator:mig-s3cret@db.example.com:5432/finances?sslmode=require"
+	f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "finances_app"
+	addConfig(f, reportingHyperdrive, "reporting_ro")
+	addConfig(f, embedHyperdrive, "embed_worker")
+	req := makeRequest(t, f, settings)
+	if err := f.runner(t).Migrate(context.Background(), req); err != nil {
+		t.Fatalf("Migrate across multiple per-API configs = %v", err)
+	}
+	if len(f.runs) != 1 {
+		t.Fatalf("ran %d times, want 1", len(f.runs))
+	}
+	log := req.Log.(*bytes.Buffer).String()
+	wantConfigs := "through Hyperdrive configs " + stagingHyperdrive + ", " + embedHyperdrive + ", " + reportingHyperdrive
+	if !strings.Contains(log, wantConfigs) {
+		t.Errorf("log lacks %q:\n%s", wantConfigs, log)
+	}
+
+	// Any single misconfigured per-API config fails checkOrigin before migrate runs.
+	for name, tc := range map[string]struct {
+		edit func(*originFixture)
+		want string
+	}{
+		"missing per-API config": {
+			edit: func(f *originFixture) { delete(f.cloud.hyperdrive, reportingHyperdrive) },
+			want: "Hyperdrive config " + reportingHyperdrive + ", which account " + accountID + " does not hold",
+		},
+		"per-API config wrong database": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[reportingHyperdrive].Origin.Database = "other_db" },
+			want: "Hyperdrive config " + reportingHyperdrive + " reaches database other_db of db.example.com:5432 as reporting_ro",
+		},
+		"per-API config wrong host": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[embedHyperdrive].Origin.Host = "wrong.example.com" },
+			want: "Hyperdrive config " + embedHyperdrive + " reaches database finances of wrong.example.com:5432 as embed_worker",
+		},
+		"per-API config wrong port": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[embedHyperdrive].Origin.Port = 5433 },
+			want: "Hyperdrive config " + embedHyperdrive + " reaches database finances of db.example.com:5433 as embed_worker",
+		},
+		"per-API config caching enabled": {
+			edit: func(f *originFixture) { f.cloud.hyperdrive[reportingHyperdrive].Caching.Disabled = false },
+			want: "Hyperdrive config " + reportingHyperdrive + " caches reads",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOriginFixture(t)
+			f.shell[cloudflare.OriginEnv("finances-db")] = "postgres://migrator:mig-s3cret@db.example.com:5432/finances?sslmode=require"
+			f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "finances_app"
+			addConfig(f, reportingHyperdrive, "reporting_ro")
+			addConfig(f, embedHyperdrive, "embed_worker")
+			tc.edit(f)
+			err := f.runner(t).Migrate(context.Background(), makeRequest(t, f, settings))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Migrate = %v, want %q", err, tc.want)
+			}
+			if len(f.runs) != 0 {
+				t.Errorf("runner ran %d times on refused per-API config", len(f.runs))
+			}
+		})
 	}
 }

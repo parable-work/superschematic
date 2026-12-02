@@ -62,6 +62,12 @@ export interface SqlStatement {
   readonly params: readonly SqlParam[];
 }
 
+/** The result of one statement inside a runner's atomic batch (D1). */
+export interface SqlBatchResult {
+  readonly rows: SqlRow[];
+  readonly changes: number;
+}
+
 /** An operation: a generator yielding statements and receiving each one's result. */
 export type SqlWork<T> = Generator<SqlStatement, T, unknown>;
 
@@ -70,6 +76,13 @@ export interface SqlRunner {
   readonly dialect: SqlDialect;
   /** Drives work, in one transaction when transaction is true. */
   run<T>(work: () => SqlWork<T>, transaction: boolean): Promise<T>;
+  /**
+   * Runs statements in order in one atomic batch, without BEGIN/COMMIT
+   * (D1, D92). Present only on runners whose database has no interactive
+   * transactions; transactional store methods use this in place of
+   * run(..., true).
+   */
+  batch?(statements: readonly SqlStatement[]): Promise<SqlBatchResult[]>;
 }
 
 export function* rows(sql: string, params: readonly SqlParam[] = []): SqlWork<SqlRow[]> {
@@ -130,6 +143,11 @@ export class KeyCodec {
   constructor(private readonly scalar: string) {
     this.uuid = UUID_KEY_SCALARS.has(scalar);
     this.known = VALID_SCALARS.includes(scalar);
+  }
+
+  /** Whether keys of this scalar are hyphenated UUIDs in the database. */
+  get isUuid(): boolean {
+    return this.uuid;
   }
 
   /** A wire key's database form, or undefined for a value that is not a key of the scalar, which names no row. */
@@ -505,6 +523,9 @@ export class SqlIdentityStore implements IdentityStore {
       values += ', ?';
       params.push(name);
     }
+    if (this.runner.batch) {
+      return this.createUserBatch(this.runner.batch.bind(this.runner), user, login, name, columns, values, params, roles);
+    }
     const create = (candidate: boolean) =>
       this.run(function* () {
         // Two first users at once make one administrator, as two
@@ -541,6 +562,192 @@ export class SqlIdentityStore implements IdentityStore {
     return this.run(() => this.noGrant()).then(create);
   }
 
+  /**
+   * Creates a user, their credential and any roles in one atomic D1 batch
+   * (D92): no BEGIN/COMMIT is issued, and every conditional write checks
+   * inside the batch so a duplicate login or a racing first-user registration
+   * never commits partial state.
+   */
+  private async createUserBatch(
+    batch: (statements: readonly SqlStatement[]) => Promise<SqlBatchResult[]>,
+    user: NewUser,
+    login: string,
+    name: string,
+    columns: string,
+    values: string,
+    params: readonly SqlParam[],
+    roles: readonly string[]
+  ): Promise<StoredUser> {
+    const t = this.t;
+    const atParam = timeParam(user.at);
+    const pendingParam = user.pending === true ? atParam : null;
+    if (this.userKey.isUuid) {
+      const userKey = crypto.randomUUID();
+      const stmts: SqlStatement[] = [
+        {
+          kind: 'rows',
+          sql: `INSERT INTO ${t.user} (${t.userKey}, ${columns}) VALUES (?, ${values}) ON CONFLICT (${t.userLogin}) DO NOTHING RETURNING ${t.userKey} AS "user_key"`,
+          params: [userKey, ...params],
+        },
+      ];
+      if (user.first) {
+        stmts.push({
+          kind: 'rows',
+          sql:
+            `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.pendingAt}) ` +
+            `SELECT ?, ?, ?, CASE WHEN NOT EXISTS (SELECT 1 FROM ${t.grant}) THEN NULL ELSE ? END ` +
+            `WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) ` +
+            `RETURNING ${t.pendingAt} AS "pending_at"`,
+          params: [userKey, user.passwordHash, atParam, pendingParam, userKey],
+        });
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.role} (${t.roleName}, ${t.rolePermissions}) ` +
+            `SELECT ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) AND NOT EXISTS (SELECT 1 FROM ${t.grant}) ` +
+            `ON CONFLICT (${t.roleName}) DO NOTHING`,
+          params: [user.first.role, JSON.stringify(user.first.permissions), userKey],
+        });
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+            `SELECT ?, r.${t.roleKey}, ? FROM ${t.role} r ` +
+            `WHERE r.${t.roleName} = ? AND EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) AND NOT EXISTS (SELECT 1 FROM ${t.grant}) ` +
+            `ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+          params: [userKey, atParam, user.first.role, userKey],
+        });
+      } else {
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.pendingAt}) ` +
+            `SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`,
+          params: [userKey, user.passwordHash, atParam, pendingParam, userKey],
+        });
+      }
+      for (const roleName of roles) {
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.role} (${t.roleName}, ${t.rolePermissions}) ` +
+            `SELECT ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) ` +
+            `ON CONFLICT (${t.roleName}) DO NOTHING`,
+          params: [roleName, '[]', userKey],
+        });
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+            `SELECT ?, r.${t.roleKey}, ? FROM ${t.role} r ` +
+            `WHERE r.${t.roleName} = ? AND EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) ` +
+            `ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+          params: [userKey, atParam, roleName, userKey],
+        });
+      }
+      const readsRoles = roles.length > 0 || user.first !== undefined;
+      if (readsRoles) {
+        stmts.push({
+          kind: 'rows',
+          sql:
+            `SELECT r.${t.roleKey} AS "role_key", r.${t.roleName} AS "role_name", ${this.permissionsRead('r')} AS "role_permissions" ` +
+            `FROM ${t.grant} g JOIN ${t.role} r ON r.${t.roleKey} = g.${t.grantRole} WHERE g.${t.grantUser} = ?`,
+          params: [userKey],
+        });
+      }
+      const results = await batch(stmts);
+      if (results[0]!.rows.length === 0) throw new IdentityStoreError('login_taken', 'the login is taken');
+      const key = textOf(results[0]!.rows[0]!.user_key);
+      const pending = user.first ? results[1]!.rows[0]?.pending_at !== null && results[1]!.rows[0]?.pending_at !== undefined : user.pending === true;
+      const held = readsRoles ? sortRoles(results[results.length - 1]!.rows.map(row => this.roleOfRow(row))) : [];
+      return { id: this.userKey.toWire(key), login, name, disabled: false, pending, roles: held };
+    }
+    // Non-UUID user key (e.g. database-generated integer or custom text): let
+    // the UNIQUE index on login abort the batch on conflict so nothing else
+    // writes, and look up the newly inserted user by login inside the same batch.
+    const stmts: SqlStatement[] = [
+      {
+        kind: 'rows',
+        sql: `INSERT INTO ${t.user} (${columns}) VALUES (${values}) RETURNING ${t.userKey} AS "user_key"`,
+        params,
+      },
+    ];
+    if (user.first) {
+      stmts.push({
+        kind: 'rows',
+        sql:
+          `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.pendingAt}) ` +
+          `SELECT u.${t.userKey}, ?, ?, CASE WHEN NOT EXISTS (SELECT 1 FROM ${t.grant}) THEN NULL ELSE ? END ` +
+          `FROM ${t.user} u WHERE u.${t.userLogin} = ? ` +
+          `RETURNING ${t.pendingAt} AS "pending_at"`,
+        params: [user.passwordHash, atParam, pendingParam, login],
+      });
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.role} (${t.roleName}, ${t.rolePermissions}) ` +
+          `SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM ${t.grant}) ` +
+          `ON CONFLICT (${t.roleName}) DO NOTHING`,
+        params: [user.first.role, JSON.stringify(user.first.permissions)],
+      });
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+          `SELECT u.${t.userKey}, r.${t.roleKey}, ? FROM ${t.user} u JOIN ${t.role} r ON r.${t.roleName} = ? ` +
+          `WHERE u.${t.userLogin} = ? AND NOT EXISTS (SELECT 1 FROM ${t.grant}) ` +
+          `ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+        params: [atParam, user.first.role, login],
+      });
+    } else {
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.pendingAt}) ` +
+          `SELECT u.${t.userKey}, ?, ?, ? FROM ${t.user} u WHERE u.${t.userLogin} = ?`,
+        params: [user.passwordHash, atParam, pendingParam, login],
+      });
+    }
+    for (const roleName of roles) {
+      stmts.push({
+        kind: 'exec',
+        sql: `INSERT INTO ${t.role} (${t.roleName}, ${t.rolePermissions}) VALUES (?, ?) ON CONFLICT (${t.roleName}) DO NOTHING`,
+        params: [roleName, '[]'],
+      });
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+          `SELECT u.${t.userKey}, r.${t.roleKey}, ? FROM ${t.user} u JOIN ${t.role} r ON r.${t.roleName} = ? ` +
+          `WHERE u.${t.userLogin} = ? ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+        params: [atParam, roleName, login],
+      });
+    }
+    const readsRoles = roles.length > 0 || user.first !== undefined;
+    if (readsRoles) {
+      stmts.push({
+        kind: 'rows',
+        sql:
+          `SELECT r.${t.roleKey} AS "role_key", r.${t.roleName} AS "role_name", ${this.permissionsRead('r')} AS "role_permissions" ` +
+          `FROM ${t.grant} g JOIN ${t.role} r ON r.${t.roleKey} = g.${t.grantRole} JOIN ${t.user} u ON u.${t.userKey} = g.${t.grantUser} WHERE u.${t.userLogin} = ?`,
+        params: [login],
+      });
+    }
+    let results: SqlBatchResult[];
+    try {
+      results = await batch(stmts);
+    } catch (error) {
+      if (isUniqueConstraintError(error) && (await this.run(() => this.exists(t.user, t.userLogin, login)))) {
+        throw new IdentityStoreError('login_taken', 'the login is taken', { cause: error });
+      }
+      throw error;
+    }
+    const key = textOf(results[0]!.rows[0]!.user_key);
+    const pending = user.first ? results[1]!.rows[0]?.pending_at !== null && results[1]!.rows[0]?.pending_at !== undefined : user.pending === true;
+    const held = readsRoles ? sortRoles(results[results.length - 1]!.rows.map(row => this.roleOfRow(row))) : [];
+    return { id: this.userKey.toWire(key), login, name, disabled: false, pending, roles: held };
+  }
+
   /** Whether no role grant exists. */
   private *noGrant(): SqlWork<boolean> {
     return (yield* rows(`SELECT 1 AS "one" FROM ${this.t.grant} LIMIT 1`)).length === 0;
@@ -572,6 +779,16 @@ export class SqlIdentityStore implements IdentityStore {
     if (key === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      return batch([
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [key] },
+        { kind: 'exec', sql: `UPDATE ${t.credential} SET ${t.pendingAt} = NULL WHERE ${t.credentialUser} = ? AND ${t.pendingAt} IS NOT NULL`, params: [key] },
+      ]).then(([found, updated]) => {
+        if (found!.rows.length === 0) throw store.notFound('user');
+        if (updated!.changes === 0) throw new IdentityStoreError('not_pending', 'the user is not pending');
+      });
+    }
     return this.run(function* () {
       if (!(yield* store.exists(t.user, t.userKey, key))) throw store.notFound('user');
       const changed = yield* exec(`UPDATE ${t.credential} SET ${t.pendingAt} = NULL WHERE ${t.credentialUser} = ? AND ${t.pendingAt} IS NOT NULL`, [key]);
@@ -590,6 +807,24 @@ export class SqlIdentityStore implements IdentityStore {
     }
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      const atParam = timeParam(at);
+      return batch([
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [key] },
+        {
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}) ` +
+            `SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)` +
+            ` ON CONFLICT (${t.credentialUser}) DO UPDATE SET ${t.passwordHash} = excluded.${t.passwordHash}, ${t.passwordChangedAt} = excluded.${t.passwordChangedAt}`,
+          params: [key, passwordHash, atParam, key],
+        },
+        this.revokeSessionsStatement(key, keep, at),
+      ]).then(([found]) => {
+        if (found!.rows.length === 0) throw store.notFound('user');
+      });
+    }
     return this.run(function* () {
       if (!(yield* store.exists(t.user, t.userKey, key))) throw store.notFound('user');
       yield* exec(
@@ -615,6 +850,43 @@ export class SqlIdentityStore implements IdentityStore {
     if (key === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      if (!disabled) {
+        return batch([
+          { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [key] },
+          { kind: 'exec', sql: `UPDATE ${t.credential} SET ${t.disabledAt} = NULL WHERE ${t.credentialUser} = ?`, params: [key] },
+        ]).then(([found]) => {
+          if (found!.rows.length === 0) throw store.notFound('user');
+        });
+      }
+      const atParam = timeParam(at);
+      const stmts: SqlStatement[] = [
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [key] },
+        {
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.disabledAt}) ` +
+            `SELECT ?, '', ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)` +
+            ` ON CONFLICT (${t.credentialUser}) DO UPDATE SET ${t.disabledAt} = excluded.${t.disabledAt}`,
+          params: [key, atParam, atParam, key],
+        },
+        this.revokeSessionsStatement(key, '', at),
+      ];
+      if (this.hasApiKeys()) {
+        stmts.push({
+          kind: 'exec',
+          sql: `UPDATE ${t.apiKey} SET ${t.apiKeyRevokedAt} = ? WHERE ${t.apiKeyUser} = ? AND ${t.apiKeyRevokedAt} IS NULL`,
+          params: [atParam, key],
+        });
+      }
+      if (this.oauthStore) {
+        stmts.push(...this.oauthStore.revokeUserGrantsStatements(key, at));
+      }
+      return batch(stmts).then(([found]) => {
+        if (found!.rows.length === 0) throw store.notFound('user');
+      });
+    }
     return this.run(function* () {
       if (!(yield* store.exists(t.user, t.userKey, key))) throw store.notFound('user');
       if (!disabled) {
@@ -769,8 +1041,8 @@ export class SqlIdentityStore implements IdentityStore {
     });
   }
 
-  /** Revokes the live sessions of the user with the database key key, but the session with the database key keep. */
-  private *revokeSessionsOf(key: string, keep: string, at: Date): SqlWork<void> {
+  /** The statement that revokes the live sessions of the user with the database key key, but keep. */
+  private revokeSessionsStatement(key: string, keep: string, at: Date): SqlStatement {
     const t = this.t;
     let sql = `UPDATE ${t.session} SET ${t.revokedAt} = ? WHERE ${t.sessionUser} = ? AND ${t.revokedAt} IS NULL`;
     const params: SqlParam[] = [timeParam(at), key];
@@ -778,7 +1050,13 @@ export class SqlIdentityStore implements IdentityStore {
       sql += ` AND ${t.sessionId} <> ?`;
       params.push(keep);
     }
-    yield* exec(sql, params);
+    return { kind: 'exec', sql, params };
+  }
+
+  /** Revokes the live sessions of the user with the database key key, but the session with the database key keep. */
+  private *revokeSessionsOf(key: string, keep: string, at: Date): SqlWork<void> {
+    const stmt = this.revokeSessionsStatement(key, keep, at);
+    yield* exec(stmt.sql, stmt.params);
   }
 
   hasApiKeys(): boolean {
@@ -1032,25 +1310,30 @@ export class SqlIdentityStore implements IdentityStore {
     return this.descriptor.role !== undefined;
   }
 
+  /** Decodes one role row's key, name and permissions. */
+  private roleOfRow(row: SqlRow): StoredRole {
+    const name = textOf(row.role_name);
+    let permissions: string[] = [];
+    const raw = row.role_permissions;
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed !== null) {
+        if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) {
+          throw new Error(`identity: role ${name}'s permissions are not a list of strings`);
+        }
+        permissions = parsed as string[];
+      }
+    }
+    return { id: this.roleKey.toWire(row.role_key), name, permissions };
+  }
+
   /** Reads roles: key, name and permissions, and the holder's key when withUser. */
   private *queryRoles(sql: string, params: readonly SqlParam[], withUser: boolean): SqlWork<GrantedRole[]> {
     const out: GrantedRole[] = [];
     for (const row of yield* rows(sql, params)) {
-      const name = textOf(row.role_name);
-      let permissions: string[] = [];
-      const raw = row.role_permissions;
-      if (raw !== null && raw !== undefined && raw !== '') {
-        const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed !== null) {
-          if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) {
-            throw new Error(`identity: role ${name}'s permissions are not a list of strings`);
-          }
-          permissions = parsed as string[];
-        }
-      }
       out.push({
         user: withUser ? this.userKey.toWire(row.grant_user) : '',
-        role: { id: this.roleKey.toWire(row.role_key), name, permissions },
+        role: this.roleOfRow(row),
       });
     }
     return out;
@@ -1122,6 +1405,26 @@ export class SqlIdentityStore implements IdentityStore {
     if (key === undefined) return Promise.reject(this.notFound('role'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      return batch([
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleKey} = ?`, params: [key] },
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?`, params: [name, key] },
+        {
+          kind: 'rows',
+          sql:
+            `UPDATE ${t.role} SET ${t.roleName} = ?, ${t.rolePermissions} = ? ` +
+            `WHERE ${t.roleKey} = ? AND NOT EXISTS (SELECT 1 FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?) ` +
+            `RETURNING ${t.roleKey} AS "role_key", ${t.roleName} AS "role_name", ${t.rolePermissions} AS "role_permissions"`,
+          params: [name, JSON.stringify(permissions), key, name, key],
+        },
+      ]).then(([found, taken, updated]) => {
+        if (found!.rows.length === 0) throw store.notFound('role');
+        if (taken!.rows.length > 0) throw new IdentityStoreError('role_name_taken', 'the role name is taken');
+        if (updated!.rows.length === 0) throw store.notFound('role');
+        return store.roleOfRow(updated!.rows[0]!);
+      });
+    }
     return this.run(function* () {
       if (!(yield* store.exists(t.role, t.roleKey, key))) throw store.notFound('role');
       const taken = yield* rows(`SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?`, [name, key]);
@@ -1141,6 +1444,15 @@ export class SqlIdentityStore implements IdentityStore {
     if (key === undefined) return Promise.reject(this.notFound('role'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      return batch([
+        { kind: 'exec', sql: `DELETE FROM ${t.grant} WHERE ${t.grantRole} = ?`, params: [key] },
+        { kind: 'exec', sql: `DELETE FROM ${t.role} WHERE ${t.roleKey} = ?`, params: [key] },
+      ]).then(([, deleted]) => {
+        if (deleted!.changes === 0) throw store.notFound('role');
+      });
+    }
     return this.run(function* () {
       yield* exec(`DELETE FROM ${t.grant} WHERE ${t.grantRole} = ?`, [key]);
       if ((yield* exec(`DELETE FROM ${t.role} WHERE ${t.roleKey} = ?`, [key])) === 0) throw store.notFound('role');
@@ -1149,6 +1461,16 @@ export class SqlIdentityStore implements IdentityStore {
 
   grantRole(userId: string, roleId: string, at: Date): Promise<void> {
     const t = this.t;
+    if (this.runner.batch) {
+      return this.changeGrantBatch(userId, roleId, (user, role) => ({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+          `SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?) AND EXISTS (SELECT 1 FROM ${t.role} WHERE ${t.roleKey} = ?) ` +
+          `ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+        params: [user, role, timeParam(at), user, role],
+      }));
+    }
     return this.changeGrant(userId, roleId, function* (user, role) {
       yield* exec(
         `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) VALUES (?, ?, ?) ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
@@ -1159,8 +1481,34 @@ export class SqlIdentityStore implements IdentityStore {
 
   revokeRole(userId: string, roleId: string): Promise<void> {
     const t = this.t;
+    if (this.runner.batch) {
+      return this.changeGrantBatch(userId, roleId, (user, role) => ({
+        kind: 'exec',
+        sql: `DELETE FROM ${t.grant} WHERE ${t.grantUser} = ? AND ${t.grantRole} = ?`,
+        params: [user, role],
+      }));
+    }
     return this.changeGrant(userId, roleId, function* (user, role) {
       yield* exec(`DELETE FROM ${t.grant} WHERE ${t.grantUser} = ? AND ${t.grantRole} = ?`, [user, role]);
+    });
+  }
+
+  /** Runs change in one atomic D1 batch beside the user and role existence checks. */
+  private changeGrantBatch(userId: string, roleId: string, statement: (user: string, role: string) => SqlStatement): Promise<void> {
+    if (!this.hasRoles()) return Promise.reject(this.noRoles());
+    const user = this.userKey.toDB(userId);
+    if (user === undefined) return Promise.reject(this.notFound('user'));
+    const role = this.roleKey.toDB(roleId);
+    if (role === undefined) return Promise.reject(this.notFound('role'));
+    const t = this.t;
+    const batch = this.runner.batch!.bind(this.runner);
+    return batch([
+      { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [user] },
+      { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleKey} = ?`, params: [role] },
+      statement(user, role),
+    ]).then(([userFound, roleFound]) => {
+      if (userFound!.rows.length === 0) throw this.notFound('user');
+      if (roleFound!.rows.length === 0) throw this.notFound('role');
     });
   }
 
@@ -1251,6 +1599,63 @@ export class SqlIdentityStore implements IdentityStore {
     const perms: string[] | null = np.kind === 'updateRole' ? [...(np.permissions ?? [])] : null;
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      const stmts: SqlStatement[] = [
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleKey} = ?`, params: [roleDb] },
+        { kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [proposerDb] },
+      ];
+      const guards: string[] = [
+        `EXISTS (SELECT 1 FROM ${t.role} WHERE ${t.roleKey} = ?)`,
+        `EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`,
+      ];
+      const guardParams: SqlParam[] = [roleDb, proposerDb];
+      let targetIdx = -1;
+      if (np.kind === 'grantRole' && targetUserDb !== null) {
+        targetIdx = stmts.length;
+        stmts.push({ kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userKey} = ?`, params: [targetUserDb] });
+        guards.push(`EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`);
+        guardParams.push(targetUserDb);
+      }
+      let takenIdx = -1;
+      if (np.kind === 'updateRole' && roleName !== null) {
+        takenIdx = stmts.length;
+        stmts.push({ kind: 'rows', sql: `SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?`, params: [roleName, roleDb] });
+        guards.push(`NOT EXISTS (SELECT 1 FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?)`);
+        guardParams.push(roleName, roleDb);
+      }
+      const insertParams: SqlParam[] = [np.kind, 'pending', roleDb, targetUserDb, roleName];
+      if (perms !== null) insertParams.push(JSON.stringify(perms));
+      insertParams.push(proposerDb, timeParam(np.proposedAt), ...guardParams);
+      stmts.push({
+        kind: 'rows',
+        sql:
+          `INSERT INTO ${t.proposal} (${t.proposalKind}, ${t.proposalStatus}, ${t.proposalRole}, ${t.proposalUser}, ${t.proposalRoleName}, ${t.proposalPermissions}, ${t.proposalProposedBy}, ${t.proposalProposedAt}) ` +
+          `SELECT ?, ?, ?, ?, ?, ${perms === null ? 'NULL' : '?'}, ?, ? WHERE ${guards.join(' AND ')} RETURNING ${t.proposalId} AS "proposal_id"`,
+        params: insertParams,
+      });
+      return batch(stmts).then(results => {
+        if (results[0]!.rows.length === 0) throw store.notFound('role');
+        if (results[1]!.rows.length === 0) throw store.notFound('user');
+        if (targetIdx >= 0 && results[targetIdx]!.rows.length === 0) throw store.notFound('user');
+        if (takenIdx >= 0 && results[takenIdx]!.rows.length > 0) throw new IdentityStoreError('role_name_taken', 'the role name is taken');
+        const inserted = results[results.length - 1]!.rows;
+        if (inserted.length === 0) throw store.notFound('role proposal');
+        return {
+          id: store.proposalKey.toWire(inserted[0]!.proposal_id),
+          kind: np.kind,
+          status: 'pending',
+          roleId: store.roleKey.toWire(roleDb),
+          userId: targetUserDb !== null ? store.userKey.toWire(targetUserDb) : null,
+          roleName,
+          permissions: perms,
+          proposedBy: store.userKey.toWire(proposerDb),
+          proposedAt: np.proposedAt,
+          decidedBy: null,
+          decidedAt: null,
+        };
+      });
+    }
     return this.run(function* () {
       if (!(yield* store.exists(t.role, t.roleKey, roleDb))) throw store.notFound('role');
       if (!(yield* store.exists(t.user, t.userKey, proposerDb))) throw store.notFound('user');
@@ -1309,6 +1714,86 @@ export class SqlIdentityStore implements IdentityStore {
     if (reviewerDb === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      const atParam = timeParam(at);
+      return batch([
+        {
+          kind: 'rows',
+          sql:
+            `SELECT ${this.proposalColumns()}, ` +
+            `EXISTS (SELECT 1 FROM ${t.role} r WHERE r.${t.roleKey} = p.${t.proposalRole}) AS "role_exists", ` +
+            `EXISTS (SELECT 1 FROM ${t.user} u WHERE u.${t.userKey} = p.${t.proposalUser}) AS "user_exists", ` +
+            `EXISTS (SELECT 1 FROM ${t.role} r WHERE r.${t.roleName} = p.${t.proposalRoleName} AND r.${t.roleKey} <> p.${t.proposalRole}) AS "name_taken" ` +
+            `FROM ${t.proposal} p WHERE p.${t.proposalId} = ?`,
+          params: [proposalDb],
+        },
+        {
+          kind: 'exec',
+          sql:
+            `UPDATE ${t.role} ` +
+            `SET ${t.roleName} = (SELECT p.${t.proposalRoleName} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?), ` +
+            `${t.rolePermissions} = COALESCE((SELECT p.${t.proposalPermissions} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?), '[]') ` +
+            `WHERE ${t.roleKey} = (` +
+            `SELECT p.${t.proposalRole} FROM ${t.proposal} p ` +
+            `WHERE p.${t.proposalId} = ? AND p.${t.proposalStatus} = 'pending' AND p.${t.proposalKind} = 'updateRole' ` +
+            `AND p.${t.proposalProposedBy} <> ? AND p.${t.proposalRoleName} IS NOT NULL ` +
+            `AND NOT EXISTS (SELECT 1 FROM ${t.role} r2 WHERE r2.${t.roleName} = p.${t.proposalRoleName} AND r2.${t.roleKey} <> p.${t.proposalRole}))`,
+          params: [proposalDb, proposalDb, proposalDb, reviewerDb],
+        },
+        {
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) ` +
+            `SELECT p.${t.proposalUser}, p.${t.proposalRole}, ? FROM ${t.proposal} p ` +
+            `WHERE p.${t.proposalId} = ? AND p.${t.proposalStatus} = 'pending' AND p.${t.proposalKind} = 'grantRole' ` +
+            `AND p.${t.proposalProposedBy} <> ? AND p.${t.proposalUser} IS NOT NULL ` +
+            `AND EXISTS (SELECT 1 FROM ${t.user} u WHERE u.${t.userKey} = p.${t.proposalUser}) ` +
+            `AND EXISTS (SELECT 1 FROM ${t.role} r WHERE r.${t.roleKey} = p.${t.proposalRole}) ` +
+            `ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+          params: [atParam, proposalDb, reviewerDb],
+        },
+        {
+          kind: 'exec',
+          sql:
+            `UPDATE ${t.proposal} SET ${t.proposalStatus} = 'approved', ${t.proposalDecidedBy} = ?, ${t.proposalDecidedAt} = ? ` +
+            `WHERE ${t.proposalId} = ? AND ${t.proposalStatus} = 'pending' AND ${t.proposalProposedBy} <> ? AND (` +
+            `(${t.proposalKind} = 'updateRole' AND ${t.proposalRoleName} IS NOT NULL ` +
+            `AND EXISTS (SELECT 1 FROM ${t.role} r WHERE r.${t.roleKey} = ${t.proposal}.${t.proposalRole}) ` +
+            `AND NOT EXISTS (SELECT 1 FROM ${t.role} r2 WHERE r2.${t.roleName} = ${t.proposal}.${t.proposalRoleName} AND r2.${t.roleKey} <> ${t.proposal}.${t.proposalRole})) ` +
+            `OR (${t.proposalKind} = 'grantRole' AND ${t.proposalUser} IS NOT NULL ` +
+            `AND EXISTS (SELECT 1 FROM ${t.user} u WHERE u.${t.userKey} = ${t.proposal}.${t.proposalUser}) ` +
+            `AND EXISTS (SELECT 1 FROM ${t.role} r WHERE r.${t.roleKey} = ${t.proposal}.${t.proposalRole})))`,
+          params: [reviewerDb, atParam, proposalDb, reviewerDb],
+        },
+      ]).then(([stateRes, , , decidedRes]) => {
+        if (stateRes!.rows.length === 0) throw store.notFound('role proposal');
+        const row = stateRes!.rows[0]!;
+        const proposal = store.proposalOf(row);
+        if (proposal.status !== 'pending') throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+        if (textOf(row.proposal_proposed_by) === reviewerDb) {
+          throw new IdentityStoreError('self_approval', 'the proposer cannot approve their own role proposal');
+        }
+        if (proposal.kind === 'updateRole') {
+          if (proposal.roleName === null) throw store.notFound('role proposal');
+          if (Number(row.role_exists) !== 1) throw store.notFound('role');
+          if (Number(row.name_taken) === 1) throw new IdentityStoreError('role_name_taken', 'the role name is taken');
+        } else if (proposal.kind === 'grantRole') {
+          if (row.proposal_user === null || row.proposal_user === undefined) throw store.notFound('role proposal');
+          if (Number(row.user_exists) !== 1) throw store.notFound('user');
+          if (Number(row.role_exists) !== 1) throw store.notFound('role');
+        } else {
+          throw new Error(`identity: unknown role proposal kind ${JSON.stringify(proposal.kind)}`);
+        }
+        if (decidedRes!.changes === 0) throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+        return {
+          ...proposal,
+          status: 'approved',
+          decidedBy: store.userKey.toWire(reviewerDb),
+          decidedAt: at,
+        };
+      });
+    }
     return this.run(function* () {
       const lock = store.dialect === 'postgres' ? ' FOR UPDATE' : '';
       const found = yield* rows(`SELECT ${store.proposalColumns()} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?${lock}`, [proposalDb]);
@@ -1363,6 +1848,29 @@ export class SqlIdentityStore implements IdentityStore {
     if (reviewerDb === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      const batch = this.runner.batch.bind(this.runner);
+      return batch([
+        { kind: 'rows', sql: `SELECT ${this.proposalColumns()} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?`, params: [proposalDb] },
+        {
+          kind: 'exec',
+          sql: `UPDATE ${t.proposal} SET ${t.proposalStatus} = ?, ${t.proposalDecidedBy} = ?, ${t.proposalDecidedAt} = ? WHERE ${t.proposalId} = ? AND ${t.proposalStatus} = ?`,
+          params: ['denied', reviewerDb, timeParam(at), proposalDb, 'pending'],
+        },
+      ]).then(([found, decided]) => {
+        if (found!.rows.length === 0) throw store.notFound('role proposal');
+        const proposal = store.proposalOf(found!.rows[0]!);
+        if (proposal.status !== 'pending' || decided!.changes === 0) {
+          throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+        }
+        return {
+          ...proposal,
+          status: 'denied',
+          decidedBy: store.userKey.toWire(reviewerDb),
+          decidedAt: at,
+        };
+      });
+    }
     return this.run(function* () {
       const lock = store.dialect === 'postgres' ? ' FOR UPDATE' : '';
       const found = yield* rows(`SELECT ${store.proposalColumns()} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?${lock}`, [proposalDb]);
@@ -1382,6 +1890,12 @@ export class SqlIdentityStore implements IdentityStore {
       };
     }, true);
   }
+}
+
+/** Whether error is a SQLite UNIQUE constraint refusal (used on non-UUID createUser batch conflict). */
+function isUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /UNIQUE constraint failed/iu.test(message);
 }
 
 /** Orders roles by name, in byte order, the same in every dialect and database collation. */

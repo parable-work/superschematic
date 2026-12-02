@@ -915,7 +915,7 @@ var tsReserved = []string{
 	"READINESS_TIMEOUT_MS", "BunServer", "BunRuntime", "Dependency", "logger", "exitCodes", "main",
 	"listenPort", "configure", "construct", "connect", "drain", "app", "draining", "dependencies", "bun",
 	"server", "stopping", "shutdown", "port", "process", "openBucket", "contentBucket",
-	"parseIdentityConfigJSON", "postgresIdentityStore", "IdentityConfig", "identityConfig",
+	"parseIdentityConfigJSON", "postgresIdentityStore", "sqlDatabaseIdentityStore", "d1IdentityStore", "IdentityConfig", "identityConfig",
 	"loadCors", "corsHandler", "corsMethods", "matchOperations", "handle",
 	"run", "jobs", "workers", "queue", "stop", "signal", "started", "concurrency", "pools",
 	"postgresQueue", "runWorker", "workerConcurrency", "loopbackServiceAuth", "Loopback",
@@ -1260,13 +1260,6 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			if d == nil || d.Service != o.Identity.AuthDB {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime over %s, its authDb, and opens no pool on it to build its identity store over", in.Stack, in.Server, o.SchemaName, o.Identity.AuthDB)
 			}
-			if d.SQLite && s.Workers {
-				// A Worker reaches a sqlite-first database through a D1
-				// binding, which has no interactive transaction, and an
-				// identity store's operation reads before it writes in
-				// one (D92, D116).
-				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime over %s, its authDb, whose DB service lists sqlite first, and an environment places the server on Cloudflare Workers, where the database is a D1 binding: an identity store runs on a SQLite file or on Postgres, and none over D1 is built (D50, D92)", in.Stack, in.Server, o.SchemaName, o.Identity.AuthDB)
-			}
 			if d.Store == "" {
 				stem := varStem(d.Service)
 				d.Store = taken.take(stem + "IdentityStore")
@@ -1593,6 +1586,31 @@ func (s *TypeScriptServer) IdentityStoreImports() []string {
 	return out
 }
 
+// WorkersIdentityStoreImports are the identity stores fetch.ts imports from the
+// runtime's ./identity entry: postgresIdentityStore over a Hyperdrive pool, and
+// d1IdentityStore over a D1 binding (D92).
+func (s *TypeScriptServer) WorkersIdentityStoreImports() []string {
+	var postgres, d1 bool
+	for _, d := range s.Databases {
+		if d.Store == "" {
+			continue
+		}
+		if d.SQLite {
+			d1 = true
+		} else {
+			postgres = true
+		}
+	}
+	var out []string
+	if postgres {
+		out = append(out, "postgresIdentityStore")
+	}
+	if d1 {
+		out = append(out, "d1IdentityStore")
+	}
+	return out
+}
+
 // Identity reports whether an API of the server authenticates with the
 // identity runtime, so main.ts imports its ./identity entry.
 func (s *TypeScriptServer) Identity() bool {
@@ -1736,12 +1754,13 @@ func (s *TypeScriptServer) BundleEntry() string {
 }
 
 // NodeCompat reports whether the Workers bundle runs with Node's modules:
-// it opens a Postgres database through Hyperdrive with node-postgres, which
-// imports them (D92), so bundle.ts keeps them external. The repositories
-// of a D1 database import none but node:async_hooks, which nodejs_als
-// gives (D182).
+// it opens a Postgres database through Hyperdrive with node-postgres, or
+// serves the identity runtime, which imports node:crypto and node:net (D92),
+// so bundle.ts keeps Node's modules external. The repositories of a D1
+// database without identity import none but node:async_hooks, which
+// nodejs_als gives (D182).
 func (s *TypeScriptServer) NodeCompat() bool {
-	return s.Workers && len(s.PostgresDatabases()) > 0
+	return s.Workers && (len(s.PostgresDatabases()) > 0 || s.Identity())
 }
 
 // DrainSeconds is how long each firing of a worker's drain.ts claims unless

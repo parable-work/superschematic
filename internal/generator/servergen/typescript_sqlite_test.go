@@ -114,10 +114,10 @@ func TestTypeScriptSQLiteEntrypointGolden(t *testing.T) {
 
 // TestTypeScriptPlanRefusesWhatSQLiteCannotRun: an identity store over a
 // sqlite-first authDb plans on Bun, over the file the server opens, which
-// the repositories share (D116), where it was refused before (D50); on
-// Workers, where the database is a D1 binding, it is refused
-// (TestTypeScriptWorkersRefusals). A worker whose queue's database lists sqlite
-// first plans, claiming on the SQLite file with sqliteQueue (D53, amended).
+// the repositories share (D116), and on Workers over D1 with d1IdentityStore
+// (TestTypeScriptWorkersD1IdentityWiring, D92, #670). A worker whose queue's
+// database lists sqlite first plans, claiming on the SQLite file with
+// sqliteQueue (D53, amended).
 func TestTypeScriptPlanRefusesWhatSQLiteCannotRun(t *testing.T) {
 	input := func(output *tsrestgen.APIOutput, worker *servergen.WorkerInput) servergen.TypeScriptInput {
 		return servergen.TypeScriptInput{

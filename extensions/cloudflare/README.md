@@ -195,11 +195,12 @@ secret member such as an edge's signing key; `secrets_store_secret` for a
 `hyperdrive`, `service` or `r2_bucket` binding a derived value names
 (`d1: {binding, database}`, `hyperdrive: {binding, config}`,
 `binding: {name, worker}`, or a bucket's `binding`). A version that binds
-a Hyperdrive config under a compatibility date before `NodeModulesDate`
-names `nodejs_compat` too, for node-postgres. The platform refuses, as unrealizable, a server in another
-language, a Worker name over 63 characters, and an API over the user model
-whose `authDb` is not on Hyperdrive, where its identity store runs
-(`NoIdentity`, `IdentityDatabases`, D92); and it refuses
+a Hyperdrive config or runs the identity runtime under a compatibility date
+before `NodeModulesDate` names `nodejs_compat` too, for node-postgres and
+the identity runtime's `node:crypto` / `node:net` imports. The platform
+refuses, as unrealizable, a server in another language, a Worker name over
+63 characters, and an API over the user model whose `authDb` is on neither
+Hyperdrive nor D1 (`NoIdentity`, `IdentityDatabases`, D92); and it refuses
 an exposed server without a domain while the environment records no
 `workersSubdomain`, or a secret while it records no `secretsStoreId`,
 saying to run bootstrap.
@@ -280,30 +281,37 @@ secret's value is set once, and names in the database's settings:
 
 | Setting | Type | |
 | --- | --- | --- |
-| `hyperdrive` | 32 hexadecimal characters | the Hyperdrive config's id; required, and refused, with the `wrangler hyperdrive create` that makes one, when missing |
-| `caching` | boolean | whether the config may cache reads, `false` by default |
+| `hyperdrive` | 32 hexadecimal characters | the default Hyperdrive config's id; required unless `hyperdriveByAPI` supplies one for every connecting caller |
+| `hyperdriveByAPI` | map of API or deployable name to 32 hexadecimal characters | optional least-privilege Hyperdrive config id per API or deployable (D92); a job or worker inherits its API's entry unless overridden by deployable name, and a caller not named falls back to `hyperdrive` |
+| `caching` | boolean | whether the config(s) may cache reads, `false` by default |
 
 The config holds the origin's password, which Cloudflare never returns,
 so the graph holds no node of the database and no password: the
 connectors `cloudflare.workers-hyperdrive`, `cloudflare.cron-hyperdrive`
 and `cloudflare.drainer-hyperdrive` derive `hyperdrive: {binding, config}`
-for a sql edge, which the Workers platform writes as the version's
-`hyperdrive` binding of the config's id, beside `<FIELD>_HYPERDRIVE_BINDING`
-and `<FIELD>_HYPERDRIVE_CONFIG`. It refuses, as unrealizable, a database
-in a parameterized environment, whose members would share the origin, and
-one that hosts two DB services. A server on Workers serves an API over the
-user model whose `authDb` is here, its identity store over the same
-binding (`IdentityDatabases`), and the HTTP runtime hashes its passwords
-with its own argon2id, since a Worker's `node:crypto` has none.
+for a sql edge using the caller's `hyperdriveByAPI` entry or the default
+`hyperdrive`, which the Workers platform writes as the version's
+`hyperdrive` binding of that config's id, beside
+`<FIELD>_HYPERDRIVE_BINDING` and `<FIELD>_HYPERDRIVE_CONFIG`. It refuses,
+as unrealizable, a database in a parameterized environment, whose members
+would share the origin, one that hosts two DB services, and a multi-API
+server whose APIs resolve to different configs unless the server itself is
+mapped in `hyperdriveByAPI`. A server on Workers serves an API over the
+user model whose `authDb` is on Hyperdrive or D1 (`IdentityDatabases`),
+and the HTTP runtime hashes its passwords with its own argon2id, since a
+Worker's `node:crypto` has none.
 
-The migration runner reads the config (`Cloud.HyperdriveConfig`, `GET
-/accounts/<id>/hyperdrive/configs/<id>`, with the deployer's `Hyperdrive
-Read`), takes the origin's connection string from the shell's
-`HYPERDRIVE_ORIGIN_<DB>` (`OriginEnv`), and refuses one whose host, port,
-database or user is not the config's, or a config that caches reads
-without `caching: true`. It writes each plan to a file of its own and runs
-`superschematic-migrate apply --plan <file> --phase <phase>` with the
-connection string in `DATABASE_URL` alone. The CI identity names
+The migration runner reads every Hyperdrive config named in the database's
+settings (`hyperdrive` and `hyperdriveByAPI`) via `Cloud.HyperdriveConfig`
+(`GET /accounts/<id>/hyperdrive/configs/<id>`, with the deployer's
+`Hyperdrive Read`), takes the origin's connection string from the shell's
+`HYPERDRIVE_ORIGIN_<DB>` (`OriginEnv`), and refuses any config whose host,
+port or database is not the connection string's, or any config that caches
+reads without `caching: true`. `HYPERDRIVE_ORIGIN_<DB>` may connect as a
+separate DDL-privileged migrator role while Hyperdrive configs connect as
+least-privilege runtime users (D92). It writes each plan to a file of its
+own and runs `superschematic-migrate apply --plan <file> --phase <phase>`
+with the connection string in `DATABASE_URL` alone. The CI identity names
 `env.HYPERDRIVE_ORIGIN_<DB>` as a secret of the deploy job,
 `HYPERDRIVE_ORIGIN_<DB>_<STACK>_<ENV>`, and `stack bootstrap --github`
 sets it from the shell, or says how.
@@ -311,11 +319,12 @@ sets it from the shell, or says how.
 The queue runner (`queues.go`, D96) runs `stack queue`'s operations on the
 origin from the same machine, through the same `reachOrigin`: the shell's
 `HYPERDRIVE_ORIGIN_<DB>`, refused when missing with the variable's name
-and the config it must match, and refused when its host, port, database or
-user is not the config's. It writes the queue document to a file of its
-own and runs `superschematic-migrate queue --queue <file>` with the
-connection string in `DATABASE_URL` alone, and returns the runner's stdout,
-which no log holds. A config that caches reads is no reason to refuse it.
+and the config(s) it must match, and refused when any named config's host,
+port or database is not the connection string's. It writes the queue
+document to a file of its own and runs `superschematic-migrate queue --queue <file>`
+with the connection string in `DATABASE_URL` alone, and returns the
+runner's stdout, which no log holds. A config that caches reads is no
+reason to refuse it.
 
 ## Queue workers on Cron Triggers
 

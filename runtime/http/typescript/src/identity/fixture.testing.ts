@@ -11,9 +11,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { openSqlite } from '../sqlite';
+import { openSqlite, sqliteDatabaseOf } from '../sqlite';
+import type { SqlDatabase, SqlPreparedStatement, SqlValue } from '../d1';
 import {
   bunSqlite,
+  d1IdentityStore,
   nodeSqlite,
   postgresIdentityStore,
   sqlDatabaseIdentityStore,
@@ -53,7 +55,7 @@ export function descriptorWith(edit: (d: Record<string, any>) => void): string {
 
 /** A database holding the fixture's tables. */
 export interface TestDatabase {
-  readonly name: 'node:sqlite' | 'bun:sqlite' | 'SqlDatabase' | 'postgres';
+  readonly name: 'node:sqlite' | 'bun:sqlite' | 'SqlDatabase' | 'D1' | 'postgres';
   /** A store over the database, from the fixture's descriptor or another. */
   store(descriptor?: string): SqlIdentityStore;
   /** Runs a statement written with ? placeholders and returns its rows. */
@@ -131,7 +133,119 @@ function sqlDatabase(ddl: string): TestDatabase {
   };
 }
 
-/** node:sqlite, bun:sqlite, a file's SqlDatabase and, when postgresURLEnv names one, Postgres. */
+const TX_CONTROL = /^\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/iu;
+
+/**
+ * An in-memory SqlDatabase that mimics Cloudflare D1's constraints over
+ * bun:sqlite: rejects any BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE in prepare
+ * or exec, runs batch(...) atomically in one SQLite transaction, and has no
+ * beginsTransactions marker. An optional fail hook can reject a specific SQL
+ * statement inside single queries or batches to verify atomic rollback.
+ */
+export function openMockD1(
+  ddl: string,
+  options: { readonly failOn?: (sql: string) => Error | undefined } = {}
+): { readonly db: SqlDatabase; readonly raw: BunDatabase; close(): void } {
+  const raw = new BunDatabase(':memory:');
+  raw.exec('PRAGMA foreign_keys = ON');
+  raw.exec(ddl);
+  const inner = sqliteDatabaseOf(
+    {
+      prepare: sql => raw.prepare(sql),
+      exec: sql => raw.run(sql),
+      close: () => raw.close(),
+      get inTransaction() {
+        return raw.inTransaction;
+      },
+    },
+    ':d1-memory:'
+  );
+  const checkSql = (sql: string): void => {
+    if (TX_CONTROL.test(sql)) {
+      throw new Error(`D1_ERROR: transactions are not supported (${sql.trim()})`);
+    }
+    const injected = options.failOn?.(sql);
+    if (injected) throw injected;
+  };
+  const wrapStmt = (stmt: SqlPreparedStatement, sql: string): SqlPreparedStatement & { readonly __inner: SqlPreparedStatement; readonly __sql: string } => ({
+    __inner: stmt,
+    __sql: sql,
+    bind: (...values: SqlValue[]) => wrapStmt(stmt.bind(...values), sql),
+    first: ((column?: string) => {
+      checkSql(sql);
+      return column === undefined ? stmt.first() : stmt.first(column);
+    }) as SqlPreparedStatement['first'],
+    all: async () => {
+      checkSql(sql);
+      return stmt.all();
+    },
+    run: async () => {
+      checkSql(sql);
+      return stmt.run();
+    },
+    raw: ((opts?: { readonly columnNames?: boolean }) => {
+      checkSql(sql);
+      return stmt.raw(opts as { readonly columnNames: true });
+    }) as SqlPreparedStatement['raw'],
+  });
+  const db: SqlDatabase = {
+    prepare(sql: string) {
+      if (TX_CONTROL.test(sql)) {
+        throw new Error(`D1_ERROR: transactions are not supported (${sql.trim()})`);
+      }
+      return wrapStmt(inner.prepare(sql), sql);
+    },
+    async batch<T = Record<string, unknown>>(statements: readonly SqlPreparedStatement[]) {
+      const wrapped = statements as readonly (SqlPreparedStatement & { readonly __inner: SqlPreparedStatement; readonly __sql: string })[];
+      for (const s of wrapped) {
+        if (TX_CONTROL.test(s.__sql)) {
+          throw new Error(`D1_ERROR: transactions are not supported (${s.__sql.trim()})`);
+        }
+      }
+      if (!options.failOn) {
+        return inner.batch<T>(wrapped.map(s => s.__inner));
+      }
+      // Execute inside one atomic SQLite transaction so an injected failure
+      // partway through rolls back earlier statements, as D1 does.
+      raw.exec('BEGIN IMMEDIATE');
+      try {
+        const out = [];
+        for (const s of wrapped) {
+          const injected = options.failOn(s.__sql);
+          if (injected) throw injected;
+          out.push(await s.__inner.all<T>());
+        }
+        raw.exec('COMMIT');
+        return out;
+      } catch (error) {
+        if (raw.inTransaction) raw.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    async exec(sql: string) {
+      for (const line of sql.split('\n')) {
+        if (TX_CONTROL.test(line)) {
+          throw new Error(`D1_ERROR: transactions are not supported (${line.trim()})`);
+        }
+      }
+      return inner.exec(sql);
+    },
+  };
+  return { db, raw, close: () => inner.close() };
+}
+
+/** A mock Cloudflare D1 database (no interactive transactions, atomic batch), ddl applied. */
+function d1Database(ddl: string): TestDatabase {
+  const mock = openMockD1(ddl);
+  return {
+    name: 'D1',
+    store: descriptor => d1IdentityStore(mock.db, descriptor ?? descriptorJSON),
+    query: async (sql, params = []) => (await mock.db.prepare(sql).bind(...params).all()).results,
+    close: async () => mock.close(),
+  };
+}
+
+/** node:sqlite, bun:sqlite, a file's SqlDatabase, mock D1 and, when postgresURLEnv names one, Postgres. */
 export const databaseKinds: DatabaseKind[] = [
   {
     name: 'node:sqlite',
@@ -148,6 +262,7 @@ export const databaseKinds: DatabaseKind[] = [
     },
   },
   { name: 'SqlDatabase', open: async (ddl = sqliteDDL) => sqlDatabase(ddl) },
+  { name: 'D1', open: async (ddl = sqliteDDL) => d1Database(ddl) },
   ...(postgresURL !== '' ? [{ name: 'postgres' as const, open: (ddl = postgresDDL) => postgresDatabase(ddl) }] : []),
 ];
 

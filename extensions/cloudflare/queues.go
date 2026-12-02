@@ -24,10 +24,11 @@ import (
 //  1. it finds the runner as a migration does: SUPERSCHEMATIC_MIGRATE,
 //     else superschematic-migrate on PATH;
 //  2. it checks the origin as a migration does (reachOrigin): the
-//     connection string must reach the host, port, database and user the
-//     database's Hyperdrive config names, so the operation never changes
-//     the queues of one database while the Workers drain another's. A
-//     config that caches reads is not refused, since the operation does
+//     connection string must reach the host, port and database every
+//     Hyperdrive config the database's settings name reaches (the origin
+//     user may differ from the configs' app users), so the operation never
+//     changes the queues of one database while the Workers drain another's.
+//     A config that caches reads is not refused, since the operation does
 //     not read through it;
 //  3. it writes the queue document to a file of its own, readable by its
 //     owner alone, and runs `superschematic-migrate queue --queue <file>`
@@ -89,7 +90,7 @@ func (r migrationRunner) RunQueue(ctx context.Context, req registry.QueueRequest
 	if log == nil {
 		log = io.Discard
 	}
-	_, _ = fmt.Fprintf(log, "  %s: the queue operation on %s, through Hyperdrive config %s, with %s on this machine\n", req.Service, where, hyperdriveConfigOf(*d), binary)
+	_, _ = fmt.Fprintf(log, "  %s: the queue operation on %s, through %s, with %s on this machine\n", req.Service, where, hyperdriveConfigLabel(*d), binary)
 	cmd := exec.CommandContext(ctx, binary, "queue", "--queue", path)
 	cmd.Env = withVariable(os.Environ(), databaseURLEnv, origin)
 	var stdout, stderr bytes.Buffer

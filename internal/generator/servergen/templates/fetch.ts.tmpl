@@ -5,7 +5,11 @@
 // it beside main.ts, which stack dev runs on Bun, because an environment of
 // the stack places the server on Cloudflare Workers; bundle.ts bundles it
 {{- if .NodeCompat }}
+{{- if .PostgresDatabases }}
 // for workerd, with Node's modules, which node-postgres needs (D92).
+{{- else }}
+// for workerd, with Node's modules, which the identity runtime needs (D92).
+{{- end }}
 {{- else }}
 // for workerd, with no Node API but AsyncLocalStorage, under nodejs_als.
 {{- end }}
@@ -30,7 +34,13 @@
 {{- if .Identity }}
 //
 // An API whose authDb has a User table authenticates its end users with
+{{- if eq (join .WorkersIdentityStoreImports ",") "d1IdentityStore" }}
+// the identity runtime over that database (D50), through its D1 binding, with
+{{- else if eq (join .WorkersIdentityStoreImports ",") "postgresIdentityStore" }}
 // the identity runtime over that database (D50), through Hyperdrive, with
+{{- else }}
+// the identity runtime over that database (D50), through Hyperdrive or D1, with
+{{- end }}
 // the identity config its identity config field holds: the runtime hashes
 // passwords with its portable argon2id, which writes node:crypto's hashes,
 // since a Worker's node:crypto has no argon2 (D92).
@@ -73,7 +83,7 @@ import type { Pool } from 'pg';
 import { {{ join .AccessImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}{{ .AccessEntry }}';
 {{- end }}
 {{- if .Identity }}
-import { {{ if .RoutesIdentity }}identityAuthenticator, {{ end }}parseIdentityConfigJSON, postgresIdentityStore, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
+import { {{ if .RoutesIdentity }}identityAuthenticator, {{ end }}parseIdentityConfigJSON, {{ join .WorkersIdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
 {{- end }}
 {{- template "ts-orm-imports" . }}
 {{- range .APIs }}
@@ -196,6 +206,14 @@ async function build(): Promise<Handle> {
   // has no roles, so the Worker reads and writes all of the database.
 {{- range .SQLiteDatabases }}
   const {{ .Var }} = d1Database({{ tsQuote .Field }}, {{ .From }});
+{{- end }}
+{{- range .SQLiteDatabases }}
+{{- if .Store }}
+
+  // The identity store of the user model in {{ .Service }} (D50, D92), over the
+  // D1 binding, for every API that authenticates its users against it.
+  const {{ .Store }} = d1IdentityStore({{ .Var }}, {{ .Descriptor }});
+{{- end }}
 {{- end }}
 {{- end }}
 {{- template "ts-workers-memory-stores" . }}

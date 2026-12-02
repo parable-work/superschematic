@@ -1,6 +1,19 @@
 import type { IdentityDescriptor } from './descriptor.js';
 import { quoteIdentifier as quote } from '../sql-text.js';
-import { KeyCodec, SESSION_KEY_SCALAR, exec, rows, textOf, timeOf, timeParam, type SqlParam, type SqlRow, type SqlRunner, type SqlWork } from './sqlstore.js';
+import {
+  KeyCodec,
+  SESSION_KEY_SCALAR,
+  exec,
+  rows,
+  textOf,
+  timeOf,
+  timeParam,
+  type SqlParam,
+  type SqlRow,
+  type SqlRunner,
+  type SqlStatement,
+  type SqlWork,
+} from './sqlstore.js';
 import { IdentityStoreError, type StoredUser } from './store.js';
 
 /*
@@ -350,22 +363,42 @@ export class SqlOAuthStore implements OAuthStore {
   saveMetadataClient(client: OAuthClientRow): Promise<StoredOAuthClient> {
     const store = this;
     const { client: table, c } = this.n;
+    const params: SqlParam[] = [
+      client.clientId,
+      'metadataDocument',
+      client.name,
+      client.uri,
+      JSON.stringify(client.redirectUris),
+      timeParam(client.at),
+      timeParam(client.at),
+      client.freshUntil === null ? null : timeParam(client.freshUntil),
+    ];
+    if (this.runner.batch) {
+      return this.runner
+        .batch([
+          {
+            kind: 'exec',
+            sql:
+              `INSERT INTO ${table} (${c.clientId}, ${c.kind}, ${c.name}, ${c.uri}, ${c.redirectUris}, ${c.createdAt}, ${c.refreshedAt}, ${c.freshUntil}) ` +
+              `VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (${c.clientId}) DO UPDATE SET ` +
+              `${c.name} = excluded.${c.name}, ${c.uri} = excluded.${c.uri}, ${c.redirectUris} = excluded.${c.redirectUris}, ` +
+              `${c.refreshedAt} = excluded.${c.refreshedAt}, ${c.freshUntil} = excluded.${c.freshUntil}`,
+            params,
+          },
+          { kind: 'rows', sql: `SELECT ${this.clientColumns('c')} FROM ${table} c WHERE c.${c.clientId} = ?`, params: [client.clientId] },
+        ])
+        .then(([, found]) => {
+          if (found!.rows.length === 0) throw notFound('OAuth client');
+          return store.clientOf(found!.rows[0]!);
+        });
+    }
     return this.run(function* () {
       yield* exec(
         `INSERT INTO ${table} (${c.clientId}, ${c.kind}, ${c.name}, ${c.uri}, ${c.redirectUris}, ${c.createdAt}, ${c.refreshedAt}, ${c.freshUntil}) ` +
           `VALUES (?, ?, ?, ?, ${store.listWrite()}, ?, ?, ?) ON CONFLICT (${c.clientId}) DO UPDATE SET ` +
           `${c.name} = excluded.${c.name}, ${c.uri} = excluded.${c.uri}, ${c.redirectUris} = excluded.${c.redirectUris}, ` +
           `${c.refreshedAt} = excluded.${c.refreshedAt}, ${c.freshUntil} = excluded.${c.freshUntil}`,
-        [
-          client.clientId,
-          'metadataDocument',
-          client.name,
-          client.uri,
-          JSON.stringify(client.redirectUris),
-          timeParam(client.at),
-          timeParam(client.at),
-          client.freshUntil === null ? null : timeParam(client.freshUntil),
-        ]
+        params
       );
       return yield* store.clientWhere(c.clientId, client.clientId);
     }, true);
@@ -374,10 +407,26 @@ export class SqlOAuthStore implements OAuthStore {
   registerClient(client: OAuthClientRow): Promise<StoredOAuthClient> {
     const store = this;
     const { client: table, c } = this.n;
+    const params: SqlParam[] = [client.clientId, 'registered', client.name, client.uri, JSON.stringify(client.redirectUris), timeParam(client.at)];
+    if (this.runner.batch) {
+      return this.runner
+        .batch([
+          {
+            kind: 'exec',
+            sql: `INSERT INTO ${table} (${c.clientId}, ${c.kind}, ${c.name}, ${c.uri}, ${c.redirectUris}, ${c.createdAt}) VALUES (?, ?, ?, ?, ?, ?)`,
+            params,
+          },
+          { kind: 'rows', sql: `SELECT ${this.clientColumns('c')} FROM ${table} c WHERE c.${c.clientId} = ?`, params: [client.clientId] },
+        ])
+        .then(([, found]) => {
+          if (found!.rows.length === 0) throw notFound('OAuth client');
+          return store.clientOf(found!.rows[0]!);
+        });
+    }
     return this.run(function* () {
       yield* exec(
         `INSERT INTO ${table} (${c.clientId}, ${c.kind}, ${c.name}, ${c.uri}, ${c.redirectUris}, ${c.createdAt}) VALUES (?, ?, ?, ?, ${store.listWrite()}, ?)`,
-        [client.clientId, 'registered', client.name, client.uri, JSON.stringify(client.redirectUris), timeParam(client.at)]
+        params
       );
       return yield* store.clientWhere(c.clientId, client.clientId);
     }, true);
@@ -409,9 +458,18 @@ export class SqlOAuthStore implements OAuthStore {
 
   pruneEnded(endedBefore: Date): Promise<void> {
     const { code, k, token, t } = this.n;
+    const before = timeParam(endedBefore);
+    if (this.runner.batch) {
+      return this.runner
+        .batch([
+          { kind: 'exec', sql: `DELETE FROM ${code} WHERE ${k.expiresAt} < ?`, params: [before] },
+          { kind: 'exec', sql: `DELETE FROM ${token} WHERE ${t.expiresAt} < ?`, params: [before] },
+        ])
+        .then(() => undefined);
+    }
     return this.run(function* () {
-      yield* exec(`DELETE FROM ${code} WHERE ${k.expiresAt} < ?`, [timeParam(endedBefore)]);
-      yield* exec(`DELETE FROM ${token} WHERE ${t.expiresAt} < ?`, [timeParam(endedBefore)]);
+      yield* exec(`DELETE FROM ${code} WHERE ${k.expiresAt} < ?`, [before]);
+      yield* exec(`DELETE FROM ${token} WHERE ${t.expiresAt} < ?`, [before]);
     }, true);
   }
 
@@ -505,6 +563,36 @@ export class SqlOAuthStore implements OAuthStore {
     }
     const store = this;
     const { code, k, grant, g } = this.n;
+    if (this.runner.batch) {
+      const grantKey = crypto.randomUUID();
+      const nowParam = timeParam(now);
+      const insertParams: SqlParam[] = [grantKey, user];
+      if (approval.permissions !== null) insertParams.push(JSON.stringify(approval.permissions));
+      insertParams.push(timeParam(approval.createdAt), timeParam(approval.grantExpiresAt), key, nowParam);
+      return this.runner
+        .batch([
+          {
+            kind: 'exec',
+            sql:
+              `INSERT INTO ${grant} (${g.id}, ${g.user}, ${g.client}, ${g.permissions}, ${g.resource}, ${g.createdAt}, ${g.expiresAt}) ` +
+              `SELECT ?, ?, r.${k.client}, ${approval.permissions === null ? 'NULL' : '?'}, r.${k.resource}, ?, ? ` +
+              `FROM ${code} r WHERE r.${k.id} = ? AND r.${k.codeHash} IS NULL AND r.${k.expiresAt} > ?`,
+            params: insertParams,
+          },
+          {
+            kind: 'exec',
+            sql:
+              `UPDATE ${code} SET ${k.user} = ?, ${k.grant} = ?, ${k.codeHash} = ?, ${k.expiresAt} = ? ` +
+              `WHERE ${k.id} = ? AND ${k.codeHash} IS NULL AND ${k.expiresAt} > ? AND EXISTS (SELECT 1 FROM ${grant} WHERE ${g.id} = ?)`,
+            params: [user, grantKey, approval.codeHash, timeParam(approval.codeExpiresAt), key, nowParam, grantKey],
+          },
+          { kind: 'rows', sql: `SELECT ${this.grantColumns('g')} FROM ${grant} g WHERE g.${g.id} = ?`, params: [grantKey] },
+        ])
+        .then(([, updated, found]) => {
+          if (updated!.changes === 0 || found!.rows.length === 0) throw notFound('OAuth request');
+          return store.grantOf(found!.rows[0]!);
+        });
+    }
     return this.run(function* () {
       const request = yield* store.requestWhere(k.id, key);
       if (request.approved || now.getTime() >= request.expiresAt.getTime()) throw notFound('OAuth request');
@@ -548,6 +636,17 @@ export class SqlOAuthStore implements OAuthStore {
   redeemCode(codeHash: string, at: Date): Promise<{ readonly request: StoredOAuthRequest; readonly replay: boolean }> {
     const store = this;
     const { code, k } = this.n;
+    if (this.runner.batch) {
+      return this.runner
+        .batch([
+          { kind: 'exec', sql: `UPDATE ${code} SET ${k.usedAt} = ? WHERE ${k.codeHash} = ? AND ${k.usedAt} IS NULL`, params: [timeParam(at), codeHash] },
+          { kind: 'rows', sql: `SELECT ${this.requestColumns()} FROM ${code} r WHERE r.${k.codeHash} = ?`, params: [codeHash] },
+        ])
+        .then(([updated, found]) => {
+          if (found!.rows.length === 0) throw notFound('OAuth request');
+          return { request: store.requestOf(found!.rows[0]!), replay: updated!.changes === 0 };
+        });
+    }
     return this.run(function* () {
       const changed = yield* exec(`UPDATE ${code} SET ${k.usedAt} = ? WHERE ${k.codeHash} = ? AND ${k.usedAt} IS NULL`, [timeParam(at), codeHash]);
       const request = yield* store.requestWhere(k.codeHash, codeHash);
@@ -565,6 +664,18 @@ export class SqlOAuthStore implements OAuthStore {
       return Promise.reject(error);
     }
     const { token: table, t } = this.n;
+    if (this.runner.batch) {
+      if (tokens.length === 0) return Promise.resolve();
+      return this.runner
+        .batch(
+          tokens.map(token => ({
+            kind: 'exec' as const,
+            sql: `INSERT INTO ${table} (${t.grant}, ${t.kind}, ${t.tokenHash}, ${t.createdAt}, ${t.expiresAt}) VALUES (?, ?, ?, ?, ?)`,
+            params: [key, token.kind, token.tokenHash, timeParam(token.createdAt), timeParam(token.expiresAt)],
+          }))
+        )
+        .then(() => undefined);
+    }
     return this.run(function* () {
       for (const token of tokens) {
         yield* exec(`INSERT INTO ${table} (${t.grant}, ${t.kind}, ${t.tokenHash}, ${t.createdAt}, ${t.expiresAt}) VALUES (?, ?, ?, ?, ?)`, [
@@ -718,7 +829,28 @@ export class SqlOAuthStore implements OAuthStore {
       return Promise.reject(error);
     }
     const store = this;
-    const { grant, g } = this.n;
+    const { grant, g, token, t } = this.n;
+    if (this.runner.batch) {
+      const atParam = timeParam(at);
+      const grantParams: SqlParam[] = [atParam, key];
+      let grantSql = `UPDATE ${grant} SET ${g.revokedAt} = ? WHERE ${g.id} = ? AND ${g.revokedAt} IS NULL`;
+      let tokenSql = `UPDATE ${token} SET ${t.revokedAt} = ? WHERE ${t.grant} = ? AND ${t.revokedAt} IS NULL`;
+      const tokenParams: SqlParam[] = [atParam, key];
+      if (user !== undefined) {
+        grantSql += ` AND ${g.user} = ?`;
+        grantParams.push(user);
+        tokenSql += ` AND EXISTS (SELECT 1 FROM ${grant} WHERE ${g.id} = ? AND ${g.user} = ?)`;
+        tokenParams.push(key, user);
+      }
+      return this.runner
+        .batch([
+          { kind: 'exec', sql: grantSql, params: grantParams },
+          { kind: 'exec', sql: tokenSql, params: tokenParams },
+        ])
+        .then(([revoked]) => {
+          if (revoked!.changes === 0 && user !== undefined) throw notFound('OAuth grant');
+        });
+    }
     return this.run(function* () {
       const params: SqlParam[] = [timeParam(at), key];
       let sql = `UPDATE ${grant} SET ${g.revokedAt} = ? WHERE ${g.id} = ? AND ${g.revokedAt} IS NULL`;
@@ -755,13 +887,28 @@ export class SqlOAuthStore implements OAuthStore {
     yield* exec(`UPDATE ${token} SET ${t.revokedAt} = ? WHERE ${t.grant} = ? AND ${t.revokedAt} IS NULL`, [timeParam(at), key]);
   }
 
+  /** Statements that revoke every live grant of user and their tokens, for a disable batch on D1. */
+  revokeUserGrantsStatements(user: string, at: Date): SqlStatement[] {
+    const { grant, g, token, t } = this.n;
+    const atParam = timeParam(at);
+    return [
+      {
+        kind: 'exec',
+        sql: `UPDATE ${token} SET ${t.revokedAt} = ? WHERE ${t.revokedAt} IS NULL AND ${t.grant} IN (SELECT ${g.id} FROM ${grant} WHERE ${g.user} = ? AND ${g.revokedAt} IS NULL)`,
+        params: [atParam, user],
+      },
+      {
+        kind: 'exec',
+        sql: `UPDATE ${grant} SET ${g.revokedAt} = ? WHERE ${g.user} = ? AND ${g.revokedAt} IS NULL`,
+        params: [atParam, user],
+      },
+    ];
+  }
+
   /** Revokes every live grant of the user with the database key user, and their tokens: a disable's revocation, in its transaction. */
   *revokeUserGrants(user: string, at: Date): SqlWork<void> {
-    const { grant, g, token, t } = this.n;
-    yield* exec(
-      `UPDATE ${token} SET ${t.revokedAt} = ? WHERE ${t.revokedAt} IS NULL AND ${t.grant} IN (SELECT ${g.id} FROM ${grant} WHERE ${g.user} = ? AND ${g.revokedAt} IS NULL)`,
-      [timeParam(at), user]
-    );
-    yield* exec(`UPDATE ${grant} SET ${g.revokedAt} = ? WHERE ${g.user} = ? AND ${g.revokedAt} IS NULL`, [timeParam(at), user]);
+    for (const stmt of this.revokeUserGrantsStatements(user, at)) {
+      yield* exec(stmt.sql, stmt.params);
+    }
   }
 }
