@@ -1,5 +1,36 @@
 {
   "dialect": "sqlite",
+  "rawSql": [
+    {
+      "checksum": "7032203e6d72939f53875bfc13febeb5f17238adb3e61876f73ee58e705ff366",
+      "down": [
+        "DROP TRIGGER IF EXISTS \"document_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"document_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"document_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"document_search_fts\""
+      ],
+      "id": "document_search_fts",
+      "origin": "Document",
+      "position": "indexes",
+      "reads": [
+        {
+          "column": "search_text",
+          "table": "document"
+        }
+      ],
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"document_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"document_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"document_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"document_search_fts\"",
+        "CREATE VIRTUAL TABLE \"document_search_fts\" USING fts5(search_text, content='document', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"document_search_fts_insert\" AFTER INSERT ON \"document\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"document_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"document_search_fts_update\" AFTER UPDATE ON \"document\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"document_search_fts\" (\"document_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"document_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"document_search_fts_delete\" AFTER DELETE ON \"document\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"document_search_fts\" (\"document_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"document_search_fts\" (\"document_search_fts\") VALUES ('rebuild')"
+      ]
+    }
+  ],
   "service": "fixture-access-db",
   "tables": [
     {

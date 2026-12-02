@@ -34,7 +34,10 @@ type SQLiteTable struct {
 	Statements sqlutil.TableStatements
 
 	// Filters are the conditions of each member of the table's filter, on
-	// SQLite, and Search the condition of a word of its SearchText.
+	// SQLite, and Search the condition of a word of its SearchText. At
+	// execution time, sqliteRewriteSearch accelerates >=3-code-point terms
+	// through the table's FTS5 trigram virtual table (<table_name>_search_fts)
+	// and falls back to Search's LIKE clause for shorter terms (D62, #642).
 	Filters []SQLiteFilter
 	Search  string
 

@@ -381,7 +381,7 @@ export type {
   SignedUrlMethod,
   SignedUrlOptions,
 } from './bucket.js';
-export { MAX_SEARCH_TERMS, foldText, likePattern, searchMatches, searchTerms } from './search.js';
+export { MAX_SEARCH_TERMS, foldText, ftsTrigramQuery, likePattern, searchMatches, searchTerms, searchTextFtsTable, unescapeLikePattern } from './search.js';
 export {
   ENVIRONMENT_OBJECT_ROW,
   SEARCH_ENVIRONMENT_SEQUENCE,

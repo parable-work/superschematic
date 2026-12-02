@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
 import { ormOfRuntime, type Orm, type OrmDefinition, type OrmOptions, type OrmPool, type OrmQueryable, type OrmRuntime, type OrmSqlite } from './orm.js';
+import { ftsTrigramQuery, searchTextFtsTable, unescapeLikePattern } from './search.js';
 
 /*
 The generated repositories on SQLite and D1 (D182): sqliteOrm runs a types
@@ -170,11 +171,230 @@ export function inSqliteTurn<T>(db: SqlDatabase, fn: () => Promise<T>): Promise<
   return turnsFor(db).run(fn);
 }
 
+/** Confirmed FTS5 trigram virtual tables per SqlDatabase connection. */
+const ftsTablesOf = new WeakMap<SqlDatabase, Set<string>>();
+
+async function hasSearchFts(db: SqlDatabase, ftsName: string): Promise<boolean> {
+  const known = ftsTablesOf.get(db);
+  if (known?.has(ftsName)) return true;
+  try {
+    const result = await db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1").bind(ftsName).all();
+    if (result.results.length > 0) {
+      let set = known;
+      if (set === undefined) {
+        set = new Set<string>();
+        ftsTablesOf.set(db, set);
+      }
+      set.add(ftsName);
+      return true;
+    }
+  } catch {
+    // Fall back to LIKE if the database cannot answer sqlite_schema.
+  }
+  return false;
+}
+
+function skipSingleQuoted(sql: string, i: number): number {
+  i++;
+  while (i < sql.length) {
+    if (sql[i] === "'") {
+      i++;
+      if (i < sql.length && sql[i] === "'") {
+        i++;
+        continue;
+      }
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+
+function isIdentChar(code: number): boolean {
+  return code === 95 || code === 36 || (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57);
+}
+
+function readQuotedIdent(sql: string, i: number): { raw: string; name: string; end: number } | null {
+  let name = '';
+  let j = i + 1;
+  while (j < sql.length) {
+    if (sql[j] === '"') {
+      if (j + 1 < sql.length && sql[j + 1] === '"') {
+        name += '"';
+        j += 2;
+        continue;
+      }
+      return name.length > 0 ? { raw: sql.slice(i, j + 1), name, end: j + 1 } : null;
+    }
+    name += sql[j]!;
+    j++;
+  }
+  return null;
+}
+
+function readBareIdent(sql: string, i: number): { raw: string; name: string; end: number } | null {
+  if (i > 0) {
+    const prev = sql.charCodeAt(i - 1);
+    if (prev === 46 || prev === 34 || isIdentChar(prev)) return null;
+  }
+  const ch = sql.charCodeAt(i);
+  if (!(ch === 95 || (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90))) return null;
+  let j = i + 1;
+  while (j < sql.length && isIdentChar(sql.charCodeAt(j))) j++;
+  const ident = sql.slice(i, j);
+  return { raw: ident, name: ident, end: j };
+}
+
+function readSearchLikeClause(sql: string, pos: number): { paramNum: number; end: number } | null {
+  let p = pos;
+  if (sql.startsWith('.search_text LIKE ?', p)) {
+    p += '.search_text LIKE ?'.length;
+  } else if (sql.startsWith('."search_text" LIKE ?', p)) {
+    p += '."search_text" LIKE ?'.length;
+  } else {
+    return null;
+  }
+  const digitsStart = p;
+  while (p < sql.length) {
+    const code = sql.charCodeAt(p);
+    if (code < 48 || code > 57) break;
+    p++;
+  }
+  if (p === digitsStart) return null;
+  const paramNum = Number(sql.slice(digitsStart, p));
+  const suffix = " ESCAPE '\\'";
+  if (!sql.startsWith(suffix, p)) return null;
+  return { paramNum, end: p + suffix.length };
+}
+
+function countParamRefs(sql: string, paramNum: number): number {
+  const needle = `?${paramNum}`;
+  let count = 0;
+  for (let i = 0; i < sql.length; ) {
+    const ch = sql[i];
+    if (ch === "'") {
+      i = skipSingleQuoted(sql, i);
+      continue;
+    }
+    if (ch === '"') {
+      const quoted = readQuotedIdent(sql, i);
+      if (quoted !== null) {
+        i = quoted.end;
+        continue;
+      }
+    }
+    if (sql.startsWith(needle, i)) {
+      const after = i + needle.length;
+      const next = after < sql.length ? sql.charCodeAt(after) : -1;
+      if (next < 48 || next > 57) {
+        count++;
+        i = after;
+        continue;
+      }
+    }
+    i++;
+  }
+  return count;
+}
+
+/**
+ * Rewrites `<tbl>.search_text LIKE ?n ESCAPE '\'` conditions to use the
+ * table's FTS5 trigram virtual table (`"<tbl>_search_fts"`) whenever the
+ * unescaped search term has at least 3 Unicode code points (and no NUL byte)
+ * and the FTS5 virtual table exists in sqlite_schema (D62, #642). Terms
+ * shorter than 3 code points, synthetic projection aliases (`_search`), and
+ * tables without an FTS5 index fall back transparently to LIKE.
+ */
+async function rewriteSqliteSearch(db: SqlDatabase, text: string, values: readonly unknown[]): Promise<{ text: string; values: readonly unknown[] }> {
+  if (!text.includes('search_text') || !text.includes(' LIKE ?')) return { text, values };
+  const checked = new Map<string, boolean>();
+  let out = '';
+  let outValues: unknown[] | null = null;
+  let last = 0;
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i];
+    if (ch === "'") {
+      i = skipSingleQuoted(text, i);
+      continue;
+    }
+    let ident: { raw: string; name: string; end: number } | null;
+    if (ch === '"') {
+      ident = readQuotedIdent(text, i);
+      if (ident === null) {
+        i++;
+        continue;
+      }
+      if (i > 0) {
+        const prev = text.charCodeAt(i - 1);
+        if (prev === 46 || prev === 34 || isIdentChar(prev)) {
+          i = ident.end;
+          continue;
+        }
+      }
+    } else {
+      ident = readBareIdent(text, i);
+      if (ident === null) {
+        i++;
+        continue;
+      }
+    }
+    const clause = readSearchLikeClause(text, ident.end);
+    if (clause === null) {
+      i = ident.end;
+      continue;
+    }
+    if (ident.name === '_search' || clause.paramNum < 1 || clause.paramNum > values.length) {
+      i = clause.end;
+      continue;
+    }
+    const rawValue = values[clause.paramNum - 1];
+    if (typeof rawValue !== 'string') {
+      i = clause.end;
+      continue;
+    }
+    const term = unescapeLikePattern(rawValue);
+    if (term === null) {
+      i = clause.end;
+      continue;
+    }
+    const ftsQuery = ftsTrigramQuery(term);
+    if (ftsQuery === null) {
+      i = clause.end;
+      continue;
+    }
+    const ftsName = searchTextFtsTable(ident.name);
+    let hasFts = checked.get(ftsName);
+    if (hasFts === undefined) {
+      hasFts = await hasSearchFts(db, ftsName);
+      checked.set(ftsName, hasFts);
+    }
+    if (!hasFts) {
+      i = clause.end;
+      continue;
+    }
+    if (outValues === null) outValues = [...values];
+    let bindNum = clause.paramNum;
+    if (countParamRefs(text, clause.paramNum) === 1) {
+      outValues[clause.paramNum - 1] = ftsQuery;
+    } else {
+      outValues.push(ftsQuery);
+      bindNum = outValues.length;
+    }
+    const quotedFts = `"${ftsName.replace(/"/gu, '""')}"`;
+    out += `${text.slice(last, i)}${ident.raw}.rowid IN (SELECT rowid FROM ${quotedFts} WHERE ${quotedFts} MATCH ?${bindNum})`;
+    last = clause.end;
+    i = clause.end;
+  }
+  if (outValues === null) return { text, values };
+  return { text: out + text.slice(last), values: outValues };
+}
+
 /** Runs a statement on db: its rows, and how many rows it changed, or for a read, read. */
 async function statementOn(db: SqlDatabase, text: string, values: readonly unknown[]): Promise<{ rows: unknown[]; rowCount: number }> {
+  const rewritten = await rewriteSqliteSearch(db, text, values);
   const result = await db
-    .prepare(text)
-    .bind(...values.map(bindable))
+    .prepare(rewritten.text)
+    .bind(...rewritten.values.map(bindable))
     .all();
   const changes = Number(result.meta?.changes ?? 0);
   return { rows: result.results, rowCount: Math.max(changes, result.results.length) };
@@ -210,7 +430,13 @@ export function sqliteOrmPool(db: SqlDatabase): OrmPool & { transaction<T>(begin
     // (./sqlite-database); on D1 it is the one atomic unit.
     batch: statements =>
       turns.run(async () => {
-        const results = await db.batch(statements.map(statement => db.prepare(statement.text).bind(...statement.values.map(bindable))));
+        const prepared = await Promise.all(
+          statements.map(async statement => {
+            const rewritten = await rewriteSqliteSearch(db, statement.text, statement.values);
+            return db.prepare(rewritten.text).bind(...rewritten.values.map(bindable));
+          })
+        );
+        const results = await db.batch(prepared);
         return results.map(result => ({ rows: result.results as Record<string, unknown>[], rowCount: Math.max(Number(result.meta?.changes ?? 0), result.results.length) }));
       }),
   };

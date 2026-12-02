@@ -1073,3 +1073,211 @@ describe('expression-key upserts, batched sealing, and behavior upserts on SQLit
     }
   });
 });
+
+describe('FTS5 trigram searchText on SQLite (D62, #642)', () => {
+  test('uses FTS5 trigram index for >=3-char terms, falls back to LIKE for <3-char terms, syncs via triggers, and preserves projection searches', async () => {
+    const db = openSqlite(join(dir, 'search-fts.sqlite'));
+    try {
+      for (const ddl of [
+        `CREATE TABLE "note" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "tag" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+        `CREATE VIRTUAL TABLE "note_search_fts" USING fts5(search_text, content='note', content_rowid='rowid', tokenize='trigram')`,
+        `CREATE TRIGGER "note_search_fts_insert" AFTER INSERT ON "note" FOR EACH ROW BEGIN INSERT INTO "note_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+        `CREATE TRIGGER "note_search_fts_update" AFTER UPDATE ON "note" FOR EACH ROW WHEN OLD."search_text" IS NOT NEW."search_text" OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO "note_search_fts" ("note_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); INSERT INTO "note_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+        `CREATE TRIGGER "note_search_fts_delete" AFTER DELETE ON "note" FOR EACH ROW BEGIN INSERT INTO "note_search_fts" ("note_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); END`,
+        `CREATE VIEW "note_view" AS SELECT "id", "title", "tag" FROM "note"`,
+        `CREATE TABLE "lineItem" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+        `CREATE VIRTUAL TABLE "lineItem_search_fts" USING fts5(search_text, content='lineItem', content_rowid='rowid', tokenize='trigram')`,
+        `CREATE TRIGGER "lineItem_search_fts_insert" AFTER INSERT ON "lineItem" FOR EACH ROW BEGIN INSERT INTO "lineItem_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+      ]) {
+        await db.prepare(ddl).run();
+      }
+
+      const executed: { sql: string; values: SqlValue[] }[] = [];
+      const tracingDb: SqlDatabase = {
+        prepare(sql: string) {
+          const stmt = db.prepare(sql);
+          const wrap = (bound: SqlPreparedStatement, values: SqlValue[]): SqlPreparedStatement => ({
+            bind: (...next: SqlValue[]) => wrap(bound.bind(...next), next),
+            first: ((col?: string) => (col === undefined ? bound.first() : bound.first(col))) as SqlPreparedStatement['first'],
+            all: async () => {
+              executed.push({ sql, values });
+              return bound.all();
+            },
+            run: () => bound.run(),
+            raw: ((opts?: { readonly columnNames?: boolean }) => bound.raw(opts as { readonly columnNames: true })) as SqlPreparedStatement['raw'],
+          });
+          return wrap(stmt, []);
+        },
+        batch: stmts => db.batch(stmts),
+        exec: sql => db.exec(sql),
+      };
+
+      const searchDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          note: {
+            name: 'Note',
+            table: 'note',
+            key: 'id',
+            search: 'note.search_text',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note.id', key: true, required: true, filter: ['eq'] },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note"."id", "note"."title", "note"."tag"',
+              getOne: 'SELECT "id", "title", "tag" FROM note WHERE id = ?1',
+              findOne: 'SELECT %s FROM note%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM note%s%s%s',
+              count: 'SELECT COUNT(*) FROM note%s',
+              insert: 'INSERT INTO note (%s) VALUES (%s) RETURNING %s',
+              update: 'UPDATE note SET %s WHERE id = ?%d',
+              returning: ' RETURNING "id", "title", "tag"',
+              delete: 'DELETE FROM note WHERE id = ?1',
+              deleteMany: 'DELETE FROM note%s',
+            },
+          },
+          noteView: {
+            name: 'NoteView',
+            table: 'note_view',
+            key: 'id',
+            search: 'note.search_text',
+            searchProbe: 'note_view.id IN (SELECT note.id FROM note%s)',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note_view.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note_view.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note_view.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note_view"."id", "note_view"."title", "note_view"."tag"',
+              findMany: 'SELECT %s FROM note_view%s%s%s',
+              count: 'SELECT COUNT(*) FROM note_view%s',
+            },
+          },
+          collapsedView: {
+            name: 'CollapsedView',
+            table: 'note_view',
+            key: 'id',
+            search: '_search.search_text',
+            searchProbe: 'note_view.id IN (SELECT _search._key FROM (SELECT base.id AS _key, COALESCE(base.search_text, \'\') AS search_text FROM note AS base) AS _search%s)',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note_view.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note_view.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note_view.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note_view"."id", "note_view"."title", "note_view"."tag"',
+              findMany: 'SELECT %s FROM note_view%s%s%s',
+              count: 'SELECT COUNT(*) FROM note_view%s',
+            },
+          },
+          lineItem: {
+            name: 'LineItem',
+            table: '"lineItem"',
+            key: 'id',
+            search: '"lineItem".search_text',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"lineItem".id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: '"lineItem".title', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title"',
+              qualifiedColumns: '"lineItem"."id", "lineItem"."title"',
+              findMany: 'SELECT %s FROM "lineItem"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "lineItem"%s',
+              insert: 'INSERT INTO "lineItem" (%s) VALUES (%s) RETURNING %s',
+            },
+          },
+        },
+      };
+
+      interface SearchRepos {
+        readonly note: {
+          createOne(input: { id: string; title: string; tag: string }): Promise<{ id: string; title: string; tag: string }>;
+          updateOne(id: string, update: { title?: string; tag?: string }): Promise<{ id: string; title: string; tag: string }>;
+          deleteMany(filter: { searchText?: string }): Promise<number>;
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly noteView: {
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly collapsedView: {
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly lineItem: {
+          createOne(input: { id: string; title: string }): Promise<{ id: string; title: string }>;
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+      }
+
+      const orm = sqliteOrm<SearchRepos>(tracingDb, searchDef) as Orm<SearchRepos>;
+      await orm.note.createOne({ id: 'n1', title: 'Red Anvil', tag: 'tool' });
+      await orm.note.createOne({ id: 'n2', title: 'Blue Hammer', tag: 'tool' });
+      await orm.note.createOne({ id: 'n3', title: '50%_off\\ "quote" AND OR -dash foo*bar a:b', tag: 'promo' });
+      await orm.note.createOne({ id: 'n4', title: '500 off axb go', tag: 'misc' });
+      await orm.note.createOne({ id: 'n5', title: '\u{1F528}\u{1F528}\u{1F528} \u{1F44D}\u{1F3FD} \u{8D64}\u{3044}\u{5E8A}', tag: 'uni' });
+      await orm.lineItem.createOne({ id: 'li1', title: 'Quoted Table Widget' });
+
+      const ids = async (q: string) => {
+        const found = await orm.note.findMany({ searchText: q });
+        expect(found.total).toBe(found.rows.length);
+        return found.rows.map(r => r.id).sort();
+      };
+
+      executed.length = 0;
+      expect(await ids('anvil')).toEqual(['n1']);
+      const ftsRun = executed.find(e => e.sql.includes('FROM note') && e.sql.includes('note_search_fts'));
+      expect(ftsRun).toBeDefined();
+      const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${ftsRun!.sql}`).bind(...ftsRun!.values).all()).results as { detail: string }[];
+      const planText = plan.map(r => r.detail).join('\n');
+      expect(planText).toContain('note_search_fts VIRTUAL TABLE INDEX');
+      expect(planText).toContain('SEARCH note USING INTEGER PRIMARY KEY');
+
+      // Short (<3 code points) falls back to LIKE; mixed uses FTS5 + LIKE together.
+      expect(await ids('go')).toEqual(['n4']);
+      expect(await ids('a')).toEqual(['n1', 'n2', 'n3', 'n4']);
+      expect(await ids('OR')).toEqual(['n3']);
+      expect(await ids('go 500')).toEqual(['n4']);
+      // Punctuation & FTS5 operators match literally.
+      expect(await ids('AND')).toEqual(['n3']);
+      expect(await ids('50%')).toEqual(['n3']);
+      expect(await ids('a_b')).toEqual([]);
+      expect(await ids('50%_off\\')).toEqual(['n3']);
+      expect(await ids('"quote"')).toEqual(['n3']);
+      expect(await ids('-dash')).toEqual(['n3']);
+      expect(await ids('foo*bar')).toEqual(['n3']);
+      expect(await ids('a:b')).toEqual(['n3']);
+      // Unicode code point length: 2-emoji and thumbs-up+skin-tone use LIKE, 3-emoji and 3-CJK use FTS5.
+      expect(await ids('\u{1F528}\u{1F528}')).toEqual(['n5']);
+      expect(await ids('\u{1F528}\u{1F528}\u{1F528}')).toEqual(['n5']);
+      expect(await ids('\u{1F44D}\u{1F3FD}')).toEqual(['n5']);
+      expect(await ids('\u{8D64}\u{3044}\u{5E8A}')).toEqual(['n5']);
+      // Quoted table name uses "lineItem_search_fts".
+      expect((await orm.lineItem.findMany({ searchText: 'widget' })).rows.map(r => r.id)).toEqual(['li1']);
+      // Projection searchProbe works on both source-table FTS5 and collapsed _search LIKE.
+      expect((await orm.noteView.findMany({ searchText: 'anvil' })).rows.map(r => r.id)).toEqual(['n1']);
+      expect((await orm.noteView.findMany({ searchText: 'go' })).rows.map(r => r.id)).toEqual(['n4']);
+      expect((await orm.collapsedView.findMany({ searchText: 'anvil' })).rows.map(r => r.id)).toEqual(['n1']);
+
+      // Trigger sync on search-field update, non-search-field update, and delete + integrity-check.
+      await orm.note.updateOne('n1', { title: 'Green Wrench' });
+      expect(await ids('anvil')).toEqual([]);
+      expect(await ids('wrench')).toEqual(['n1']);
+      await orm.note.updateOne('n1', { tag: 'updated-tag' });
+      expect(await ids('wrench')).toEqual(['n1']);
+      expect(await orm.note.deleteMany({ searchText: 'hammer' })).toBe(1);
+      expect(await ids('hammer')).toEqual([]);
+      await db.exec(`INSERT INTO "note_search_fts" ("note_search_fts") VALUES ('integrity-check')`);
+    } finally {
+      db.close();
+    }
+  });
+});

@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "0644695ca65a7712f69777f7aee7d9cc77ee0aed3d6ae79967c73871865cf2dd",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "f42d6235f756ce7c09174aaf44470aed8f73164ba64d7b77fcc55b302318cfa4",
   "service": "shop-db",
   "steps": [
     {
@@ -13,9 +13,35 @@
       ],
       "subject": "table/customer/column/search_text",
       "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql/customer_search_fts",
+          "reason": "The raw SQL customer_search_fts (Customer) runs for the first time; the planner cannot judge what it does.",
+          "subject": "rawSql/customer_search_fts"
+        }
+      ],
+      "index": 2,
+      "op": "runRawSQL",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"customer_search_fts\"",
+        "CREATE VIRTUAL TABLE \"customer_search_fts\" USING fts5(search_text, content='customer', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"customer_search_fts_insert\" AFTER INSERT ON \"customer\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"customer_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"customer_search_fts_update\" AFTER UPDATE ON \"customer\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"customer_search_fts\" (\"customer_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"customer_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"customer_search_fts_delete\" AFTER DELETE ON \"customer\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"customer_search_fts\" (\"customer_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"customer_search_fts\" (\"customer_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql/customer_search_fts",
+      "transactional": true
     }
   ],
-  "to": "48d721b1158e7fcefd23b1b6da8eeda6acea2b45e97d8268fc6428f1729e4b75",
+  "to": "0be305325b83883b6575779906cc0cc615a3bf843236fc0e914ee4851b4b816d",
   "toModel": null,
   "version": 1
 }

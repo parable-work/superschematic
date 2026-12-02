@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { MAX_SEARCH_TERMS, foldText, likePattern, searchMatches, searchTerms } from './index';
+import { MAX_SEARCH_TERMS, foldText, ftsTrigramQuery, likePattern, searchMatches, searchTerms, searchTextFtsTable, unescapeLikePattern } from './index';
 
 /*
 The search parity vectors (D62), which the Go runtime writes (`go test
@@ -58,5 +58,26 @@ describe('search rules', () => {
 
   test('the first eight words count', () => {
     expect(searchTerms('a b c d e f g h i')).toHaveLength(MAX_SEARCH_TERMS);
+  });
+
+  test('FTS5 trigram helpers respect Unicode code-point length and reverse likePattern', () => {
+    expect(searchTextFtsTable('product')).toBe('product_search_fts');
+    for (const vector of corpus.patterns) {
+      expect(unescapeLikePattern(vector.pattern)).toBe(vector.term);
+    }
+    expect(unescapeLikePattern('anvil')).toBeNull();
+    expect(unescapeLikePattern('%foo\\%')).toBeNull();
+    expect(unescapeLikePattern('%a%b%')).toBeNull();
+    expect(unescapeLikePattern('%a_b%')).toBeNull();
+
+    for (const short of ['', 'a', 'go', 'OR', '%x', '\u{1F528}\u{1F528}', '\u{1F44D}\u{1F3FD}', 'a\0bc']) {
+      expect(ftsTrigramQuery(short)).toBeNull();
+    }
+    expect(ftsTrigramQuery('abc')).toBe('"abc"');
+    expect(ftsTrigramQuery('AND')).toBe('"AND"');
+    expect(ftsTrigramQuery('50%')).toBe('"50%"');
+    expect(ftsTrigramQuery('a"b')).toBe('"a""b"');
+    expect(ftsTrigramQuery('"""')).toBe('""""""""');
+    expect(ftsTrigramQuery('\u{1F528}\u{1F528}\u{1F528}')).toBe('"\u{1F528}\u{1F528}\u{1F528}"');
   });
 });

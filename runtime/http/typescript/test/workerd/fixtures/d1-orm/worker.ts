@@ -48,6 +48,7 @@ import {
   indexSearch,
   readCalendar,
   searchTables,
+  sqliteOrm,
   uuidFromDb,
   uuidToDb,
   type CoreCaller,
@@ -196,6 +197,7 @@ export default {
     await filings(database('filings'), rules);
     await search(database('search'), rules);
     await notices(database('notices'));
+    await searchTextTrigram(database('search-text-trigram'));
   },
 };
 
@@ -447,4 +449,89 @@ async function search(db: SqlDatabase, rules: ReturnType<typeof initSync>): Prom
   check(!hidden.includes(`Folder:${sharedFolder}`) && !hidden.includes(`Document:${sharedDoc}`), `a folder made private hides it and its documents at once: ${JSON.stringify(hidden)}`);
   await system.note.deleteOne(noteP2 as never);
   check(!(await found(BOB, 'walnut')).includes(`Note:${noteP2}`), 'a soft delete takes the index row at once');
+}
+
+/** @searchField FTS5 trigram index + sync triggers + <3-char fallback on workerd D1 (D62, #642). */
+async function searchTextTrigram(db: SqlDatabase): Promise<void> {
+  const statements = [
+    `CREATE TABLE "product" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+    `CREATE VIRTUAL TABLE "product_search_fts" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')`,
+    `CREATE TRIGGER "product_search_fts_insert" AFTER INSERT ON "product" FOR EACH ROW BEGIN INSERT INTO "product_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+    `CREATE TRIGGER "product_search_fts_update" AFTER UPDATE ON "product" FOR EACH ROW WHEN OLD."search_text" IS NOT NEW."search_text" OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO "product_search_fts" ("product_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); INSERT INTO "product_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+    `CREATE TRIGGER "product_search_fts_delete" AFTER DELETE ON "product" FOR EACH ROW BEGIN INSERT INTO "product_search_fts" ("product_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); END`,
+  ];
+  for (const sql of statements) await db.prepare(sql).run();
+  const orm = sqliteOrm<{
+    readonly product: {
+      createOne(input: { id: string; title: string }): Promise<{ id: string; title: string }>;
+      updateOne(id: string, update: { title: string }): Promise<{ id: string; title: string }>;
+      deleteOne(id: string): Promise<void>;
+      findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+    };
+  }>(db, {
+    dialect: 'sqlite',
+    clauses: {
+      eq: '%s = ?%d', ne: '%s IS DISTINCT FROM ?%d', gt: '%s > ?%d', gte: '%s >= ?%d', lt: '%s < ?%d', lte: '%s <= ?%d',
+      ilike: "%s LIKE ?%d ESCAPE '\\'", in: '%s IN (%s)', noneOf: '(%s IN (%s)) IS NOT TRUE',
+      isNull: '%s IS NULL', isNotNull: '%s IS NOT NULL', search: "%s LIKE ?%d ESCAPE '\\'",
+      exists: 'EXISTS (%s)', notExists: 'NOT EXISTS (%s)', set: '%s = ?%d', setNull: '%s = NULL',
+      pageKey: 'page_key.%s', placeholder: '?%d', default: '', or: ' OR ', group: '(%s)',
+      where: ' WHERE ', and: ' AND ', orderBy: ' ORDER BY ', orderTerm: '%s %s', limit: ' LIMIT %d', offset: ' OFFSET %d',
+      setExcluded: '%s = EXCLUDED.%s', excluded: 'EXCLUDED.%s', changed: '(%s) IS DISTINCT FROM (%s)',
+      never: 'FALSE', null: 'NULL', notIn: '%s NOT IN (%s)',
+    },
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      product: {
+        name: 'Product',
+        table: 'product',
+        key: 'id',
+        search: 'product.search_text',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'product.id', key: true, required: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'product.title', required: true },
+        ],
+        statements: {
+          columns: '"id", "title"',
+          qualifiedColumns: '"product"."id", "product"."title"',
+          getOne: 'SELECT "id", "title" FROM product WHERE id = ?1',
+          getMany: 'SELECT "id", "title" FROM product WHERE id IN (%s)',
+          live: '', liveWhere: '', liveCondition: '',
+          findOne: 'SELECT %s FROM product%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM product%s%s%s',
+          count: 'SELECT COUNT(*) FROM product%s',
+          page: 'SELECT %s FROM product%s%s LIMIT %d',
+          pageAfterKey: 'product.id %s %s',
+          pageAfter: '(%s, product.id) %s ((SELECT %s FROM product AS page_key WHERE page_key.id = %s), %s)',
+          pageOrder: ' ORDER BY %s %s', pageTiebreak: ', product.id %s',
+          pageKeyExists: 'SELECT EXISTS (SELECT 1 FROM product WHERE product.id = ?1)',
+          insert: 'INSERT INTO product (%s) VALUES (%s) RETURNING %s',
+          insertMany: 'INSERT INTO product (%s) VALUES %s RETURNING %s',
+          update: 'UPDATE product SET %s WHERE id = ?%d',
+          returning: ' RETURNING "id", "title"',
+          updateMany: 'UPDATE product SET %s%s',
+          updatedAt: '', updatedBy: '', upsert: '', softDelete: '', softDeleteMany: '',
+          delete: 'DELETE FROM product WHERE id = ?1',
+          deleteMany: 'DELETE FROM product%s',
+        },
+      },
+    },
+  });
+  await orm.product.createOne({ id: 'p1', title: 'Red Anvil 50%_off\\ "quote" AND OR' });
+  await orm.product.createOne({ id: 'p2', title: 'Blue Hammer go' });
+  const ids = async (q: string) => (await orm.product.findMany({ searchText: q })).rows.map(r => r.id).sort().join(',');
+  check((await ids('anvil')) === 'p1', 'workerd FTS5 trigram matches >=3-char term');
+  check((await ids('go')) === 'p2', 'workerd falls back to LIKE for <3-char term');
+  check((await ids('50%_off\\')) === 'p1', 'workerd matches LIKE wildcards literally');
+  check((await ids('"quote" AND OR')) === 'p1', 'workerd quotes FTS5 syntax and operators');
+  const eqp = await db.prepare('EXPLAIN QUERY PLAN SELECT "product"."id" FROM product WHERE product.rowid IN (SELECT rowid FROM "product_search_fts" WHERE "product_search_fts" MATCH ?1)').bind('"anvil"').all();
+  const eqpText = eqp.results.map(r => String((r as { detail?: unknown }).detail ?? '')).join('\n');
+  check(eqpText.includes('product_search_fts VIRTUAL TABLE INDEX'), `workerd EXPLAIN QUERY PLAN uses FTS5 trigram index: ${eqpText}`);
+  await orm.product.updateOne('p1', { title: 'Copper Wrench' });
+  check((await ids('anvil')) === '' && (await ids('wrench')) === 'p1', 'workerd update trigger keeps FTS5 trigram in sync');
+  await orm.product.deleteOne('p2');
+  check((await ids('hammer')) === '', 'workerd delete trigger removes FTS5 trigram entry');
+  await db.prepare(`INSERT INTO "product_search_fts" ("product_search_fts") VALUES ('integrity-check')`).run();
 }

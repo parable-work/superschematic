@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "2634d7b0cb3b485069c9147e9a139ab4511d004b8ba89f648bc94c254f6a23e1",
-  "from": "2634d7b0cb3b485069c9147e9a139ab4511d004b8ba89f648bc94c254f6a23e1",
-  "hash": "481af269b4a552434e941afa864b6a4788c05b6ff5cf14a57a3c17cfb3cec9c5",
+  "expanded": "011adb52214a717ae769b06ff8db6fc147514d6d12ad1d8da4107603bf6d3e2c",
+  "from": "011adb52214a717ae769b06ff8db6fc147514d6d12ad1d8da4107603bf6d3e2c",
+  "hash": "377babf9b0442bf9fb790a8ce3cbd30ab14bcc0e3e3392ea08e551178ddca5e6",
   "service": "shop-db",
   "steps": [
     {
@@ -16,7 +16,7 @@
       "transactional": true
     }
   ],
-  "to": "5b620e48869e979216f078b5fe4cb0ad151d1855d98446749ba408f4038669b8",
+  "to": "0cf0d0cf93fd4ff807b3c1da54c5aa9346b4a6f0d19819f08bb9eb134932c147",
   "toModel": null,
   "version": 1
 }

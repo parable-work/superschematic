@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "83f843cbdf429812d3a616294b0edaab7feda9eb375107ece7db114605450ed1",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "c1f28cb4547a2f34f9da130a8678dd78c2d158998e2257c9526b6b51119545bf",
   "renames": [
     "order.customer_id=order.buyer_id"
   ],
@@ -52,7 +52,7 @@
       "transactional": true
     }
   ],
-  "to": "92f63c0618dd0a67ee8d4847c4edda1225b1d9bb92b9b07751e814d92379e58f",
+  "to": "793d78cba97ae92491730747230661f4c7f182eaefb45db7b9e72abdb17c9e27",
   "toModel": null,
   "version": 1
 }

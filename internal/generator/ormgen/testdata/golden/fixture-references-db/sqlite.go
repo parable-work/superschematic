@@ -917,6 +917,7 @@ func (t *sqliteTable) recordOf(cells []any) (sqliteRecord, error) {
 // query runs a read of whole rows, every column in order, and answers
 // their members.
 func (t *sqliteTable) query(ctx context.Context, q sqliteQuerier, query string, args ...any) ([]sqliteRecord, error) {
+	query, args = sqliteRewriteSearch(ctx, q, query, args)
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, sqliteFailure(err)
@@ -959,6 +960,7 @@ func (t *sqliteTable) one(ctx context.Context, q sqliteQuerier, query string, ar
 
 // exec runs a write and answers the rows it changed.
 func (t *sqliteTable) exec(ctx context.Context, q sqliteQuerier, query string, args ...any) (int, error) {
+	query, args = sqliteRewriteSearch(ctx, q, query, args)
 	result, err := q.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, sqliteFailure(err)
@@ -1094,7 +1096,8 @@ func (t *sqliteTable) orderBy(fields []string, desc []bool, quoted map[string]st
 func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, where, order string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
 	total := -1
 	if !skipCount {
-		rows, err := q.QueryContext(ctx, fmt.Sprintf(t.st.count, where), args...)
+		countQuery, countArgs := sqliteRewriteSearch(ctx, q, fmt.Sprintf(t.st.count, where), args)
+		rows, err := q.QueryContext(ctx, countQuery, countArgs...)
 		if err != nil {
 			return nil, 0, sqliteFailure(err)
 		}
@@ -1894,6 +1897,274 @@ func sqliteAssigned(sets []string, args []any) ([]string, []any) {
 		columns, values = append(columns, column), append(values, args[n-1])
 	}
 	return columns, values
+}
+
+// sqliteRewriteSearch rewrites `<tbl>.search_text LIKE ?n ESCAPE '\'`
+// conditions to query the table's FTS5 trigram virtual table
+// (`"<tbl>_search_fts"`) when the unescaped term has at least 3 Unicode
+// code points (and no NUL byte) and the virtual table exists in
+// sqlite_schema (D62, #642). Shorter terms, synthetic projection aliases
+// (`_search`), and tables without an FTS5 index stay on LIKE.
+func sqliteRewriteSearch(ctx context.Context, q sqliteQuerier, query string, args []any) (string, []any) {
+	if !strings.Contains(query, "search_text") || !strings.Contains(query, " LIKE ?") {
+		return query, args
+	}
+	var b strings.Builder
+	var outArgs []any
+	checked := map[string]bool{}
+	rewrote := false
+	last := 0
+	for i := 0; i < len(query); {
+		if query[i] == '\'' {
+			i = sqliteSkipSingleQuoted(query, i)
+			continue
+		}
+		var rawTable, tableName string
+		var afterTable int
+		var ok bool
+		if query[i] == '"' {
+			rawTable, tableName, afterTable, ok = sqliteReadQuotedIdent(query, i)
+			if !ok {
+				i++
+				continue
+			}
+			if i > 0 && (query[i-1] == '.' || query[i-1] == '"' || sqliteIsIdentChar(query[i-1])) {
+				i = afterTable
+				continue
+			}
+		} else {
+			rawTable, tableName, afterTable, ok = sqliteReadBareIdent(query, i)
+			if !ok {
+				i++
+				continue
+			}
+		}
+		paramNum, afterClause, ok := sqliteReadSearchLikeClause(query, afterTable)
+		if !ok {
+			i = afterTable
+			continue
+		}
+		if tableName == "_search" || paramNum < 1 || paramNum > len(args) {
+			i = afterClause
+			continue
+		}
+		pattern, ok := args[paramNum-1].(string)
+		if !ok {
+			i = afterClause
+			continue
+		}
+		term, ok := sqliteUnescapeLikePattern(pattern)
+		if !ok {
+			i = afterClause
+			continue
+		}
+		ftsQuery, ok := sqliteFTSTrigramQuery(term)
+		if !ok {
+			i = afterClause
+			continue
+		}
+		ftsName := tableName + "_search_fts"
+		hasFTS, seen := checked[ftsName]
+		if !seen {
+			hasFTS = sqliteHasFTSTable(ctx, q, ftsName)
+			checked[ftsName] = hasFTS
+		}
+		if !hasFTS {
+			i = afterClause
+			continue
+		}
+		if !rewrote {
+			b.Grow(len(query) + 64)
+			outArgs = append([]any(nil), args...)
+			rewrote = true
+		}
+		bindNum := paramNum
+		if sqliteCountParamRefs(query, paramNum) == 1 {
+			outArgs[paramNum-1] = ftsQuery
+		} else {
+			outArgs = append(outArgs, ftsQuery)
+			bindNum = len(outArgs)
+		}
+		quotedFTS := `"` + strings.ReplaceAll(ftsName, `"`, `""`) + `"`
+		b.WriteString(query[last:i])
+		b.WriteString(rawTable)
+		b.WriteString(".rowid IN (SELECT rowid FROM ")
+		b.WriteString(quotedFTS)
+		b.WriteString(" WHERE ")
+		b.WriteString(quotedFTS)
+		b.WriteString(" MATCH ?")
+		b.WriteString(strconv.Itoa(bindNum))
+		b.WriteByte(')')
+		last = afterClause
+		i = afterClause
+	}
+	if !rewrote {
+		return query, args
+	}
+	b.WriteString(query[last:])
+	return b.String(), outArgs
+}
+
+func sqliteSkipSingleQuoted(query string, i int) int {
+	i++
+	for i < len(query) {
+		if query[i] == '\'' {
+			i++
+			if i < len(query) && query[i] == '\'' {
+				i++
+				continue
+			}
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func sqliteIsIdentChar(ch byte) bool {
+	return ch == '_' || ch == '$' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+}
+
+func sqliteReadQuotedIdent(query string, i int) (raw, name string, end int, ok bool) {
+	var b strings.Builder
+	j := i + 1
+	for j < len(query) {
+		if query[j] == '"' {
+			if j+1 < len(query) && query[j+1] == '"' {
+				b.WriteByte('"')
+				j += 2
+				continue
+			}
+			return query[i : j+1], b.String(), j + 1, b.Len() > 0
+		}
+		b.WriteByte(query[j])
+		j++
+	}
+	return "", "", i, false
+}
+
+func sqliteReadBareIdent(query string, i int) (raw, name string, end int, ok bool) {
+	if i > 0 && (query[i-1] == '.' || query[i-1] == '"' || sqliteIsIdentChar(query[i-1])) {
+		return "", "", i, false
+	}
+	ch := query[i]
+	if !(ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+		return "", "", i, false
+	}
+	j := i + 1
+	for j < len(query) && sqliteIsIdentChar(query[j]) {
+		j++
+	}
+	ident := query[i:j]
+	return ident, ident, j, true
+}
+
+func sqliteReadSearchLikeClause(query string, pos int) (paramNum int, end int, ok bool) {
+	rest := query[pos:]
+	switch {
+	case strings.HasPrefix(rest, `.search_text LIKE ?`):
+		pos += len(`.search_text LIKE ?`)
+	case strings.HasPrefix(rest, `."search_text" LIKE ?`):
+		pos += len(`."search_text" LIKE ?`)
+	default:
+		return 0, pos, false
+	}
+	digitsStart := pos
+	for pos < len(query) && query[pos] >= '0' && query[pos] <= '9' {
+		pos++
+	}
+	if pos == digitsStart {
+		return 0, pos, false
+	}
+	n, err := strconv.Atoi(query[digitsStart:pos])
+	if err != nil {
+		return 0, pos, false
+	}
+	const suffix = ` ESCAPE '\'`
+	if !strings.HasPrefix(query[pos:], suffix) {
+		return 0, pos, false
+	}
+	return n, pos + len(suffix), true
+}
+
+func sqliteCountParamRefs(query string, paramNum int) int {
+	needle := "?" + strconv.Itoa(paramNum)
+	count := 0
+	for i := 0; i < len(query); {
+		if query[i] == '\'' {
+			i = sqliteSkipSingleQuoted(query, i)
+			continue
+		}
+		if query[i] == '"' {
+			if _, _, end, ok := sqliteReadQuotedIdent(query, i); ok {
+				i = end
+				continue
+			}
+		}
+		if strings.HasPrefix(query[i:], needle) {
+			after := i + len(needle)
+			if after == len(query) || query[after] < '0' || query[after] > '9' {
+				count++
+				i = after
+				continue
+			}
+		}
+		i++
+	}
+	return count
+}
+
+func sqliteHasFTSTable(ctx context.Context, q sqliteQuerier, ftsName string) bool {
+	rows, err := q.QueryContext(ctx, "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1", ftsName)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = rows.Close() }()
+	return rows.Next()
+}
+
+func sqliteFTSTrigramQuery(term string) (string, bool) {
+	runes := 0
+	for _, r := range term {
+		if r == 0 {
+			return "", false
+		}
+		runes++
+	}
+	if runes < 3 {
+		return "", false
+	}
+	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`, true
+}
+
+func sqliteUnescapeLikePattern(pattern string) (string, bool) {
+	if len(pattern) < 2 || pattern[0] != '%' {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(pattern) - 2)
+	for i := 1; i < len(pattern); i++ {
+		ch := pattern[i]
+		if ch == '\\' {
+			if i+1 >= len(pattern) {
+				return "", false
+			}
+			i++
+			b.WriteByte(pattern[i])
+			continue
+		}
+		if ch == '%' {
+			if i == len(pattern)-1 {
+				return b.String(), true
+			}
+			return "", false
+		}
+		if ch == '_' {
+			return "", false
+		}
+		b.WriteByte(ch)
+	}
+	return "", false
 }
 
 // sqliteRefused is the error of a table that SQLite does not hold.

@@ -67,3 +67,49 @@ export function searchMatches(text: string, terms: readonly string[]): boolean {
   const folded = foldText(text);
   return terms.every(term => folded.includes(foldText(term)));
 }
+
+/**
+ * The SQLite FTS5 trigram virtual table name for a @searchField table's
+ * search_text column (D62, #642).
+ */
+export function searchTextFtsTable(table: string): string {
+  return `${table}_search_fts`;
+}
+
+/**
+ * The FTS5 phrase-quoted MATCH query for term when SQLite's trigram tokenizer
+ * can index it (at least 3 Unicode code points and no NUL byte), or null when
+ * the caller must fall back to LIKE.
+ */
+export function ftsTrigramQuery(term: string): string | null {
+  let codePoints = 0;
+  for (const ch of term) {
+    if (ch === '\0') return null;
+    codePoints++;
+  }
+  if (codePoints < 3) return null;
+  return `"${term.replace(/"/gu, '""')}"`;
+}
+
+/**
+ * Reverses likePattern (%...% with \, % and _ escaped by \), returning the
+ * original search term, or null when pattern is not a likePattern output.
+ */
+export function unescapeLikePattern(pattern: string): string | null {
+  if (pattern.length < 2 || pattern[0] !== '%') return null;
+  let out = '';
+  for (let i = 1; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      if (i + 1 >= pattern.length) return null;
+      out += pattern[++i]!;
+      continue;
+    }
+    if (ch === '%') {
+      return i === pattern.length - 1 ? out : null;
+    }
+    if (ch === '_') return null;
+    out += ch;
+  }
+  return null;
+}

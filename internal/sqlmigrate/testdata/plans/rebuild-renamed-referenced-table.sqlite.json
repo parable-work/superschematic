@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "dbf20087ef30b3289bb08d7c435450115bb9b1be92349c614443c614a129bf64",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "deeaa551e9a3ab19ab02a452030cdee62d2d14cb6024cfe7f88a8258e6e1923e",
+  "expanded": "7608c571a9f026517f70c7919a2b991f8cc030aaa6df9d761cfcdc5e4b580a6e",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "f35eb1ff5a5273abbe5f67498e2ec4a339a8771d6093d107d8ce57ca13549971",
   "renames": [
     "customer=buyer"
   ],
@@ -111,7 +111,7 @@
       "transactional": true
     }
   ],
-  "to": "5678768e27b6f634ebc3bfd43a1215b9e7161a1cd272342f77959d4c1761faed",
+  "to": "2517300d61c428abb7e02b0aeda015e10b0f69a805009584d1e6817f3bf13dc7",
   "toModel": null,
   "version": 1
 }

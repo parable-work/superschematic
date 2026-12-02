@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "7d85b67b8b7a586eeac8257122fa9129209002ece98800a50e0aae0791b1c3e5",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "042f35dbda2c6b896b4e8971bdb5f93bfa57c7c6911c090ec3530ed03fe05804",
   "renames": [
     "customer.email=customer.contact_email"
   ],
@@ -45,7 +45,7 @@
       "transactional": true
     }
   ],
-  "to": "b8021b3f8b795564b0793e0632480235415aa267151777a52a0f7d06e4348f3f",
+  "to": "bc3c4f6f30eefba27f907441172e8354689cd329c8806f59a6b87bd66a0bb0a5",
   "toModel": null,
   "version": 1
 }

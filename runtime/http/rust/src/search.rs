@@ -64,6 +64,72 @@ pub fn matches<S: AsRef<str>>(text: &str, terms: &[S]) -> bool {
         .all(|term| folded.contains(fold(term.as_ref()).as_str()))
 }
 
+/// The SQLite FTS5 trigram virtual table name for a `@searchField` table's
+/// `search_text` column (D62, #642).
+pub fn search_text_fts_table(table: &str) -> String {
+    format!("{table}_search_fts")
+}
+
+/// The FTS5 phrase-quoted `MATCH` query for `term` when SQLite's `trigram`
+/// tokenizer can index it (at least 3 Unicode scalar values and no NUL byte),
+/// or `None` when the caller must fall back to `LIKE`.
+pub fn fts_trigram_query(term: &str) -> Option<String> {
+    let mut chars = 0usize;
+    for c in term.chars() {
+        if c == '\0' {
+            return None;
+        }
+        chars += 1;
+    }
+    if chars < 3 {
+        return None;
+    }
+    let mut out = String::with_capacity(term.len() + 2);
+    out.push('"');
+    for c in term.chars() {
+        if c == '"' {
+            out.push('"');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    Some(out)
+}
+
+/// Reverses [`like_pattern`] (`%...%` with `\`, `%` and `_` escaped by `\`),
+/// returning the original search term, or `None` when `pattern` is not a
+/// [`like_pattern`] output.
+pub fn unescape_like_pattern(pattern: &str) -> Option<String> {
+    let bytes = pattern.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'%' {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() - 2);
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                if i + 1 >= bytes.len() {
+                    return None;
+                }
+                i += 1;
+                out.push(bytes[i]);
+            }
+            b'%' => {
+                return if i == bytes.len() - 1 {
+                    String::from_utf8(out).ok()
+                } else {
+                    None
+                };
+            }
+            b'_' => return None,
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +145,46 @@ mod tests {
         assert!(matches("Anvil, red", &terms("RED anvil")));
         assert!(!matches("500 off", &terms("50%")));
         assert!(matches::<&str>("anything", &[]));
+    }
+
+    #[test]
+    fn trigram_fts_helpers() {
+        assert_eq!(search_text_fts_table("product"), "product_search_fts");
+        assert_eq!(fts_trigram_query(""), None);
+        assert_eq!(fts_trigram_query("a"), None);
+        assert_eq!(fts_trigram_query("go"), None);
+        assert_eq!(fts_trigram_query("OR"), None);
+        assert_eq!(fts_trigram_query("\u{1f528}\u{1f528}"), None);
+        assert_eq!(fts_trigram_query("\u{1f44d}\u{1f3fd}"), None);
+        assert_eq!(fts_trigram_query("a\0bc"), None);
+        assert_eq!(fts_trigram_query("abc").as_deref(), Some("\"abc\""));
+        assert_eq!(fts_trigram_query("AND").as_deref(), Some("\"AND\""));
+        assert_eq!(fts_trigram_query("50%").as_deref(), Some("\"50%\""));
+        assert_eq!(fts_trigram_query("a\"b").as_deref(), Some("\"a\"\"b\""));
+        assert_eq!(
+            fts_trigram_query("\u{1f528}\u{1f528}\u{1f528}").as_deref(),
+            Some("\"\u{1f528}\u{1f528}\u{1f528}\"")
+        );
+
+        for term in [
+            "",
+            "a",
+            "go",
+            "anvil",
+            "50%",
+            "a_b",
+            r"c:\tools",
+            r"50%_off\",
+            "end\\",
+        ] {
+            assert_eq!(
+                unescape_like_pattern(&like_pattern(term)).as_deref(),
+                Some(term)
+            );
+        }
+        assert_eq!(unescape_like_pattern("anvil"), None);
+        assert_eq!(unescape_like_pattern(r"%foo\%"), None);
+        assert_eq!(unescape_like_pattern("%a%b%"), None);
+        assert_eq!(unescape_like_pattern("%a_b%"), None);
     }
 }

@@ -1,12 +1,33 @@
 {
   "dialect": "sqlite",
-  "expanded": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "810e6c093f5b4360bf3763e6097b801ecbfdc5e4d2037f5b602c1349b506f9d4",
+  "expanded": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "c03dd16e926d6d0ea6d1e4ea4e54e4c0d4f22e1142952a933ed4524683c018e2",
   "service": "shop-db",
   "steps": [
     {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql/product_search_fts",
+          "reason": "The raw SQL product_search_fts is no longer declared: the step runs its down; the planner cannot judge what it does.",
+          "subject": "rawSql/product_search_fts"
+        }
+      ],
       "index": 1,
+      "op": "undoRawSQL",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\""
+      ],
+      "subject": "rawSql/product_search_fts",
+      "transactional": true
+    },
+    {
+      "index": 2,
       "op": "dropColumn",
       "phase": "contract",
       "statements": [
