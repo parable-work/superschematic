@@ -17,6 +17,7 @@ type ReadOnlyOrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 }
 
 // OrderRepositoryInterface defines the contract for Order data access.
@@ -26,6 +27,7 @@ type OrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 	CreateOne(ctx context.Context, input *OrderCreate) (*types.Order, error)
 	CreateMany(ctx context.Context, inputs []*OrderCreate) ([]*types.Order, error)
 	UpsertOne(ctx context.Context, input *OrderCreate, on OrderUniqueKey, update *OrderUpdate) (*types.Order, error)
@@ -45,6 +47,7 @@ type ReadOnlyShipmentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ShipmentFilter, opts *ShipmentFindOptions) (*types.Shipment, error)
 	FindMany(ctx context.Context, filter *ShipmentFilter, opts *ShipmentFindOptions) ([]*types.Shipment, int, error)
 	FindPage(ctx context.Context, filter *ShipmentFilter, opts *ShipmentPageOptions) (*ShipmentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Shipment, error)
 }
 
 // ShipmentRepositoryInterface defines the contract for Shipment data access.
@@ -54,6 +57,7 @@ type ShipmentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ShipmentFilter, opts *ShipmentFindOptions) (*types.Shipment, error)
 	FindMany(ctx context.Context, filter *ShipmentFilter, opts *ShipmentFindOptions) ([]*types.Shipment, int, error)
 	FindPage(ctx context.Context, filter *ShipmentFilter, opts *ShipmentPageOptions) (*ShipmentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Shipment, error)
 	CreateOne(ctx context.Context, input *ShipmentCreate) (*types.Shipment, error)
 	CreateMany(ctx context.Context, inputs []*ShipmentCreate) ([]*types.Shipment, error)
 	UpsertOne(ctx context.Context, input *ShipmentCreate, on ShipmentUniqueKey, update *ShipmentUpdate) (*types.Shipment, error)
@@ -257,6 +261,10 @@ func (r *NoOpOrderRepository) FindPage(_ context.Context, _ *OrderFilter, _ *Ord
 	return &OrderPage{Rows: []*types.Order{}}, nil
 }
 
+func (r *NoOpOrderRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Order, error) {
+	return []*types.Order{}, nil
+}
+
 func (r *NoOpOrderRepository) CreateOne(_ context.Context, input *OrderCreate) (*types.Order, error) {
 	return input.row(), nil
 }
@@ -352,6 +360,10 @@ func (r *NoOpShipmentRepository) FindMany(_ context.Context, _ *ShipmentFilter, 
 
 func (r *NoOpShipmentRepository) FindPage(_ context.Context, _ *ShipmentFilter, _ *ShipmentPageOptions) (*ShipmentPage, error) {
 	return &ShipmentPage{Rows: []*types.Shipment{}}, nil
+}
+
+func (r *NoOpShipmentRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Shipment, error) {
+	return []*types.Shipment{}, nil
 }
 
 func (r *NoOpShipmentRepository) CreateOne(_ context.Context, input *ShipmentCreate) (*types.Shipment, error) {

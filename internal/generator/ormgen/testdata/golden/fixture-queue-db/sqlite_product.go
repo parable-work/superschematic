@@ -507,6 +507,25 @@ func (r *ProductSQLiteRepository) FindPage(ctx context.Context, filter *ProductF
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Product. Callers must select ProductSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *ProductSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Product, error) {
+	records, err := productSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Product rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, ProductFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Product{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *ProductSQLiteRepository) stampCreate(ctx context.Context, input *types.Product) error {
@@ -757,9 +776,6 @@ func (r *ProductSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 	key, ok := productSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Product has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Product", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

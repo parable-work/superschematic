@@ -525,6 +525,25 @@ func (r *OrderSQLiteRepository) FindPage(ctx context.Context, filter *OrderFilte
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Order. Callers must select OrderSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *OrderSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Order, error) {
+	records, err := orderSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Order rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, OrderFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Order{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *OrderSQLiteRepository) stampCreate(ctx context.Context, input *types.Order) error {
@@ -775,9 +794,6 @@ func (r *OrderSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 	key, ok := orderSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Order has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Order", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

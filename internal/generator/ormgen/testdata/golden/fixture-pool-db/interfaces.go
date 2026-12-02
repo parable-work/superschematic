@@ -18,6 +18,7 @@ type ReadOnlyAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 }
 
 // AccountRepositoryInterface defines the contract for Account data access.
@@ -27,6 +28,7 @@ type AccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 	CreateOne(ctx context.Context, input *AccountCreate) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*AccountCreate) ([]*types.Account, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate) (*types.Account, error)
@@ -217,6 +219,10 @@ func (r *NoOpAccountRepository) FindMany(_ context.Context, _ *AccountFilter, _ 
 
 func (r *NoOpAccountRepository) FindPage(_ context.Context, _ *AccountFilter, _ *AccountPageOptions) (*AccountPage, error) {
 	return &AccountPage{Rows: []*types.Account{}}, nil
+}
+
+func (r *NoOpAccountRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Account, error) {
+	return []*types.Account{}, nil
 }
 
 func (r *NoOpAccountRepository) CreateOne(_ context.Context, input *AccountCreate) (*types.Account, error) {

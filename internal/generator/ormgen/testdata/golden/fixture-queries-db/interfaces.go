@@ -17,6 +17,7 @@ type ReadOnlyAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 }
 
 // AccountRepositoryInterface defines the contract for Account data access.
@@ -26,6 +27,7 @@ type AccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 	CreateOne(ctx context.Context, input *types.Account) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*types.Account) ([]*types.Account, error)
 	UpsertOne(ctx context.Context, input *types.Account, on AccountUniqueKey, update *AccountUpdate) (*types.Account, error)
@@ -44,6 +46,7 @@ type ReadOnlyCategoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) (*types.Category, error)
 	FindMany(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) ([]*types.Category, int, error)
 	FindPage(ctx context.Context, filter *CategoryFilter, opts *CategoryPageOptions) (*CategoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Category, error)
 }
 
 // CategoryRepositoryInterface defines the contract for Category data access.
@@ -53,6 +56,7 @@ type CategoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) (*types.Category, error)
 	FindMany(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) ([]*types.Category, int, error)
 	FindPage(ctx context.Context, filter *CategoryFilter, opts *CategoryPageOptions) (*CategoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Category, error)
 	CreateOne(ctx context.Context, input *types.Category) (*types.Category, error)
 	CreateMany(ctx context.Context, inputs []*types.Category) ([]*types.Category, error)
 	UpsertOne(ctx context.Context, input *types.Category, on CategoryUniqueKey, update *CategoryUpdate) (*types.Category, error)
@@ -71,6 +75,7 @@ type ReadOnlyLineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 }
 
 // LineItemRepositoryInterface defines the contract for LineItem data access.
@@ -80,6 +85,7 @@ type LineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 	CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error)
 	CreateMany(ctx context.Context, inputs []*types.LineItem) ([]*types.LineItem, error)
 	UpsertOne(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate) (*types.LineItem, error)
@@ -98,6 +104,7 @@ type ReadOnlyTransferGroupRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupFindOptions) (*types.TransferGroup, error)
 	FindMany(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupFindOptions) ([]*types.TransferGroup, int, error)
 	FindPage(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupPageOptions) (*TransferGroupPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TransferGroup, error)
 }
 
 // TransferGroupRepositoryInterface defines the contract for TransferGroup data access.
@@ -107,6 +114,7 @@ type TransferGroupRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupFindOptions) (*types.TransferGroup, error)
 	FindMany(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupFindOptions) ([]*types.TransferGroup, int, error)
 	FindPage(ctx context.Context, filter *TransferGroupFilter, opts *TransferGroupPageOptions) (*TransferGroupPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TransferGroup, error)
 	CreateOne(ctx context.Context, input *types.TransferGroup) (*types.TransferGroup, error)
 	CreateMany(ctx context.Context, inputs []*types.TransferGroup) ([]*types.TransferGroup, error)
 	UpsertOne(ctx context.Context, input *types.TransferGroup, on TransferGroupUniqueKey, update *TransferGroupUpdate) (*types.TransferGroup, error)
@@ -349,6 +357,10 @@ func (r *NoOpAccountRepository) FindPage(_ context.Context, _ *AccountFilter, _ 
 	return &AccountPage{Rows: []*types.Account{}}, nil
 }
 
+func (r *NoOpAccountRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Account, error) {
+	return []*types.Account{}, nil
+}
+
 func (r *NoOpAccountRepository) CreateOne(_ context.Context, input *types.Account) (*types.Account, error) {
 	return input, nil
 }
@@ -429,6 +441,10 @@ func (r *NoOpCategoryRepository) FindMany(_ context.Context, _ *CategoryFilter, 
 
 func (r *NoOpCategoryRepository) FindPage(_ context.Context, _ *CategoryFilter, _ *CategoryPageOptions) (*CategoryPage, error) {
 	return &CategoryPage{Rows: []*types.Category{}}, nil
+}
+
+func (r *NoOpCategoryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Category, error) {
+	return []*types.Category{}, nil
 }
 
 func (r *NoOpCategoryRepository) CreateOne(_ context.Context, input *types.Category) (*types.Category, error) {
@@ -513,6 +529,10 @@ func (r *NoOpLineItemRepository) FindPage(_ context.Context, _ *LineItemFilter, 
 	return &LineItemPage{Rows: []*types.LineItem{}}, nil
 }
 
+func (r *NoOpLineItemRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LineItem, error) {
+	return []*types.LineItem{}, nil
+}
+
 func (r *NoOpLineItemRepository) CreateOne(_ context.Context, input *types.LineItem) (*types.LineItem, error) {
 	return input, nil
 }
@@ -593,6 +613,10 @@ func (r *NoOpTransferGroupRepository) FindMany(_ context.Context, _ *TransferGro
 
 func (r *NoOpTransferGroupRepository) FindPage(_ context.Context, _ *TransferGroupFilter, _ *TransferGroupPageOptions) (*TransferGroupPage, error) {
 	return &TransferGroupPage{Rows: []*types.TransferGroup{}}, nil
+}
+
+func (r *NoOpTransferGroupRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.TransferGroup, error) {
+	return []*types.TransferGroup{}, nil
 }
 
 func (r *NoOpTransferGroupRepository) CreateOne(_ context.Context, input *types.TransferGroup) (*types.TransferGroup, error) {

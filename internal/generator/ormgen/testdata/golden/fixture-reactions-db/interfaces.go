@@ -18,6 +18,7 @@ type ReadOnlyProjectRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProjectFilter, opts *ProjectFindOptions) (*types.Project, error)
 	FindMany(ctx context.Context, filter *ProjectFilter, opts *ProjectFindOptions) ([]*types.Project, int, error)
 	FindPage(ctx context.Context, filter *ProjectFilter, opts *ProjectPageOptions) (*ProjectPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Project, error)
 }
 
 // ProjectRepositoryInterface defines the contract for Project data access.
@@ -27,6 +28,7 @@ type ProjectRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProjectFilter, opts *ProjectFindOptions) (*types.Project, error)
 	FindMany(ctx context.Context, filter *ProjectFilter, opts *ProjectFindOptions) ([]*types.Project, int, error)
 	FindPage(ctx context.Context, filter *ProjectFilter, opts *ProjectPageOptions) (*ProjectPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Project, error)
 	CreateOne(ctx context.Context, input *ProjectCreate) (*types.Project, error)
 	CreateMany(ctx context.Context, inputs []*ProjectCreate) ([]*types.Project, error)
 	UpsertOne(ctx context.Context, input *ProjectCreate, on ProjectUniqueKey, update *ProjectUpdate) (*types.Project, error)
@@ -47,6 +49,7 @@ type ReadOnlyTaskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
 	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
 	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
 }
 
 // TaskRepositoryInterface defines the contract for Task data access.
@@ -56,6 +59,7 @@ type TaskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
 	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
 	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
 	CreateOne(ctx context.Context, input *TaskCreate) (*types.Task, error)
 	CreateMany(ctx context.Context, inputs []*TaskCreate) ([]*types.Task, error)
 	UpsertOne(ctx context.Context, input *TaskCreate, on TaskUniqueKey, update *TaskUpdate) (*types.Task, error)
@@ -259,6 +263,10 @@ func (r *NoOpProjectRepository) FindPage(_ context.Context, _ *ProjectFilter, _ 
 	return &ProjectPage{Rows: []*types.Project{}}, nil
 }
 
+func (r *NoOpProjectRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Project, error) {
+	return []*types.Project{}, nil
+}
+
 func (r *NoOpProjectRepository) CreateOne(_ context.Context, input *ProjectCreate) (*types.Project, error) {
 	return input.row(), nil
 }
@@ -360,6 +368,10 @@ func (r *NoOpTaskRepository) FindMany(_ context.Context, _ *TaskFilter, _ *TaskF
 
 func (r *NoOpTaskRepository) FindPage(_ context.Context, _ *TaskFilter, _ *TaskPageOptions) (*TaskPage, error) {
 	return &TaskPage{Rows: []*types.Task{}}, nil
+}
+
+func (r *NoOpTaskRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Task, error) {
+	return []*types.Task{}, nil
 }
 
 func (r *NoOpTaskRepository) CreateOne(_ context.Context, input *TaskCreate) (*types.Task, error) {

@@ -837,6 +837,25 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Account. Callers must select AccountSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *AccountSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Account, error) {
+	records, err := accountSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Account rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, AccountFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Account{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *AccountSQLiteRepository) stampCreate(ctx context.Context, input *types.Account) error {
@@ -1137,9 +1156,6 @@ func (r *AccountSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 	key, ok := accountSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Account has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Account", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

@@ -17,6 +17,7 @@ type ReadOnlyStepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 }
 
 // StepRepositoryInterface defines the contract for Step data access.
@@ -26,6 +27,7 @@ type StepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 	CreateOne(ctx context.Context, input *types.Step) (*types.Step, error)
 	CreateMany(ctx context.Context, inputs []*types.Step) ([]*types.Step, error)
 	UpsertOne(ctx context.Context, input *types.Step, on StepUniqueKey, update *StepUpdate) (*types.Step, error)
@@ -215,6 +217,10 @@ func (r *NoOpStepRepository) FindMany(_ context.Context, _ *StepFilter, _ *StepF
 
 func (r *NoOpStepRepository) FindPage(_ context.Context, _ *StepFilter, _ *StepPageOptions) (*StepPage, error) {
 	return &StepPage{Rows: []*types.Step{}}, nil
+}
+
+func (r *NoOpStepRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Step, error) {
+	return []*types.Step{}, nil
 }
 
 func (r *NoOpStepRepository) CreateOne(_ context.Context, input *types.Step) (*types.Step, error) {

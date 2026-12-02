@@ -17,6 +17,7 @@ type ReadOnlyAddressRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AddressFilter, opts *AddressFindOptions) (*types.Address, error)
 	FindMany(ctx context.Context, filter *AddressFilter, opts *AddressFindOptions) ([]*types.Address, int, error)
 	FindPage(ctx context.Context, filter *AddressFilter, opts *AddressPageOptions) (*AddressPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Address, error)
 }
 
 // AddressRepositoryInterface defines the contract for Address data access.
@@ -26,6 +27,7 @@ type AddressRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AddressFilter, opts *AddressFindOptions) (*types.Address, error)
 	FindMany(ctx context.Context, filter *AddressFilter, opts *AddressFindOptions) ([]*types.Address, int, error)
 	FindPage(ctx context.Context, filter *AddressFilter, opts *AddressPageOptions) (*AddressPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Address, error)
 	CreateOne(ctx context.Context, input *types.Address) (*types.Address, error)
 	CreateMany(ctx context.Context, inputs []*types.Address) ([]*types.Address, error)
 	UpsertOne(ctx context.Context, input *types.Address, on AddressUniqueKey, update *AddressUpdate) (*types.Address, error)
@@ -44,6 +46,7 @@ type ReadOnlyBoardRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) (*types.Board, error)
 	FindMany(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) ([]*types.Board, int, error)
 	FindPage(ctx context.Context, filter *BoardFilter, opts *BoardPageOptions) (*BoardPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Board, error)
 }
 
 // BoardRepositoryInterface defines the contract for Board data access.
@@ -53,6 +56,7 @@ type BoardRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) (*types.Board, error)
 	FindMany(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) ([]*types.Board, int, error)
 	FindPage(ctx context.Context, filter *BoardFilter, opts *BoardPageOptions) (*BoardPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Board, error)
 	CreateOne(ctx context.Context, input *types.Board) (*types.Board, error)
 	CreateMany(ctx context.Context, inputs []*types.Board) ([]*types.Board, error)
 	UpsertOne(ctx context.Context, input *types.Board, on BoardUniqueKey, update *BoardUpdate) (*types.Board, error)
@@ -71,6 +75,7 @@ type ReadOnlyCustomerRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) (*types.Customer, error)
 	FindMany(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) ([]*types.Customer, int, error)
 	FindPage(ctx context.Context, filter *CustomerFilter, opts *CustomerPageOptions) (*CustomerPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Customer, error)
 }
 
 // CustomerRepositoryInterface defines the contract for Customer data access.
@@ -80,6 +85,7 @@ type CustomerRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) (*types.Customer, error)
 	FindMany(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) ([]*types.Customer, int, error)
 	FindPage(ctx context.Context, filter *CustomerFilter, opts *CustomerPageOptions) (*CustomerPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Customer, error)
 	CreateOne(ctx context.Context, input *CustomerCreate) (*types.Customer, error)
 	CreateMany(ctx context.Context, inputs []*CustomerCreate) ([]*types.Customer, error)
 	UpsertOne(ctx context.Context, input *CustomerCreate, on CustomerUniqueKey, update *CustomerUpdate) (*types.Customer, error)
@@ -100,6 +106,7 @@ type ReadOnlyCustomerProfileRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfileFindOptions) (*types.CustomerProfile, error)
 	FindMany(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfileFindOptions) ([]*types.CustomerProfile, int, error)
 	FindPage(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfilePageOptions) (*CustomerProfilePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.CustomerProfile, error)
 }
 
 // CustomerProfileRepositoryInterface defines the contract for CustomerProfile data access.
@@ -109,6 +116,7 @@ type CustomerProfileRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfileFindOptions) (*types.CustomerProfile, error)
 	FindMany(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfileFindOptions) ([]*types.CustomerProfile, int, error)
 	FindPage(ctx context.Context, filter *CustomerProfileFilter, opts *CustomerProfilePageOptions) (*CustomerProfilePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.CustomerProfile, error)
 	CreateOne(ctx context.Context, input *types.CustomerProfile) (*types.CustomerProfile, error)
 	CreateMany(ctx context.Context, inputs []*types.CustomerProfile) ([]*types.CustomerProfile, error)
 	UpsertOne(ctx context.Context, input *types.CustomerProfile, on CustomerProfileUniqueKey, update *CustomerProfileUpdate) (*types.CustomerProfile, error)
@@ -127,6 +135,7 @@ type ReadOnlyDocumentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) (*types.Document, error)
 	FindMany(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) ([]*types.Document, int, error)
 	FindPage(ctx context.Context, filter *DocumentFilter, opts *DocumentPageOptions) (*DocumentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Document, error)
 }
 
 // DocumentRepositoryInterface defines the contract for Document data access.
@@ -136,6 +145,7 @@ type DocumentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) (*types.Document, error)
 	FindMany(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) ([]*types.Document, int, error)
 	FindPage(ctx context.Context, filter *DocumentFilter, opts *DocumentPageOptions) (*DocumentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Document, error)
 	CreateOne(ctx context.Context, input *types.Document) (*types.Document, error)
 	CreateMany(ctx context.Context, inputs []*types.Document) ([]*types.Document, error)
 	UpsertOne(ctx context.Context, input *types.Document, on DocumentUniqueKey, update *DocumentUpdate) (*types.Document, error)
@@ -154,6 +164,7 @@ type ReadOnlyDocumentLabelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelFindOptions) (*types.DocumentLabel, error)
 	FindMany(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelFindOptions) ([]*types.DocumentLabel, int, error)
 	FindPage(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelPageOptions) (*DocumentLabelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.DocumentLabel, error)
 }
 
 // DocumentLabelRepositoryInterface defines the contract for DocumentLabel data access.
@@ -163,6 +174,7 @@ type DocumentLabelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelFindOptions) (*types.DocumentLabel, error)
 	FindMany(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelFindOptions) ([]*types.DocumentLabel, int, error)
 	FindPage(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelPageOptions) (*DocumentLabelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.DocumentLabel, error)
 	CreateOne(ctx context.Context, input *types.DocumentLabel) (*types.DocumentLabel, error)
 	CreateMany(ctx context.Context, inputs []*types.DocumentLabel) ([]*types.DocumentLabel, error)
 	UpsertOne(ctx context.Context, input *types.DocumentLabel, on DocumentLabelUniqueKey, update *DocumentLabelUpdate) (*types.DocumentLabel, error)
@@ -181,6 +193,7 @@ type ReadOnlyLabelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelFilter, opts *LabelFindOptions) (*types.Label, error)
 	FindMany(ctx context.Context, filter *LabelFilter, opts *LabelFindOptions) ([]*types.Label, int, error)
 	FindPage(ctx context.Context, filter *LabelFilter, opts *LabelPageOptions) (*LabelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Label, error)
 }
 
 // LabelRepositoryInterface defines the contract for Label data access.
@@ -190,6 +203,7 @@ type LabelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelFilter, opts *LabelFindOptions) (*types.Label, error)
 	FindMany(ctx context.Context, filter *LabelFilter, opts *LabelFindOptions) ([]*types.Label, int, error)
 	FindPage(ctx context.Context, filter *LabelFilter, opts *LabelPageOptions) (*LabelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Label, error)
 	CreateOne(ctx context.Context, input *types.Label) (*types.Label, error)
 	CreateMany(ctx context.Context, inputs []*types.Label) ([]*types.Label, error)
 	UpsertOne(ctx context.Context, input *types.Label, on LabelUniqueKey, update *LabelUpdate) (*types.Label, error)
@@ -210,6 +224,7 @@ type ReadOnlyLabelCodeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodeFindOptions) (*types.LabelCode, error)
 	FindMany(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodeFindOptions) ([]*types.LabelCode, int, error)
 	FindPage(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodePageOptions) (*LabelCodePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelCode, error)
 }
 
 // LabelCodeRepositoryInterface defines the contract for LabelCode data access.
@@ -219,6 +234,7 @@ type LabelCodeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodeFindOptions) (*types.LabelCode, error)
 	FindMany(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodeFindOptions) ([]*types.LabelCode, int, error)
 	FindPage(ctx context.Context, filter *LabelCodeFilter, opts *LabelCodePageOptions) (*LabelCodePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelCode, error)
 	CreateOne(ctx context.Context, input *types.LabelCode) (*types.LabelCode, error)
 	CreateMany(ctx context.Context, inputs []*types.LabelCode) ([]*types.LabelCode, error)
 	UpsertOne(ctx context.Context, input *types.LabelCode, on LabelCodeUniqueKey, update *LabelCodeUpdate) (*types.LabelCode, error)
@@ -237,6 +253,7 @@ type ReadOnlyLabelNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelNoteFilter, opts *LabelNoteFindOptions) (*types.LabelNote, error)
 	FindMany(ctx context.Context, filter *LabelNoteFilter, opts *LabelNoteFindOptions) ([]*types.LabelNote, int, error)
 	FindPage(ctx context.Context, filter *LabelNoteFilter, opts *LabelNotePageOptions) (*LabelNotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelNote, error)
 }
 
 // LabelNoteRepositoryInterface defines the contract for LabelNote data access.
@@ -246,6 +263,7 @@ type LabelNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelNoteFilter, opts *LabelNoteFindOptions) (*types.LabelNote, error)
 	FindMany(ctx context.Context, filter *LabelNoteFilter, opts *LabelNoteFindOptions) ([]*types.LabelNote, int, error)
 	FindPage(ctx context.Context, filter *LabelNoteFilter, opts *LabelNotePageOptions) (*LabelNotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelNote, error)
 	CreateOne(ctx context.Context, input *types.LabelNote) (*types.LabelNote, error)
 	CreateMany(ctx context.Context, inputs []*types.LabelNote) ([]*types.LabelNote, error)
 	UpsertOne(ctx context.Context, input *types.LabelNote, on LabelNoteUniqueKey, update *LabelNoteUpdate) (*types.LabelNote, error)
@@ -265,6 +283,7 @@ type ReadOnlyLabelPairRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelPairFilter, opts *LabelPairFindOptions) (*types.LabelPair, error)
 	FindMany(ctx context.Context, filter *LabelPairFilter, opts *LabelPairFindOptions) ([]*types.LabelPair, int, error)
 	FindPage(ctx context.Context, filter *LabelPairFilter, opts *LabelPairPageOptions) (*LabelPairPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelPair, error)
 }
 
 // LabelPairRepositoryInterface defines the contract for LabelPair data access.
@@ -274,6 +293,7 @@ type LabelPairRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelPairFilter, opts *LabelPairFindOptions) (*types.LabelPair, error)
 	FindMany(ctx context.Context, filter *LabelPairFilter, opts *LabelPairFindOptions) ([]*types.LabelPair, int, error)
 	FindPage(ctx context.Context, filter *LabelPairFilter, opts *LabelPairPageOptions) (*LabelPairPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelPair, error)
 	CreateOne(ctx context.Context, input *types.LabelPair) (*types.LabelPair, error)
 	CreateMany(ctx context.Context, inputs []*types.LabelPair) ([]*types.LabelPair, error)
 	UpsertOne(ctx context.Context, input *types.LabelPair, on LabelPairUniqueKey, update *LabelPairUpdate) (*types.LabelPair, error)
@@ -292,6 +312,7 @@ type ReadOnlyLabelSlotRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotFindOptions) (*types.LabelSlot, error)
 	FindMany(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotFindOptions) ([]*types.LabelSlot, int, error)
 	FindPage(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotPageOptions) (*LabelSlotPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelSlot, error)
 }
 
 // LabelSlotRepositoryInterface defines the contract for LabelSlot data access.
@@ -301,6 +322,7 @@ type LabelSlotRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotFindOptions) (*types.LabelSlot, error)
 	FindMany(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotFindOptions) ([]*types.LabelSlot, int, error)
 	FindPage(ctx context.Context, filter *LabelSlotFilter, opts *LabelSlotPageOptions) (*LabelSlotPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LabelSlot, error)
 	CreateOne(ctx context.Context, input *types.LabelSlot) (*types.LabelSlot, error)
 	CreateMany(ctx context.Context, inputs []*types.LabelSlot) ([]*types.LabelSlot, error)
 	UpsertOne(ctx context.Context, input *types.LabelSlot, on LabelSlotUniqueKey, update *LabelSlotUpdate) (*types.LabelSlot, error)
@@ -319,6 +341,7 @@ type ReadOnlyPurchaseRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PurchaseFilter, opts *PurchaseFindOptions) (*types.Purchase, error)
 	FindMany(ctx context.Context, filter *PurchaseFilter, opts *PurchaseFindOptions) ([]*types.Purchase, int, error)
 	FindPage(ctx context.Context, filter *PurchaseFilter, opts *PurchasePageOptions) (*PurchasePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Purchase, error)
 }
 
 // PurchaseRepositoryInterface defines the contract for Purchase data access.
@@ -328,6 +351,7 @@ type PurchaseRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PurchaseFilter, opts *PurchaseFindOptions) (*types.Purchase, error)
 	FindMany(ctx context.Context, filter *PurchaseFilter, opts *PurchaseFindOptions) ([]*types.Purchase, int, error)
 	FindPage(ctx context.Context, filter *PurchaseFilter, opts *PurchasePageOptions) (*PurchasePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Purchase, error)
 	CreateOne(ctx context.Context, input *types.Purchase) (*types.Purchase, error)
 	CreateMany(ctx context.Context, inputs []*types.Purchase) ([]*types.Purchase, error)
 	UpsertOne(ctx context.Context, input *types.Purchase, on PurchaseUniqueKey, update *PurchaseUpdate) (*types.Purchase, error)
@@ -346,6 +370,7 @@ type ReadOnlySubscriptionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionFindOptions) (*types.Subscription, error)
 	FindMany(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionFindOptions) ([]*types.Subscription, int, error)
 	FindPage(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionPageOptions) (*SubscriptionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Subscription, error)
 }
 
 // SubscriptionRepositoryInterface defines the contract for Subscription data access.
@@ -355,6 +380,7 @@ type SubscriptionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionFindOptions) (*types.Subscription, error)
 	FindMany(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionFindOptions) ([]*types.Subscription, int, error)
 	FindPage(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionPageOptions) (*SubscriptionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Subscription, error)
 	CreateOne(ctx context.Context, input *types.Subscription) (*types.Subscription, error)
 	CreateMany(ctx context.Context, inputs []*types.Subscription) ([]*types.Subscription, error)
 	UpsertOne(ctx context.Context, input *types.Subscription, on SubscriptionUniqueKey, update *SubscriptionUpdate) (*types.Subscription, error)
@@ -667,6 +693,10 @@ func (r *NoOpAddressRepository) FindPage(_ context.Context, _ *AddressFilter, _ 
 	return &AddressPage{Rows: []*types.Address{}}, nil
 }
 
+func (r *NoOpAddressRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Address, error) {
+	return []*types.Address{}, nil
+}
+
 func (r *NoOpAddressRepository) CreateOne(_ context.Context, input *types.Address) (*types.Address, error) {
 	return input, nil
 }
@@ -749,6 +779,10 @@ func (r *NoOpBoardRepository) FindPage(_ context.Context, _ *BoardFilter, _ *Boa
 	return &BoardPage{Rows: []*types.Board{}}, nil
 }
 
+func (r *NoOpBoardRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Board, error) {
+	return []*types.Board{}, nil
+}
+
 func (r *NoOpBoardRepository) CreateOne(_ context.Context, input *types.Board) (*types.Board, error) {
 	return input, nil
 }
@@ -829,6 +863,10 @@ func (r *NoOpCustomerRepository) FindMany(_ context.Context, _ *CustomerFilter, 
 
 func (r *NoOpCustomerRepository) FindPage(_ context.Context, _ *CustomerFilter, _ *CustomerPageOptions) (*CustomerPage, error) {
 	return &CustomerPage{Rows: []*types.Customer{}}, nil
+}
+
+func (r *NoOpCustomerRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Customer, error) {
+	return []*types.Customer{}, nil
 }
 
 func (r *NoOpCustomerRepository) CreateOne(_ context.Context, input *CustomerCreate) (*types.Customer, error) {
@@ -932,6 +970,10 @@ func (r *NoOpCustomerProfileRepository) FindPage(_ context.Context, _ *CustomerP
 	return &CustomerProfilePage{Rows: []*types.CustomerProfile{}}, nil
 }
 
+func (r *NoOpCustomerProfileRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.CustomerProfile, error) {
+	return []*types.CustomerProfile{}, nil
+}
+
 func (r *NoOpCustomerProfileRepository) CreateOne(_ context.Context, input *types.CustomerProfile) (*types.CustomerProfile, error) {
 	return input, nil
 }
@@ -1012,6 +1054,10 @@ func (r *NoOpDocumentRepository) FindMany(_ context.Context, _ *DocumentFilter, 
 
 func (r *NoOpDocumentRepository) FindPage(_ context.Context, _ *DocumentFilter, _ *DocumentPageOptions) (*DocumentPage, error) {
 	return &DocumentPage{Rows: []*types.Document{}}, nil
+}
+
+func (r *NoOpDocumentRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Document, error) {
+	return []*types.Document{}, nil
 }
 
 func (r *NoOpDocumentRepository) CreateOne(_ context.Context, input *types.Document) (*types.Document, error) {
@@ -1096,6 +1142,10 @@ func (r *NoOpDocumentLabelRepository) FindPage(_ context.Context, _ *DocumentLab
 	return &DocumentLabelPage{Rows: []*types.DocumentLabel{}}, nil
 }
 
+func (r *NoOpDocumentLabelRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.DocumentLabel, error) {
+	return []*types.DocumentLabel{}, nil
+}
+
 func (r *NoOpDocumentLabelRepository) CreateOne(_ context.Context, input *types.DocumentLabel) (*types.DocumentLabel, error) {
 	return input, nil
 }
@@ -1176,6 +1226,10 @@ func (r *NoOpLabelRepository) FindMany(_ context.Context, _ *LabelFilter, _ *Lab
 
 func (r *NoOpLabelRepository) FindPage(_ context.Context, _ *LabelFilter, _ *LabelPageOptions) (*LabelPage, error) {
 	return &LabelPage{Rows: []*types.Label{}}, nil
+}
+
+func (r *NoOpLabelRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Label, error) {
+	return []*types.Label{}, nil
 }
 
 func (r *NoOpLabelRepository) CreateOne(_ context.Context, input *types.Label) (*types.Label, error) {
@@ -1268,6 +1322,10 @@ func (r *NoOpLabelCodeRepository) FindPage(_ context.Context, _ *LabelCodeFilter
 	return &LabelCodePage{Rows: []*types.LabelCode{}}, nil
 }
 
+func (r *NoOpLabelCodeRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LabelCode, error) {
+	return []*types.LabelCode{}, nil
+}
+
 func (r *NoOpLabelCodeRepository) CreateOne(_ context.Context, input *types.LabelCode) (*types.LabelCode, error) {
 	return input, nil
 }
@@ -1348,6 +1406,10 @@ func (r *NoOpLabelNoteRepository) FindMany(_ context.Context, _ *LabelNoteFilter
 
 func (r *NoOpLabelNoteRepository) FindPage(_ context.Context, _ *LabelNoteFilter, _ *LabelNotePageOptions) (*LabelNotePage, error) {
 	return &LabelNotePage{Rows: []*types.LabelNote{}}, nil
+}
+
+func (r *NoOpLabelNoteRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LabelNote, error) {
+	return []*types.LabelNote{}, nil
 }
 
 func (r *NoOpLabelNoteRepository) CreateOne(_ context.Context, input *types.LabelNote) (*types.LabelNote, error) {
@@ -1436,6 +1498,10 @@ func (r *NoOpLabelPairRepository) FindPage(_ context.Context, _ *LabelPairFilter
 	return &LabelPairPage{Rows: []*types.LabelPair{}}, nil
 }
 
+func (r *NoOpLabelPairRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LabelPair, error) {
+	return []*types.LabelPair{}, nil
+}
+
 func (r *NoOpLabelPairRepository) CreateOne(_ context.Context, input *types.LabelPair) (*types.LabelPair, error) {
 	return input, nil
 }
@@ -1516,6 +1582,10 @@ func (r *NoOpLabelSlotRepository) FindMany(_ context.Context, _ *LabelSlotFilter
 
 func (r *NoOpLabelSlotRepository) FindPage(_ context.Context, _ *LabelSlotFilter, _ *LabelSlotPageOptions) (*LabelSlotPage, error) {
 	return &LabelSlotPage{Rows: []*types.LabelSlot{}}, nil
+}
+
+func (r *NoOpLabelSlotRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LabelSlot, error) {
+	return []*types.LabelSlot{}, nil
 }
 
 func (r *NoOpLabelSlotRepository) CreateOne(_ context.Context, input *types.LabelSlot) (*types.LabelSlot, error) {
@@ -1600,6 +1670,10 @@ func (r *NoOpPurchaseRepository) FindPage(_ context.Context, _ *PurchaseFilter, 
 	return &PurchasePage{Rows: []*types.Purchase{}}, nil
 }
 
+func (r *NoOpPurchaseRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Purchase, error) {
+	return []*types.Purchase{}, nil
+}
+
 func (r *NoOpPurchaseRepository) CreateOne(_ context.Context, input *types.Purchase) (*types.Purchase, error) {
 	return input, nil
 }
@@ -1680,6 +1754,10 @@ func (r *NoOpSubscriptionRepository) FindMany(_ context.Context, _ *Subscription
 
 func (r *NoOpSubscriptionRepository) FindPage(_ context.Context, _ *SubscriptionFilter, _ *SubscriptionPageOptions) (*SubscriptionPage, error) {
 	return &SubscriptionPage{Rows: []*types.Subscription{}}, nil
+}
+
+func (r *NoOpSubscriptionRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Subscription, error) {
+	return []*types.Subscription{}, nil
 }
 
 func (r *NoOpSubscriptionRepository) CreateOne(_ context.Context, input *types.Subscription) (*types.Subscription, error) {

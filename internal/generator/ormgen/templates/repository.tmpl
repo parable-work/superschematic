@@ -715,6 +715,16 @@ var {{ .TypeName }}QuotedFields = map[string]string{
 	{{- end }}
 }
 
+// {{ .TypeName }}SQL holds the quoted table name and SELECT column list for
+// raw queries decoded through {{ .Name }}.QueryRows.
+var {{ .TypeName }}SQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   {{ goRawString .QuotedTableName }},
+	Columns: {{ goRawString .SQL.Columns }},
+}
+
 // {{ lowerFirst .TypeName }}SortColumns are the columns of {{ .TypeName }}'s sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -2898,6 +2908,29 @@ var {{ lowerFirst .TypeName }}UniqueKeys = map[{{ .TypeName }}UniqueKey]struct {
 	{{ .Const }}: { {{- goRawString .Conflict }}, {{ goRawString .Keep }}, {{ goRawString .Rows }}, {{ goRawString .Held }}, []string{ {{- range $i, $c := .QuotedColumns }}{{ if $i }}, {{ end }}{{ goRawString $c }}{{ end -}} } },
 	{{- end }}
 }
+{{- if .HasExpressionKeys }}
+
+// {{ lowerFirst .TypeName }}ExprKeys are the expression-index unique keys of
+// {{ .TypeName }}, with their SQL expression, column cast types, batched
+// evaluation query, and batched ordinality lookup query (D105).
+type {{ lowerFirst .TypeName }}ExprKey struct {
+	exprSQL, evalSQL, rowsSQL string
+	colTypes                  []string
+}
+
+var {{ lowerFirst .TypeName }}ExprKeys = map[{{ .TypeName }}UniqueKey]{{ lowerFirst .TypeName }}ExprKey{
+	{{- range .UniqueKeys }}
+	{{- if .Expression }}
+	{{ .Const }}: {
+		exprSQL:  {{ goRawString .ExpressionSQL }},
+		evalSQL:  {{ goRawString .ExprEval }},
+		rowsSQL:  {{ goRawString .ExprRows }},
+		colTypes: []string{ {{- range $i, $t := .ColumnTypes }}{{ if $i }}, {{ end }}{{ goRawString $t }}{{ end -}} },
+	},
+	{{- end }}
+	{{- end }}
+}
+{{- end }}
 
 // {{ lowerFirst .TypeName }}KeyOf is the text of row's values of the unique key on, as
 // UpsertMany matches the rows a statement returns to its inputs, or false
@@ -2922,15 +2955,15 @@ func (r *{{ .Name }}) database() *Database {
 	return r.db
 }
 {{- end }}
-{{- if not .Released }}
 
-// scanReturned scans a row of every column of {{ .TypeName }}, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *{{ .Name }}) scanReturned(row pgx.Row, inserted *bool) (*types.{{ .TypeName }}, error) {
+// scanReturned scans a row of every column of {{ .TypeName }} in {{ .TypeName }}SQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *{{ .Name }}) scanReturned(row pgx.Row, extra ...any) (*types.{{ .TypeName }}, error) {
 	result := &types.{{ .TypeName }}{}
 	{{- if eq (len .OrderedMembers) 0 }}
-	if inserted != nil {
-		if err := row.Scan(inserted); err != nil {
+	if len(extra) > 0 {
+		if err := row.Scan(extra...); err != nil {
 			return nil, err
 		}
 	}
@@ -2952,8 +2985,8 @@ func (r *{{ .Name }}) scanReturned(row pgx.Row, inserted *bool) (*types.{{ .Type
 		{{ template "scanArgForMember" $member }}
 		{{- end }}
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2986,6 +3019,37 @@ func (r *{{ .Name }}) scanReturned(row pgx.Row, inserted *bool) (*types.{{ .Type
 	return result, nil
 	{{- end }}
 }
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.{{ .TypeName }} (opening any Encrypted<T> fields as FindMany does).
+// Callers must select {{ .TypeName }}SQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *{{ .Name }}) QueryRows(ctx context.Context, query string, args ...any) ([]*types.{{ .TypeName }}, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query {{ .TypeName }} rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.{{ .TypeName }}{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan {{ .TypeName }} row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating {{ .TypeName }} rows: %w", err)
+	}
+	return results, nil
+}
+{{- if not .Released }}
 
 {{- if .HasBehaviors }}
 {{- if not .NoUpsert }}
@@ -3020,15 +3084,11 @@ func (r *{{ .Name }}) UpsertOne(ctx context.Context, input *types.{{ .TypeName }
 // none is open.
 func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *types.{{ .TypeName }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
 	var none UpsertResult[*types.{{ .TypeName }}]
-	key, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]
-	if !ok {
+	if _, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "{{ .TypeName }}", string(on))
 	}
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
@@ -3386,9 +3446,6 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	setClauses = []string{key.keep}
 	where := upsertWhere({{ goRawString .SQL.LiveCondition }}, compareCurrent, compareNext, true)
 	if sets {
-		if key.rows == "" {
-			return nil, fmt.Errorf("orm: UpsertOne of {{ .TypeName }} on %s, a unique index over an expression: an upsert of a table that composes behaviors updates the row the key holds through the core (D103), and needs a key over columns to find it; upsert on another key", string(on))
-		}
 		values = values[:inserts]
 		where = upsertWhere({{ goRawString .SQL.LiveCondition }}, nil, nil, true)
 	}
@@ -3537,9 +3594,6 @@ func (r *{{ .Name }}) UpsertMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	if !ok {
 		return nil, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "{{ .TypeName }}", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -3557,7 +3611,7 @@ func (r *{{ .Name }}) UpsertMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.{{ .TypeName }}]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged{{ range .EncryptedFields }} && !update.{{ toGoName .Name }}{{ end }} && update != ({{ .TypeName }}Fields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged{{ range .EncryptedFields }} && !update.{{ toGoName .Name }}{{ end }} && update != ({{ .TypeName }}Fields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.{{ .TypeName }}], error) {
@@ -3730,6 +3784,144 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 			strings.Join(assignments, ", "),
 			{{ if .UpsertsThroughCore }}where{{ else }}upsertWhere({{ goRawString .SQL.LiveCondition }}, compareCurrent, compareNext, onlyIfChanged || len(setClauses) == 0){{ end }},
 		)
+		{{- if .HasExpressionKeys }}
+		matched := make([]*UpsertResult[*types.{{ .TypeName }}], len(prepared))
+		if ek, isExpr := {{ lowerFirst .TypeName }}ExprKeys[on]; isExpr {
+			query += ", CAST((" + ek.exprSQL + ") AS TEXT) AS _upsert_key"
+			returned, inserted, exprKeys, err := r.upsertReturnedExpr(ctx, query, values)
+			if err != nil {
+				return nil, err
+			}
+			keys := make([]string, len(prepared))
+			set := make([]bool, len(prepared))
+			if len(returned) > 0 {
+				var keyedIdx []int
+				var keyedCells [][]any
+				for i := range prepared {
+					if cells, ok := upsertCellValues(rows[i], key.columns); ok {
+						keyedIdx = append(keyedIdx, i)
+						keyedCells = append(keyedCells, cells)
+					}
+				}
+				if len(keyedIdx) > 0 {
+					evals, err := r.evalExprKeys(ctx, ek, keyedCells)
+					if err != nil {
+						return nil, err
+					}
+					for ord, i := range keyedIdx {
+						if evals[ord] != nil {
+							keys[i], set[i] = *evals[ord], true
+						}
+					}
+				}
+			}
+			matcher := newUpsertMatcher(keys, set)
+			for n, row := range returned {
+				text, ok := "", false
+				if exprKeys[n] != nil {
+					text, ok = *exprKeys[n], true
+				}
+				i := matcher.take(text, ok)
+				if i < 0 {
+					return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", string(on))
+				}
+				status := UpsertUnchanged
+				if inserted[n] {
+					status = UpsertInserted
+				}{{ if not .UpsertsThroughCore }} else if len(setClauses) > 0 {
+					status = UpsertUpdated
+				}{{ end }}
+				matched[i] = &UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status}
+			}
+			var left []int
+			for i := range matched {
+				if matched[i] == nil {
+					left = append(left, i)
+				}
+			}
+			if len(left) > 0 {
+				{{- if not .UpsertsThroughCore }}
+				if !onlyIfChanged && len(setClauses) > 0 {
+					return nil, fmt.Errorf("the {{ .TypeName }} row that holds the %s of input %d is deleted: %w", string(on), start+left[0], ErrNotFound)
+				}
+				{{- end }}
+				keyValues := make([][]any, len(left))
+				for n, i := range left {
+					cells, ok := upsertCellValues(rows[i], key.columns)
+					if !ok {
+						return nil, fmt.Errorf("no {{ .TypeName }} row holds an unset %s: %w", string(on), ErrNotFound)
+					}
+					keyValues[n] = cells
+				}
+				found, err := r.exprRowsOfKeys(ctx, on, ek, keyValues)
+				if err != nil {
+					return nil, err
+				}
+				for n, i := range left {
+					matched[i] = &UpsertResult[*types.{{ .TypeName }}]{Row: found[n], Status: UpsertUnchanged}
+				}
+			}
+		} else {
+			returned, inserted, err := r.upsertReturned(ctx, query, values)
+			if err != nil {
+				return nil, err
+			}
+
+			// A row is its input's by the key's values; an input that sets none
+			// of them, whose key the database generates, takes the next row whose
+			// key no input holds, as the rows come back in the inputs' order.
+			keys := make([]string, len(prepared))
+			set := make([]bool, len(prepared))
+			for i, input := range prepared {
+				keys[i], set[i] = {{ lowerFirst .TypeName }}KeyOf(on, input)
+			}
+			matcher := newUpsertMatcher(keys, set)
+			for n, row := range returned {
+				text, ok := {{ lowerFirst .TypeName }}KeyOf(on, row)
+				i := matcher.take(text, ok)
+				if i < 0 {
+					return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", string(on))
+				}
+				status := UpsertUnchanged
+				if inserted[n] {
+					status = UpsertInserted
+				}{{ if not .UpsertsThroughCore }} else if len(setClauses) > 0 {
+					status = UpsertUpdated
+				}{{ end }}
+				matched[i] = &UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status}
+			}
+
+			var left []int
+			for i := range matched {
+				if matched[i] == nil {
+					left = append(left, i)
+				}
+			}
+			if len(left) > 0 {
+				{{- if not .UpsertsThroughCore }}
+				if !onlyIfChanged && len(setClauses) > 0 {
+					return nil, fmt.Errorf("the {{ .TypeName }} row that holds the %s of input %d is deleted: %w", string(on), start+left[0], ErrNotFound)
+				}
+				{{- end }}
+				keyValues := make([][]any, len(left))
+				wanted := make([]*types.{{ .TypeName }}, len(left))
+				for n, i := range left {
+					cells, ok := upsertCellValues(rows[i], key.columns)
+					if !ok {
+						return nil, fmt.Errorf("no {{ .TypeName }} row holds an unset %s: %w", string(on), ErrNotFound)
+					}
+					keyValues[n], wanted[n] = cells, prepared[i]
+				}
+				found, err := r.rowsOfKeys(ctx, on, keyValues, wanted)
+				if err != nil {
+					return nil, err
+				}
+				for n, i := range left {
+					matched[i] = &UpsertResult[*types.{{ .TypeName }}]{Row: found[n], Status: UpsertUnchanged}
+				}
+			}
+		}
+		{{- else }}
 		returned, inserted, err := r.upsertReturned(ctx, query, values)
 		if err != nil {
 			return nil, err
@@ -3799,7 +3991,13 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 				matched[i] = &UpsertResult[*types.{{ .TypeName }}]{Row: found[n], Status: UpsertUnchanged}
 			}
 		}
-		for {{ if or .EncryptedFields .UpsertsThroughCore }}i{{ else }}_{{ end }}, result := range matched {
+		{{- end }}
+		{{- if and .EncryptedFields (not .UpsertsThroughCore) }}
+		if err := r.resealMany(ctx, matched, chunk, update); err != nil {
+			return nil, err
+		}
+		{{- end }}
+		for {{ if .UpsertsThroughCore }}i{{ else }}_{{ end }}, result := range matched {
 			{{- if .UpsertsThroughCore }}
 			if sets && result.Status == UpsertUnchanged {
 				// The row the key holds: the fields update names, at the
@@ -3810,7 +4008,6 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 				}
 				result = held
 			}
-			{{- end }}
 			{{- if .EncryptedFields }}
 			// Each encrypted field update names, which the statement left
 			// as it was, set to the input's when it differs.
@@ -3834,6 +4031,7 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 				return nil, err
 			}
 			result = resealed
+			{{- end }}
 			{{- end }}
 			results = append(results, *result)
 		}
@@ -3901,7 +4099,7 @@ func (r *{{ .Name }}) rowsOfKeys(ctx context.Context, on {{ .TypeName }}UniqueKe
 	defer rows.Close()
 	found := map[string]*types.{{ .TypeName }}{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3923,6 +4121,131 @@ func (r *{{ .Name }}) rowsOfKeys(ctx context.Context, on {{ .TypeName }}UniqueKe
 	}
 	return out, nil
 }
+{{- if .HasExpressionKeys }}
+
+// upsertReturnedExpr runs an expression-key UpsertMany statement and scans
+// each returned row, its _inserted flag, and its evaluated expression key text.
+func (r *{{ .Name }}) upsertReturnedExpr(ctx context.Context, query string, values []any) ([]*types.{{ .TypeName }}, []bool, []*string, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to execute upsert: %w", err)
+	}
+	defer rows.Close()
+	var returned []*types.{{ .TypeName }}
+	var inserted []bool
+	var exprKeys []*string
+	for rows.Next() {
+		var flag bool
+		var exprKey *string
+		row, err := r.scanReturned(rows, &flag, &exprKey)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to scan result: %w", err)
+		}
+		returned = append(returned, row)
+		inserted = append(inserted, flag)
+		exprKeys = append(exprKeys, exprKey)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, fmt.Errorf("error iterating results: %w", err)
+	}
+	return returned, inserted, exprKeys, nil
+}
+
+// exprKeyTuples builds the VALUES tuples "(ord, CAST($i AS T1), ...)" and flat
+// parameter list for a batched expression-key evaluation or lookup.
+func {{ lowerFirst .TypeName }}ExprKeyTuples(keys [][]any, colTypes []string) (string, []any) {
+	tuples := make([]string, len(keys))
+	var values []any
+	for ord, cells := range keys {
+		parts := make([]string, 0, len(cells)+1)
+		parts = append(parts, fmt.Sprintf("%d", ord))
+		for j, cell := range cells {
+			values = append(values, cell)
+			parts = append(parts, fmt.Sprintf("CAST($%d AS %s)", len(values), colTypes[j]))
+		}
+		tuples[ord] = "(" + strings.Join(parts, ", ") + ")"
+	}
+	return strings.Join(tuples, ", "), values
+}
+
+// evalExprKeys evaluates ek's expression over keys in one batched query and
+// returns each input's evaluated expression key text indexed by ordinality.
+func (r *{{ .Name }}) evalExprKeys(ctx context.Context, ek {{ lowerFirst .TypeName }}ExprKey, keys [][]any) ([]*string, error) {
+	tuples, values := {{ lowerFirst .TypeName }}ExprKeyTuples(keys, ek.colTypes)
+	query := fmt.Sprintf(ek.evalSQL, tuples)
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to evaluate expression keys: %w", err)
+	}
+	defer rows.Close()
+	out := make([]*string, len(keys))
+	for rows.Next() {
+		var ord int
+		var text *string
+		if err := rows.Scan(&ord, &text); err != nil {
+			return nil, fmt.Errorf("failed to scan expression key: %w", err)
+		}
+		if ord >= 0 && ord < len(out) {
+			out[ord] = text
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating expression keys: %w", err)
+	}
+	return out, nil
+}
+
+// exprRowsOfKeys reads the rows holding ek's evaluated expression values for
+// keys in one batched query, matched by ordinality. Any missing or soft-deleted
+// row returns ErrNotFound.
+func (r *{{ .Name }}) exprRowsOfKeys(ctx context.Context, on {{ .TypeName }}UniqueKey, ek {{ lowerFirst .TypeName }}ExprKey, keys [][]any) ([]*types.{{ .TypeName }}, error) {
+	tuples, values := {{ lowerFirst .TypeName }}ExprKeyTuples(keys, ek.colTypes)
+	query := fmt.Sprintf(ek.rowsSQL, tuples)
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the rows the upsert left: %w", err)
+	}
+	defer rows.Close()
+	out := make([]*types.{{ .TypeName }}, len(keys))
+	for rows.Next() {
+		var ord int
+		row, err := r.scanReturned(rows, &ord)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan result: %w", err)
+		}
+		if ord >= 0 && ord < len(out) {
+			out[ord] = row
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating results: %w", err)
+	}
+	for _, row := range out {
+		if row == nil{{ if .HasSoftDelete }} || upsertHolds(row.DeletedAt){{ end }} {
+			return nil, fmt.Errorf("the {{ .TypeName }} row that holds the key %s is deleted: %w", string(on), ErrNotFound)
+		}
+	}
+	return out, nil
+}
+{{- end }}
 
 // heldOfKey reads the row that holds input's value of the unique key on,
 // keyValues the values of the key's columns its insert binds, which an
@@ -3944,7 +4267,7 @@ func (r *{{ .Name }}) heldOfKey(ctx context.Context, on {{ .TypeName }}UniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows{{ if .HasSoftDelete }} || (err == nil && upsertHolds(row.DeletedAt)){{ end }} {
 		return nil, fmt.Errorf("the {{ .TypeName }} row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3993,6 +4316,191 @@ func (r *{{ .Name }}) resealed(ctx context.Context, result *UpsertResult[*types.
 	}
 	return &UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: UpsertUpdated}, nil
 }
+{{- if not .UpsertsThroughCore }}
+
+// resealMany applies all changed Encrypted<T> fields across a batch of
+// UpsertMany results in one batched UPDATE ... FROM (VALUES ...) statement per
+// parameter-bounded chunk, sealing each ciphertext under its own row key,
+// stamping updatedAt/updatedBy, and advancing any @fenced columns once per row.
+func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*types.{{ .TypeName }}], chunk []*types.{{ .TypeName }}, update {{ .TypeName }}Fields) error {
+	if {{ range $k, $f := .EncryptedFields }}{{ if $k }} && {{ end }}!update.{{ toGoName $f.Name }}{{ end }} {
+		return nil
+	}
+	type resealEntry struct {
+		idx    int
+		key    {{ .PrimaryKeyType }}
+		values [{{ len .EncryptedFields }}]any
+		set    [{{ len .EncryptedFields }}]bool
+	}
+	keys := r.keyring()
+	var colUsed [{{ len .EncryptedFields }}]bool
+	var pending []resealEntry
+	for i, result := range matched {
+		if result.Status == UpsertInserted {
+			continue
+		}
+		id := {{ if .PrimaryKeyIsPointer }}*{{ end }}result.Row.{{ toGoName .PrimaryKeyField }}
+		var rowText string
+		var hasKey bool
+		var entry resealEntry
+		entry.idx, entry.key = i, id
+		rowChanged := false
+		{{- range $k, $f := .EncryptedFields }}
+		if update.{{ toGoName $f.Name }} {
+			{{- if $f.DerefValue }}
+			if chunk[i].{{ toGoName $f.Name }} != nil && (result.Row.{{ toGoName $f.Name }} == nil || *result.Row.{{ toGoName $f.Name }} != *chunk[i].{{ toGoName $f.Name }}) {
+				if !hasKey {
+					rowText, hasKey = {{ lowerFirst $.TypeName }}KeyText(id)
+					if !hasKey {
+						return fmt.Errorf("{{ $.TypeName }}: an upsert of an encrypted field names no row's {{ $.PrimaryKeyField }}")
+					}
+				}
+				envelope, err := keys.Seal({{ lowerFirst $.TypeName }}Cell({{ printf "%q" $f.Name }}, rowText), *chunk[i].{{ toGoName $f.Name }})
+				if err != nil {
+					return err
+				}
+				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = envelope, true, true, true
+			} else if chunk[i].{{ toGoName $f.Name }} == nil && result.Row.{{ toGoName $f.Name }} != nil {
+				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = nil, true, true, true
+			}
+			{{- else }}
+			if result.Row.{{ toGoName $f.Name }} != chunk[i].{{ toGoName $f.Name }} {
+				if !hasKey {
+					rowText, hasKey = {{ lowerFirst $.TypeName }}KeyText(id)
+					if !hasKey {
+						return fmt.Errorf("{{ $.TypeName }}: an upsert of an encrypted field names no row's {{ $.PrimaryKeyField }}")
+					}
+				}
+				envelope, err := keys.Seal({{ lowerFirst $.TypeName }}Cell({{ printf "%q" $f.Name }}, rowText), chunk[i].{{ toGoName $f.Name }})
+				if err != nil {
+					return err
+				}
+				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = envelope, true, true, true
+			}
+			{{- end }}
+		}
+		{{- end }}
+		if rowChanged {
+			pending = append(pending, entry)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	{{- if and (.HasField "updatedBy") $.RequireUpdatedBy }}
+	if !HasUserID(ctx) {
+		return ErrNoUserInContext
+	}
+	{{- end }}
+	encQuoted := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ goRawString $f.QuotedDBName }}{{ end -}} }
+	encQual := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ printf "%q" (printf "%s.%s" $.Table.Quoted $f.QuotedDBName) }}{{ end -}} }
+	var activeCols []int
+	var partial [{{ len .EncryptedFields }}]bool
+	paramsPerRow := 1
+	for k := range colUsed {
+		if !colUsed[k] {
+			continue
+		}
+		activeCols = append(activeCols, k)
+		paramsPerRow++
+		for _, p := range pending {
+			if !p.set[k] {
+				partial[k] = true
+				paramsPerRow++
+				break
+			}
+		}
+	}
+	maxRows := max(1, (65535-1)/paramsPerRow)
+	vCols := make([]string, 0, paramsPerRow)
+	vCols = append(vCols, "_ss_key")
+	for colPos, k := range activeCols {
+		vCols = append(vCols, fmt.Sprintf("_ss_v%d", colPos))
+		if partial[k] {
+			vCols = append(vCols, fmt.Sprintf("_ss_set%d", colPos))
+		}
+	}
+	for start := 0; start < len(pending); start += maxRows {
+		sub := pending[start:min(start+maxRows, len(pending))]
+		var args []any
+		tuples := make([]string, len(sub))
+		for n, p := range sub {
+			parts := make([]string, 0, paramsPerRow)
+			args = append(args, p.key{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
+			parts = append(parts, fmt.Sprintf("CAST($%d AS {{ .PrimaryKeySQLType }})", len(args)))
+			for _, k := range activeCols {
+				args = append(args, p.values[k])
+				parts = append(parts, fmt.Sprintf("CAST($%d AS TEXT)", len(args)))
+				if partial[k] {
+					args = append(args, p.set[k])
+					parts = append(parts, fmt.Sprintf("CAST($%d AS BOOLEAN)", len(args)))
+				}
+			}
+			tuples[n] = "(" + strings.Join(parts, ", ") + ")"
+		}
+		setClauses := make([]string, 0, len(activeCols)+4)
+		for colPos, k := range activeCols {
+			if partial[k] {
+				setClauses = append(setClauses, fmt.Sprintf("%s = CASE WHEN _v._ss_set%d THEN _v._ss_v%d ELSE %s END", encQuoted[k], colPos, colPos, encQual[k]))
+			} else {
+				setClauses = append(setClauses, fmt.Sprintf("%s = _v._ss_v%d", encQuoted[k], colPos))
+			}
+		}
+		{{- range .Fields }}
+		{{- if eq .Name "updatedAt" }}
+		setClauses = append(setClauses, {{ printf "%q" (filled $.SQL.UpdatedAt) }})
+		{{- end }}
+		{{- end }}
+		{{- range .Fields }}
+		{{- if eq .Name "updatedBy" }}
+		if HasUserID(ctx) {
+			args = append(args, GetUserID(ctx))
+			setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, len(args)))
+		}
+		{{- end }}
+		{{- end }}
+		{{- if .Fences }}
+		setClauses = append(setClauses, fenceBumps({{ lowerFirst .TypeName }}Fences, setClauses)...)
+		{{- end }}
+		query := "UPDATE " + {{ goRawString .Table.Quoted }} + " SET " + strings.Join(setClauses, ", ") +
+			" FROM (VALUES " + strings.Join(tuples, ", ") + ") AS _v(" + strings.Join(vCols, ", ") + ")" +
+			" WHERE " + {{ goRawString .Table.KeyColumn.Qualified }} + " = _v._ss_key" + {{ goRawString .SQL.Live }} +
+			" RETURNING " + {{ goRawString .SQL.Columns }}
+		var rows pgx.Rows
+		var err error
+		if r.tx != nil {
+			rows, err = r.tx.Query(ctx, query, args...)
+		} else {
+			rows, err = r.db.pool.Query(ctx, query, args...)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to reseal {{ .TypeName }} rows: %w", err)
+		}
+		byID := make(map[{{ .PrimaryKeyType }}]*types.{{ .TypeName }}, len(sub))
+		for rows.Next() {
+			row, scanErr := r.scanReturned(rows)
+			if scanErr != nil {
+				rows.Close()
+				return fmt.Errorf("failed to scan resealed {{ .TypeName }} row: %w", scanErr)
+			}
+			byID[{{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}] = row
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("error iterating resealed {{ .TypeName }} rows: %w", err)
+		}
+		rows.Close()
+		for _, p := range sub {
+			row, ok := byID[p.key]
+			if !ok {
+				return ErrNotFound
+			}
+			matched[p.idx] = &UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: UpsertUpdated}
+		}
+	}
+	return nil
+}
+{{- end }}
 {{- end }}
 {{- if .HasBehaviors }}
 {{ template "behaviorCreateMany" . }}
@@ -4144,7 +4652,7 @@ func (r *{{ .Name }}) createBatch(ctx context.Context, batch [][]batchInsertCell
 	defer rows.Close()
 	results := make([]*types.{{ .TypeName }}, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -5618,30 +6126,43 @@ func (r *{{ .Name }}) upsertInputs(ctx context.Context, inputs []*{{ .TypeName }
 		if err != nil {
 			return nil, err
 		}
-		{{- range .OwnedFields }}
-		{{- if .DateTime }}
-		if at, err := rules.TimeOfMillis(owned[{{ printf "%q" .Use }}][{{ printf "%q" .Name }}]); err != nil {
-			return nil, fmt.Errorf("upsert {{ $.TypeName }}: the core's {{ .Use }}.{{ .Name }}: %w", err)
-		} else if at != nil {
-			{{- if .Pointer }}
-			value := {{ .GoType }}(*at)
-			row.{{ .Member }} = &value
-			{{- else }}
-			row.{{ .Member }} = {{ .GoType }}(*at)
-			{{- end }}
+		{{- if .OwnedFields }}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
-		{{- else }}
-		if value, ok := owned[{{ printf "%q" .Use }}][{{ printf "%q" .Name }}]; ok {
-			if err := json.Unmarshal(value, &row.{{ .Member }}); err != nil {
-				return nil, fmt.Errorf("upsert {{ $.TypeName }}: the core's {{ .Use }}.{{ .Name }} %s: %w", value, err)
-			}
-		}
-		{{- end }}
 		{{- end }}
 		rows = append(rows, row)
 	}
 	return rows, nil
 }
+{{- if .OwnedFields }}
+
+// applyPreparedOwned sets the fields owned by {{ .TypeName }}'s behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *{{ .Name }}) applyPreparedOwned(row *types.{{ .TypeName }}, owned rules.Owned) error {
+	{{- range .OwnedFields }}
+	{{- if .DateTime }}
+	if at, err := rules.TimeOfMillis(owned[{{ printf "%q" .Use }}][{{ printf "%q" .Name }}]); err != nil {
+		return fmt.Errorf("upsert {{ $.TypeName }}: the core's {{ .Use }}.{{ .Name }}: %w", err)
+	} else if at != nil {
+		{{- if .Pointer }}
+		value := {{ .GoType }}(*at)
+		row.{{ .Member }} = &value
+		{{- else }}
+		row.{{ .Member }} = {{ .GoType }}(*at)
+		{{- end }}
+	}
+	{{- else }}
+	if value, ok := owned[{{ printf "%q" .Use }}][{{ printf "%q" .Name }}]; ok {
+		if err := json.Unmarshal(value, &row.{{ .Member }}); err != nil {
+			return fmt.Errorf("upsert {{ $.TypeName }}: the core's {{ .Use }}.{{ .Name }} %s: %w", value, err)
+		}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- end }}
 {{- end }}
 
 {{- /*
@@ -5986,15 +6507,11 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *{{ .TypeName }
 		return none, err
 	}
 	{{- end }}
-	key, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]
-	if !ok {
+	if _, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "{{ .TypeName }}", string(on))
 	}
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
@@ -6120,7 +6637,7 @@ func (r *{{ .Name }}) upsertChanged(ctx context.Context, id {{ .PrimaryKeyType }
 		return false, nil
 	}
 	query := {{ goRawString .SQL.GetOne }} + {{ goRawString .Clauses.And }} + fmt.Sprintf({{ goRawString .Clauses.Changed }}, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -6140,12 +6657,8 @@ func (r *{{ .Name }}) UpsertMany(ctx context.Context, inputs []*{{ .TypeName }}C
 		return nil, err
 	}
 	{{- end }}
-	key, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]
-	if !ok {
+	if _, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]; !ok {
 		return nil, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
-	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "{{ .TypeName }}", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

@@ -47,6 +47,16 @@ var DeliveryQuotedFields = map[string]string{
 	"courier_id":   `courier_id`,
 }
 
+// DeliverySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through DeliveryRepository.QueryRows.
+var DeliverySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `delivery`,
+	Columns: `"id", "address", "courier_id", "plan_version", "attempts", "proof", "run_version", "note", "updated_at"`,
+}
+
 // deliverySortColumns are the columns of Delivery's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1334,9 +1344,10 @@ func (r *DeliveryRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Delivery, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *DeliveryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Delivery, error) {
+// scanReturned scans a row of every column of Delivery in DeliverySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *DeliveryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Delivery, error) {
 	result := &types.Delivery{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1367,8 +1378,8 @@ func (r *DeliveryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.D
 
 		&result.UpdatedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1390,6 +1401,36 @@ func (r *DeliveryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.D
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Delivery (opening any Encrypted<T> fields as FindMany does).
+// Callers must select DeliverySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *DeliveryRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Delivery, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Delivery rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Delivery{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Delivery row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Delivery rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1415,15 +1456,11 @@ func (r *DeliveryRepository) UpsertOne(ctx context.Context, input *types.Deliver
 // none is open.
 func (r *DeliveryRepository) UpsertOneResult(ctx context.Context, input *types.Delivery, on DeliveryUniqueKey, update *DeliveryUpdate, opts *UpsertOptions) (UpsertResult[*types.Delivery], error) {
 	var none UpsertResult[*types.Delivery]
-	key, ok := deliveryUniqueKeys[on]
-	if !ok {
+	if _, ok := deliveryUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Delivery has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Delivery", string(on))
 	}
 	if update == nil {
 		update = &DeliveryUpdate{}
@@ -1685,9 +1722,6 @@ func (r *DeliveryRepository) UpsertMany(ctx context.Context, inputs []*types.Del
 	if !ok {
 		return nil, fmt.Errorf("orm: Delivery has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Delivery", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1704,7 +1738,7 @@ func (r *DeliveryRepository) UpsertMany(ctx context.Context, inputs []*types.Del
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Delivery]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (DeliveryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (DeliveryFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Delivery], error) {
@@ -1976,7 +2010,7 @@ func (r *DeliveryRepository) rowsOfKeys(ctx context.Context, on DeliveryUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Delivery{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2019,7 +2053,7 @@ func (r *DeliveryRepository) heldOfKey(ctx context.Context, on DeliveryUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Delivery row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2160,7 +2194,7 @@ func (r *DeliveryRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.Delivery, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

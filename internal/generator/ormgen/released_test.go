@@ -23,7 +23,7 @@ var (
 		"DeleteOne", "DeleteOneIfVersion", "DeleteMany", "HardDeleteOne", "Reencrypt",
 	}
 	writeHelpers = []string{
-		"scanReturned", "upsertRow", "upsertBatches", "upsertReturned", "rowsOfKeys", "heldOfKey",
+		"upsertRow", "upsertBatches", "upsertReturned", "rowsOfKeys", "heldOfKey",
 		"resealed", "updateOne", "versionMiss", "seal", "sealUpdate",
 	}
 )
@@ -61,7 +61,7 @@ func TestReleasedRepositoryOnlyReads(t *testing.T) {
 	}
 
 	released := generatedFile(t, outDir, "repository_part_released.go")
-	for _, read := range []string{"GetOne", "GetManyByIDs", "FindOne", "FindMany", "FindPage", "findRelated", "findRows", "pageKeyExists", "batchRecipeByIDs", "batchCommitByIDs"} {
+	for _, read := range []string{"GetOne", "GetManyByIDs", "FindOne", "FindMany", "FindPage", "QueryRows", "scanReturned", "findRelated", "findRows", "pageKeyExists", "batchRecipeByIDs", "batchCommitByIDs"} {
 		if !strings.Contains(released, "func (r *PartReleasedRepository) "+read+"(") {
 			t.Errorf("repository_part_released.go has no %s", read)
 		}
@@ -102,7 +102,7 @@ func TestReleasedRepositoryOnlyReads(t *testing.T) {
 	for _, line := range strings.Split(contract, "\n")[1:] {
 		methods = append(methods, strings.TrimSpace(line[:strings.Index(line, "(")]))
 	}
-	if got, want := strings.Join(methods, " "), "GetOne GetManyByIDs FindOne FindMany FindPage"; got != want {
+	if got, want := strings.Join(methods, " "), "GetOne GetManyByIDs FindOne FindMany FindPage QueryRows"; got != want {
 		t.Errorf("PartReleasedRepositoryInterface has %s, want %s", got, want)
 	}
 	for _, write := range repositoryWrites {

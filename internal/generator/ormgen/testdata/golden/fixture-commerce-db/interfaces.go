@@ -18,6 +18,7 @@ type ReadOnlyCheckoutRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) (*types.Checkout, error)
 	FindMany(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) ([]*types.Checkout, int, error)
 	FindPage(ctx context.Context, filter *CheckoutFilter, opts *CheckoutPageOptions) (*CheckoutPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Checkout, error)
 }
 
 // CheckoutRepositoryInterface defines the contract for Checkout data access.
@@ -27,6 +28,7 @@ type CheckoutRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) (*types.Checkout, error)
 	FindMany(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) ([]*types.Checkout, int, error)
 	FindPage(ctx context.Context, filter *CheckoutFilter, opts *CheckoutPageOptions) (*CheckoutPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Checkout, error)
 	CreateOne(ctx context.Context, input *CheckoutCreate) (*types.Checkout, error)
 	CreateMany(ctx context.Context, inputs []*CheckoutCreate) ([]*types.Checkout, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CheckoutUpdate) (*types.Checkout, error)
@@ -44,6 +46,7 @@ type ReadOnlyInventoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) (*types.Inventory, error)
 	FindMany(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) ([]*types.Inventory, int, error)
 	FindPage(ctx context.Context, filter *InventoryFilter, opts *InventoryPageOptions) (*InventoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Inventory, error)
 }
 
 // InventoryRepositoryInterface defines the contract for Inventory data access.
@@ -53,6 +56,7 @@ type InventoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) (*types.Inventory, error)
 	FindMany(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) ([]*types.Inventory, int, error)
 	FindPage(ctx context.Context, filter *InventoryFilter, opts *InventoryPageOptions) (*InventoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Inventory, error)
 	CreateOne(ctx context.Context, input *InventoryCreate) (*types.Inventory, error)
 	CreateMany(ctx context.Context, inputs []*InventoryCreate) ([]*types.Inventory, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *InventoryUpdate) (*types.Inventory, error)
@@ -252,6 +256,10 @@ func (r *NoOpCheckoutRepository) FindPage(_ context.Context, _ *CheckoutFilter, 
 	return &CheckoutPage{Rows: []*types.Checkout{}}, nil
 }
 
+func (r *NoOpCheckoutRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Checkout, error) {
+	return []*types.Checkout{}, nil
+}
+
 func (r *NoOpCheckoutRepository) CreateOne(_ context.Context, input *CheckoutCreate) (*types.Checkout, error) {
 	return input.row(), nil
 }
@@ -350,6 +358,10 @@ func (r *NoOpInventoryRepository) FindMany(_ context.Context, _ *InventoryFilter
 
 func (r *NoOpInventoryRepository) FindPage(_ context.Context, _ *InventoryFilter, _ *InventoryPageOptions) (*InventoryPage, error) {
 	return &InventoryPage{Rows: []*types.Inventory{}}, nil
+}
+
+func (r *NoOpInventoryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Inventory, error) {
+	return []*types.Inventory{}, nil
 }
 
 func (r *NoOpInventoryRepository) CreateOne(_ context.Context, input *InventoryCreate) (*types.Inventory, error) {

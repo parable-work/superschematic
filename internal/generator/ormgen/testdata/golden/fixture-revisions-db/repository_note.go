@@ -491,14 +491,23 @@ func (r *NoteRepository) upsertInputs(ctx context.Context, inputs []*NoteCreate)
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Revisions"]["revision"]; ok {
-			if err := json.Unmarshal(value, &row.RevisionsRevision); err != nil {
-				return nil, fmt.Errorf("upsert Note: the core's Revisions.revision %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Note's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *NoteRepository) applyPreparedOwned(row *types.Note, owned rules.Owned) error {
+	if value, ok := owned["Revisions"]["revision"]; ok {
+		if err := json.Unmarshal(value, &row.RevisionsRevision); err != nil {
+			return fmt.Errorf("upsert Note: the core's Revisions.revision %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Note (for validation and ordering)
@@ -515,6 +524,16 @@ var NoteQuotedFields = map[string]string{
 	"text":               `text`,
 	"revisions_revision": `revisions_revision`,
 	"_version":           `_version`,
+}
+
+// NoteSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through NoteRepository.QueryRows.
+var NoteSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `note`,
+	Columns: `"id", "text", "revisions_revision", "_version"`,
 }
 
 // noteSortColumns are the columns of Note's sort fields, by
@@ -1332,9 +1351,10 @@ func (r *NoteRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Note, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note, error) {
+// scanReturned scans a row of every column of Note in NoteSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *NoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.Note, error) {
 	result := &types.Note{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1353,8 +1373,8 @@ func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note,
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1370,6 +1390,36 @@ func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note,
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Note (opening any Encrypted<T> fields as FindMany does).
+// Callers must select NoteSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *NoteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Note, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Note rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Note{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Note row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Note rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1680,7 +1730,7 @@ func (r *NoteRepository) rowsOfKeys(ctx context.Context, on NoteUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Note{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1723,7 +1773,7 @@ func (r *NoteRepository) heldOfKey(ctx context.Context, on NoteUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Note row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

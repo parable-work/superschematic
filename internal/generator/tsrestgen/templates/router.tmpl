@@ -1015,6 +1015,7 @@ export function mcpBridge<E extends Env = Env>(
       requiresAuth: {{ .MCP.RequiresAuth }},
     },
     ...(options.served ? { served: options.served } : {}),
+    openAPI: openAPIJSON,
 {{- if .MCP.Instructions }}
     instructions: mcpInstructions,
 {{- end }}

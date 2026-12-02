@@ -18,6 +18,7 @@ type ReadOnlyCategoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) (*types.Category, error)
 	FindMany(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) ([]*types.Category, int, error)
 	FindPage(ctx context.Context, filter *CategoryFilter, opts *CategoryPageOptions) (*CategoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Category, error)
 }
 
 // CategoryRepositoryInterface defines the contract for Category data access.
@@ -27,6 +28,7 @@ type CategoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) (*types.Category, error)
 	FindMany(ctx context.Context, filter *CategoryFilter, opts *CategoryFindOptions) ([]*types.Category, int, error)
 	FindPage(ctx context.Context, filter *CategoryFilter, opts *CategoryPageOptions) (*CategoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Category, error)
 	CreateOne(ctx context.Context, input *types.Category) (*types.Category, error)
 	CreateMany(ctx context.Context, inputs []*types.Category) ([]*types.Category, error)
 	UpsertOne(ctx context.Context, input *types.Category, on CategoryUniqueKey, update *CategoryUpdate) (*types.Category, error)
@@ -45,6 +47,7 @@ type ReadOnlyLineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 }
 
 // LineItemRepositoryInterface defines the contract for LineItem data access.
@@ -54,6 +57,7 @@ type LineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 	CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error)
 	CreateMany(ctx context.Context, inputs []*types.LineItem) ([]*types.LineItem, error)
 	UpsertOne(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate) (*types.LineItem, error)
@@ -78,6 +82,7 @@ type ReadOnlyNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 }
 
 // NoteRepositoryInterface defines the contract for Note data access.
@@ -92,6 +97,7 @@ type NoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 	CreateOne(ctx context.Context, input *types.Note) (*types.Note, error)
 	CreateMany(ctx context.Context, inputs []*types.Note) ([]*types.Note, error)
 	UpsertOne(ctx context.Context, input *types.Note, on NoteUniqueKey, update *NoteUpdate) (*types.Note, error)
@@ -305,6 +311,10 @@ func (r *NoOpCategoryRepository) FindPage(_ context.Context, _ *CategoryFilter, 
 	return &CategoryPage{Rows: []*types.Category{}}, nil
 }
 
+func (r *NoOpCategoryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Category, error) {
+	return []*types.Category{}, nil
+}
+
 func (r *NoOpCategoryRepository) CreateOne(_ context.Context, input *types.Category) (*types.Category, error) {
 	return input, nil
 }
@@ -385,6 +395,10 @@ func (r *NoOpLineItemRepository) FindMany(_ context.Context, _ *LineItemFilter, 
 
 func (r *NoOpLineItemRepository) FindPage(_ context.Context, _ *LineItemFilter, _ *LineItemPageOptions) (*LineItemPage, error) {
 	return &LineItemPage{Rows: []*types.LineItem{}}, nil
+}
+
+func (r *NoOpLineItemRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LineItem, error) {
+	return []*types.LineItem{}, nil
 }
 
 func (r *NoOpLineItemRepository) CreateOne(_ context.Context, input *types.LineItem) (*types.LineItem, error) {
@@ -491,6 +505,10 @@ func (r *NoOpNoteRepository) FindMany(_ context.Context, _ *NoteFilter, _ *NoteF
 
 func (r *NoOpNoteRepository) FindPage(_ context.Context, _ *NoteFilter, _ *NotePageOptions) (*NotePage, error) {
 	return &NotePage{Rows: []*types.Note{}}, nil
+}
+
+func (r *NoOpNoteRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Note, error) {
+	return []*types.Note{}, nil
 }
 
 func (r *NoOpNoteRepository) CreateOne(_ context.Context, input *types.Note) (*types.Note, error) {

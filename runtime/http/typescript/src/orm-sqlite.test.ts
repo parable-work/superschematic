@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
-import { audienceConditions, type Clauses, type Orm, type OrmDefinition } from './orm.js';
+import { FieldKeyring } from './fieldcrypt.js';
+import { NotFoundError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS } from './row-rule.js';
+import { RulesRefusal, withRulesCore, type RulesCore, type RulesLayout } from './rules.js';
 import { openSqlite } from './sqlite.js';
 
 /*
@@ -671,6 +673,401 @@ describe('multi-field findPage on SQLite', () => {
           limit: 2,
         })
       ).rejects.toThrow(/repeats field/);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('expression-key upserts, batched sealing, and behavior upserts on SQLite (#663)', () => {
+  test('expression-key upsertOneResult onlyIfChanged and upsertMany match inputs by ordinality and reject collisions in a batch', async () => {
+    const db = openSqlite(join(dir, 'expr-upsert.sqlite'));
+    try {
+      await db.exec(
+        'CREATE TABLE category (id TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL);\nCREATE UNIQUE INDEX idx_category_lower_label ON category ((lower(label)));'
+      );
+      const cols = '"id", "label", "kind"';
+      const exprDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          category: {
+            name: 'Category',
+            table: 'category',
+            key: 'id',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'category.id', key: true, required: true },
+              { name: 'label', column: 'label', field: 'label', qualified: 'category.label', required: true },
+              { name: 'kind', column: 'kind', field: 'kind', qualified: 'category.kind', required: true },
+            ],
+            statements: {
+              ...clockDefinition.tables.note!.statements,
+              columns: cols,
+              qualifiedColumns: 'category.id, category.label, category.kind',
+              getOne: `SELECT ${cols} FROM category WHERE id = ?1`,
+              insert: 'INSERT INTO category (%s) VALUES (%s) RETURNING %s',
+              upsert: `INSERT INTO category (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${cols}`,
+            } as TableStatements,
+            uniqueKeys: {
+              id: { conflict: '(id)', keep: 'id = category.id', rows: `SELECT ${cols} FROM category WHERE (id) IN (VALUES %s)` },
+              label: {
+                conflict: '((lower(label)))',
+                keep: 'label = category.label',
+                held: `SELECT ${cols} FROM category WHERE (lower(label)) = (SELECT (lower(label)) FROM (SELECT ?1 AS label) AS category)`,
+                expression: true,
+              },
+            },
+          },
+        },
+      };
+      interface CatRow {
+        id: string;
+        label: string;
+        kind: string;
+      }
+      interface CatRepos {
+        readonly category: {
+          upsertOneResult(input: CatRow, on: readonly ['label'], update: Partial<CatRow>, opts?: { onlyIfChanged?: boolean }): Promise<UpsertResult<CatRow>>;
+          upsertMany(inputs: readonly CatRow[], on: readonly ['label'], fields: readonly ('kind' | 'label')[], opts?: { onlyIfChanged?: boolean }): Promise<UpsertResult<CatRow>[]>;
+        };
+      }
+      const orm = sqliteOrm<CatRepos>(db, exprDef) as Orm<CatRepos>;
+
+      const ins = await orm.category.upsertOneResult({ id: 'c1', label: 'Groceries', kind: 'personal' }, ['label'], { kind: 'personal' }, { onlyIfChanged: true });
+      expect(ins.status).toBe('inserted');
+      const unch = await orm.category.upsertOneResult({ id: 'c9', label: 'GROCERIES', kind: 'personal' }, ['label'], { kind: 'personal' }, { onlyIfChanged: true });
+      expect(unch.status).toBe('unchanged');
+      expect(unch.row).toEqual({ id: 'c1', label: 'Groceries', kind: 'personal' });
+      const upd = await orm.category.upsertOneResult({ id: 'c9', label: 'groceries', kind: 'work' }, ['label'], { kind: 'work' }, { onlyIfChanged: true });
+      expect(upd.status).toBe('updated');
+      expect(upd.row).toEqual({ id: 'c1', label: 'Groceries', kind: 'work' });
+
+      const many = await orm.category.upsertMany(
+        [
+          { id: 'c2', label: 'Travel', kind: 'fun' },
+          { id: 'c8', label: 'GROCERIES', kind: 'work' },
+          { id: 'c3', label: 'Bills', kind: 'home' },
+        ],
+        ['label'],
+        ['kind'],
+        { onlyIfChanged: true }
+      );
+      expect(many.map(r => [r.status, r.row.id, r.row.label, r.row.kind])).toEqual([
+        ['inserted', 'c2', 'Travel', 'fun'],
+        ['unchanged', 'c1', 'Groceries', 'work'],
+        ['inserted', 'c3', 'Bills', 'home'],
+      ]);
+
+      // Empty update reads back all held rows by ordinality.
+      const kept = await orm.category.upsertMany(
+        [
+          { id: 'x1', label: 'BILLS', kind: 'ignored' },
+          { id: 'x2', label: 'travel', kind: 'ignored' },
+        ],
+        ['label'],
+        []
+      );
+      expect(kept.map(r => [r.status, r.row.id, r.row.label, r.row.kind])).toEqual([
+        ['unchanged', 'c3', 'Bills', 'home'],
+        ['unchanged', 'c2', 'Travel', 'fun'],
+      ]);
+
+      // Colliding inputs under lower(label) in one batch are refused before any write.
+      await expect(
+        orm.category.upsertMany(
+          [
+            { id: 'c4', label: 'Dining', kind: 'a' },
+            { id: 'c5', label: 'DINING', kind: 'b' },
+          ],
+          ['label'],
+          ['kind']
+        )
+      ).rejects.toThrow(/inputs 0 and 1 of one statement hold one label/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('batched encrypted reseal in upsertMany updates all changed rows in one UPDATE statement and advances @fenced counters', async () => {
+    const db = openSqlite(join(dir, 'batched-seal.sqlite'));
+    try {
+      const now = "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+      await db.exec(
+        `CREATE TABLE vault (id TEXT NOT NULL PRIMARY KEY, service TEXT NOT NULL UNIQUE, secret TEXT NOT NULL, backup TEXT, rotation INTEGER NOT NULL DEFAULT 0, updated_at TEXT DEFAULT ${now} NOT NULL);\n` +
+          `CREATE TRIGGER trg_vault_rotation_fence BEFORE UPDATE ON vault FOR EACH ROW WHEN NEW.rotation IS NOT OLD.rotation + 1 AND (NEW.rotation IS NOT OLD.rotation OR NEW.secret IS NOT OLD.secret) BEGIN SELECT RAISE(ABORT, 'vault.rotation is fenced: expected +1'); END;`
+      );
+      const cols = '"id", "service", "secret", "backup", "rotation", "updated_at"';
+      const vaultDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          vault: {
+            name: 'Vault',
+            table: 'vault',
+            key: 'id',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'vault.id', uuid: true, key: true, auto: true, required: true },
+              { name: 'service', column: 'service', field: 'service', qualified: 'vault.service', required: true },
+              { name: 'secret', column: 'secret', field: 'secret', qualified: 'vault.secret', required: true, encrypted: true },
+              { name: 'backup', column: 'backup', field: 'backup', qualified: 'vault.backup', encrypted: true },
+              { name: 'rotation', column: 'rotation', field: 'rotation', qualified: 'vault.rotation', required: true, int64: true, default: 0 },
+              { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'vault.updated_at', timestamp: true, audit: 'updatedAt', required: true },
+            ],
+            statements: {
+              ...clockDefinition.tables.note!.statements,
+              columns: cols,
+              qualifiedColumns: 'vault.id, vault.service, vault.secret, vault.backup, vault.rotation, vault.updated_at',
+              getOne: `SELECT ${cols} FROM vault WHERE id = ?1`,
+              insert: 'INSERT INTO vault (%s) VALUES (%s) RETURNING %s',
+              update: 'UPDATE vault SET %s WHERE id = ?%d',
+              returning: ` RETURNING ${cols}`,
+              updatedAt: "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
+              upsert: `INSERT INTO vault (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${cols}`,
+            } as TableStatements,
+            fences: [
+              { field: 'rotation', column: 'rotation', covers: ['secret'], bump: 'rotation = vault.rotation + 1', constraint: 'vault_rotation_fence' },
+            ],
+            uniqueKeys: {
+              service: { conflict: '(service)', keep: 'service = vault.service', rows: `SELECT ${cols} FROM vault WHERE (service) IN (VALUES %s)` },
+            },
+          },
+        },
+      };
+      const updates: string[] = [];
+      const wrapped: SqlDatabase & { readonly beginsTransactions: true } = {
+        beginsTransactions: true,
+        prepare(sql: string) {
+          if (sql.includes('UPDATE vault SET')) updates.push(sql);
+          return db.prepare(sql);
+        },
+        batch: stmts => db.batch(stmts),
+        exec: sql => db.exec(sql),
+      };
+      const keyRing = FieldKeyring.parse('AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=');
+      interface VaultRow {
+        id: string;
+        service: string;
+        secret: { reveal(): string };
+        backup: { reveal(): string } | null;
+        rotation: number;
+      }
+      interface VaultRepos {
+        readonly vault: {
+          upsertMany(
+            inputs: readonly { service: string; secret: string; backup?: string | null }[],
+            on: readonly ['service'],
+            fields: readonly ('secret' | 'backup')[],
+            opts?: { onlyIfChanged?: boolean }
+          ): Promise<UpsertResult<VaultRow>[]>;
+        };
+      }
+      const orm = sqliteOrm<VaultRepos>(wrapped, vaultDef, { fieldKeys: keyRing }) as Orm<VaultRepos>;
+
+      const initial = await orm.vault.upsertMany(
+        [
+          { service: 's1', secret: 'a1', backup: 'b1' },
+          { service: 's2', secret: 'a2', backup: 'b2' },
+          { service: 's3', secret: 'a3', backup: 'b3' },
+        ],
+        ['service'],
+        ['secret', 'backup']
+      );
+      expect(initial.map(r => r.status)).toEqual(['inserted', 'inserted', 'inserted']);
+      expect(updates.length).toBe(0);
+
+      // Update s1's secret, leave s2 untouched, clear s3's backup -> ONE batched UPDATE!
+      updates.length = 0;
+      const second = await orm.vault.upsertMany(
+        [
+          { service: 's1', secret: 'a1-new', backup: 'b1' },
+          { service: 's2', secret: 'a2', backup: 'b2' },
+          { service: 's3', secret: 'a3', backup: null },
+        ],
+        ['service'],
+        ['secret', 'backup'],
+        { onlyIfChanged: true }
+      );
+      expect(updates.length).toBe(1);
+      expect(updates[0]).toContain('WITH _v(');
+      expect(second.map(r => [r.status, r.row.secret.reveal(), r.row.backup?.reveal() ?? null, r.row.rotation])).toEqual([
+        ['updated', 'a1-new', 'b1', 1],
+        ['unchanged', 'a2', 'b2', 0],
+        ['updated', 'a3', null, 1],
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('behavior-table upsertMany runs atomically on a SQLite file and refuses on D1', async () => {
+    const db = openSqlite(join(dir, 'behavior-upsert.sqlite'));
+    try {
+      const now = "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+      const uuid = "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))";
+      await db.exec(
+        `CREATE TABLE item (id TEXT DEFAULT ${uuid} NOT NULL PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT DEFAULT ${now} NOT NULL, _version INTEGER DEFAULT 1 NOT NULL);\n` +
+          `CREATE TRIGGER trg_item_bump AFTER UPDATE ON item FOR EACH ROW WHEN NEW._version = OLD._version BEGIN UPDATE item SET _version = OLD._version + 1 WHERE id = NEW.id; END;`
+      );
+      const cols = '"id", "code", "title", "owner", "status", "updated_at", "_version"';
+      const layout: RulesLayout = {
+        types: {
+          Item: {
+            type: 'Item',
+            table: 'item',
+            key: { field: 'id', column: 'id', type: 'Identity.UUID' },
+            version: '_version',
+            own: [
+              { field: 'code', column: 'code', type: 'string' },
+              { field: 'title', column: 'title', type: 'string' },
+              { field: 'owner', column: 'owner', type: 'string' },
+            ],
+            uses: [{ id: 'status', behavior: 'Workflow', member: 'status', fields: [{ name: 'status', column: 'status' }], operations: [] }],
+            spec: { name: 'Item', uses: [], fields: [] },
+          },
+        },
+      };
+      // Minimal RulesCore stub: create initializes status='draft'; update reads the row and refuses owner changes.
+      const stubCore: RulesCore = {
+        run(_spec, command, answers) {
+          const action = command.action as { kind: string; key?: string | null; own?: Record<string, unknown>; patch?: Record<string, unknown> };
+          if (action.kind === 'create') {
+            return {
+              done: {
+                changed: {
+                  rows: [{ kind: 'create', type: 'Item', key: action.key ?? null, own: action.own ?? {}, owned: { status: { status: 'draft' } } }],
+                  subRows: [],
+                  events: [],
+                  deadlines: [],
+                  result: null,
+                },
+              },
+            };
+          }
+          if (action.kind === 'update') {
+            const key = action.key!;
+            const read = answers?.reads?.find(r => r.request.kind === 'row' && r.request.key === key);
+            if (!read) return { read: [{ kind: 'row', type: 'Item', key }] };
+            const row = (read.answer as { row: { version: number; own: Record<string, unknown>; owned: Record<string, Record<string, unknown>> } | null }).row;
+            if (!row) return { done: { refused: { status: 404, code: 'not_found', message: 'not found' } } };
+            if (action.patch?.owner !== undefined && action.patch.owner !== row.own.owner) {
+              return {
+                done: {
+                  refused: { status: 422, code: 'invalid_instance', message: 'owner is constant', details: { issues: [{ path: 'owner', rule: 'constant' }] } },
+                },
+              };
+            }
+            return {
+              done: {
+                changed: {
+                  rows: [{ kind: 'update', type: 'Item', key, expectedVersion: row.version, own: { ...row.own, ...action.patch }, owned: row.owned }],
+                  subRows: [],
+                  events: [],
+                  deadlines: [],
+                  result: null,
+                },
+              },
+            };
+          }
+          throw new Error(`unexpected action ${action.kind}`);
+        },
+      };
+
+      const behaviorDef: OrmDefinition = {
+        ...clockDefinition,
+        rules: layout,
+        tables: {
+          item: {
+            name: 'Item',
+            table: 'item',
+            key: 'id',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'item.id', uuid: true, key: true, auto: true, required: true },
+              { name: 'code', column: 'code', field: 'code', qualified: 'item.code', required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'item.title', required: true },
+              { name: 'owner', column: 'owner', field: 'owner', qualified: 'item.owner', required: true },
+              { name: 'status', column: 'status', field: 'status', qualified: 'item.status', required: true },
+              { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'item.updated_at', timestamp: true, audit: 'updatedAt', required: true },
+              { name: '_version', column: '_version', field: '_version', qualified: 'item._version', int64: true, auto: true, required: true, internal: true },
+            ],
+            statements: {
+              ...clockDefinition.tables.note!.statements,
+              columns: cols,
+              qualifiedColumns: 'item.id, item.code, item.title, item.owner, item.status, item.updated_at, item._version',
+              getOne: `SELECT ${cols} FROM item WHERE id = ?1`,
+              findOne: 'SELECT %s FROM item%s%s LIMIT 1',
+              insert: 'INSERT INTO item (%s) VALUES (%s) RETURNING %s',
+              upsert: `INSERT INTO item (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${cols}`,
+            } as TableStatements,
+            uniqueKeys: {
+              code: { conflict: '(code)', keep: 'code = item.code', rows: `SELECT ${cols} FROM item WHERE (code) IN (VALUES %s)` },
+            },
+          },
+        },
+      };
+      interface ItemRow {
+        id: string;
+        code: string;
+        title: string;
+        owner: string;
+        status: string;
+        _version: number;
+      }
+      interface ItemRepos {
+        readonly item: {
+          upsertMany(
+            inputs: readonly { code: string; title: string; owner: string }[],
+            on: readonly ['code'],
+            fields: readonly ('title' | 'owner')[],
+            opts?: { onlyIfChanged?: boolean }
+          ): Promise<UpsertResult<ItemRow>[]>;
+        };
+      }
+      const orm = sqliteOrm<ItemRepos>(db, behaviorDef, withRulesCore(null, () => stubCore)) as Orm<ItemRepos>;
+
+      const first = await orm.item.upsertMany(
+        [
+          { code: 'k1', title: 'Kettle', owner: 'ann' },
+          { code: 'k2', title: 'Mug', owner: 'bob' },
+        ],
+        ['code'],
+        ['title']
+      );
+      expect(first.map(r => [r.status, r.row.code, r.row.status, r.row._version])).toEqual([
+        ['inserted', 'k1', 'draft', 1],
+        ['inserted', 'k2', 'draft', 1],
+      ]);
+
+      // Update k1 and insert k3 in one transaction.
+      const second = await orm.item.upsertMany(
+        [
+          { code: 'k1', title: 'Teapot', owner: 'ann' },
+          { code: 'k3', title: 'Cup', owner: 'cy' },
+        ],
+        ['code'],
+        ['title'],
+        { onlyIfChanged: true }
+      );
+      expect(second.map(r => [r.status, r.row.code, r.row.title, r.row._version])).toEqual([
+        ['updated', 'k1', 'Teapot', 2],
+        ['inserted', 'k3', 'Cup', 1],
+      ]);
+
+      // Second input refuses owner change -> entire batch rolls back (k4 is NOT inserted).
+      await expect(
+        orm.item.upsertMany(
+          [
+            { code: 'k4', title: 'Jug', owner: 'dan' },
+            { code: 'k1', title: 'Teapot', owner: 'mallory' },
+          ],
+          ['code'],
+          ['owner']
+        )
+      ).rejects.toBeInstanceOf(RulesRefusal);
+      const count = (await sqliteOrmPool(db).query({ text: 'SELECT count(*) AS n FROM item WHERE code = ?1', values: ['k4'] })).rows[0] as { n: number };
+      expect(count.n).toBe(0);
+
+      // D1 binding (no beginsTransactions) refuses behavior-table upsertMany.
+      const { db: d1 } = recording();
+      const d1Orm = sqliteOrm<ItemRepos>(d1, behaviorDef, withRulesCore(null, () => stubCore)) as Orm<ItemRepos>;
+      await expect(d1Orm.item.upsertMany([{ code: 'k5', title: 'Tray', owner: 'ann' }], ['code'], ['title'])).rejects.toThrow(/D1 runs no interactive transaction/);
     } finally {
       db.close();
     }

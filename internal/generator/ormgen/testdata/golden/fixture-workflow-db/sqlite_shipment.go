@@ -752,6 +752,25 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Shipment. Callers must select ShipmentSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *ShipmentSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Shipment, error) {
+	records, err := shipmentSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Shipment rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, ShipmentFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Shipment{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *ShipmentSQLiteRepository) stampCreate(ctx context.Context, input *types.Shipment) error {
@@ -861,20 +880,187 @@ func (r *ShipmentSQLiteRepository) DeleteOne(ctx context.Context, id types.Ident
 	})
 }
 
-// UpsertOne is refused on SQLite: an upsert of a table that composes
-// behaviors runs on Postgres alone (D116).
-func (r *ShipmentSQLiteRepository) UpsertOne(context.Context, *ShipmentCreate, ShipmentUniqueKey, *ShipmentUpdate) (*types.Shipment, error) {
-	return nil, sqliteRefused("Shipment", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOne inserts input, or, when a row already holds its value of the
+// unique key on, applies update to that row through the behaviors' core on
+// SQLite (D103, D104, D116).
+func (r *ShipmentSQLiteRepository) UpsertOne(ctx context.Context, input *ShipmentCreate, on ShipmentUniqueKey, update *ShipmentUpdate) (*types.Shipment, error) {
+	result, err := r.UpsertOneResult(ctx, input, on, update, nil)
+	if err != nil {
+		return nil, err
+	}
+	return result.Row, nil
 }
 
-// UpsertOneResult is refused on SQLite, as UpsertOne is.
-func (r *ShipmentSQLiteRepository) UpsertOneResult(context.Context, *ShipmentCreate, ShipmentUniqueKey, *ShipmentUpdate, *UpsertOptions) (UpsertResult[*types.Shipment], error) {
-	return UpsertResult[*types.Shipment]{}, sqliteRefused("Shipment", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOneResult is UpsertOne, and what it did with the row: inserted it,
+// updated the row that held the key through the behaviors' core, or left it
+// unchanged (D89, D104, D116).
+func (r *ShipmentSQLiteRepository) UpsertOneResult(ctx context.Context, input *ShipmentCreate, on ShipmentUniqueKey, update *ShipmentUpdate, opts *UpsertOptions) (UpsertResult[*types.Shipment], error) {
+	var none UpsertResult[*types.Shipment]
+	key, ok := shipmentSQLiteUniqueKeys[on]
+	if !ok {
+		return none, fmt.Errorf("orm: Shipment has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	if update == nil {
+		update = &ShipmentUpdate{}
+	}
+	var out UpsertResult[*types.Shipment]
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, update, opts.OnlyIfChanged)
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return out, nil
 }
 
-// UpsertMany is refused on SQLite, as UpsertOne is.
-func (r *ShipmentSQLiteRepository) UpsertMany(context.Context, []*ShipmentCreate, ShipmentUniqueKey, ShipmentFields, *UpsertOptions) ([]UpsertResult[*types.Shipment], error) {
-	return nil, sqliteRefused("Shipment", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertMany runs each input through the behavior prepare-insert / core-update
+// loop inside one SQLite transaction (D89, D104, D116). A refusal or not-found
+// on any input rolls back the entire transaction.
+func (r *ShipmentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ShipmentCreate, on ShipmentUniqueKey, update ShipmentFields, opts *UpsertOptions) ([]UpsertResult[*types.Shipment], error) {
+	key, ok := shipmentSQLiteUniqueKeys[on]
+	if !ok {
+		return nil, fmt.Errorf("orm: Shipment has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	if update.Id {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not id")
+	}
+	if update.Version {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not _version")
+	}
+	if update.Status {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not %q, which behavior Workflow on status owns (D103): only its operations change it", "status")
+	}
+	if update.StatusEnteredAt {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not %q, which behavior Workflow on status owns (D103): only its operations change it", "statusEnteredAt")
+	}
+	if update.PaymentStatus {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not %q, which behavior Workflow on paymentStatus owns (D103): only its operations change it", "paymentStatus")
+	}
+	if update.PaymentStatusEnteredAt {
+		return nil, fmt.Errorf("orm: UpsertMany of Shipment sets the fields an update sets, not %q, which behavior Workflow on paymentStatus owns (D103): only its operations change it", "paymentStatusEnteredAt")
+	}
+	if _, err := upsertBatch("Shipment", opts.Batch, 5460); err != nil {
+		return nil, err
+	}
+	out := make([]UpsertResult[*types.Shipment], 0, len(inputs))
+	if len(inputs) == 0 {
+		return out, nil
+	}
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		pg := r.pg()
+		for _, input := range inputs {
+			perRow := pg.upsertUpdate(input.row(), update)
+			res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, perRow, opts.OnlyIfChanged)
+			if err != nil {
+				return err
+			}
+			out = append(out, res)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// behaviorUpsertOneTx executes a single behavior-table upsert inside tx:
+// prepares owned fields via rules.PrepareCreate, probes the unique key,
+// inserts when absent, or updates through UpdateOne (rules.RunUpdate) when a
+// live row already holds the key.
+func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input *ShipmentCreate, on ShipmentUniqueKey, key sqliteUniqueKey, update *ShipmentUpdate, onlyIfChanged bool) (UpsertResult[*types.Shipment], error) {
+	var none UpsertResult[*types.Shipment]
+	pg := r.pg()
+	row := input.row()
+	if err := r.stampCreate(ctx, row); err != nil {
+		return none, err
+	}
+	owned, err := rules.PrepareCreate(ctx, sqliteRulesHost(tx), "Shipment", pg.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: pg.createKey(row)})
+	if err != nil {
+		return none, err
+	}
+	if err := pg.applyPreparedOwned(row, owned); err != nil {
+		return none, err
+	}
+	record, err := sqliteMembersOf(row)
+	if err != nil {
+		return none, fmt.Errorf("upsert Shipment: %w", err)
+	}
+	columns, values, err := shipmentSQLite.cellsOf(record)
+	if err != nil {
+		return none, err
+	}
+	heldRec, err := shipmentSQLite.held(ctx, tx, key, columns, values)
+	if err != nil {
+		return none, err
+	}
+	in := &ShipmentSQLiteRepository{db: r.db, tx: tx}
+	if heldRec != nil {
+		if shipmentSQLite.softDelete && !sqliteIsNull(heldRec["deletedAt"]) {
+			return none, fmt.Errorf("the Shipment row that holds the key %s is deleted: %w", string(on), ErrNotFound)
+		}
+		heldRows, err := in.decode(ctx, []sqliteRecord{heldRec}, ShipmentFields{}, false)
+		if err != nil {
+			return none, err
+		}
+		held := heldRows[0]
+		var setArgs []any
+		sets, _, _, err := in.sets(update, &setArgs)
+		if err != nil {
+			return none, err
+		}
+		if len(sets) == 0 {
+			return UpsertResult[*types.Shipment]{Row: held, Status: UpsertUnchanged}, nil
+		}
+		id := *held.Id
+		if onlyIfChanged {
+			keyArg, err := shipmentSQLite.keyArg(id)
+			if err != nil {
+				return none, err
+			}
+			cmpArgs := []any{keyArg}
+			_, compare, next, err := in.sets(update, &cmpArgs)
+			if err != nil {
+				return none, err
+			}
+			if len(compare) == 0 {
+				return UpsertResult[*types.Shipment]{Row: held, Status: UpsertUnchanged}, nil
+			}
+			checkQuery := shipmentSQLite.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
+			changedRows, err := shipmentSQLite.query(ctx, tx, checkQuery, cmpArgs...)
+			if err != nil {
+				return none, err
+			}
+			if len(changedRows) == 0 {
+				return UpsertResult[*types.Shipment]{Row: held, Status: UpsertUnchanged}, nil
+			}
+		}
+		updated, err := in.UpdateOne(ctx, id, update)
+		if err != nil {
+			return none, err
+		}
+		return UpsertResult[*types.Shipment]{Row: updated, Status: UpsertUpdated}, nil
+	}
+	written, err := shipmentSQLite.insert(ctx, tx, record)
+	if err != nil {
+		return none, err
+	}
+	inserted, err := in.decode(ctx, []sqliteRecord{written}, ShipmentFields{}, false)
+	if err != nil {
+		return none, err
+	}
+	return UpsertResult[*types.Shipment]{Row: inserted[0], Status: UpsertInserted}, nil
 }
 
 // Status returns the operations of Shipment's status on SQLite.

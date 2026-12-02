@@ -143,13 +143,16 @@ type SQLiteCondition struct {
 // Held reads the row that holds an expression key's value, and Columns are
 // its columns, quoted.
 type SQLiteUniqueKey struct {
-	Const      string
-	Conflict   string
-	Keep       string
-	Rows       string
-	Held       string
-	Columns    []string
-	Expression bool
+	Const         string
+	Conflict      string
+	Keep          string
+	Rows          string
+	Held          string
+	Columns       []string
+	Expression    bool
+	ExpressionSQL string
+	ExprEval      string
+	ExprRows      string
 }
 
 // SQLiteUpdate is a member of <Type>Update and the column it assigns:
@@ -276,13 +279,16 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 	for i, key := range table.UniqueKeys {
 		k := key.SQLite()
 		out.UniqueKeys = append(out.UniqueKeys, SQLiteUniqueKey{
-			Const:      repo.UniqueKeys[i].Const,
-			Conflict:   k.Conflict,
-			Keep:       k.Keep,
-			Rows:       k.Rows,
-			Held:       k.Held,
-			Columns:    repo.UniqueKeys[i].QuotedColumns,
-			Expression: k.Expression,
+			Const:         repo.UniqueKeys[i].Const,
+			Conflict:      k.Conflict,
+			Keep:          k.Keep,
+			Rows:          k.Rows,
+			Held:          k.Held,
+			Columns:       repo.UniqueKeys[i].QuotedColumns,
+			Expression:    k.Expression,
+			ExpressionSQL: k.ExpressionSQL,
+			ExprEval:      k.ExprEval,
+			ExprRows:      k.ExprRows,
 		})
 	}
 	return out, nil

@@ -17,6 +17,7 @@ type ReadOnlyBatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) (*types.Batch, error)
 	FindMany(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) ([]*types.Batch, int, error)
 	FindPage(ctx context.Context, filter *BatchFilter, opts *BatchPageOptions) (*BatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Batch, error)
 }
 
 // BatchRepositoryInterface defines the contract for Batch data access.
@@ -26,6 +27,7 @@ type BatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) (*types.Batch, error)
 	FindMany(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) ([]*types.Batch, int, error)
 	FindPage(ctx context.Context, filter *BatchFilter, opts *BatchPageOptions) (*BatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Batch, error)
 	CreateOne(ctx context.Context, input *BatchCreate) (*types.Batch, error)
 	CreateMany(ctx context.Context, inputs []*BatchCreate) ([]*types.Batch, error)
 	UpsertOne(ctx context.Context, input *BatchCreate, on BatchUniqueKey, update *BatchUpdate) (*types.Batch, error)
@@ -45,6 +47,7 @@ type ReadOnlyStepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 }
 
 // StepRepositoryInterface defines the contract for Step data access.
@@ -54,6 +57,7 @@ type StepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 	CreateOne(ctx context.Context, input *StepCreate, opts ...CreateOptions) (*types.Step, error)
 	CreateMany(ctx context.Context, inputs []*StepCreate) ([]*types.Step, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *StepUpdate) (*types.Step, error)
@@ -254,6 +258,10 @@ func (r *NoOpBatchRepository) FindPage(_ context.Context, _ *BatchFilter, _ *Bat
 	return &BatchPage{Rows: []*types.Batch{}}, nil
 }
 
+func (r *NoOpBatchRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Batch, error) {
+	return []*types.Batch{}, nil
+}
+
 func (r *NoOpBatchRepository) CreateOne(_ context.Context, input *BatchCreate) (*types.Batch, error) {
 	return input.row(), nil
 }
@@ -349,6 +357,10 @@ func (r *NoOpStepRepository) FindMany(_ context.Context, _ *StepFilter, _ *StepF
 
 func (r *NoOpStepRepository) FindPage(_ context.Context, _ *StepFilter, _ *StepPageOptions) (*StepPage, error) {
 	return &StepPage{Rows: []*types.Step{}}, nil
+}
+
+func (r *NoOpStepRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Step, error) {
+	return []*types.Step{}, nil
 }
 
 func (r *NoOpStepRepository) CreateOne(_ context.Context, input *StepCreate, _ ...CreateOptions) (*types.Step, error) {

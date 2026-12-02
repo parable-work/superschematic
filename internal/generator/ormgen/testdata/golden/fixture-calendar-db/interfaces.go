@@ -18,6 +18,7 @@ type ReadOnlyBookingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BookingFilter, opts *BookingFindOptions) (*types.Booking, error)
 	FindMany(ctx context.Context, filter *BookingFilter, opts *BookingFindOptions) ([]*types.Booking, int, error)
 	FindPage(ctx context.Context, filter *BookingFilter, opts *BookingPageOptions) (*BookingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Booking, error)
 }
 
 // BookingRepositoryInterface defines the contract for Booking data access.
@@ -27,6 +28,7 @@ type BookingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BookingFilter, opts *BookingFindOptions) (*types.Booking, error)
 	FindMany(ctx context.Context, filter *BookingFilter, opts *BookingFindOptions) ([]*types.Booking, int, error)
 	FindPage(ctx context.Context, filter *BookingFilter, opts *BookingPageOptions) (*BookingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Booking, error)
 	CreateOne(ctx context.Context, input *BookingCreate) (*types.Booking, error)
 	CreateMany(ctx context.Context, inputs []*BookingCreate) ([]*types.Booking, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *BookingUpdate) (*types.Booking, error)
@@ -44,6 +46,7 @@ type ReadOnlyDeskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DeskFilter, opts *DeskFindOptions) (*types.Desk, error)
 	FindMany(ctx context.Context, filter *DeskFilter, opts *DeskFindOptions) ([]*types.Desk, int, error)
 	FindPage(ctx context.Context, filter *DeskFilter, opts *DeskPageOptions) (*DeskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Desk, error)
 }
 
 // DeskRepositoryInterface defines the contract for Desk data access.
@@ -53,6 +56,7 @@ type DeskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DeskFilter, opts *DeskFindOptions) (*types.Desk, error)
 	FindMany(ctx context.Context, filter *DeskFilter, opts *DeskFindOptions) ([]*types.Desk, int, error)
 	FindPage(ctx context.Context, filter *DeskFilter, opts *DeskPageOptions) (*DeskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Desk, error)
 	CreateOne(ctx context.Context, input *DeskCreate) (*types.Desk, error)
 	CreateMany(ctx context.Context, inputs []*DeskCreate) ([]*types.Desk, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *DeskUpdate) (*types.Desk, error)
@@ -252,6 +256,10 @@ func (r *NoOpBookingRepository) FindPage(_ context.Context, _ *BookingFilter, _ 
 	return &BookingPage{Rows: []*types.Booking{}}, nil
 }
 
+func (r *NoOpBookingRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Booking, error) {
+	return []*types.Booking{}, nil
+}
+
 func (r *NoOpBookingRepository) CreateOne(_ context.Context, input *BookingCreate) (*types.Booking, error) {
 	return input.row(), nil
 }
@@ -350,6 +358,10 @@ func (r *NoOpDeskRepository) FindMany(_ context.Context, _ *DeskFilter, _ *DeskF
 
 func (r *NoOpDeskRepository) FindPage(_ context.Context, _ *DeskFilter, _ *DeskPageOptions) (*DeskPage, error) {
 	return &DeskPage{Rows: []*types.Desk{}}, nil
+}
+
+func (r *NoOpDeskRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Desk, error) {
+	return []*types.Desk{}, nil
 }
 
 func (r *NoOpDeskRepository) CreateOne(_ context.Context, input *DeskCreate) (*types.Desk, error) {

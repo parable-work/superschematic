@@ -19,6 +19,7 @@ type ReadOnlyAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 }
 
 // AccountRepositoryInterface defines the contract for Account data access.
@@ -28,6 +29,7 @@ type AccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 	CreateOne(ctx context.Context, input *AccountCreate) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*AccountCreate) ([]*types.Account, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate) (*types.Account, error)
@@ -45,6 +47,7 @@ type ReadOnlyJobRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *JobFilter, opts *JobFindOptions) (*types.Job, error)
 	FindMany(ctx context.Context, filter *JobFilter, opts *JobFindOptions) ([]*types.Job, int, error)
 	FindPage(ctx context.Context, filter *JobFilter, opts *JobPageOptions) (*JobPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Job, error)
 }
 
 // JobRepositoryInterface defines the contract for Job data access.
@@ -54,6 +57,7 @@ type JobRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *JobFilter, opts *JobFindOptions) (*types.Job, error)
 	FindMany(ctx context.Context, filter *JobFilter, opts *JobFindOptions) ([]*types.Job, int, error)
 	FindPage(ctx context.Context, filter *JobFilter, opts *JobPageOptions) (*JobPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Job, error)
 	CreateOne(ctx context.Context, input *JobCreate) (*types.Job, error)
 	CreateMany(ctx context.Context, inputs []*JobCreate) ([]*types.Job, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *JobUpdate) (*types.Job, error)
@@ -73,6 +77,7 @@ type ReadOnlySessionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) (*types.Session, error)
 	FindMany(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) ([]*types.Session, int, error)
 	FindPage(ctx context.Context, filter *SessionFilter, opts *SessionPageOptions) (*SessionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Session, error)
 }
 
 // SessionRepositoryInterface defines the contract for Session data access.
@@ -82,6 +87,7 @@ type SessionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) (*types.Session, error)
 	FindMany(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) ([]*types.Session, int, error)
 	FindPage(ctx context.Context, filter *SessionFilter, opts *SessionPageOptions) (*SessionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Session, error)
 	CreateOne(ctx context.Context, input *SessionCreate) (*types.Session, error)
 	CreateMany(ctx context.Context, inputs []*SessionCreate) ([]*types.Session, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *SessionUpdate) (*types.Session, error)
@@ -100,6 +106,7 @@ type ReadOnlyWorkspaceRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *WorkspaceFilter, opts *WorkspaceFindOptions) (*types.Workspace, error)
 	FindMany(ctx context.Context, filter *WorkspaceFilter, opts *WorkspaceFindOptions) ([]*types.Workspace, int, error)
 	FindPage(ctx context.Context, filter *WorkspaceFilter, opts *WorkspacePageOptions) (*WorkspacePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Workspace, error)
 }
 
 // WorkspaceRepositoryInterface defines the contract for Workspace data access.
@@ -109,6 +116,7 @@ type WorkspaceRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *WorkspaceFilter, opts *WorkspaceFindOptions) (*types.Workspace, error)
 	FindMany(ctx context.Context, filter *WorkspaceFilter, opts *WorkspaceFindOptions) ([]*types.Workspace, int, error)
 	FindPage(ctx context.Context, filter *WorkspaceFilter, opts *WorkspacePageOptions) (*WorkspacePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Workspace, error)
 	CreateOne(ctx context.Context, input *WorkspaceCreate) (*types.Workspace, error)
 	CreateMany(ctx context.Context, inputs []*WorkspaceCreate) ([]*types.Workspace, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *WorkspaceUpdate) (*types.Workspace, error)
@@ -328,6 +336,10 @@ func (r *NoOpAccountRepository) FindPage(_ context.Context, _ *AccountFilter, _ 
 	return &AccountPage{Rows: []*types.Account{}}, nil
 }
 
+func (r *NoOpAccountRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Account, error) {
+	return []*types.Account{}, nil
+}
+
 func (r *NoOpAccountRepository) CreateOne(_ context.Context, input *AccountCreate) (*types.Account, error) {
 	return input.row(), nil
 }
@@ -461,6 +473,10 @@ func (r *NoOpJobRepository) FindMany(_ context.Context, _ *JobFilter, _ *JobFind
 
 func (r *NoOpJobRepository) FindPage(_ context.Context, _ *JobFilter, _ *JobPageOptions) (*JobPage, error) {
 	return &JobPage{Rows: []*types.Job{}}, nil
+}
+
+func (r *NoOpJobRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Job, error) {
+	return []*types.Job{}, nil
 }
 
 func (r *NoOpJobRepository) CreateOne(_ context.Context, input *JobCreate) (*types.Job, error) {
@@ -612,6 +628,10 @@ func (r *NoOpSessionRepository) FindPage(_ context.Context, _ *SessionFilter, _ 
 	return &SessionPage{Rows: []*types.Session{}}, nil
 }
 
+func (r *NoOpSessionRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Session, error) {
+	return []*types.Session{}, nil
+}
+
 func (r *NoOpSessionRepository) CreateOne(_ context.Context, input *SessionCreate) (*types.Session, error) {
 	return input.row(), nil
 }
@@ -715,6 +735,10 @@ func (r *NoOpWorkspaceRepository) FindMany(_ context.Context, _ *WorkspaceFilter
 
 func (r *NoOpWorkspaceRepository) FindPage(_ context.Context, _ *WorkspaceFilter, _ *WorkspacePageOptions) (*WorkspacePage, error) {
 	return &WorkspacePage{Rows: []*types.Workspace{}}, nil
+}
+
+func (r *NoOpWorkspaceRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Workspace, error) {
+	return []*types.Workspace{}, nil
 }
 
 func (r *NoOpWorkspaceRepository) CreateOne(_ context.Context, input *WorkspaceCreate) (*types.Workspace, error) {

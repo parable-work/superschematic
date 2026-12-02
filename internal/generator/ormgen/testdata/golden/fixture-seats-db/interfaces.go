@@ -18,6 +18,7 @@ type ReadOnlyProblemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProblemFilter, opts *ProblemFindOptions) (*types.Problem, error)
 	FindMany(ctx context.Context, filter *ProblemFilter, opts *ProblemFindOptions) ([]*types.Problem, int, error)
 	FindPage(ctx context.Context, filter *ProblemFilter, opts *ProblemPageOptions) (*ProblemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Problem, error)
 }
 
 // ProblemRepositoryInterface defines the contract for Problem data access.
@@ -27,6 +28,7 @@ type ProblemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProblemFilter, opts *ProblemFindOptions) (*types.Problem, error)
 	FindMany(ctx context.Context, filter *ProblemFilter, opts *ProblemFindOptions) ([]*types.Problem, int, error)
 	FindPage(ctx context.Context, filter *ProblemFilter, opts *ProblemPageOptions) (*ProblemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Problem, error)
 	CreateOne(ctx context.Context, input *ProblemCreate) (*types.Problem, error)
 	CreateMany(ctx context.Context, inputs []*ProblemCreate) ([]*types.Problem, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ProblemUpdate) (*types.Problem, error)
@@ -44,6 +46,7 @@ type ReadOnlySandboxRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SandboxFilter, opts *SandboxFindOptions) (*types.Sandbox, error)
 	FindMany(ctx context.Context, filter *SandboxFilter, opts *SandboxFindOptions) ([]*types.Sandbox, int, error)
 	FindPage(ctx context.Context, filter *SandboxFilter, opts *SandboxPageOptions) (*SandboxPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Sandbox, error)
 }
 
 // SandboxRepositoryInterface defines the contract for Sandbox data access.
@@ -53,6 +56,7 @@ type SandboxRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SandboxFilter, opts *SandboxFindOptions) (*types.Sandbox, error)
 	FindMany(ctx context.Context, filter *SandboxFilter, opts *SandboxFindOptions) ([]*types.Sandbox, int, error)
 	FindPage(ctx context.Context, filter *SandboxFilter, opts *SandboxPageOptions) (*SandboxPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Sandbox, error)
 	CreateOne(ctx context.Context, input *SandboxCreate) (*types.Sandbox, error)
 	CreateMany(ctx context.Context, inputs []*SandboxCreate) ([]*types.Sandbox, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *SandboxUpdate) (*types.Sandbox, error)
@@ -254,6 +258,10 @@ func (r *NoOpProblemRepository) FindPage(_ context.Context, _ *ProblemFilter, _ 
 	return &ProblemPage{Rows: []*types.Problem{}}, nil
 }
 
+func (r *NoOpProblemRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Problem, error) {
+	return []*types.Problem{}, nil
+}
+
 func (r *NoOpProblemRepository) CreateOne(_ context.Context, input *ProblemCreate) (*types.Problem, error) {
 	return input.row(), nil
 }
@@ -357,6 +365,10 @@ func (r *NoOpSandboxRepository) FindMany(_ context.Context, _ *SandboxFilter, _ 
 
 func (r *NoOpSandboxRepository) FindPage(_ context.Context, _ *SandboxFilter, _ *SandboxPageOptions) (*SandboxPage, error) {
 	return &SandboxPage{Rows: []*types.Sandbox{}}, nil
+}
+
+func (r *NoOpSandboxRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Sandbox, error) {
+	return []*types.Sandbox{}, nil
 }
 
 func (r *NoOpSandboxRepository) CreateOne(_ context.Context, input *SandboxCreate) (*types.Sandbox, error) {

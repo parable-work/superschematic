@@ -37,6 +37,16 @@ var StockQuotedFields = map[string]string{
 	"shelf_id":   `shelf_id`,
 }
 
+// StockSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through StockRepository.QueryRows.
+var StockSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `stock`,
+	Columns: `"id", "shelf_id", "ingredient", "quantity", "_version"`,
+}
+
 // stockSortColumns are the columns of Stock's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1110,9 +1120,10 @@ func (r *StockRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Stock, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *StockRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Stock, error) {
+// scanReturned scans a row of every column of Stock in StockSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *StockRepository) scanReturned(row pgx.Row, extra ...any) (*types.Stock, error) {
 	result := &types.Stock{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1132,8 +1143,8 @@ func (r *StockRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Stoc
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1147,6 +1158,36 @@ func (r *StockRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Stoc
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Stock (opening any Encrypted<T> fields as FindMany does).
+// Callers must select StockSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *StockRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Stock, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Stock rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Stock{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Stock row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Stock rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1172,15 +1213,11 @@ func (r *StockRepository) UpsertOne(ctx context.Context, input *types.Stock, on 
 // none is open.
 func (r *StockRepository) UpsertOneResult(ctx context.Context, input *types.Stock, on StockUniqueKey, update *StockUpdate, opts *UpsertOptions) (UpsertResult[*types.Stock], error) {
 	var none UpsertResult[*types.Stock]
-	key, ok := stockUniqueKeys[on]
-	if !ok {
+	if _, ok := stockUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Stock has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Stock", string(on))
 	}
 	if update == nil {
 		update = &StockUpdate{}
@@ -1359,9 +1396,6 @@ func (r *StockRepository) UpsertMany(ctx context.Context, inputs []*types.Stock,
 	if !ok {
 		return nil, fmt.Errorf("orm: Stock has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Stock", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1378,7 +1412,7 @@ func (r *StockRepository) UpsertMany(ctx context.Context, inputs []*types.Stock,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Stock]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (StockFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (StockFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Stock], error) {
@@ -1594,7 +1628,7 @@ func (r *StockRepository) rowsOfKeys(ctx context.Context, on StockUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Stock{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1637,7 +1671,7 @@ func (r *StockRepository) heldOfKey(ctx context.Context, on StockUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Stock row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1746,7 +1780,7 @@ func (r *StockRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Stock, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

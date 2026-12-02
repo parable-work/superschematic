@@ -38,6 +38,16 @@ var DepotQuotedFields = map[string]string{
 	"deleted_at": `deleted_at`,
 }
 
+// DepotSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through DepotRepository.QueryRows.
+var DepotSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `depot`,
+	Columns: `"id", "name", "capacity", "revision", "deleted_at"`,
+}
+
 // depotSortColumns are the columns of Depot's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -945,9 +955,10 @@ func (r *DepotRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Depot, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *DepotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Depot, error) {
+// scanReturned scans a row of every column of Depot in DepotSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *DepotRepository) scanReturned(row pgx.Row, extra ...any) (*types.Depot, error) {
 	result := &types.Depot{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -966,8 +977,8 @@ func (r *DepotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Depo
 
 		&result.DeletedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -978,6 +989,36 @@ func (r *DepotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Depo
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Depot (opening any Encrypted<T> fields as FindMany does).
+// Callers must select DepotSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *DepotRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Depot, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Depot rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Depot{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Depot row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Depot rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1004,15 +1045,11 @@ func (r *DepotRepository) UpsertOne(ctx context.Context, input *types.Depot, on 
 // none is open.
 func (r *DepotRepository) UpsertOneResult(ctx context.Context, input *types.Depot, on DepotUniqueKey, update *DepotUpdate, opts *UpsertOptions) (UpsertResult[*types.Depot], error) {
 	var none UpsertResult[*types.Depot]
-	key, ok := depotUniqueKeys[on]
-	if !ok {
+	if _, ok := depotUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Depot has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Depot", string(on))
 	}
 	if update == nil {
 		update = &DepotUpdate{}
@@ -1198,9 +1235,6 @@ func (r *DepotRepository) UpsertMany(ctx context.Context, inputs []*types.Depot,
 	if !ok {
 		return nil, fmt.Errorf("orm: Depot has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Depot", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1217,7 +1251,7 @@ func (r *DepotRepository) UpsertMany(ctx context.Context, inputs []*types.Depot,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Depot]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (DepotFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (DepotFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Depot], error) {
@@ -1442,7 +1476,7 @@ func (r *DepotRepository) rowsOfKeys(ctx context.Context, on DepotUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Depot{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1485,7 +1519,7 @@ func (r *DepotRepository) heldOfKey(ctx context.Context, on DepotUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Depot row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1600,7 +1634,7 @@ func (r *DepotRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Depot, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

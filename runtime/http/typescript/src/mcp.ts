@@ -168,6 +168,8 @@ export interface McpTool {
   readonly description?: string;
   /** The JSON Schema of its arguments. */
   readonly inputSchema: unknown;
+  /** Optional JSON Schema describing the tool's structured output (MCP 2025-06-18+). */
+  readonly outputSchema?: unknown;
   readonly annotations?: Readonly<Record<string, unknown>>;
   readonly _meta?: Readonly<Record<string, unknown>>;
 }
@@ -197,6 +199,8 @@ export class McpUnknownToolError extends Error {
 export interface McpToolSet {
   /** Optional server-level domain instructions (e.g., `outputs.api.mcpInstructions`). */
   readonly instructions?: string;
+  /** Optional OpenAPI 3.x document (JSON string or parsed object) for response-shape projection. */
+  readonly openAPI?: string | Readonly<Record<string, unknown>>;
   list(): readonly McpTool[] | Promise<readonly McpTool[]>;
   call(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallOutcome>;
   /**
@@ -1177,7 +1181,13 @@ function buildRouterToolSet<E extends Env>(
         .map(({ tool, spec }) => {
           const autonomy = tool.autonomy ?? defaultAutonomyForSpec(spec);
           const meta = includeAutonomyMeta
-            ? { ...(tool._meta ?? {}), autonomy, method: spec.method, operation: tool.operation }
+            ? {
+                ...(tool._meta ?? {}),
+                autonomy,
+                method: spec.method,
+                operation: tool.operation,
+                ...(spec.namespace ? { namespace: spec.namespace } : {}),
+              }
             : tool._meta;
           return {
             name: tool.name,
@@ -1232,6 +1242,8 @@ export interface RouterMcpBridgeOptions<E extends Env = any> {
   readonly gate?: McpCallGate;
   /** Optional server-level MCP domain instructions (`outputs.api.mcpInstructions`). */
   readonly instructions?: string;
+  /** Optional OpenAPI 3.x document (JSON string or parsed object) for response-shape projection. */
+  readonly openAPI?: string | Readonly<Record<string, unknown>>;
 }
 
 /** Per-invocation context passed to a RouterMcpBridge factory (e.g., from createAgents). */
@@ -1306,7 +1318,12 @@ export function createRouterMcpBridge<E extends Env = any>(
       true
     );
     const combined = withServedTools(set, served, ctx);
-    return options.instructions ? { ...combined, instructions: options.instructions } : combined;
+    if (!options.instructions && !options.openAPI) return combined;
+    return {
+      ...combined,
+      ...(options.instructions ? { instructions: options.instructions } : {}),
+      ...(options.openAPI ? { openAPI: options.openAPI } : {}),
+    };
   };
 }
 

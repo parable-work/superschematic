@@ -19,6 +19,7 @@ type ReadOnlyReviewRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) (*types.Review, error)
 	FindMany(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) ([]*types.Review, int, error)
 	FindPage(ctx context.Context, filter *ReviewFilter, opts *ReviewPageOptions) (*ReviewPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Review, error)
 }
 
 // ReviewRepositoryInterface defines the contract for Review data access.
@@ -28,6 +29,7 @@ type ReviewRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) (*types.Review, error)
 	FindMany(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) ([]*types.Review, int, error)
 	FindPage(ctx context.Context, filter *ReviewFilter, opts *ReviewPageOptions) (*ReviewPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Review, error)
 	CreateOne(ctx context.Context, input *ReviewCreate) (*types.Review, error)
 	CreateMany(ctx context.Context, inputs []*ReviewCreate) ([]*types.Review, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ReviewUpdate) (*types.Review, error)
@@ -44,6 +46,7 @@ type ReadOnlyTicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 }
 
 // TicketRepositoryInterface defines the contract for Ticket data access.
@@ -53,6 +56,7 @@ type TicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 	CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error)
 	CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate) (*types.Ticket, error)
@@ -254,6 +258,10 @@ func (r *NoOpReviewRepository) FindPage(_ context.Context, _ *ReviewFilter, _ *R
 	return &ReviewPage{Rows: []*types.Review{}}, nil
 }
 
+func (r *NoOpReviewRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Review, error) {
+	return []*types.Review{}, nil
+}
+
 func (r *NoOpReviewRepository) CreateOne(_ context.Context, input *ReviewCreate) (*types.Review, error) {
 	return input.row(), nil
 }
@@ -417,6 +425,10 @@ func (r *NoOpTicketRepository) FindMany(_ context.Context, _ *TicketFilter, _ *T
 
 func (r *NoOpTicketRepository) FindPage(_ context.Context, _ *TicketFilter, _ *TicketPageOptions) (*TicketPage, error) {
 	return &TicketPage{Rows: []*types.Ticket{}}, nil
+}
+
+func (r *NoOpTicketRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Ticket, error) {
+	return []*types.Ticket{}, nil
 }
 
 func (r *NoOpTicketRepository) CreateOne(_ context.Context, input *TicketCreate) (*types.Ticket, error) {

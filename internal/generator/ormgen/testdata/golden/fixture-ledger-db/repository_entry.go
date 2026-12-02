@@ -67,6 +67,16 @@ var EntryQuotedFields = map[string]string{
 	"transfer_id":  `transfer_id`,
 }
 
+// EntrySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through EntryRepository.QueryRows.
+var EntrySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `entry`,
+	Columns: `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
+}
+
 // entrySortColumns are the columns of Entry's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -2052,9 +2062,10 @@ func (r *EntryRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Entry, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *EntryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Entry, error) {
+// scanReturned scans a row of every column of Entry in EntrySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *EntryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Entry, error) {
 	result := &types.Entry{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2109,8 +2120,8 @@ func (r *EntryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Entr
 
 		&result.DeletedBy,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2157,6 +2168,36 @@ func (r *EntryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Entr
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Entry (opening any Encrypted<T> fields as FindMany does).
+// Callers must select EntrySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *EntryRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Entry, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Entry rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Entry{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Entry row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Entry rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -2181,15 +2222,11 @@ func (r *EntryRepository) UpsertOne(ctx context.Context, input *types.Entry, on 
 // none is open.
 func (r *EntryRepository) UpsertOneResult(ctx context.Context, input *types.Entry, on EntryUniqueKey, update *EntryUpdate, opts *UpsertOptions) (UpsertResult[*types.Entry], error) {
 	var none UpsertResult[*types.Entry]
-	key, ok := entryUniqueKeys[on]
-	if !ok {
+	if _, ok := entryUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Entry has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Entry", string(on))
 	}
 	if update == nil {
 		update = &EntryUpdate{}
@@ -2592,9 +2629,6 @@ func (r *EntryRepository) UpsertMany(ctx context.Context, inputs []*types.Entry,
 	if !ok {
 		return nil, fmt.Errorf("orm: Entry has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Entry", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2626,7 +2660,7 @@ func (r *EntryRepository) UpsertMany(ctx context.Context, inputs []*types.Entry,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Entry]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (EntryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (EntryFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Entry], error) {
@@ -3003,7 +3037,7 @@ func (r *EntryRepository) rowsOfKeys(ctx context.Context, on EntryUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Entry{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3046,7 +3080,7 @@ func (r *EntryRepository) heldOfKey(ctx context.Context, on EntryUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Entry row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3271,7 +3305,7 @@ func (r *EntryRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Entry, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

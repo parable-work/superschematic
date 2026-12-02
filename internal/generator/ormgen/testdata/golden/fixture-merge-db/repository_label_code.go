@@ -33,6 +33,16 @@ var LabelCodeQuotedFields = map[string]string{
 	"label_id": `label_id`,
 }
 
+// LabelCodeSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through LabelCodeRepository.QueryRows.
+var LabelCodeSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `label_code`,
+	Columns: `"id", "label_id", "code"`,
+}
+
 // labelCodeSortColumns are the columns of LabelCode's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1036,6 +1046,23 @@ var labelCodeUniqueKeys = map[LabelCodeUniqueKey]struct {
 	LabelCodeUniqueByLabelCode: {`(((CAST(label_id AS text) || ':' || lower(code))))`, `label_id = label_code.label_id`, ``, `SELECT "id", "label_id", "code" FROM label_code WHERE ((CAST(label_id AS text) || ':' || lower(code))) = (SELECT ((CAST(label_id AS text) || ':' || lower(code))) FROM (VALUES (CAST($1 AS UUID), CAST($2 AS TEXT))) AS label_code (label_id, code))`, []string{`label_id`, `code`}},
 }
 
+// labelCodeExprKeys are the expression-index unique keys of
+// LabelCode, with their SQL expression, column cast types, batched
+// evaluation query, and batched ordinality lookup query (D105).
+type labelCodeExprKey struct {
+	exprSQL, evalSQL, rowsSQL string
+	colTypes                  []string
+}
+
+var labelCodeExprKeys = map[LabelCodeUniqueKey]labelCodeExprKey{
+	LabelCodeUniqueByLabelCode: {
+		exprSQL:  `(CAST(label_id AS text) || ':' || lower(code))`,
+		evalSQL:  `SELECT _ss_ord, CAST(((CAST(label_id AS text) || ':' || lower(code))) AS TEXT) AS _upsert_key FROM (VALUES %s) AS label_code (_ss_ord, label_id, code)`,
+		rowsSQL:  `WITH _ss_eval AS (SELECT _ss_ord, ((CAST(label_id AS text) || ':' || lower(code))) AS _ss_key FROM (VALUES %s) AS label_code (_ss_ord, label_id, code)) SELECT label_code.id, label_code.label_id, label_code.code, _ss_eval._ss_ord FROM _ss_eval JOIN label_code ON ((CAST(label_id AS text) || ':' || lower(code))) = _ss_eval._ss_key`,
+		colTypes: []string{`UUID`, `TEXT`},
+	},
+}
+
 // labelCodeKeyOf is the text of row's values of the unique key on, as
 // UpsertMany matches the rows a statement returns to its inputs, or false
 // when the insert leaves one of them to the database (D89).
@@ -1057,9 +1084,10 @@ func (r *LabelCodeRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelCode, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *LabelCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.LabelCode, error) {
+// scanReturned scans a row of every column of LabelCode in LabelCodeSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *LabelCodeRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelCode, error) {
 	result := &types.LabelCode{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1075,8 +1103,8 @@ func (r *LabelCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&result.Code,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1090,6 +1118,36 @@ func (r *LabelCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.LabelCode (opening any Encrypted<T> fields as FindMany does).
+// Callers must select LabelCodeSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *LabelCodeRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.LabelCode, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query LabelCode rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.LabelCode{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan LabelCode row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating LabelCode rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1115,15 +1173,11 @@ func (r *LabelCodeRepository) UpsertOne(ctx context.Context, input *types.LabelC
 // none is open.
 func (r *LabelCodeRepository) UpsertOneResult(ctx context.Context, input *types.LabelCode, on LabelCodeUniqueKey, update *LabelCodeUpdate, opts *UpsertOptions) (UpsertResult[*types.LabelCode], error) {
 	var none UpsertResult[*types.LabelCode]
-	key, ok := labelCodeUniqueKeys[on]
-	if !ok {
+	if _, ok := labelCodeUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: LabelCode has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "LabelCode", string(on))
 	}
 	if update == nil {
 		update = &LabelCodeUpdate{}
@@ -1290,9 +1344,6 @@ func (r *LabelCodeRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if !ok {
 		return nil, fmt.Errorf("orm: LabelCode has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "LabelCode", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1306,7 +1357,7 @@ func (r *LabelCodeRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelCode]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelCodeFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelCodeFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelCode], error) {
@@ -1392,64 +1443,136 @@ func (r *LabelCodeRepository) upsertBatches(ctx context.Context, inputs []*types
 			strings.Join(assignments, ", "),
 			upsertWhere(``, compareCurrent, compareNext, onlyIfChanged || len(setClauses) == 0),
 		)
-		returned, inserted, err := r.upsertReturned(ctx, query, values)
-		if err != nil {
-			return nil, err
-		}
-
-		// A row is its input's by the key's values; an input that sets none
-		// of them, whose key the database generates, takes the next row whose
-		// key no input holds, as the rows come back in the inputs' order.
-		keys := make([]string, len(prepared))
-		set := make([]bool, len(prepared))
-		for i, input := range prepared {
-			keys[i], set[i] = labelCodeKeyOf(on, input)
-		}
-		matcher := newUpsertMatcher(keys, set)
 		matched := make([]*UpsertResult[*types.LabelCode], len(prepared))
-		for n, row := range returned {
-			text, ok := labelCodeKeyOf(on, row)
-			i := matcher.take(text, ok)
-			if i < 0 {
-				return nil, fmt.Errorf("orm: UpsertMany of LabelCode wrote a row whose %s no input holds", string(on))
-			}
-			status := UpsertUnchanged
-			if inserted[n] {
-				status = UpsertInserted
-			} else if len(setClauses) > 0 {
-				status = UpsertUpdated
-			}
-			matched[i] = &UpsertResult[*types.LabelCode]{Row: row, Status: status}
-		}
-
-		// A row it did not return is one it left as it was, when update
-		// names no field or only if changed, which it reads back by its key,
-		// or a deleted one.
-		var left []int
-		for i := range matched {
-			if matched[i] == nil {
-				left = append(left, i)
-			}
-		}
-		if len(left) > 0 {
-			if !onlyIfChanged && len(setClauses) > 0 {
-				return nil, fmt.Errorf("the LabelCode row that holds the %s of input %d is deleted: %w", string(on), start+left[0], ErrNotFound)
-			}
-			keyValues := make([][]any, len(left))
-			wanted := make([]*types.LabelCode, len(left))
-			for n, i := range left {
-				cells, ok := upsertCellValues(rows[i], key.columns)
-				if !ok {
-					return nil, fmt.Errorf("no LabelCode row holds an unset %s: %w", string(on), ErrNotFound)
-				}
-				keyValues[n], wanted[n] = cells, prepared[i]
-			}
-			found, err := r.rowsOfKeys(ctx, on, keyValues, wanted)
+		if ek, isExpr := labelCodeExprKeys[on]; isExpr {
+			query += ", CAST((" + ek.exprSQL + ") AS TEXT) AS _upsert_key"
+			returned, inserted, exprKeys, err := r.upsertReturnedExpr(ctx, query, values)
 			if err != nil {
 				return nil, err
 			}
-			for n, i := range left {
-				matched[i] = &UpsertResult[*types.LabelCode]{Row: found[n], Status: UpsertUnchanged}
+			keys := make([]string, len(prepared))
+			set := make([]bool, len(prepared))
+			if len(returned) > 0 {
+				var keyedIdx []int
+				var keyedCells [][]any
+				for i := range prepared {
+					if cells, ok := upsertCellValues(rows[i], key.columns); ok {
+						keyedIdx = append(keyedIdx, i)
+						keyedCells = append(keyedCells, cells)
+					}
+				}
+				if len(keyedIdx) > 0 {
+					evals, err := r.evalExprKeys(ctx, ek, keyedCells)
+					if err != nil {
+						return nil, err
+					}
+					for ord, i := range keyedIdx {
+						if evals[ord] != nil {
+							keys[i], set[i] = *evals[ord], true
+						}
+					}
+				}
+			}
+			matcher := newUpsertMatcher(keys, set)
+			for n, row := range returned {
+				text, ok := "", false
+				if exprKeys[n] != nil {
+					text, ok = *exprKeys[n], true
+				}
+				i := matcher.take(text, ok)
+				if i < 0 {
+					return nil, fmt.Errorf("orm: UpsertMany of LabelCode wrote a row whose %s no input holds", string(on))
+				}
+				status := UpsertUnchanged
+				if inserted[n] {
+					status = UpsertInserted
+				} else if len(setClauses) > 0 {
+					status = UpsertUpdated
+				}
+				matched[i] = &UpsertResult[*types.LabelCode]{Row: row, Status: status}
+			}
+			var left []int
+			for i := range matched {
+				if matched[i] == nil {
+					left = append(left, i)
+				}
+			}
+			if len(left) > 0 {
+				if !onlyIfChanged && len(setClauses) > 0 {
+					return nil, fmt.Errorf("the LabelCode row that holds the %s of input %d is deleted: %w", string(on), start+left[0], ErrNotFound)
+				}
+				keyValues := make([][]any, len(left))
+				for n, i := range left {
+					cells, ok := upsertCellValues(rows[i], key.columns)
+					if !ok {
+						return nil, fmt.Errorf("no LabelCode row holds an unset %s: %w", string(on), ErrNotFound)
+					}
+					keyValues[n] = cells
+				}
+				found, err := r.exprRowsOfKeys(ctx, on, ek, keyValues)
+				if err != nil {
+					return nil, err
+				}
+				for n, i := range left {
+					matched[i] = &UpsertResult[*types.LabelCode]{Row: found[n], Status: UpsertUnchanged}
+				}
+			}
+		} else {
+			returned, inserted, err := r.upsertReturned(ctx, query, values)
+			if err != nil {
+				return nil, err
+			}
+
+			// A row is its input's by the key's values; an input that sets none
+			// of them, whose key the database generates, takes the next row whose
+			// key no input holds, as the rows come back in the inputs' order.
+			keys := make([]string, len(prepared))
+			set := make([]bool, len(prepared))
+			for i, input := range prepared {
+				keys[i], set[i] = labelCodeKeyOf(on, input)
+			}
+			matcher := newUpsertMatcher(keys, set)
+			for n, row := range returned {
+				text, ok := labelCodeKeyOf(on, row)
+				i := matcher.take(text, ok)
+				if i < 0 {
+					return nil, fmt.Errorf("orm: UpsertMany of LabelCode wrote a row whose %s no input holds", string(on))
+				}
+				status := UpsertUnchanged
+				if inserted[n] {
+					status = UpsertInserted
+				} else if len(setClauses) > 0 {
+					status = UpsertUpdated
+				}
+				matched[i] = &UpsertResult[*types.LabelCode]{Row: row, Status: status}
+			}
+
+			var left []int
+			for i := range matched {
+				if matched[i] == nil {
+					left = append(left, i)
+				}
+			}
+			if len(left) > 0 {
+				if !onlyIfChanged && len(setClauses) > 0 {
+					return nil, fmt.Errorf("the LabelCode row that holds the %s of input %d is deleted: %w", string(on), start+left[0], ErrNotFound)
+				}
+				keyValues := make([][]any, len(left))
+				wanted := make([]*types.LabelCode, len(left))
+				for n, i := range left {
+					cells, ok := upsertCellValues(rows[i], key.columns)
+					if !ok {
+						return nil, fmt.Errorf("no LabelCode row holds an unset %s: %w", string(on), ErrNotFound)
+					}
+					keyValues[n], wanted[n] = cells, prepared[i]
+				}
+				found, err := r.rowsOfKeys(ctx, on, keyValues, wanted)
+				if err != nil {
+					return nil, err
+				}
+				for n, i := range left {
+					matched[i] = &UpsertResult[*types.LabelCode]{Row: found[n], Status: UpsertUnchanged}
+				}
 			}
 		}
 		for _, result := range matched {
@@ -1511,7 +1634,7 @@ func (r *LabelCodeRepository) rowsOfKeys(ctx context.Context, on LabelCodeUnique
 	defer rows.Close()
 	found := map[string]*types.LabelCode{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1530,6 +1653,129 @@ func (r *LabelCodeRepository) rowsOfKeys(ctx context.Context, on LabelCodeUnique
 			return nil, fmt.Errorf("the LabelCode row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 		}
 		out[i] = row
+	}
+	return out, nil
+}
+
+// upsertReturnedExpr runs an expression-key UpsertMany statement and scans
+// each returned row, its _inserted flag, and its evaluated expression key text.
+func (r *LabelCodeRepository) upsertReturnedExpr(ctx context.Context, query string, values []any) ([]*types.LabelCode, []bool, []*string, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to execute upsert: %w", err)
+	}
+	defer rows.Close()
+	var returned []*types.LabelCode
+	var inserted []bool
+	var exprKeys []*string
+	for rows.Next() {
+		var flag bool
+		var exprKey *string
+		row, err := r.scanReturned(rows, &flag, &exprKey)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to scan result: %w", err)
+		}
+		returned = append(returned, row)
+		inserted = append(inserted, flag)
+		exprKeys = append(exprKeys, exprKey)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, fmt.Errorf("error iterating results: %w", err)
+	}
+	return returned, inserted, exprKeys, nil
+}
+
+// exprKeyTuples builds the VALUES tuples "(ord, CAST($i AS T1), ...)" and flat
+// parameter list for a batched expression-key evaluation or lookup.
+func labelCodeExprKeyTuples(keys [][]any, colTypes []string) (string, []any) {
+	tuples := make([]string, len(keys))
+	var values []any
+	for ord, cells := range keys {
+		parts := make([]string, 0, len(cells)+1)
+		parts = append(parts, fmt.Sprintf("%d", ord))
+		for j, cell := range cells {
+			values = append(values, cell)
+			parts = append(parts, fmt.Sprintf("CAST($%d AS %s)", len(values), colTypes[j]))
+		}
+		tuples[ord] = "(" + strings.Join(parts, ", ") + ")"
+	}
+	return strings.Join(tuples, ", "), values
+}
+
+// evalExprKeys evaluates ek's expression over keys in one batched query and
+// returns each input's evaluated expression key text indexed by ordinality.
+func (r *LabelCodeRepository) evalExprKeys(ctx context.Context, ek labelCodeExprKey, keys [][]any) ([]*string, error) {
+	tuples, values := labelCodeExprKeyTuples(keys, ek.colTypes)
+	query := fmt.Sprintf(ek.evalSQL, tuples)
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to evaluate expression keys: %w", err)
+	}
+	defer rows.Close()
+	out := make([]*string, len(keys))
+	for rows.Next() {
+		var ord int
+		var text *string
+		if err := rows.Scan(&ord, &text); err != nil {
+			return nil, fmt.Errorf("failed to scan expression key: %w", err)
+		}
+		if ord >= 0 && ord < len(out) {
+			out[ord] = text
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating expression keys: %w", err)
+	}
+	return out, nil
+}
+
+// exprRowsOfKeys reads the rows holding ek's evaluated expression values for
+// keys in one batched query, matched by ordinality. Any missing or soft-deleted
+// row returns ErrNotFound.
+func (r *LabelCodeRepository) exprRowsOfKeys(ctx context.Context, on LabelCodeUniqueKey, ek labelCodeExprKey, keys [][]any) ([]*types.LabelCode, error) {
+	tuples, values := labelCodeExprKeyTuples(keys, ek.colTypes)
+	query := fmt.Sprintf(ek.rowsSQL, tuples)
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, values...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, values...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the rows the upsert left: %w", err)
+	}
+	defer rows.Close()
+	out := make([]*types.LabelCode, len(keys))
+	for rows.Next() {
+		var ord int
+		row, err := r.scanReturned(rows, &ord)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan result: %w", err)
+		}
+		if ord >= 0 && ord < len(out) {
+			out[ord] = row
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating results: %w", err)
+	}
+	for _, row := range out {
+		if row == nil {
+			return nil, fmt.Errorf("the LabelCode row that holds the key %s is deleted: %w", string(on), ErrNotFound)
+		}
 	}
 	return out, nil
 }
@@ -1554,7 +1800,7 @@ func (r *LabelCodeRepository) heldOfKey(ctx context.Context, on LabelCodeUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelCode row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1657,7 +1903,7 @@ func (r *LabelCodeRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelCode, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

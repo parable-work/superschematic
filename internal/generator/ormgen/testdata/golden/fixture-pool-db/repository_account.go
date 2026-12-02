@@ -895,31 +895,40 @@ func (r *AccountRepository) upsertInputs(ctx context.Context, inputs []*AccountC
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Pool"]["availability"]; ok {
-			if err := json.Unmarshal(value, &row.PoolAvailability); err != nil {
-				return nil, fmt.Errorf("upsert Account: the core's Pool.availability %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["Pool"]["outUntil"]); err != nil {
-			return nil, fmt.Errorf("upsert Account: the core's Pool.outUntil: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.PoolOutUntil = &value
-		}
-		if value, ok := owned["Pool"]["outReason"]; ok {
-			if err := json.Unmarshal(value, &row.PoolOutReason); err != nil {
-				return nil, fmt.Errorf("upsert Account: the core's Pool.outReason %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["Pool"]["checkedAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Account: the core's Pool.checkedAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.PoolCheckedAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Account's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *AccountRepository) applyPreparedOwned(row *types.Account, owned rules.Owned) error {
+	if value, ok := owned["Pool"]["availability"]; ok {
+		if err := json.Unmarshal(value, &row.PoolAvailability); err != nil {
+			return fmt.Errorf("upsert Account: the core's Pool.availability %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["Pool"]["outUntil"]); err != nil {
+		return fmt.Errorf("upsert Account: the core's Pool.outUntil: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.PoolOutUntil = &value
+	}
+	if value, ok := owned["Pool"]["outReason"]; ok {
+		if err := json.Unmarshal(value, &row.PoolOutReason); err != nil {
+			return fmt.Errorf("upsert Account: the core's Pool.outReason %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["Pool"]["checkedAt"]); err != nil {
+		return fmt.Errorf("upsert Account: the core's Pool.checkedAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.PoolCheckedAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Account (for validation and ordering)
@@ -950,6 +959,16 @@ var AccountQuotedFields = map[string]string{
 	"pool_out_reason":   `pool_out_reason`,
 	"pool_checked_at":   `pool_checked_at`,
 	"_version":          `_version`,
+}
+
+// AccountSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through AccountRepository.QueryRows.
+var AccountSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `account`,
+	Columns: `"id", "owner", "name", "vendor", "kind", "rank", "pool_availability", "pool_out_until", "pool_out_reason", "pool_checked_at", "_version"`,
 }
 
 // accountSortColumns are the columns of Account's sort fields, by
@@ -2009,9 +2028,10 @@ func (r *AccountRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Account, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *AccountRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Account, error) {
+// scanReturned scans a row of every column of Account in AccountSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *AccountRepository) scanReturned(row pgx.Row, extra ...any) (*types.Account, error) {
 	result := &types.Account{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2047,8 +2067,8 @@ func (r *AccountRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ac
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2074,6 +2094,36 @@ func (r *AccountRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ac
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Account (opening any Encrypted<T> fields as FindMany does).
+// Callers must select AccountSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *AccountRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Account, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Account rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Account{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Account row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Account rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2528,7 +2578,7 @@ func (r *AccountRepository) rowsOfKeys(ctx context.Context, on AccountUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Account{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2571,7 +2621,7 @@ func (r *AccountRepository) heldOfKey(ctx context.Context, on AccountUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Account row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

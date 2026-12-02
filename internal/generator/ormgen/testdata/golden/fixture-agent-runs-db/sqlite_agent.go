@@ -1199,6 +1199,25 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Agent. Callers must select AgentSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *AgentSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Agent, error) {
+	records, err := agentSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Agent rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, AgentFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Agent{}, nil
+	}
+	return rows, nil
+}
+
 // GetVersion retrieves a historical Agent value by version. A delete
 // tombstone's version is not a value of the row, so it reads as ErrNotFound.
 func (r *AgentSQLiteRepository) GetVersion(ctx context.Context, id types.IdentityUUID, version int64) (*types.Agent, error) {
@@ -1763,9 +1782,6 @@ func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 	key, ok := agentSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Agent has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Agent", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

@@ -33,6 +33,16 @@ var PurchaseQuotedFields = map[string]string{
 	"customer_id": `customer_id`,
 }
 
+// PurchaseSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through PurchaseRepository.QueryRows.
+var PurchaseSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `purchase`,
+	Columns: `"id", "customer_id", "total"`,
+}
+
 // purchaseSortColumns are the columns of Purchase's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1054,9 +1064,10 @@ func (r *PurchaseRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Purchase, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *PurchaseRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Purchase, error) {
+// scanReturned scans a row of every column of Purchase in PurchaseSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *PurchaseRepository) scanReturned(row pgx.Row, extra ...any) (*types.Purchase, error) {
 	result := &types.Purchase{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1072,8 +1083,8 @@ func (r *PurchaseRepository) scanReturned(row pgx.Row, inserted *bool) (*types.P
 
 		&result.Total,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1087,6 +1098,36 @@ func (r *PurchaseRepository) scanReturned(row pgx.Row, inserted *bool) (*types.P
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Purchase (opening any Encrypted<T> fields as FindMany does).
+// Callers must select PurchaseSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *PurchaseRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Purchase, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Purchase rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Purchase{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Purchase row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Purchase rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1112,15 +1153,11 @@ func (r *PurchaseRepository) UpsertOne(ctx context.Context, input *types.Purchas
 // none is open.
 func (r *PurchaseRepository) UpsertOneResult(ctx context.Context, input *types.Purchase, on PurchaseUniqueKey, update *PurchaseUpdate, opts *UpsertOptions) (UpsertResult[*types.Purchase], error) {
 	var none UpsertResult[*types.Purchase]
-	key, ok := purchaseUniqueKeys[on]
-	if !ok {
+	if _, ok := purchaseUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Purchase has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Purchase", string(on))
 	}
 	if update == nil {
 		update = &PurchaseUpdate{}
@@ -1287,9 +1324,6 @@ func (r *PurchaseRepository) UpsertMany(ctx context.Context, inputs []*types.Pur
 	if !ok {
 		return nil, fmt.Errorf("orm: Purchase has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Purchase", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1303,7 +1337,7 @@ func (r *PurchaseRepository) UpsertMany(ctx context.Context, inputs []*types.Pur
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Purchase]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (PurchaseFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (PurchaseFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Purchase], error) {
@@ -1508,7 +1542,7 @@ func (r *PurchaseRepository) rowsOfKeys(ctx context.Context, on PurchaseUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Purchase{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1551,7 +1585,7 @@ func (r *PurchaseRepository) heldOfKey(ctx context.Context, on PurchaseUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Purchase row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1654,7 +1688,7 @@ func (r *PurchaseRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.Purchase, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
