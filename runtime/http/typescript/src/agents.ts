@@ -2430,6 +2430,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const permittedNames = new Set(permitted.map(t => t.name));
     return {
       ...(bridgedSet.instructions ? { instructions: bridgedSet.instructions } : {}),
+      ...(bridgedSet.openAPI ? { openAPI: bridgedSet.openAPI } : {}),
       list: () => permitted,
       call: async (name, args) => {
         if (plane === 'product' && isPlatformToolName(name)) {

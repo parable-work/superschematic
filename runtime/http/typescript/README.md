@@ -195,6 +195,20 @@ Its entry points:
   `confirmationKey`. `src/mcp-parity.test.ts` replays the engine's MCP
   corpus through the transport, and `src/mcpconfirm.test.ts` holds the
   confirmations.
+- `@superschematic/http-runtime/vfs`, a read-only virtual filesystem and
+  in-memory POSIX bash session (`createVfsSession`, `projectMcpOps`,
+  `createApiCommand`, `createVfsDataFs`, `inferDataBindings`, `ReadOnlyFs`,
+  `DynamicLazyFs`) over any caller-scoped `McpToolSet`, backed by the
+  optional peer `just-bash` (`just-bash/browser`, compatible with Bun,
+  Node.js, and Cloudflare Workers under `nodejs_compat`). Projects
+  authorized operations into `/ops/INDEX.tsv` (with required-parameter
+  signatures) and `/ops/<area>/<handle>.md` (with response shapes from
+  `tool.outputSchema` or `toolSet.openAPI`), mounts `/skills/` guides and
+  `toolSet.instructions`, lazily projects authorized read-only collections
+  and snapshots into `/data/`, and exposes the `api` CLI command with HTTP
+  `428` confirmation handling (exit code `2`). `src/vfs/vfs.test.ts` tests
+  all layers including Hono router + `createRouterMcpBridge` permission
+  scoping.
 - `@superschematic/http-runtime/postgres`, a `pg` Pool over a derived
   database connection, the Postgres value codec, the generated
   repositories' runtime, the behaviors' adapter on Postgres (D103,
