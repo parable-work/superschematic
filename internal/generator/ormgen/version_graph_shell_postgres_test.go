@@ -271,7 +271,7 @@ func TestVersionGraphFacadeKeepsEveryClass(t *testing.T) {
 	rested, err := types.ParseTemporalDuration("1.5ms")
 	parse(err)
 	input := &types.Tasting{
-		Taster: taster, Salty: true, Score: 4.5, Servings: 9007199254740993,
+		Taster: taster, Salty: true, Score: 4.5, Servings: 9007199254740991,
 		TastedOn: tastedOn, TastedAt: tastedAt, ServedAt: servedAt, Rested: rested,
 		Verdict: types.Verdict_Tweak, Remarks: types.GenericJSON(` + "`" + `{"crumb": "open", "crust": [1, 2.5]}` + "`" + `),
 		Tags: []string{"sour", "a \"quoted\" tag"}, Helpers: []types.IdentityUUID{mustShellUUID(t, "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90")},

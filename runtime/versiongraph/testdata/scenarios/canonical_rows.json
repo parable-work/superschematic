@@ -6,20 +6,20 @@
     {"op": "createPrimary", "root": "Bread", "name": "main", "as": "main"},
     {"op": "branch", "from": "main", "name": "tastings", "as": "d"},
     {"op": "save", "ref": "d", "edits": {"tasting": {"upsert": [
-      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740993,
+      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740991,
         "tasted_on": "2026-09-01", "tasted_at": "2026-09-01T10:00:00.12Z", "served_at": "18:30:00",
         "rested": "1h30m0s", "verdict": "again", "remarks": {"crumb": "open", "crust": [1, 2.50]},
         "tags": ["sour", "a \"quoted\" tag"], "helpers": ["Bob", "Cy"], "bites": [[1, 2], [3]]}
     ]}}, "expect": {"saved": {"tasting": [
-      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740993,
+      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740991,
         "tasted_on": "2026-09-01", "tasted_at": "2026-09-01T10:00:00.12Z", "served_at": "18:30:00",
         "rested": "1h30m0s", "verdict": "again", "remarks": {"crumb": "open", "crust": [1, 2.5]},
         "tags": ["sour", "a \"quoted\" tag"], "helpers": ["Bob", "Cy"], "bites": [[1, 2], [3]],
         "recipe_id": "Bread", "deleted_on_ref": false, "_version": 1}
     ]}}},
-    {"op": "commit", "ref": "d", "as": "c1", "expect": {"commit": {"contentHash": "69112bb04ed68f46dac73457f4d479d382ae625d5e8aeb592f1dcd6fb27dd08d"}}},
-    {"op": "materialize", "commit": "c1", "expect": {"contentHash": "69112bb04ed68f46dac73457f4d479d382ae625d5e8aeb592f1dcd6fb27dd08d", "tree": {"tasting": [
-      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740993,
+    {"op": "commit", "ref": "d", "as": "c1", "expect": {"commit": {"contentHash": "660cf115df168d32a70afadf02e4a0ce74914fcdea4f46be976307a189bfa879"}}},
+    {"op": "materialize", "commit": "c1", "expect": {"contentHash": "660cf115df168d32a70afadf02e4a0ce74914fcdea4f46be976307a189bfa879", "tree": {"tasting": [
+      {"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9007199254740991,
         "tasted_on": "2026-09-01", "tasted_at": "2026-09-01T10:00:00.12Z", "served_at": "18:30:00",
         "rested": "1h30m0s", "verdict": "again", "remarks": {"crumb": "open", "crust": [1, 2.5]},
         "tags": ["sour", "a \"quoted\" tag"], "helpers": ["Bob", "Cy"], "bites": [[1, 2], [3]]}

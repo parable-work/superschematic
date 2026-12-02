@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-queue-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model c425ef1ae67d89b50843cb9c722d3ccb914fc519150685bd50d12fa7ef7a7ff0.
+-- It is the migration plan from an empty database to model 9b485a5f66de08156373cfd98d42645667b12ddebde5a4edcf29ce4f9ffc954c.
 
 CREATE TABLE "order" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -28,7 +28,7 @@ CREATE TABLE "order_line" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "order_id" TEXT NOT NULL,
   "product_id" TEXT,
-  "quantity" INTEGER NOT NULL,
+  "quantity" INTEGER NOT NULL CHECK ("quantity" >= -9007199254740991 AND "quantity" <= 9007199254740991),
   "note" TEXT,
   PRIMARY KEY ("id"),
   FOREIGN KEY ("order_id") REFERENCES "order" ("id") ON DELETE CASCADE,
@@ -40,7 +40,7 @@ CREATE TABLE "order_placed_queue" (
   "order_id" TEXT NOT NULL,
   "placed_at" TEXT NOT NULL,
   "priority" TEXT DEFAULT 'low' NOT NULL CHECK ("priority" IN ('low', 'high')),
-  "quantity" INTEGER NOT NULL,
+  "quantity" INTEGER NOT NULL CHECK ("quantity" >= -9007199254740991 AND "quantity" <= 9007199254740991),
   "note" TEXT CHECK (length("note") <= 200),
   "ship_to" TEXT NOT NULL,
   "tags" TEXT DEFAULT '[]' NOT NULL,
@@ -78,7 +78,7 @@ CREATE TABLE "product" (
 CREATE TABLE "stock_checked_queue" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "sku" TEXT NOT NULL,
-  "quantity" INTEGER NOT NULL,
+  "quantity" INTEGER NOT NULL CHECK ("quantity" >= -9007199254740991 AND "quantity" <= 9007199254740991),
   "state" TEXT DEFAULT 'ready' NOT NULL,
   "attempts" INTEGER DEFAULT 0 NOT NULL,
   "due_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
@@ -94,7 +94,7 @@ CREATE TABLE "stock_moved_queue" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "warehouse" TEXT NOT NULL,
   "sku" TEXT NOT NULL,
-  "quantity" INTEGER NOT NULL,
+  "quantity" INTEGER NOT NULL CHECK ("quantity" >= -9007199254740991 AND "quantity" <= 9007199254740991),
   "state" TEXT DEFAULT 'ready' NOT NULL,
   "attempts" INTEGER DEFAULT 0 NOT NULL,
   "due_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,

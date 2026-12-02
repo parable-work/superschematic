@@ -1,8 +1,8 @@
 -- Migration plan for tasks-db (sqlite)
--- from:    288da563a4c63dd5f6805bd32a1509d3501ad56808f1feefc1b419c76c5190d8
--- to:      c0386a186512d9f720437b2b2512ae0cdac9b297981d04995a5d641ebeb9ca50
--- between: d709077e86ae51c5261ddbd645ac68d3022b605a4af5ddf50a9a326955e3d355 (expanded: the model between the phases)
--- plan:    6d385d9c8129d0c4610bfd0d398c1a366ef04c934eb236271030ecc396a3e1a2
+-- from:    e3097cef817d1513784f84c741e7c14927bf5c2a450d9f28dcc806d0c47a229a
+-- to:      d8dfe212563fa8f4937be7c42872769a58dab7265c3151e2f169350c69c80757
+-- between: a6b8273dbbf2ad10c487ab1b5c756901c1e5469be8e8267e7ab73b4884d42a06 (expanded: the model between the phases)
+-- plan:    bec4afd371aaad4db590be1420525a8e2307f5049d0ed6555c92373c087c91f4
 -- renames: task.title=task.summary
 -- 5 steps (3 expand, 2 contract), 7 hazards (2 destructive, 2 blocking, 2 compat, 1 copy-table)
 

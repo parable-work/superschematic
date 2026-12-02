@@ -1,6 +1,6 @@
 {
   "dialect": "postgres",
-  "expanded": "02cd6aba13ed5ac5b95fd279925144877ed4c615bf36f90beef425f3e57da74f",
+  "expanded": "116092a29f1f95a3006c99b9b160c65a23a54f926bb3feb520e5f1866711bf1a",
   "expandedModel": {
     "dialect": "postgres",
     "extensions": [
@@ -22,6 +22,16 @@
         "id": "project_open_tasks",
         "origin": "Project",
         "position": "indexes",
+        "reads": [
+          {
+            "column": "done",
+            "table": "task"
+          },
+          {
+            "column": "project_id",
+            "table": "task"
+          }
+        ],
         "statements": [
           "DROP MATERIALIZED VIEW IF EXISTS project_open_tasks",
           "CREATE MATERIALIZED VIEW IF NOT EXISTS project_open_tasks AS\n      SELECT project_id, count(*) AS open_tasks FROM task WHERE NOT done GROUP BY project_id",
@@ -94,6 +104,12 @@
       },
       {
         "checks": [
+          {
+            "column": "name",
+            "maxLength": 80,
+            "minLength": 2,
+            "name": "ck_project_name"
+          },
           {
             "column": "status",
             "in": [
@@ -226,8 +242,8 @@
     ],
     "version": 1
   },
-  "from": "5114b56a847c1f1aead0821a376bc6f01951f6e79419bb66fff1bec1de0dd120",
-  "hash": "ed50759b998ab1bf718e085fae9943433910f563237af7f23c33cc8f6da7f2bf",
+  "from": "9e62cbc6996346c88fa48883e277d23832d036c01feb3312e3913c9d512848cb",
+  "hash": "18c475df956c9f367366ffd10392f2da65621f8c81c55f6c51395b728a0ad999",
   "renames": [
     "task.title=task.summary"
   ],
@@ -416,7 +432,7 @@
       "transactional": true
     }
   ],
-  "to": "d719fff56003c10344b9baf6bff0a08d02ace119e4e1a1ec27224fac7f073b8a",
+  "to": "6ae3316ace120b782476028f7e9f7debd6f39134d30c5e895cde18d8a6aa76c8",
   "toModel": {
     "dialect": "postgres",
     "extensions": [
@@ -438,6 +454,16 @@
         "id": "project_open_tasks",
         "origin": "Project",
         "position": "indexes",
+        "reads": [
+          {
+            "column": "done",
+            "table": "task"
+          },
+          {
+            "column": "project_id",
+            "table": "task"
+          }
+        ],
         "statements": [
           "DROP MATERIALIZED VIEW IF EXISTS project_open_tasks",
           "CREATE MATERIALIZED VIEW IF NOT EXISTS project_open_tasks AS\n      SELECT project_id, count(*) AS open_tasks FROM task WHERE NOT done GROUP BY project_id",
@@ -504,6 +530,12 @@
       },
       {
         "checks": [
+          {
+            "column": "name",
+            "maxLength": 80,
+            "minLength": 2,
+            "name": "ck_project_name"
+          },
           {
             "column": "status",
             "in": [

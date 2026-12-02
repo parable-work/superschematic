@@ -1,7 +1,7 @@
 service:          tasks-db
 dialect:          sqlite
-applied model:    d709077e86ae51c5261ddbd645ac68d3022b605a4af5ddf50a9a326955e3d355
-plan in progress: 6d385d9c8129d0c4610bfd0d398c1a366ef04c934eb236271030ecc396a3e1a2 (expand done; contract pending; the applied model is the plan's expanded model, and a plan from it supersedes the contract)
+applied model:    a6b8273dbbf2ad10c487ab1b5c756901c1e5469be8e8267e7ab73b4884d42a06
+plan in progress: bec4afd371aaad4db590be1420525a8e2307f5049d0ed6555c92373c087c91f4 (expand done; contract pending; the applied model is the plan's expanded model, and a plan from it supersedes the contract)
 updated at:       ...
 steps logged:     3
   1 expand table/task/column/summary: started ..., finished ...

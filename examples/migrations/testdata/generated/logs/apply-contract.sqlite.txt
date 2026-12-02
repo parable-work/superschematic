@@ -1,4 +1,4 @@
-resuming plan 6d385d9c8129d0c4610bfd0d398c1a366ef04c934eb236271030ecc396a3e1a2 for service tasks-db
+resuming plan bec4afd371aaad4db590be1420525a8e2307f5049d0ed6555c92373c087c91f4 for service tasks-db
 step 4/5 contract trigger/project/trg_project_status_transition_guard: done in ...
 step 5/5 contract table/comment/column/legacy_id: done in ...
-plan 6d385d9c8129d0c4610bfd0d398c1a366ef04c934eb236271030ecc396a3e1a2 applied: service tasks-db is at model c0386a186512d9f720437b2b2512ae0cdac9b297981d04995a5d641ebeb9ca50
+plan bec4afd371aaad4db590be1420525a8e2307f5049d0ed6555c92373c087c91f4 applied: service tasks-db is at model d8dfe212563fa8f4937be7c42872769a58dab7265c3151e2f169350c69c80757

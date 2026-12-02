@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
   "from": "",
-  "hash": "f1be9da822ae0173f1d806945bf527953b3979a1e2fd958e6920c6e58bac66bd",
+  "hash": "f9dc719f69eb70cd93f92698b6cfae832d6555cf84797c31cd229cf0a09f6586",
   "service": "tasks-db",
   "steps": [
     {
@@ -19,7 +19,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"project\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"name\" TEXT NOT NULL,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
+        "CREATE TABLE \"project\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"name\" TEXT NOT NULL CHECK (length(\"name\") \u003e= 2 AND length(\"name\") \u003c= 80),\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
       ],
       "subject": "table/project",
       "transactional": true
@@ -35,7 +35,7 @@
       "transactional": true
     }
   ],
-  "to": "288da563a4c63dd5f6805bd32a1509d3501ad56808f1feefc1b419c76c5190d8",
+  "to": "e3097cef817d1513784f84c741e7c14927bf5c2a450d9f28dcc806d0c47a229a",
   "toModel": {
     "dialect": "sqlite",
     "service": "tasks-db",
@@ -94,6 +94,14 @@
         }
       },
       {
+        "checks": [
+          {
+            "column": "name",
+            "maxLength": 80,
+            "minLength": 2,
+            "name": "ck_project_name"
+          }
+        ],
         "columns": [
           {
             "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",

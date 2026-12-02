@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "",
-  "hash": "edaceb5cc9aa1d83f94c30f4bbfb46cbe2f716f616c9eccf357b4a09a47bc08b",
+  "hash": "6c8ada43a23ccb7c478bf6c3564dcac6a7e05d31a5d8cfabcb37281981239ea2",
   "service": "tasks-db",
   "steps": [
     {
@@ -30,7 +30,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE project (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" VARCHAR(80) NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT project_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE project (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" VARCHAR(80) NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT project_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_project_name CHECK (length(\"name\") \u003e= 2 AND length(\"name\") \u003c= 80)\n)",
         "COMMENT ON TABLE project IS 'A list of tasks that belong together.'"
       ],
       "subject": "table/project",
@@ -68,7 +68,7 @@
       "transactional": true
     }
   ],
-  "to": "5114b56a847c1f1aead0821a376bc6f01951f6e79419bb66fff1bec1de0dd120",
+  "to": "9e62cbc6996346c88fa48883e277d23832d036c01feb3312e3913c9d512848cb",
   "toModel": {
     "dialect": "postgres",
     "extensions": [
@@ -131,6 +131,14 @@
         }
       },
       {
+        "checks": [
+          {
+            "column": "name",
+            "maxLength": 80,
+            "minLength": 2,
+            "name": "ck_project_name"
+          }
+        ],
         "columns": [
           {
             "default": "gen_random_uuid()",

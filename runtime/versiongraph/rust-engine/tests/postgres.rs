@@ -464,7 +464,7 @@ async fn write_released_writes_each_value_as_a_member_rows_is_written() {
         .expect("create a ref");
     let mut stored = Vec::new();
     for row in [
-        json!({"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9_007_199_254_740_993_i64,
+        json!({"entity_key": "First", "taster": "Ann", "salty": true, "score": 4.5, "servings": 9_007_199_254_740_991_i64,
             "tasted_on": "2026-09-01", "tasted_at": "2026-09-01T10:00:00.12Z", "served_at": "18:30:00",
             "rested": "1h30m0s", "verdict": "again", "remarks": {"crust": [1, 2.5], "crumb": "open"},
             "tags": ["sour", "a \"quoted\" tag"], "helpers": ["Bob", "Cy"], "bites": [[1, 2], [3]]}),

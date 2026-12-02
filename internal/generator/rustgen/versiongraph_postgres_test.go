@@ -218,7 +218,7 @@ async fn facade_keeps_every_class() {
         taster: uuid("0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a"),
         salty: true,
         score: 4.5,
-        servings: 9007199254740993,
+        servings: 9007199254740991,
         tasted_on: "2026-09-01".to_owned(),
         tasted_at: serde_json::from_value(json!("2026-09-01T12:30:00.25+02:00")).expect("a date-time"),
         served_at: "18:30".to_owned(),
