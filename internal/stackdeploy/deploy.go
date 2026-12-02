@@ -495,12 +495,57 @@ func connecting(env *ir.ResolvedEnvironment, database, service string) []string 
 	return out
 }
 
+// migrationPhaseAll is the runner phase ("all") used when running the
+// contract phase of a plan that has no expand steps (ExpandSteps == 0 &&
+// ContractSteps > 0). Because the deploy did not start the plan in the
+// expand phase (or a target runner skipped a 0-step expand), running
+// --phase contract would be refused as not in progress; --phase all
+// starts the plan (or supersedes an already-expanded plan) and runs every
+// contract step in one invocation.
+const migrationPhaseAll ir.MigrationPhase = "all"
+
+// runnerPhase returns the phase passed to the migration runner for plan
+// during deploy phase.
+func runnerPhase(phase ir.MigrationPhase, plan *DatabasePlan) ir.MigrationPhase {
+	if phase == ir.MigrationContract && plan.ExpandSteps == 0 && plan.ContractSteps > 0 {
+		return migrationPhaseAll
+	}
+	return phase
+}
+
 // runPhase runs one phase of plans on database, and records the schema it
 // leaves and the servers the runner saw connect; when the runner fails,
 // it records each plan's phase as pending on the schema the database
 // held before.
+//
+// In the contract phase, plans with no expand steps run with runner phase
+// "all" while plans that expanded stay on "contract". When a database
+// hosts both kinds, each runs in its own Migrate call while keeping
+// PendingMigration.Phase as contract.
 func (d *deploy) runPhase(ctx context.Context, database string, phase ir.MigrationPhase, plans []*DatabasePlan) error {
-	req := registry.MigrationRequest{Run: d.run, Database: database, Phase: phase, Log: d.log, Outputs: d.outputs}
+	var same, all []*DatabasePlan
+	for _, plan := range plans {
+		if runnerPhase(phase, plan) == migrationPhaseAll {
+			all = append(all, plan)
+		} else {
+			same = append(same, plan)
+		}
+	}
+	if len(same) > 0 {
+		if err := d.runPhaseBatch(ctx, database, phase, phase, same); err != nil {
+			return err
+		}
+	}
+	if len(all) > 0 {
+		if err := d.runPhaseBatch(ctx, database, phase, migrationPhaseAll, all); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *deploy) runPhaseBatch(ctx context.Context, database string, phase, reqPhase ir.MigrationPhase, plans []*DatabasePlan) error {
+	req := registry.MigrationRequest{Run: d.run, Database: database, Phase: reqPhase, Log: d.log, Outputs: d.outputs}
 	var names []string
 	for _, plan := range plans {
 		req.Plans = append(req.Plans, registry.MigrationPlan{
@@ -511,7 +556,11 @@ func (d *deploy) runPhase(ctx context.Context, database string, phase ir.Migrati
 		})
 		names = append(names, plan.Service)
 	}
-	d.logf("  migrate %s: %s phase of %s", database, phase, strings.Join(names, ", "))
+	if reqPhase != phase {
+		d.logf("  migrate %s: %s phase of %s (runner phase %s)", database, phase, strings.Join(names, ", "), reqPhase)
+	} else {
+		d.logf("  migrate %s: %s phase of %s", database, phase, strings.Join(names, ", "))
+	}
 	if err := d.target.Migrations.Migrate(ctx, req); err != nil {
 		for _, plan := range plans {
 			applied := d.manifest.applied(database, plan.Service)

@@ -133,9 +133,9 @@ func TestDeployReportsAFailedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls = f.calls(n)
-	job, contract := slices.Index(calls, runShipOrders(2)), slices.Index(calls, "migrate contract shop-db: shop-db")
-	if job < 0 || contract < job {
-		t.Errorf("the next deploy ran:\n%s\nwant the job again, then the contract phase", strings.Join(calls, "\n"))
+	job, contract := slices.Index(calls, runShipOrders(2)), slices.Index(calls, "migrate all shop-db: shop-db")
+	if job < 0 || contract < job || slices.Contains(calls, "migrate contract shop-db: shop-db") {
+		t.Errorf("the next deploy ran:\n%s\nwant the job again, then runner phase all for the 0-expand contract plan", strings.Join(calls, "\n"))
 	}
 }
 

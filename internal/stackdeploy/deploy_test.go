@@ -163,7 +163,9 @@ func TestDeployFailedRollout(t *testing.T) {
 		t.Errorf("images %v: want wave 1's new image and Orders' previous one", m.Images)
 	}
 
-	// The next deploy plans from the expanded model, and contracts.
+	// The next deploy plans from the expanded model (0 expand, 1 contract)
+	// and runs the runner's "all" phase after rollout to supersede the prior
+	// expanded plan and apply the contract steps.
 	f.ext.Provisioner.Fail = nil
 	n = len(f.ext.Provisioner.Calls())
 	m, err = stackdeploy.Deploy(ctx, deployOptions(f, t, env, nil, p, images(2)))
@@ -173,8 +175,14 @@ func TestDeployFailedRollout(t *testing.T) {
 	if got := p.from[len(p.from)-1]; got != expanded {
 		t.Errorf("the next deploy planned from %s, want the expanded model %s", got, expanded)
 	}
-	if !slices.Contains(f.calls(n), "migrate contract shop-db: shop-db") || slices.Contains(f.calls(n), "migrate expand shop-db: shop-db") {
-		t.Errorf("the next deploy ran:\n%s\nwant the contract phase alone", strings.Join(f.calls(n), "\n"))
+	calls := f.calls(n)
+	rollout := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apply rollout 2") })
+	migrateAll := slices.Index(calls, "migrate all shop-db: shop-db")
+	exposure := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apply exposure") })
+	if rollout < 0 || migrateAll < rollout || exposure < migrateAll ||
+		slices.Contains(calls, "migrate expand shop-db: shop-db") ||
+		slices.Contains(calls, "migrate contract shop-db: shop-db") {
+		t.Errorf("the next deploy ran:\n%s\nwant runner phase all after rollout and before exposure, with no expand or contract call", strings.Join(calls, "\n"))
 	}
 	if m.Databases["shop-db"]["shop-db"].Hash != modelHash(t, 2) || m.Status != stackdeploy.StatusDeployed {
 		t.Errorf("after the next deploy: %s, %s", m.Status, m.Databases["shop-db"]["shop-db"].Hash)
