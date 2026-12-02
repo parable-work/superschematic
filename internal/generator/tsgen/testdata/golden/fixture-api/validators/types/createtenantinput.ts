@@ -87,7 +87,8 @@ function parseCreateTenantInputInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -133,6 +134,16 @@ export function parseCreateTenantInputYaml(input: string | unknown): CreateTenan
 
 export function parseCreateTenantInputYamlNonStrict(input: string | unknown): CreateTenantInput {
   return parseCreateTenantInputInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a CreateTenantInput with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseCreateTenantInputJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyCreateTenantInputDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

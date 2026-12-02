@@ -63,8 +63,9 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 
 use super::{
-    cap, message_failed, message_span, panic_message, Claimed, DEFAULT_GRACE, DEFAULT_IDLE,
-    DEFAULT_PRUNE_EVERY, MAX_BACKOFF, PRUNE_BATCH,
+    cap, message_failed, message_span, panic_message, record_claim, record_outcome,
+    record_process_duration, Claimed, DEFAULT_GRACE, DEFAULT_IDLE, DEFAULT_PRUNE_EVERY,
+    MAX_BACKOFF, PRUNE_BATCH,
 };
 use crate::queue::sqlite::{
     claim_on, complete_on, fail_on, next_due_on, open_connection, prune_on, update_on, Clock,
@@ -219,33 +220,52 @@ where
         clock: DrainClock,
     ) -> Result<bool, QueueError> {
         let definition = &self.definition;
-        let Some(claim) =
-            claim_on::<M>(connection, definition, 1, definition.lease(), clock.at())?.pop()
-        else {
+        let claimed = match claim_on::<M>(connection, definition, 1, definition.lease(), clock.at())
+        {
+            Ok(mut claims) => claims.pop(),
+            Err(err) => {
+                record_claim(&definition.name, 1, "error");
+                return Err(err);
+            }
+        };
+        let Some(claim) = claimed else {
             return Ok(false);
         };
+        record_claim(&definition.name, 1, "ok");
         let Claim {
             id,
             token,
             attempt,
+            traceparent,
             message,
         } = claim;
         let started = Instant::now();
-        let span = message_span(&definition.name, &id, attempt);
+        let span = message_span(&definition.name, &id, attempt, traceparent.as_deref());
         let outcome = extending(connection, definition, &id, &token, clock, || {
             span.in_scope(|| caught(|| (self.handler)(message)))
         });
         let took = started.elapsed().as_secs_f64();
+        record_process_duration(
+            &definition.name,
+            took,
+            if outcome.is_ok() { "ok" } else { "error" },
+        );
         match outcome {
             Ok(()) => match complete_on(connection, definition, &id, &token, clock.at()) {
-                Ok(()) => tracing::info!(message = id, attempt, took, "message handled"),
-                Err(err) => tracing::error!(
-                    message = id,
-                    attempt,
-                    took,
-                    error = %err,
-                    "message handled, but completing it failed"
-                ),
+                Ok(()) => {
+                    record_outcome(&definition.name, "completed");
+                    tracing::info!(message = id, attempt, took, "message handled");
+                }
+                Err(err) => {
+                    record_outcome(&definition.name, "error");
+                    tracing::error!(
+                        message = id,
+                        attempt,
+                        took,
+                        error = %err,
+                        "message handled, but completing it failed"
+                    );
+                }
             },
             Err(cause) => {
                 message_failed(&span, &cause);
@@ -352,15 +372,23 @@ where
         clock: DrainClock,
     ) -> Result<bool, QueueError> {
         let definition = &self.definition;
-        let Some(claim) =
-            claim_on::<M>(connection, definition, 1, definition.lease(), clock.at())?.pop()
-        else {
+        let claimed = match claim_on::<M>(connection, definition, 1, definition.lease(), clock.at())
+        {
+            Ok(mut claims) => claims.pop(),
+            Err(err) => {
+                record_claim(&definition.name, 1, "error");
+                return Err(err);
+            }
+        };
+        let Some(claim) = claimed else {
             return Ok(false);
         };
+        record_claim(&definition.name, 1, "ok");
         let Claim {
             id,
             token,
             attempt,
+            traceparent,
             message,
         } = claim;
         if let Err(err) = connection.execute_batch("BEGIN IMMEDIATE") {
@@ -377,13 +405,14 @@ where
                 None,
                 clock.at(),
             );
+            record_outcome(&definition.name, "released");
             return Err(QueueError::Failed(format!(
                 "begin the transaction of message {id} on {}: {err}",
                 definition.table
             )));
         }
         let started = Instant::now();
-        let span = message_span(&definition.name, &id, attempt);
+        let span = message_span(&definition.name, &id, attempt, traceparent.as_deref());
         let claimed = Claimed {
             id: id.clone(),
             token: token.clone(),
@@ -400,8 +429,16 @@ where
                 .map_err(|err| format!("commit the message's transaction: {err}"))
         });
         let took = started.elapsed().as_secs_f64();
+        record_process_duration(
+            &definition.name,
+            took,
+            if outcome.is_ok() { "ok" } else { "error" },
+        );
         match outcome {
-            Ok(()) => tracing::info!(message = id, attempt, took, "message handled"),
+            Ok(()) => {
+                record_outcome(&definition.name, "completed");
+                tracing::info!(message = id, attempt, took, "message handled");
+            }
             Err(cause) => {
                 // The handler's writes go with its transaction, and the
                 // failure is recorded after it, in a statement of its own.
@@ -442,28 +479,37 @@ fn fail(
     clock: DrainClock,
 ) {
     match fail_on(connection, definition, id, token, cause, clock.at()) {
-        Ok(true) => tracing::error!(
-            message = id,
-            attempt,
-            took,
-            error = cause,
-            "message failed and is dead: its retries are spent"
-        ),
-        Ok(false) => tracing::warn!(
-            message = id,
-            attempt,
-            took,
-            error = cause,
-            "message failed and will be retried"
-        ),
-        Err(err) => tracing::error!(
-            message = id,
-            attempt,
-            took,
-            error = cause,
-            recordError = %err,
-            "message failed, and recording the failure failed"
-        ),
+        Ok(true) => {
+            record_outcome(&definition.name, "dead");
+            tracing::error!(
+                message = id,
+                attempt,
+                took,
+                error = cause,
+                "message failed and is dead: its retries are spent"
+            );
+        }
+        Ok(false) => {
+            record_outcome(&definition.name, "retried");
+            tracing::warn!(
+                message = id,
+                attempt,
+                took,
+                error = cause,
+                "message failed and will be retried"
+            );
+        }
+        Err(err) => {
+            record_outcome(&definition.name, "error");
+            tracing::error!(
+                message = id,
+                attempt,
+                took,
+                error = cause,
+                recordError = %err,
+                "message failed, and recording the failure failed"
+            );
+        }
     }
 }
 

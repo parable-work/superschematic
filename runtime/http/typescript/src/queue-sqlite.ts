@@ -3,6 +3,7 @@ import {
   canonicalUUID,
   ClaimLostError,
   conflictOf,
+  currentQueueTraceparent,
   delayOf,
   errorMessage,
   UNREADABLE,
@@ -102,6 +103,12 @@ export function sqliteEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueu
     } catch (error) {
       throw new Error(`enqueue on ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
     }
+    placeholders.push(`?${values.length}`);
+  }
+  const traceparent = currentQueueTraceparent();
+  if (traceparent !== undefined) {
+    columns.push('traceparent');
+    values.push(traceparent);
     placeholders.push(`?${values.length}`);
   }
   const text =
@@ -299,7 +306,14 @@ function sqliteClaimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: 
       throw new Error(`message ${String(id)} of ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
     }
   });
-  return { id: String(id), token: String(token), attempt: Number(attempt), message: message as M };
+  const traceparent = row[3 + queue.fields.length];
+  return {
+    id: String(id),
+    token: String(token),
+    attempt: Number(attempt),
+    ...(typeof traceparent === 'string' && traceparent !== '' ? { traceparent } : {}),
+    message: message as M,
+  };
 }
 
 /** A column's value as the message's member: the JSON a JSON column or a list holds, a boolean, a timestamp's Date, a duration's canonical text, or the value. */

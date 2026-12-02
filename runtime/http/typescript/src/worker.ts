@@ -142,11 +142,32 @@ const OP_TIMEOUT_MS = 5_000;
 /** The longest error a failed message records. */
 const MAX_CAUSE = 4_000;
 
-/** A message a worker claimed: its ID, the claim's token, the attempt this is, from 1, and the handler of it. */
+/** Outcome label for queue claim metrics. */
+export type QueueClaimOutcome = 'ok' | 'error';
+
+/** Outcome label for queue message outcome metrics. */
+export type QueueMessageOutcome = 'completed' | 'retried' | 'dead' | 'released' | 'error';
+
+/** Hook telemetry installs to record worker claim and outcome metrics without coupling worker.ts to OpenTelemetry. */
+export interface WorkerMetricsRecorder {
+  recordClaim(queue: string, count: number, outcome: QueueClaimOutcome): void;
+  recordOutcome(queue: string, outcome: QueueMessageOutcome): void;
+}
+
+let workerMetricsRecorder: WorkerMetricsRecorder | undefined;
+
+/** Registers or clears the metrics recorder used by the worker claim loop. */
+export function setWorkerMetricsRecorder(recorder: WorkerMetricsRecorder | undefined): void {
+  workerMetricsRecorder = recorder;
+}
+
+/** A message a worker claimed: its ID, the claim's token, the attempt this is, from 1, optional traceparent, and the handler of it. */
 export interface WorkerMessage {
   readonly id: string;
   readonly token: string;
   readonly attempt: number;
+  /** Optional W3C traceparent captured when the message was enqueued. */
+  readonly traceparent?: string;
   /** Runs the worker's handler on the message; signal aborts when the worker stops and its grace is over. */
   handle(signal: AbortSignal): Promise<void>;
 }
@@ -422,8 +443,10 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       handled++;
       try {
         await withTimeout(queue.complete(message.id, message.token));
+        workerMetricsRecorder?.recordOutcome(queue.name, 'completed');
         logger.info('message handled', fields);
       } catch (completeError) {
+        workerMetricsRecorder?.recordOutcome(queue.name, 'error');
         logger.error('message handled, but completing it failed', { ...fields, error: completeError });
       }
       return;
@@ -432,9 +455,11 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
     const cause = causeOf(error).slice(0, MAX_CAUSE);
     try {
       const dead = await withTimeout(queue.fail(message.id, message.token, cause));
+      workerMetricsRecorder?.recordOutcome(queue.name, dead ? 'dead' : 'retried');
       if (dead) logger.error('message failed and is dead: its retries are spent', { ...fields, error: cause });
       else logger.warn('message failed and will be retried', { ...fields, error: cause });
     } catch (recordError) {
+      workerMetricsRecorder?.recordOutcome(queue.name, 'error');
       logger.error('message failed, and recording the failure failed', { ...fields, error: cause, recordError });
     }
   };
@@ -518,6 +543,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       messages = await queue.claim(free, queue.leaseSeconds);
     } catch (error) {
       if (signal.aborted) break;
+      workerMetricsRecorder?.recordClaim(queue.name, 1, 'error');
       failingSince ??= Date.now();
       if (drain !== undefined && Date.now() - failingSince >= drainIdleMs) {
         logger.error('every claim failed for the idle time: the worker stops with an error and gives its slot back', { idle: drainIdleMs / 1000, error });
@@ -530,6 +556,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       wait = Math.min(wait * 2, MAX_BACKOFF_MS);
       continue;
     }
+    if (messages.length > 0) workerMetricsRecorder?.recordClaim(queue.name, messages.length, 'ok');
     wait = idleMs;
     failingSince = undefined;
     lastClaimFull = messages.length > 0 && messages.length >= free;
@@ -575,8 +602,10 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
   for (const { message } of unfinished) {
     try {
       await withTimeout(queue.release(message.id, message.token));
+      workerMetricsRecorder?.recordOutcome(queue.name, 'released');
       released++;
     } catch (error) {
+      workerMetricsRecorder?.recordOutcome(queue.name, 'error');
       logger.error('release failed: the message is due again when its claim expires', { message: message.id, error });
     }
   }

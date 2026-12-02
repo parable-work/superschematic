@@ -1,8 +1,7 @@
 {
   "dialect": "postgres",
-  "expanded": "f504707eb6948c36812f4fac36379a2fa000889cb910572761c9c7ae68f63a3d",
-  "from": "e5e740e973d081c9f3cd5773c43eb6d5e979334f1588d72548c0e02afb2673a1",
-  "hash": "41da189e5422b2ff7293aacd0eccc73ed017c078cfb7b5a223b4b53e89e605af",
+  "from": "a7a5550cf9630b791a7ff4c5146d1398706221bcf9b653a311c715e93e2532d5",
+  "hash": "aaf100960dc550142203211412f482b6095acaffe58212b7e999f80d45055b0d",
   "service": "shop-db",
   "steps": [
     {
@@ -189,12 +188,12 @@
     },
     {
       "index": 16,
-      "op": "dropTrigger",
+      "op": "renameTrigger",
       "phase": "expand",
       "statements": [
-        "DROP TRIGGER trg_order_status_transition_guard ON \"purchaseOrder\""
+        "ALTER TRIGGER trg_order_status_transition_guard ON \"purchaseOrder\" RENAME TO \"trg_purchaseOrder_status_transition_guard\""
       ],
-      "subject": "trigger/purchaseOrder/trg_order_status_transition_guard",
+      "subject": "trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard",
       "transactional": true
     },
     {
@@ -202,7 +201,7 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION \"purchaseOrder_status_transition_guard\"() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped') THEN\n    RAISE EXCEPTION 'purchaseOrder.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'purchaseOrder.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION \"purchaseOrder_status_transition_guard\"() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped') THEN\n    RAISE EXCEPTION 'purchaseOrder.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'purchaseOrder_status_transition_guard';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'purchaseOrder.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'purchaseOrder_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/purchaseOrder_status_transition_guard",
       "transactional": true
@@ -216,19 +215,9 @@
       ],
       "subject": "table/purchaseOrder_label",
       "transactional": true
-    },
-    {
-      "index": 19,
-      "op": "createTrigger",
-      "phase": "contract",
-      "statements": [
-        "CREATE TRIGGER \"trg_purchaseOrder_status_transition_guard\"\n  BEFORE UPDATE OF status ON \"purchaseOrder\"\n  FOR EACH ROW EXECUTE FUNCTION \"purchaseOrder_status_transition_guard\"()"
-      ],
-      "subject": "trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard",
-      "transactional": true
     }
   ],
-  "to": "e2fa7572ed5b107c7e38118127eeadc2c40265c7384337269ad2d809e4a84697",
+  "to": "71b1587a7e7ac75caf60d6c291a1d2f5b677e7628ff3c17d4763962bbf54db00",
   "toModel": null,
   "version": 1
 }

@@ -268,7 +268,8 @@ function parseEntryInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["kind"] === undefined || candidate["kind"] === null) {
     candidate["kind"] = "debit" as EntryKind;
@@ -318,6 +319,25 @@ export function parseEntryYaml(input: string | unknown): Entry {
 
 export function parseEntryYamlNonStrict(input: string | unknown): Entry {
   return parseEntryInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Entry with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseEntryJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyEntryDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["kind"] === undefined || candidate["kind"] === null) {
+    candidate["kind"] = "debit" as EntryKind;
+  }
+
+  return candidate;
 }
 
 /**

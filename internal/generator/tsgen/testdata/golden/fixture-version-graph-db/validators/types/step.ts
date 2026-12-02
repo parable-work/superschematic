@@ -221,7 +221,8 @@ function parseStepInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
     candidate["deletedOnRef"] = false;
@@ -271,6 +272,25 @@ export function parseStepYaml(input: string | unknown): Step {
 
 export function parseStepYamlNonStrict(input: string | unknown): Step {
   return parseStepInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Step with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseStepJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyStepDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
+    candidate["deletedOnRef"] = false;
+  }
+
+  return candidate;
 }
 
 /**

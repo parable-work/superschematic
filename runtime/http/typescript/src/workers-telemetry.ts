@@ -101,7 +101,7 @@ const off: WorkersTelemetry = {
 export function startWorkersTelemetry(env: Readonly<Record<string, unknown>>, defaults: TelemetryDefaults): WorkersTelemetry {
   const vars = stringsOf(env);
   const config = readConfig(vars);
-  if (!config.on) return off;
+  if (!config.traces.on) return off;
   const problems: string[] = [];
   const exporter = readExporter(vars, config, problems);
   const attributes: Attributes = defaultAttributes(defaults);

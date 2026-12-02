@@ -3019,17 +3019,55 @@
         "dependsOn": [
           "smoke-api-alert-reactions.r2.smoke-files.token",
           "smoke-api-alert-reactions.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-alert-reactions"
+        ]
+      },
+      {
+        "id": "smoke-api-alert-reactions.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-alert-reactions.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-alert-reactions"
         ]
@@ -3096,6 +3134,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
           "smoke-api-alert-reactions.workflow"
         ],
@@ -3486,19 +3525,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
           "smoke-api-bill-reminders.r2.smoke-files.token",
           "smoke-api-bill-reminders.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-bill-reminders"
+        ]
+      },
+      {
+        "id": "smoke-api-bill-reminders.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-bill-reminders.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-bill-reminders.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-bill-reminders"
         ]
@@ -3565,6 +3642,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
           "smoke-api-bill-reminders.workflow"
         ],
@@ -3955,19 +4033,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
           "smoke-api-check-in-wake-ups.r2.smoke-files.token",
           "smoke-api-check-in-wake-ups.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-check-in-wake-ups"
+        ]
+      },
+      {
+        "id": "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-check-in-wake-ups.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-check-in-wake-ups.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-check-in-wake-ups"
         ]
@@ -4034,6 +4150,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
           "smoke-api-check-in-wake-ups.workflow"
         ],
@@ -4424,19 +4541,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
           "smoke-api-drain-line-items.r2.smoke-files.token",
           "smoke-api-drain-line-items.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-drain-line-items"
+        ]
+      },
+      {
+        "id": "smoke-api-drain-line-items.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-drain-line-items.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-drain-line-items.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-drain-line-items"
         ]
@@ -4503,6 +4658,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
           "smoke-api-drain-line-items.workflow"
         ],
@@ -4893,19 +5049,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
           "smoke-api-follow-up-timers.r2.smoke-files.token",
           "smoke-api-follow-up-timers.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-follow-up-timers"
+        ]
+      },
+      {
+        "id": "smoke-api-follow-up-timers.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-follow-up-timers.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-follow-up-timers.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-follow-up-timers"
         ]
@@ -4972,6 +5166,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
           "smoke-api-follow-up-timers.workflow"
         ],
@@ -5362,19 +5557,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
           "smoke-api-index-search.r2.smoke-files.token",
           "smoke-api-index-search.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-index-search"
+        ]
+      },
+      {
+        "id": "smoke-api-index-search.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-index-search.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-index-search.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-index-search"
         ]
@@ -5441,6 +5674,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
           "smoke-api-index-search.workflow"
         ],
@@ -5831,19 +6065,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
           "smoke-api-notify.r2.smoke-files.token",
           "smoke-api-notify.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-notify"
+        ]
+      },
+      {
+        "id": "smoke-api-notify.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-notify.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-notify.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-notify"
         ]
@@ -5910,6 +6182,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
           "smoke-api-notify.workflow"
         ],
@@ -6300,19 +6573,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
           "smoke-api-release-files.r2.smoke-files.token",
           "smoke-api-release-files.worker",
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-release-files"
+        ]
+      },
+      {
+        "id": "smoke-api-release-files.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-release-files.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-release-files.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-release-files"
         ]
@@ -6379,6 +6690,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
           "smoke-api-release-files.workflow"
         ],
@@ -6769,19 +7081,57 @@
           }
         },
         "dependsOn": [
+          "smoke-api-alert-reactions.wake-relay.bootstrap",
           "smoke-api-alert-reactions.wake-relay.worker",
+          "smoke-api-bill-reminders.wake-relay.bootstrap",
           "smoke-api-bill-reminders.wake-relay.worker",
+          "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
           "smoke-api-check-in-wake-ups.wake-relay.worker",
+          "smoke-api-drain-line-items.wake-relay.bootstrap",
           "smoke-api-drain-line-items.wake-relay.worker",
+          "smoke-api-follow-up-timers.wake-relay.bootstrap",
           "smoke-api-follow-up-timers.wake-relay.worker",
+          "smoke-api-index-search.wake-relay.bootstrap",
           "smoke-api-index-search.wake-relay.worker",
+          "smoke-api-notify.wake-relay.bootstrap",
           "smoke-api-notify.wake-relay.worker",
+          "smoke-api-release-files.wake-relay.bootstrap",
           "smoke-api-release-files.wake-relay.worker",
           "smoke-api-runs.r2.smoke-files.token",
           "smoke-api-runs.worker",
           "smoke-files.bucket"
         ],
         "phase": "rollout",
+        "owners": [
+          "smoke-api-runs"
+        ]
+      },
+      {
+        "id": "smoke-api-runs.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "smoke-api-runs.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "smoke-api-runs.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "smoke-api-runs"
         ]
@@ -6848,6 +7198,7 @@
           }
         },
         "dependsOn": [
+          "smoke-api-runs.wake-relay.bootstrap",
           "smoke-api-runs.wake-relay.worker",
           "smoke-api-runs.workflow"
         ],
@@ -7688,30 +8039,39 @@
       "step": "infrastructure",
       "resources": [
         "smoke-api-alert-reactions.r2.smoke-files.token",
+        "smoke-api-alert-reactions.wake-relay.bootstrap",
         "smoke-api-alert-reactions.wake-relay.worker",
         "smoke-api-alert-reactions.worker",
         "smoke-api-bill-reminders.r2.smoke-files.token",
+        "smoke-api-bill-reminders.wake-relay.bootstrap",
         "smoke-api-bill-reminders.wake-relay.worker",
         "smoke-api-bill-reminders.worker",
         "smoke-api-check-in-wake-ups.r2.smoke-files.token",
+        "smoke-api-check-in-wake-ups.wake-relay.bootstrap",
         "smoke-api-check-in-wake-ups.wake-relay.worker",
         "smoke-api-check-in-wake-ups.worker",
         "smoke-api-drain-line-items.r2.smoke-files.token",
+        "smoke-api-drain-line-items.wake-relay.bootstrap",
         "smoke-api-drain-line-items.wake-relay.worker",
         "smoke-api-drain-line-items.worker",
         "smoke-api-follow-up-timers.r2.smoke-files.token",
+        "smoke-api-follow-up-timers.wake-relay.bootstrap",
         "smoke-api-follow-up-timers.wake-relay.worker",
         "smoke-api-follow-up-timers.worker",
         "smoke-api-index-search.r2.smoke-files.token",
+        "smoke-api-index-search.wake-relay.bootstrap",
         "smoke-api-index-search.wake-relay.worker",
         "smoke-api-index-search.worker",
         "smoke-api-notify.r2.smoke-files.token",
+        "smoke-api-notify.wake-relay.bootstrap",
         "smoke-api-notify.wake-relay.worker",
         "smoke-api-notify.worker",
         "smoke-api-release-files.r2.smoke-files.token",
+        "smoke-api-release-files.wake-relay.bootstrap",
         "smoke-api-release-files.wake-relay.worker",
         "smoke-api-release-files.worker",
         "smoke-api-runs.r2.smoke-files.token",
+        "smoke-api-runs.wake-relay.bootstrap",
         "smoke-api-runs.wake-relay.worker",
         "smoke-api-runs.worker",
         "smoke-api-sync-all-linked-accounts.r2.smoke-files.token",

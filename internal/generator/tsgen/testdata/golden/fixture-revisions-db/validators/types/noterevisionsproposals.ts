@@ -176,7 +176,8 @@ function parseNoteRevisionsProposalsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -222,6 +223,16 @@ export function parseNoteRevisionsProposalsYaml(input: string | unknown): NoteRe
 
 export function parseNoteRevisionsProposalsYamlNonStrict(input: string | unknown): NoteRevisionsProposals {
   return parseNoteRevisionsProposalsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a NoteRevisionsProposals with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseNoteRevisionsProposalsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyNoteRevisionsProposalsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

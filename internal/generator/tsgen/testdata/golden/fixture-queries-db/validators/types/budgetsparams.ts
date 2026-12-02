@@ -77,7 +77,8 @@ function parseBudgetsParamsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -123,6 +124,16 @@ export function parseBudgetsParamsYaml(input: string | unknown): BudgetsParams {
 
 export function parseBudgetsParamsYamlNonStrict(input: string | unknown): BudgetsParams {
   return parseBudgetsParamsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a BudgetsParams with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseBudgetsParamsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyBudgetsParamsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

@@ -14,6 +14,8 @@ func TestTheSQLTableDefaultsToTheCore(t *testing.T) {
 		NowDefaults:        SQLNowDeclared,
 		StateGuardTerminal: DefaultGuardTerminal,
 		StateGuardRefused:  DefaultGuardRefused,
+
+		ProjectionTimestamptz: SQLTimestamptzUTC,
 	}
 	n, err := Parse([]byte("npm_scope = \"@x\"\n"), "test")
 	if err != nil {
@@ -34,6 +36,7 @@ column_checks = "off"
 column_defaults = "off"
 now_defaults = "required"
 state_guard_refused = "{column} cannot change from % to %"
+projection_timestamptz = "naive"
 `), "test")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +47,8 @@ state_guard_refused = "{column} cannot change from % to %"
 		NowDefaults:        SQLNowRequired,
 		StateGuardTerminal: DefaultGuardTerminal,
 		StateGuardRefused:  "{column} cannot change from % to %",
+
+		ProjectionTimestamptz: SQLTimestamptzNaive,
 	}
 	if n.SQL != want {
 		t.Errorf("[sql] = %+v, want %+v", n.SQL, want)
@@ -57,6 +62,8 @@ func TestParseRefusesAValueTheSQLTableDoesNotTake(t *testing.T) {
 		{"[sql]\ncolumn_checks = \"no\"\n", `sql.column_checks is "no": use "on" or "off"`},
 		{"[sql]\ncolumn_defaults = \"yes\"\n", `sql.column_defaults is "yes": use "on" or "off"`},
 		{"[sql]\nnow_defaults = \"always\"\n", `sql.now_defaults is "always": use "declared" or "required"`},
+		{"[sql]\nprojection_timestamptz = \"UTC\"\n", `sql.projection_timestamptz is "UTC": use "utc" or "naive"`},
+		{"[sql]\nprojection_timestamptz = \"off\"\n", `sql.projection_timestamptz is "off": use "utc" or "naive"`},
 		{"[sql]\nstate_guard_terminal = \"{column} is done at %\"\n", "has 1 % signs: write two"},
 		{"[sql]\nstate_guard_refused = \"{column}\\nmoves from % to %\"\n", "holds a line break or a NUL"},
 	} {

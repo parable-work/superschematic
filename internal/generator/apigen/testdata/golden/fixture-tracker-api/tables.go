@@ -236,9 +236,14 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 		}
 	case "23514":
 		// check_violation: a @fenced trigger refuses a write that did not
-		// advance its counter by one (D119), naming <table>_<column>_fence.
+		// advance its counter by one (D119), naming <table>_<column>_fence,
+		// and a @stateMachine guard refuses a transition its machine does
+		// not list (D118), naming <table>_<column>_transition_guard.
 		if field, known := rows.Fences[refused.ConstraintName]; known {
 			return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
+		}
+		if strings.HasSuffix(refused.ConstraintName, "_transition_guard") {
+			return ConflictError(refused.Message, err).WithCode("conflict")
 		}
 	}
 	return err

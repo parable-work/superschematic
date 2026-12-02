@@ -205,7 +205,8 @@ function parseWorkspaceBudgetMetersInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -251,6 +252,16 @@ export function parseWorkspaceBudgetMetersYaml(input: string | unknown): Workspa
 
 export function parseWorkspaceBudgetMetersYamlNonStrict(input: string | unknown): WorkspaceBudgetMeters {
   return parseWorkspaceBudgetMetersInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a WorkspaceBudgetMeters with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseWorkspaceBudgetMetersJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyWorkspaceBudgetMetersDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

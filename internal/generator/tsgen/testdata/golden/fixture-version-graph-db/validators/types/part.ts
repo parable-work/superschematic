@@ -177,7 +177,8 @@ function parsePartInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
     candidate["deletedOnRef"] = false;
@@ -227,6 +228,25 @@ export function parsePartYaml(input: string | unknown): Part {
 
 export function parsePartYamlNonStrict(input: string | unknown): Part {
   return parsePartInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Part with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parsePartJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyPartDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
+    candidate["deletedOnRef"] = false;
+  }
+
+  return candidate;
 }
 
 /**

@@ -20,6 +20,8 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -403,8 +405,91 @@ type Trigger struct {
 	// do. A plan creates such a trigger on a table the previous model has
 	// in the contract phase, when no server of the previous version is left
 	// to make a write it refuses, and drops a changed one in expand
-	// (diffTriggers).
+	// (diffTriggers), unless StateGuard is set on both models, in which
+	// case expand installs the union guard and contract tightens to the
+	// new one.
 	Refuses bool `json:"refuses,omitempty"`
+	// StateGuard holds the structured transition rule of a @stateMachine
+	// guard trigger (D118) so the planner can install a union guard between
+	// expand and contract. Nil on older manifests and non-guard triggers.
+	StateGuard *StateGuard `json:"stateGuard,omitempty"`
+}
+
+// StateGuard holds the structured @stateMachine transition rule of a guard
+// trigger (D118).
+type StateGuard struct {
+	Field           string           `json:"field"`
+	Column          string           `json:"column"`
+	Terminal        []string         `json:"terminal,omitempty"`
+	FromNull        []string         `json:"fromNull,omitempty"`
+	Moves           []StateGuardMove `json:"moves,omitempty"`
+	TerminalMessage string           `json:"terminalMessage,omitempty"`
+	RefusedMessage  string           `json:"refusedMessage,omitempty"`
+}
+
+// StateGuardMove is one state of a StateGuard and where it may go.
+type StateGuardMove struct {
+	From   string   `json:"from"`
+	To     []string `json:"to,omitempty"`
+	ToNull bool     `json:"toNull,omitempty"`
+}
+
+// modelStateGuard converts a sqlgen.StateGuard into its manifest form,
+// omitting message templates that match the defaults.
+func modelStateGuard(g sqlgen.StateGuard) *StateGuard {
+	sg := &StateGuard{
+		Field:    g.Field,
+		Column:   g.Column,
+		Terminal: slices.Clone(g.Terminal),
+		FromNull: slices.Clone(g.FromNull),
+	}
+	if g.TerminalMessage != "" && g.TerminalMessage != naming.DefaultGuardTerminal {
+		sg.TerminalMessage = g.TerminalMessage
+	}
+	if g.RefusedMessage != "" && g.RefusedMessage != naming.DefaultGuardRefused {
+		sg.RefusedMessage = g.RefusedMessage
+	}
+	for _, m := range g.Moves {
+		sg.Moves = append(sg.Moves, StateGuardMove{
+			From:   m.From,
+			To:     slices.Clone(m.To),
+			ToNull: m.ToNull,
+		})
+	}
+	return sg
+}
+
+// sqlgenStateGuard reconstructs the sqlgen.StateGuard for a trigger carrying
+// StateGuard metadata.
+func (t *Trigger) sqlgenStateGuard(dialect Dialect) sqlgen.StateGuard {
+	sg := t.StateGuard
+	quote := sqlutil.QuoteIdentifier
+	if dialect == SQLite {
+		quote = qs
+	}
+	moves := make([]sqlgen.StateGuardMove, len(sg.Moves))
+	for i, m := range sg.Moves {
+		moves[i] = sqlgen.StateGuardMove{
+			From:   m.From,
+			To:     slices.Clone(m.To),
+			ToNull: m.ToNull,
+		}
+	}
+	return sqlgen.StateGuard{
+		Origin:          t.Origin,
+		Field:           sg.Field,
+		Table:           t.Table,
+		QuotedTable:     quote(t.Table),
+		Column:          sg.Column,
+		QuotedColumn:    quote(sg.Column),
+		FunctionName:    t.Table + "_" + sg.Column + "_transition_guard",
+		TriggerName:     t.Name,
+		Terminal:        slices.Clone(sg.Terminal),
+		FromNull:        slices.Clone(sg.FromNull),
+		Moves:           moves,
+		TerminalMessage: sg.TerminalMessage,
+		RefusedMessage:  sg.RefusedMessage,
+	}
 }
 
 // View is a projection view.

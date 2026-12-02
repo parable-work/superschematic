@@ -48,10 +48,25 @@ import (
 // server's workflow binding has, WAKE_<WORKER>, to the relay's Worker node,
 // which sits in infrastructure and waits for nothing, and its own Worker
 // node waits for the relay's, so a destroy removes the binding first, as a
-// service binding's caller goes before its callee (calls.go). Nothing of
-// the waking drainer's waits for the woken one's version, so the graph
-// stays acyclic however the drainers wake each other. A drainer no other
-// drainer wakes has no relay.
+// service binding's caller goes before its callee (calls.go).
+//
+// Cloudflare rejects a WorkerVersion upload whose service binding targets a
+// Worker script with zero deployments (error 10145, #862). Because a relay's
+// real version binds WORKFLOW and must wait for the woken drainer's Workflow,
+// first deploys (or adding a new drainer to an existing stack) would deadlock
+// if the relay had no deployment before rollout. Each relay therefore also
+// emits `<worker>.wake-relay.bootstrap`, a frozen zero-binding WorkerVersion
+// (wake-relay-bootstrap.js) with deploy=true in infrastructure, and every
+// waking drainer's version waits for each target relay's bootstrap node. Once
+// the woken drainer's Workflow exists in rollout, `<worker>.wake-relay.version`
+// (which waits for both the bootstrap node and the Workflow) and the relay's
+// single `<worker>.wake-relay.deployment` switch 100% of traffic to
+// wake-relay.js. Keeping the bootstrap script and compatibility date frozen
+// ensures steady-state deploys and future upgrades to wake-relay.js or
+// CompatibilityDate leave `<worker>.wake-relay.bootstrap` untouched and never
+// flap live traffic back to the placeholder. Nothing of the waking drainer's
+// waits for the woken one's version, so the graph stays acyclic however the
+// drainers wake each other. A drainer no other drainer wakes has no relay.
 //
 // A Durable Object per environment holding the earliest due time, whose
 // alarm runs the drain, is the alternative not taken: a Durable Object
@@ -92,18 +107,27 @@ func wakeKey(database, queue string) string {
 	return database + "/" + queue
 }
 
+// wakeWaits are the resource IDs a deployable's Worker and WorkerVersion nodes
+// wait for to back its wake bindings: relay Worker nodes on the Worker (for
+// destroy ordering), and Workflow or relay bootstrap nodes on the Version (so
+// target Workflows or relay deployments exist before upload).
+type wakeWaits struct {
+	worker  []string
+	version []string
+}
+
 // addWakes adds to version, a deployable's version on Workers, the wakes of
 // the workers on the drainer platform its writes may leave a message for
 // (d.Wakes): a binding through which it wakes each worker, and QUEUE_WAKES,
 // a JSON object that gives each queue, keyed by "<database>/<queue>", the
 // bindings of the workers that drain it, sorted. A server's or a job's
 // binding is a workflow binding to the worker's Workflow, and addWakes
-// returns the IDs of the Workflow nodes its version waits for; a drainer's
-// (relayed) is a service binding to the worker's wake relay, and it returns
-// the IDs of the relays' Worker nodes, which the drainer's Worker node waits
-// for. Both sorted; none for a deployable with no such wake. A wake of a
-// worker another platform runs is that platform's.
-func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) ([]string, error) {
+// returns those Workflow IDs in version waits; a drainer's (relayed) is a
+// service binding to the worker's wake relay, and addWakes returns the relays'
+// Worker IDs in worker waits and their bootstrap deployment IDs in version
+// waits (#862). All sorted; empty for a deployable with no such wake. A wake
+// of a worker another platform runs is that platform's.
+func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) (wakeWaits, error) {
 	byQueue := map[string][]string{}
 	workers := map[string]any{}
 	for _, wake := range d.Wakes {
@@ -118,7 +142,7 @@ func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) ([]
 		workers[wake.Worker] = wake.ResourceName
 	}
 	if len(byQueue) == 0 {
-		return nil, nil
+		return wakeWaits{}, nil
 	}
 	wakes := map[string][]ir.QueueWake{}
 	for queue, names := range byQueue {
@@ -129,75 +153,126 @@ func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) ([]
 	}
 	text, err := json.Marshal(wakes)
 	if err != nil {
-		return nil, fmt.Errorf("the wakes of %s: %w", d.Name, err)
+		return wakeWaits{}, fmt.Errorf("the wakes of %s: %w", d.Name, err)
 	}
 	if err := addBinding(version, map[string]any{"type": bindingPlainText, "name": ir.QueueWakesVariable, "text": string(text)}); err != nil {
-		return nil, fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+		return wakeWaits{}, fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
 	}
-	var waits []string
+	var waits wakeWaits
 	for _, worker := range slices.Sorted(maps.Keys(workers)) {
-		binding := map[string]any{"type": bindingWorkflow, "name": wakeBinding(worker), "workflowName": workers[worker]}
-		wait := workflowID(worker)
 		if relayed {
-			wait = workerID(relayID(worker))
-			binding = map[string]any{"type": bindingService, "name": wakeBinding(worker), "service": ir.Output{Resource: wait, Name: "name"}}
+			relayWorker := workerID(relayID(worker))
+			binding := map[string]any{"type": bindingService, "name": wakeBinding(worker), "service": ir.Output{Resource: relayWorker, Name: "name"}}
+			if err := addBinding(version, binding); err != nil {
+				return wakeWaits{}, fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+			}
+			waits.worker = append(waits.worker, relayWorker)
+			waits.version = append(waits.version, relayBootstrapID(worker))
+			continue
 		}
+		binding := map[string]any{"type": bindingWorkflow, "name": wakeBinding(worker), "workflowName": workers[worker]}
 		if err := addBinding(version, binding); err != nil {
-			return nil, fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+			return wakeWaits{}, fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
 		}
-		waits = append(waits, wait)
+		waits.version = append(waits.version, workflowID(worker))
 	}
 	return waits, nil
 }
 
-// waitForWakes makes the version node of a deployable's Worker nodes
-// (workerNodes) wait for the Workflows it binds to wake workers.
-func waitForWakes(resources []*ir.Resource, waits []string) {
-	if len(waits) == 0 {
-		return
+// waitForWakes adds waits to the Worker and WorkerVersion nodes of a
+// deployable's Worker nodes (workerNodes).
+func waitForWakes(resources []*ir.Resource, waits wakeWaits) {
+	if len(waits.worker) > 0 {
+		worker := resources[0]
+		worker.DependsOn = append(worker.DependsOn, waits.worker...)
+		slices.Sort(worker.DependsOn)
+		worker.DependsOn = slices.Compact(worker.DependsOn)
 	}
-	version := resources[1]
-	version.DependsOn = append(version.DependsOn, waits...)
-	slices.Sort(version.DependsOn)
-	version.DependsOn = slices.Compact(version.DependsOn)
+	if len(waits.version) > 0 {
+		version := resources[1]
+		version.DependsOn = append(version.DependsOn, waits.version...)
+		slices.Sort(version.DependsOn)
+		version.DependsOn = slices.Compact(version.DependsOn)
+	}
 }
 
-// The script of a wake relay's Worker, and the binding through which it
-// creates the woken drainer's runs (wake-relay.js).
+// The script of a wake relay's Worker, the binding through which it creates
+// the woken drainer's runs (wake-relay.js), and the frozen bootstrap module
+// deployed once in infrastructure so service bindings resolve on first deploy
+// without Cloudflare error 10145 (#862).
 const (
-	WakeRelayModule          = "wake-relay.js"
-	WakeRelayWorkflowBinding = "WORKFLOW"
+	WakeRelayModule                     = "wake-relay.js"
+	WakeRelayBootstrapModule            = "wake-relay-bootstrap.js"
+	WakeRelayWorkflowBinding            = "WORKFLOW"
+	wakeRelayBootstrapCompatibilityDate = "2026-09-15"
 )
 
 //go:embed wake-relay.js
 var wakeRelayScript string
+
+//go:embed wake-relay-bootstrap.js
+var wakeRelayBootstrapScript string
 
 // WakeRelayScript returns the script every wake relay's Worker runs: an ES
 // module whose default entrypoint answers a waker's create with its
 // WORKFLOW binding's (#600).
 func WakeRelayScript() string { return wakeRelayScript }
 
+// WakeRelayBootstrapScript returns the frozen placeholder script every wake
+// relay deploys once in infrastructure so waking drainers can bind
+// WAKE_<WORKER> before the woken drainer's Workflow exists (#862).
+func WakeRelayBootstrapScript() string { return wakeRelayBootstrapScript }
+
 // relayID names a worker's wake relay as its nodes' IDs are made from it:
-// `<worker>.wake-relay.worker`, `.version` and `.deployment`.
+// `<worker>.wake-relay.worker`, `.bootstrap`, `.version` and `.deployment`.
 func relayID(worker string) string { return worker + ".wake-relay" }
 
-// wokenByDrainer reports whether a drainer may write to one of d's queues,
-// so d, a drainer, needs a wake relay.
+// relayBootstrapID names the infrastructure-phase bootstrap WorkerVersion node
+// that gives a wake relay an initial live deployment before rollout (#862).
+func relayBootstrapID(worker string) string { return relayID(worker) + ".bootstrap" }
+
+// wokenByDrainer reports whether a drainer or container worker may write to
+// one of d's queues, so d, a drainer, needs a wake relay.
 func wokenByDrainer(d ir.ResolvedDeployable) bool {
-	return slices.ContainsFunc(d.WokenBy, func(w ir.ResolvedWaker) bool { return w.Platform == Drainer })
+	return slices.ContainsFunc(d.WokenBy, func(w ir.ResolvedWaker) bool {
+		return w.Platform == Drainer || w.Platform == ContainerWorker
+	})
 }
 
-// wakeRelay returns the three nodes of the wake relay of the context's
+// wakeRelay returns the four nodes of the wake relay of the context's
 // deployable, a drainer another drainer wakes: a Worker named as the
-// drainer's with `-wake` after it, workers.dev off, logs as the drainer's,
-// whose version runs the embedded script with the drainer's Workflow bound
-// as WORKFLOW and waits for that Workflow's node.
+// drainer's with `-wake` after it, workers.dev off, logs as the drainer's;
+// a frozen zero-binding bootstrap WorkerVersion with deploy=true in
+// infrastructure so waking drainers can bind WAKE_<WORKER> on first deploy
+// (#862); a rollout WorkerVersion running wake-relay.js with the drainer's
+// Workflow bound as WORKFLOW (waiting for both the bootstrap node and the
+// Workflow); and the relay's single WorkersDeployment switching 100% of
+// traffic to that rollout version.
 func wakeRelay(ctx registry.PlatformContext, v accountValues, logs bool) ([]*ir.Resource, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	name := accountName(env, d.Name, "wake")
 	if err := checkWorkerName("the wake relay of worker "+d.Name, name, partsOf(env, "the worker", d.Name, "wake")); err != nil {
 		return nil, err
+	}
+	relay := relayID(d.Name)
+	bootstrapID := relayBootstrapID(d.Name)
+	bootstrap := &ir.Resource{
+		ID:    bootstrapID,
+		Type:  TypeWorkerVersion,
+		Phase: ir.PhaseInfrastructure,
+		Properties: map[string]any{
+			"accountId":         v.accountID,
+			"workerId":          ir.Output{Resource: workerID(relay), Name: "id"},
+			"deploy":            true,
+			"mainModule":        WakeRelayBootstrapModule,
+			"compatibilityDate": wakeRelayBootstrapCompatibilityDate,
+			"modules": []any{map[string]any{
+				"name":          WakeRelayBootstrapModule,
+				"contentType":   "application/javascript+module",
+				"contentBase64": base64.StdEncoding.EncodeToString([]byte(wakeRelayBootstrapScript)),
+			}},
+		},
 	}
 	version := map[string]any{
 		"mainModule": WakeRelayModule,
@@ -211,7 +286,7 @@ func wakeRelay(ctx registry.PlatformContext, v accountValues, logs bool) ([]*ir.
 			map[string]any{"type": bindingWorkflow, "name": WakeRelayWorkflowBinding, "workflowName": d.ResourceName},
 		},
 	}
-	nodes := workerNodes(ir.ResolvedDeployable{Name: relayID(d.Name), ResourceName: name}, v, false, logs, version)
-	nodes[1].DependsOn = []string{workflowID(d.Name)}
-	return nodes, nil
+	nodes := workerNodes(ir.ResolvedDeployable{Name: relay, ResourceName: name}, v, false, logs, version)
+	nodes[1].DependsOn = []string{bootstrapID, workflowID(d.Name)}
+	return []*ir.Resource{nodes[0], bootstrap, nodes[1], nodes[2]}, nil
 }

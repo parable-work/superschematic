@@ -524,3 +524,37 @@ func TestRequestLogMiddleware_FlushForwarding(t *testing.T) {
 	handler.ServeHTTP(inner, req)
 	assert.True(t, inner.flushed, "Flush should be forwarded to underlying writer")
 }
+
+func TestLoggerMiddlewareEmitsW3CHexTraceIDs(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	baseLogger, logs := newTestLogger()
+	type key struct{}
+	setLogger := func(ctx context.Context, l *zap.Logger) context.Context { return context.WithValue(ctx, key{}, l) }
+	getLogger := func(ctx context.Context) *zap.Logger {
+		if l, ok := ctx.Value(key{}).(*zap.Logger); ok {
+			return l
+		}
+		return baseLogger
+	}
+
+	handler := middleware.Logger(baseLogger, setLogger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		getLogger(r.Context()).Info("inside handler")
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	ctx, span := tp.Tracer("test").Start(context.Background(), "request")
+	sc := span.SpanContext()
+	req := httptest.NewRequest(http.MethodGet, "/items", nil).WithContext(ctx)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	span.End()
+
+	require.Equal(t, 1, logs.Len())
+	fields := logs.All()[0].ContextMap()
+	assert.Equal(t, sc.TraceID().String(), fields["trace_id"])
+	assert.Equal(t, sc.SpanID().String(), fields["span_id"])
+	assert.NotContains(t, fields, "dd.trace_id")
+	assert.NotContains(t, fields, "dd.span_id")
+}

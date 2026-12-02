@@ -91,6 +91,12 @@ auth_provider = "session"
 type_comments = "attached"
 private_remarks = "keep"
 
+# Whether a service that declares no @envVars class still writes
+# values-schema.json, listing the fields its edges derive, its callers
+# field or its client versions ("write"), or writes it only for a service
+# with an @envVars class of its own ("skip").
+values_schema_without_env_vars = "write"
+
 # The directory of the project's own behaviors (D103's step 5), relative to
 # the schemas root: the classes of its *.behavior.ts files and the
 # declarations its *.behavior.json and *.behavior.yaml files hold, which
@@ -173,12 +179,15 @@ go = "go/{service}"
 # a @stateMachine's Postgres guard raises ({column} is table.column, the two
 # % signs the old and the new value). A project whose databases another
 # compiler built sets them so create.sql gives the catalog they hold.
+# projection_timestamptz is the Arrow type a projection gives a TIMESTAMPTZ
+# column: "utc", Timestamp(Microsecond, "UTC"), or "naive", without a zone.
 [sql]
 column_checks = "on"
 column_defaults = "on"
 now_defaults = "declared"
 state_guard_terminal = "{column} is terminal at %: it cannot move to %"
 state_guard_refused = "{column} cannot move from % to %"
+projection_timestamptz = "utc"
 
 # Shapes of the generated Go types and ORM beyond the core's. A project
 # whose Go code another compiler's output shaped sets them, so that code
@@ -211,11 +220,15 @@ enums_package = "off"
 # validate() on the typed value, and writes src/validation.rs;
 # env_fragment_macros writes, in the Rust env loader, a macro for each
 # class the @envVars class takes fields from, which implements a trait of
-# the caller's with one method per field.
+# the caller's with one method per field; optional_json_null is what a
+# struct reads JSON null as in an optional single Generic.JSON field:
+# "value" reads it as Some(Value::Null), apart from an absent key, and
+# "absent" reads it as None, so the struct's writer leaves the key out.
 [rust]
 limit_constants = "off"
 validate_methods = "off"
 env_fragment_macros = "off"
+optional_json_null = "value"
 
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's

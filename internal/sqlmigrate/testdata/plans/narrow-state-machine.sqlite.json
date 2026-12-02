@@ -1,16 +1,17 @@
 {
   "dialect": "sqlite",
-  "expanded": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
-  "from": "d2640fa813864a4c55f0471a41eba4fab74b9de4c9657808331ebbf918352c79",
-  "hash": "47e25939021d7e108fba9a89d0b0d24c224d4a6d5f3679f37508fe5137324df5",
+  "expanded": "66a76b55aa11f0099a526e205e7fbc3450fef359b90288e76287b325ea21d43c",
+  "from": "05293b1a48a81f8fcb2721d849ed8b454cafe3ef700ffa640fe44a233ff3145e",
+  "hash": "467975736f5ba6342cfedec42665e7cae469430c56c4a342fd5764e43850cccf",
   "service": "shop-db",
   "steps": [
     {
       "index": 1,
-      "op": "dropTrigger",
+      "op": "replaceTrigger",
       "phase": "expand",
       "statements": [
-        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\""
+        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\"",
+        "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "trigger/order/trg_order_status_transition_guard",
       "transactional": true
@@ -60,7 +61,7 @@
       "transactional": true
     }
   ],
-  "to": "450a0e3b458fd4584d00ceecc7a9076d0345601f4ad4fc4f0df4790d0a06fc5c",
+  "to": "c119178d995b6cd1a55326f283e17b29060c825164ae01791d1b22ccc854702d",
   "toModel": null,
   "version": 1
 }

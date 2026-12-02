@@ -252,7 +252,7 @@ func queueConflict(s QueueSpec, now string) string {
 			set = append(set, c+" = excluded."+c)
 		}
 	}
-	set = append(set, "due_at = excluded.due_at", "attempts = 0", "last_error = NULL", "updated_at = "+now)
+	set = append(set, "due_at = excluded.due_at", "attempts = 0", "last_error = NULL", "traceparent = excluded.traceparent", "updated_at = "+now)
 	return target + " DO UPDATE SET " + strings.Join(set, ", ")
 }
 
@@ -294,6 +294,7 @@ func PostgresQueueStatements(spec QueueSpec) QueueStatements {
 	for _, c := range columns {
 		returned += ", q." + c
 	}
+	returned += ", q.traceparent"
 	claimed := fmt.Sprintf("WHERE id = $1::uuid AND claim_token = $2::uuid AND state = '%s'", ir.QueueStateClaimed)
 	unclaim := "claim_token = NULL, claim_expires_at = NULL"
 	complete := lines("DELETE FROM "+table, claimed)
@@ -485,6 +486,7 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 	for _, c := range columns {
 		returned += ", " + c
 	}
+	returned += ", traceparent"
 	claimed := fmt.Sprintf("WHERE id = ?1 AND claim_token = ?2 AND state = '%s'", ir.QueueStateClaimed)
 	unclaim := "claim_token = NULL, claim_expires_at = NULL"
 	complete := lines("DELETE FROM "+table, claimed)

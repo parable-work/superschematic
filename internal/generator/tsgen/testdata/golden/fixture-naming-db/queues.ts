@@ -127,7 +127,7 @@ export const linePostedQueue: QueueDefinition<LinePosted> = {
   statements: {
     insert: `INSERT INTO "linePosted"`,
     dueIn: `clock_timestamp() + make_interval(secs => $1)`,
-    conflict: `ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()`,
+    conflict: `ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()`,
     expire: `UPDATE "linePosted" SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
 WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
@@ -141,7 +141,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE "linePosted" AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q."lineId", q."amountCents"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q."lineId", q."amountCents", q.traceparent`,
     complete: `UPDATE "linePosted" SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE "linePosted" SET

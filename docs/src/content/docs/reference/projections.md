@@ -193,6 +193,10 @@ build rather than being guessed:
 | `DATE` / `TIME` / `BYTEA` | `Date32` / `Time64(Microsecond)` / `Binary` |
 | `T[]` | `List<item: T>` |
 
+The naming file's
+[`sql.projection_timestamptz`](/superschematic/reference/naming/#sqlprojection_timestamptz)
+`= "naive"` gives a `TIMESTAMPTZ` column no zone either.
+
 ### Arrow metadata
 
 Every key starts with the naming file's

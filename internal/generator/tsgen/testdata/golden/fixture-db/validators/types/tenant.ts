@@ -26,7 +26,7 @@ import { validateTenantStatusRequired, validateTenantStatus } from '../enums';
 
 import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscalar/scalars';
 
-import { parseTenantUserFromJSON, validateTenantUser } from './tenantuser';
+import { parseTenantUserFromJSON, validateTenantUser, applyTenantUserDefaults } from './tenantuser';
 
 /**
  * Validates a Tenant object
@@ -215,7 +215,8 @@ function parseTenantInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["status"] === undefined || candidate["status"] === null) {
     candidate["status"] = "active" as TenantStatus;
@@ -227,6 +228,10 @@ function parseTenantInput(
 
   if (candidate["seatCount"] === undefined || candidate["seatCount"] === null) {
     candidate["seatCount"] = 5;
+  }
+
+  if (Array.isArray(candidate["users"])) {
+    candidate["users"] = (candidate["users"] as unknown[]).map((item) => applyTenantUserDefaults(item));
   }
 
   if (strict) {
@@ -273,6 +278,37 @@ export function parseTenantYaml(input: string | unknown): Tenant {
 
 export function parseTenantYamlNonStrict(input: string | unknown): Tenant {
   return parseTenantInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Tenant with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseTenantJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyTenantDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["status"] === undefined || candidate["status"] === null) {
+    candidate["status"] = "active" as TenantStatus;
+  }
+
+  if (candidate["isActive"] === undefined || candidate["isActive"] === null) {
+    candidate["isActive"] = true;
+  }
+
+  if (candidate["seatCount"] === undefined || candidate["seatCount"] === null) {
+    candidate["seatCount"] = 5;
+  }
+
+  if (Array.isArray(candidate["users"])) {
+    candidate["users"] = (candidate["users"] as unknown[]).map((item) => applyTenantUserDefaults(item));
+  }
+
+  return candidate;
 }
 
 /**

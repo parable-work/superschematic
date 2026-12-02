@@ -190,3 +190,60 @@ func TestProjectionTableOperationsAreServed(t *testing.T) {
 		}
 	}
 }
+
+// TestTableOperationsStateMachineTransitions verifies that rustrestgen embeds
+// structured @stateMachine transition rules into update TableOperation JSON
+// literals in src/tables.rs (and omits them on non-update operations) (D118, #686).
+func TestTableOperationsStateMachineTransitions(t *testing.T) {
+	reg := registry.New(naming.Default())
+	db, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-tracker-db"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load fixture-tracker-db: %v", err)
+	}
+	api, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-tracker-api"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load fixture-tracker-api: %v", err)
+	}
+	issue := db.Types["Issue"]
+	vals := db.Enums["IssueStatus"].Values
+	s0, s1 := vals[0].Serialized(), vals[1].Serialized()
+	issue.StateMachines = []*ir.StateMachine{{
+		Field:       "status",
+		Terminal:    []string{s1},
+		Transitions: []*ir.StateTransition{{From: s0, To: []string{s1}}},
+	}}
+
+	opts := Options{
+		SchemaName:   "fixture-tracker-api",
+		Dependencies: map[string]*ir.Schema{"fixture-tracker-db": db},
+		Naming:       naming.Default(),
+		Clock:        codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+	apiOut, err := apiOutputOf(api, apiSource{}, opts)
+	if err != nil {
+		t.Fatalf("apiOutputOf: %v", err)
+	}
+	output, err := Generate(api, apiOut, opts)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var updateLit, createLit string
+	for _, ep := range output.Endpoints {
+		if ep.Table == nil {
+			continue
+		}
+		if ep.Name == "updateIssue" {
+			updateLit = ep.Table.Literal
+		}
+		if ep.Name == "createIssue" {
+			createLit = ep.Table.Literal
+		}
+	}
+	wantRule := `"transitions":{"status":{"terminal":["` + s1 + `"],"moves":{"` + s0 + `":{"to":["` + s1 + `"]}}}}`
+	if !strings.Contains(updateLit, wantRule) {
+		t.Errorf("updateIssue literal missing %s:\n%s", wantRule, updateLit)
+	}
+	if strings.Contains(createLit, `"transitions"`) {
+		t.Errorf("createIssue literal should not carry transitions:\n%s", createLit)
+	}
+}

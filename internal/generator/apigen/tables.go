@@ -161,12 +161,13 @@ type TablesInfo struct {
 	Filters  []EndpointInfo
 
 	// What tables.go imports and declares beside them.
-	UsesJSON     bool
-	UsesTime     bool
-	UsesPaging   bool
-	UsesContains bool
-	UsesTexts    bool
-	UsesMembers  bool
+	UsesJSON            bool
+	UsesTime            bool
+	UsesPaging          bool
+	UsesContains        bool
+	UsesTexts           bool
+	UsesMembers         bool
+	UsesStateTransition bool
 	// UsesRowRules: an operation holds a row rule (D108), so tables.go
 	// reads the request's caller; UsesRowLift, one names the permission
 	// that lifts it; UsesRowCreate, a create sets a member to the caller.
@@ -1855,6 +1856,10 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 		return err
 	}
 	typeName := body.model.Type
+	var td *ir.TypeDef
+	if b.db != nil {
+		td = b.db.Types[typeName]
+	}
 	b.info.UsesMembers = true
 	h.Before = append(h.Before, tableMembersLines...)
 	var required []string
@@ -1866,7 +1871,8 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 		if m.column.Key {
 			return fmt.Errorf("apigen: operation %s: its body %s sets %s, the key of %s, which never changes (D106)", owner, body.def.Name, m.field.Name, typeName)
 		}
-		target := "update." + codegen.ToPascalCase(m.column.Field)
+		goField := codegen.ToPascalCase(m.column.Field)
+		target := "update." + goField
 		if m.column.Relation != "" {
 			target += "ID"
 		} else if (m.held.enum == "") != (m.column.Def == nil || !b.dbTypes.isEnum(m.column.Def.TypeRef.Name)) {
@@ -1883,15 +1889,43 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 			value = []string{"if " + m.input + " != nil {", "value := *" + m.input, target + " = &value", "}"}
 		}
 		value = unbraced(value, true)
+		canTransition := ""
+		if td != nil && m.column.Relation == "" && m.column.Def != nil && td.StateMachineOf(m.column.Field) != nil {
+			canTransition = b.alias + "." + typeName + "CanTransition" + goField
+		}
 		if m.column.Required {
 			required = append(required, name)
 			lines = append(lines, "if members.set("+name+") {")
 			lines = append(lines, value...)
+			if canTransition != "" {
+				label := strconv.Quote(typeName + "." + m.field.Name + " cannot move from ")
+				lines = append(lines,
+					"if "+target+" != nil && !"+canTransition+"(row."+goField+", *"+target+") {",
+					`return ConflictError(`+label+`+string(row.`+goField+`)+" to "+string(*`+target+`), nil).WithCode("conflict")`,
+					"}")
+			}
 			lines = append(lines, "changed = true", "}")
 			continue
 		}
-		lines = append(lines, "switch {", "case members.null("+name+"):", target+"SetNull = true", "changed = true", "case members.set("+name+"):")
+		lines = append(lines, "switch {", "case members.null("+name+"):")
+		if canTransition != "" {
+			b.info.UsesStateTransition = true
+			label := strconv.Quote(typeName + "." + m.field.Name + " cannot move from ")
+			lines = append(lines,
+				"if !"+canTransition+"(row."+goField+", nil) {",
+				`return ConflictError(`+label+`+tableStateName(row.`+goField+`)+" to null", nil).WithCode("conflict")`,
+				"}")
+		}
+		lines = append(lines, target+"SetNull = true", "changed = true", "case members.set("+name+"):")
 		lines = append(lines, value...)
+		if canTransition != "" {
+			b.info.UsesStateTransition = true
+			label := strconv.Quote(typeName + "." + m.field.Name + " cannot move from ")
+			lines = append(lines,
+				"if "+target+" != nil && !"+canTransition+"(row."+goField+", "+target+") {",
+				`return ConflictError(`+label+`+tableStateName(row.`+goField+`)+" to "+tableStateName(`+target+`), nil).WithCode("conflict")`,
+				"}")
+		}
 		lines = append(lines, "changed = true", "}")
 	}
 	h.Body = append(h.Body, b.refusals(required, members, true)...)

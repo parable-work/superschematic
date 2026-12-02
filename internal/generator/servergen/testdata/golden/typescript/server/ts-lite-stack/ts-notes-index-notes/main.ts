@@ -77,6 +77,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
           id: claim.id,
           token: claim.token,
           attempt: claim.attempt,
+          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
           handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workers.indexNotes(claim.message, handlerSignal)),
         })),
       extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),

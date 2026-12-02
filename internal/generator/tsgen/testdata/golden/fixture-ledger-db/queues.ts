@@ -138,7 +138,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE entry_posted_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.entry_id, q.amount_cents`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.entry_id, q.amount_cents, q.traceparent`,
     complete: `UPDATE entry_posted_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE entry_posted_queue SET

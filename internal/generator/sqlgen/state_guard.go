@@ -74,6 +74,108 @@ type StateGuardMove struct {
 	ToNull bool
 }
 
+// UnionStateGuards builds the intermediate guard installed between expand
+// and contract when an existing table's @stateMachine changes (D118): it
+// admits every transition allowed by either from or to so neither the old
+// nor the new servers are refused during the rollout, while still blocking
+// transitions neither version lists. Terminal states are intersected (a
+// state is terminal between phases only if both versions forbid leaving it),
+// FromNull and Moves are unioned, and table/column/message metadata comes
+// from to.
+//
+// Ordering follows to first and appends unseen entries from from, making
+// UnionStateGuards(UnionStateGuards(from, to), to) identical to
+// UnionStateGuards(from, to) and equal to to on pure widenings.
+func UnionStateGuards(from, to StateGuard) StateGuard {
+	out := StateGuard{
+		Origin:          to.Origin,
+		Field:           to.Field,
+		Table:           to.Table,
+		QuotedTable:     to.QuotedTable,
+		Column:          to.Column,
+		QuotedColumn:    to.QuotedColumn,
+		FunctionName:    to.FunctionName,
+		TriggerName:     to.TriggerName,
+		TerminalMessage: to.TerminalMessage,
+		RefusedMessage:  to.RefusedMessage,
+	}
+
+	fromTerm := make(map[string]bool, len(from.Terminal))
+	for _, s := range from.Terminal {
+		fromTerm[s] = true
+	}
+	toTerm := make(map[string]bool, len(to.Terminal))
+	for _, s := range to.Terminal {
+		toTerm[s] = true
+		if fromTerm[s] {
+			out.Terminal = append(out.Terminal, s)
+		}
+	}
+
+	seenFromNull := map[string]bool{}
+	for _, s := range to.FromNull {
+		if !seenFromNull[s] {
+			seenFromNull[s] = true
+			out.FromNull = append(out.FromNull, s)
+		}
+	}
+	for _, s := range from.FromNull {
+		if !seenFromNull[s] {
+			seenFromNull[s] = true
+			out.FromNull = append(out.FromNull, s)
+		}
+	}
+
+	fromMoves := map[string]StateGuardMove{}
+	for _, m := range from.Moves {
+		if fromTerm[m.From] || (len(m.To) == 0 && !m.ToNull) {
+			continue
+		}
+		fromMoves[m.From] = m
+	}
+
+	seenMove := map[string]bool{}
+	for _, m := range to.Moves {
+		if toTerm[m.From] {
+			continue
+		}
+		fm, hasFrom := fromMoves[m.From]
+		merged := StateGuardMove{From: m.From, ToNull: m.ToNull || (hasFrom && fm.ToNull)}
+		seenTo := map[string]bool{}
+		for _, target := range m.To {
+			if !seenTo[target] {
+				seenTo[target] = true
+				merged.To = append(merged.To, target)
+			}
+		}
+		if hasFrom {
+			for _, target := range fm.To {
+				if !seenTo[target] {
+					seenTo[target] = true
+					merged.To = append(merged.To, target)
+				}
+			}
+		}
+		if len(merged.To) == 0 && !merged.ToNull {
+			continue
+		}
+		seenMove[m.From] = true
+		out.Moves = append(out.Moves, merged)
+	}
+	for _, m := range from.Moves {
+		if fromTerm[m.From] || seenMove[m.From] || (len(m.To) == 0 && !m.ToNull) {
+			continue
+		}
+		seenMove[m.From] = true
+		out.Moves = append(out.Moves, StateGuardMove{
+			From:   m.From,
+			To:     slices.Clone(m.To),
+			ToNull: m.ToNull,
+		})
+	}
+	return out
+}
+
 // buildStateGuards builds the guard of each @stateMachine of the schema's
 // tables from the tables as sqlgen built them, sorted by table, then
 // column. A class that is no table is not among tableTypes, so it gets no
@@ -242,22 +344,23 @@ func dollarQuote(body string) string {
 
 // FunctionSQL renders the Postgres trigger function. It returns the row of
 // an update that leaves the column as it was or makes a move the machine
-// lists, and raises check_violation (23514) for any other, with the two
-// values in the message. A condition that is null is not met, so a pair
-// the machine does not list is always refused.
+// lists, and raises check_violation (23514) with constraint FunctionName for
+// any other, with the two values in the message. A condition that is null is
+// not met, so a pair the machine does not list is always refused.
 func (g StateGuard) FunctionSQL() string {
 	before, after := "OLD."+g.QuotedColumn, "NEW."+g.QuotedColumn
+	using := fmt.Sprintf("USING ERRCODE = 'check_violation', CONSTRAINT = %s;", sqlutil.QuoteLiteral(g.FunctionName))
 	var b strings.Builder
 	fmt.Fprintf(&b, "BEGIN\n  -- The @stateMachine of %s.%s (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n", g.Origin, g.Field)
 	fmt.Fprintf(&b, "  IF %s IS NOT DISTINCT FROM %s THEN\n    RETURN NEW;\n  END IF;\n", after, before)
 	if len(g.Terminal) > 0 {
-		fmt.Fprintf(&b, "  IF %s IN (%s) THEN\n    RAISE EXCEPTION '%s', %s, %s\n      USING ERRCODE = 'check_violation';\n  END IF;\n",
-			before, stateLiterals(g.Terminal), g.message(g.TerminalMessage, naming.DefaultGuardTerminal), before, after)
+		fmt.Fprintf(&b, "  IF %s IN (%s) THEN\n    RAISE EXCEPTION '%s', %s, %s\n      %s\n  END IF;\n",
+			before, stateLiterals(g.Terminal), g.message(g.TerminalMessage, naming.DefaultGuardTerminal), before, after, using)
 	}
 	if listed := g.listed(before, after, "="); len(listed) > 0 {
 		fmt.Fprintf(&b, "  IF %s\n  THEN\n    RETURN NEW;\n  END IF;\n", strings.Join(listed, "\n    OR "))
 	}
-	fmt.Fprintf(&b, "  RAISE EXCEPTION '%s', %s, %s\n    USING ERRCODE = 'check_violation';\nEND;\n", g.message(g.RefusedMessage, naming.DefaultGuardRefused), before, after)
+	fmt.Fprintf(&b, "  RAISE EXCEPTION '%s', %s, %s\n    %s\nEND;\n", g.message(g.RefusedMessage, naming.DefaultGuardRefused), before, after, using)
 	body := b.String()
 	tag := dollarQuote(body)
 	return fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS %s\n%s%s LANGUAGE plpgsql", sqlutil.QuoteIdentifier(g.FunctionName), tag, body, tag)

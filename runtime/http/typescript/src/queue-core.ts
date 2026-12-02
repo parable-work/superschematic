@@ -125,12 +125,32 @@ export class ClaimLostError extends Error {
   }
 }
 
-/** A claimed message: its ID, the token of the claim, which attempt this is, from 1, and the message. */
+/** A claimed message: its ID, the token of the claim, which attempt this is, from 1, optional W3C traceparent, and the message. */
 export interface QueueClaim<M> {
   readonly id: string;
   readonly token: string;
   readonly attempt: number;
+  readonly traceparent?: string;
   readonly message: M;
+}
+
+type QueueTraceparentProvider = () => string | undefined;
+
+let queueTraceparentProvider: QueueTraceparentProvider | undefined;
+
+/**
+ * Registers the reader that supplies the active W3C traceparent on queue enqueue.
+ * Telemetry sets this on startup and clears it on shutdown so queue modules stay
+ * free of OpenTelemetry imports.
+ */
+export function setQueueTraceparentProvider(provider: QueueTraceparentProvider | undefined): void {
+  queueTraceparentProvider = provider;
+}
+
+/** Returns the active W3C traceparent to persist on an enqueued row, or undefined. */
+export function currentQueueTraceparent(): string | undefined {
+  const value = queueTraceparentProvider?.();
+  return value !== undefined && value !== '' ? value : undefined;
 }
 
 /** The claims of a queue, which a worker makes: postgresQueue's over a pool, sqliteQueue's over a SqlDatabase. */

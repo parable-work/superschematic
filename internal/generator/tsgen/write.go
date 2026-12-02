@@ -123,6 +123,9 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 			unionModules[imported.Name] = imported.ImportPackage + "/validators"
 		}
 	}
+	// The types and unions that hold a @default at some depth, whose values
+	// apply<Name>Defaults fills.
+	defaulted := defaultedNames(output, nestedModules, unionModules)
 	allEnums := append([]codegen.EnumInfo{}, output.Enums...)
 	for _, imported := range output.ImportedTypes {
 		if imported.IsEnum {
@@ -211,6 +214,18 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 				ParserVariantImports []ModuleImport
 				ParserScalarsUsed    []ScalarInfo
 				NeedsJSONParse       bool
+				// AppliesDefaults is true when apply<Type>Defaults fills a
+				// @default: one of the type's own, or one a nested value
+				// holds. DefaultNestedTypes, DefaultUnionTypes and
+				// DefaultVariantTypes are the types of the fields it fills
+				// nested values of: nested objects with
+				// apply<Nested>Defaults, union values with
+				// apply<Union>Defaults and variant fields (D149) with
+				// apply<Union>DefaultsBy.
+				AppliesDefaults     bool
+				DefaultNestedTypes  []string
+				DefaultUnionTypes   []string
+				DefaultVariantTypes []string
 				// ValidatesNestedObjects is true when validate<Type>
 				// validates a nested object field and reports its errors
 				// with addNestedErrors.
@@ -233,11 +248,16 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 				ParserScalarsUsed:  typeParserScalarsUsed(t),
 				NeedsJSONParse:     typeNeedsJSONParse(t, nestedTypeNames),
 				PrimitiveHelpers:   typePrimitiveHelpers(t),
+
+				DefaultNestedTypes:  typeDefaultNestedTypes(t, nestedTypeNames, defaulted),
+				DefaultUnionTypes:   typeDefaultUnionTypes(t, defaulted, false),
+				DefaultVariantTypes: typeDefaultUnionTypes(t, defaulted, true),
 			}
 			data.ParserNestedImports = nestedImports(data.ParserNestedTypes, nestedModules)
 			data.ParserUnionImports = unionImports(data.ParserUnionTypes, unionModules)
 			data.ParserVariantImports = unionImports(typeVariantUnionTypes(t), unionModules)
 			data.ValidatesNestedObjects = typeValidatesNestedObjects(t, data.ParserNestedTypes)
+			data.AppliesDefaults = t.HasDefaults || len(data.DefaultNestedTypes)+len(data.DefaultUnionTypes)+len(data.DefaultVariantTypes) > 0
 			if err := generateFile(generator, "validator_type.tmpl", outPath, data); err != nil {
 				return fmt.Errorf("failed to generate %s: %w", outPath, err)
 			}

@@ -213,7 +213,7 @@ func TestUnionParsersRendering(t *testing.T) {
 		{read(cases[0]), "validators/index.ts", []string{"export * from './unions';"}},
 		{read(cases[0]), "validators/unions.ts", []string{
 			"import type { Shape } from '../types';",
-			"import { parseCircleFromJSON, parseCircleJsonNonStrict } from './types/circle';",
+			"import { parseCircleFromJSON, parseCircleJsonNonStrict, applyCircleDefaults } from './types/circle';",
 			"export function parseShapeFromJSON(input: unknown): Shape {",
 			"export function validateShape(value: Shape | null | undefined): ValidationResult {",
 			"export function parseShapeJson(input: unknown): unknown {",
@@ -230,8 +230,8 @@ func TestUnionParsersRendering(t *testing.T) {
 		{read(cases[1]), "validators/unions.ts", []string{
 			"import type { Contact, Figure, Marker } from '../types';",
 			// Imported members come from the package that declares them.
-			"import { parseCircleFromJSON, parseCircleJsonNonStrict, parseSquareFromJSON, parseSquareJsonNonStrict } from '" + shapesPackage + "/validators';",
-			"import { parseStampFromJSON, parseStampJsonNonStrict } from './types/stamp';",
+			"import { parseCircleFromJSON, parseCircleJsonNonStrict, applyCircleDefaults, parseSquareFromJSON, parseSquareJsonNonStrict, applySquareDefaults } from '" + shapesPackage + "/validators';",
+			"import { parseStampFromJSON, parseStampJsonNonStrict, applyStampDefaults } from './types/stamp';",
 			// Marker dispatches by its discriminator.
 			`discriminator: "kind",`,
 			`{ type: "Flag", tag: "flag" },`,
@@ -243,8 +243,8 @@ func TestUnionParsersRendering(t *testing.T) {
 		}},
 		{read(cases[1]), "validators/types/drawing.ts", []string{
 			"import type { Drawing, Shape, Figure, Marker, Contact } from '../../types';",
-			"import { parseShapeFromJSON, validateShape } from '" + shapesPackage + "/validators';",
-			"import { parseContactFromJSON, validateContact, parseFigureFromJSON, validateFigure, parseMarkerFromJSON, validateMarker } from '../unions';",
+			"import { parseShapeFromJSON, validateShape, applyShapeDefaults } from '" + shapesPackage + "/validators';",
+			"import { parseContactFromJSON, validateContact, applyContactDefaults, parseFigureFromJSON, validateFigure, applyFigureDefaults, parseMarkerFromJSON, validateMarker, applyMarkerDefaults } from '../unions';",
 			// A union field is validated as its member, nested under its path.
 			"const memberErrors = validateFigure(member as Figure);",
 			"value.figures.forEach((item, index) => validateUnion(item, `figures[${index}]`));",

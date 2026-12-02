@@ -600,3 +600,51 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 		}
 	}
 }
+
+// TestTableOperationsStateMachineTransitions verifies that tsrestgen imports
+// `<type>CanTransition<Field>` from `<db-types>/state-machines` and wires
+// `transitions` onto update TableOperations whose body sets a @stateMachine
+// field (D118, #686).
+func TestTableOperationsStateMachineTransitions(t *testing.T) {
+	fixture := trackerFixture(t, nil)
+	db := fixture.deps[trackerDB]
+	issue := db.Types["Issue"]
+	vals := db.Enums["IssueStatus"].Values
+	issue.StateMachines = []*ir.StateMachine{{
+		Field:       "status",
+		Terminal:    []string{vals[1].Serialized()},
+		Transitions: []*ir.StateTransition{{From: vals[0].Serialized(), To: []string{vals[1].Serialized()}}},
+	}}
+
+	output := generateTracker(t, fixture)
+	if err := output.SetDeps(trackerDeps); err != nil {
+		t.Fatalf("SetDeps: %v", err)
+	}
+	byName := endpointsByName(output)
+	update := byName["updateIssue"].Table
+	if want := [][2]string{{"status", "issueCanTransitionStatus"}}; !reflect.DeepEqual(update.Transitions, want) {
+		t.Fatalf("updateIssue.Transitions = %+v, want %+v", update.Transitions, want)
+	}
+	if !strings.Contains(update.Literal(), "transitions: { status: issueCanTransitionStatus }") {
+		t.Errorf("updateIssue literal missing transitions: %s", update.Literal())
+	}
+	if len(byName["createIssue"].Table.Transitions) != 0 {
+		t.Errorf("createIssue should not carry transitions: %+v", byName["createIssue"].Table.Transitions)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	routerBytes, err := os.ReadFile(filepath.Join(dir, "router.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := string(routerBytes)
+	wantImport := "import {\n  issueCanTransitionStatus,\n} from '@schemas/fixture-tracker-db-types/state-machines';"
+	if !strings.Contains(router, wantImport) {
+		t.Errorf("router.ts missing state-machines import:\n%s", router)
+	}
+	if !strings.Contains(router, "transitions: { status: issueCanTransitionStatus }") {
+		t.Errorf("router.ts missing transitions entry in tableOperations")
+	}
+}

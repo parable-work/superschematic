@@ -1148,7 +1148,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		// repository (D106): its namespace has no method for it either.
 		if info.Behavior == nil {
 			var unserved string
-			if info.Table, unserved, err = tableInfo(schema, endpoint, info); err != nil {
+			if info.Table, unserved, err = tableInfo(schema, output.databases, opts.AuthDB, endpoint, info); err != nil {
 				return nil, err
 			}
 			if unserved != "" {

@@ -112,7 +112,8 @@ function parseProblemDeadlineInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -158,6 +159,16 @@ export function parseProblemDeadlineYaml(input: string | unknown): ProblemDeadli
 
 export function parseProblemDeadlineYamlNonStrict(input: string | unknown): ProblemDeadline {
   return parseProblemDeadlineInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a ProblemDeadline with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseProblemDeadlineJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyProblemDeadlineDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

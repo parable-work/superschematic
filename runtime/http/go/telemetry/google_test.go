@@ -34,15 +34,17 @@ func TestGoogleAuthGoesToGoogleAlone(t *testing.T) {
 		"http://telemetry.googleapis.com":                   false,
 		"http://telemetry.googleapis.com:443/v1/traces":     false,
 	} {
-		assert.Equal(t, want, googleAuth(endpoint, none), endpoint)
+		assert.Equal(t, want, googleAuthFor(endpoint, TracesHeadersVariable, none), endpoint)
 	}
 	for _, vars := range []map[string]string{
 		{HeadersVariable: "Authorization=Bearer%20abc"},
 		{TracesHeadersVariable: "x-a=1, authorization = Basic%20x"},
 	} {
-		assert.False(t, googleAuth("https://telemetry.googleapis.com", env(vars)), "%v", vars)
+		assert.False(t, googleAuthFor("https://telemetry.googleapis.com", TracesHeadersVariable, env(vars)), "%v", vars)
 	}
-	assert.True(t, googleAuth("https://telemetry.googleapis.com", env(map[string]string{HeadersVariable: "x-goog-user-project=p"})))
+	assert.False(t, googleAuthFor("https://telemetry.googleapis.com", MetricsHeadersVariable, env(map[string]string{MetricsHeadersVariable: "authorization=Bearer%20m"})))
+	assert.False(t, googleAuthFor("https://telemetry.googleapis.com", LogsHeadersVariable, env(map[string]string{LogsHeadersVariable: "authorization=Bearer%20l"})))
+	assert.True(t, googleAuthFor("https://telemetry.googleapis.com", TracesHeadersVariable, env(map[string]string{HeadersVariable: "x-goog-user-project=p"})))
 }
 
 // TestGoogleTokenTransport (D67, amended): each request to the endpoint's
@@ -139,8 +141,10 @@ func TestGoogleExportTimeout(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(name string) string { return vars[name] }
 	}
-	assert.Equal(t, 10*time.Second, exportTimeoutOf(env(nil)))
-	assert.Equal(t, 2500*time.Millisecond, exportTimeoutOf(env(map[string]string{TimeoutVariable: "2500"})))
-	assert.Equal(t, 300*time.Millisecond, exportTimeoutOf(env(map[string]string{TimeoutVariable: "2500", TracesTimeoutVariable: "300"})))
-	assert.Equal(t, 10*time.Second, exportTimeoutOf(env(map[string]string{TimeoutVariable: "soon"})))
+	assert.Equal(t, 10*time.Second, exportTimeoutFor(TracesTimeoutVariable, env(nil)))
+	assert.Equal(t, 2500*time.Millisecond, exportTimeoutFor(TracesTimeoutVariable, env(map[string]string{TimeoutVariable: "2500"})))
+	assert.Equal(t, 300*time.Millisecond, exportTimeoutFor(TracesTimeoutVariable, env(map[string]string{TimeoutVariable: "2500", TracesTimeoutVariable: "300"})))
+	assert.Equal(t, 400*time.Millisecond, exportTimeoutFor(MetricsTimeoutVariable, env(map[string]string{TimeoutVariable: "2500", MetricsTimeoutVariable: "400"})))
+	assert.Equal(t, 500*time.Millisecond, exportTimeoutFor(LogsTimeoutVariable, env(map[string]string{TimeoutVariable: "2500", LogsTimeoutVariable: "500"})))
+	assert.Equal(t, 10*time.Second, exportTimeoutFor(TracesTimeoutVariable, env(map[string]string{TimeoutVariable: "soon"})))
 }

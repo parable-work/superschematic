@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "c13681f978d46f633e53e5ba73c19d047a5e7cba6647cd8df486bc7f14b4e993",
-  "hash": "c8205ae83d6d72f3394893e0e3885d2903e7201ac3b80663522ded2212f1da08",
+  "hash": "a54b3bdee007f1d01e68e141ad9cfa75848beea18d5e4e513dd5b2481efa1cd1",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_change_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
+        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  traceparent TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_change_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_change_queue IS 'The writes of Product''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).'"
       ],
       "subject": "table/product_change_queue",
@@ -86,7 +86,7 @@
       "transactional": true
     }
   ],
-  "to": "3e5ab38b1f658258cd70514a8e4bb04d6fad37992d640a98c2765e4f2e83cbe7",
+  "to": "3f406ba8ff3f527c90f5fe91646eafc2815104b25f692e616e32c79920418f4d",
   "toModel": null,
   "version": 1
 }

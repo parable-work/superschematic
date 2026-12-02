@@ -185,6 +185,15 @@ default that breaks them fails the build. A new order starts `Placed`:
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" from="export abstract class Order extends" to="status: Default" />
 
+The Go, Rust and Python types fill a default wherever the type is decoded:
+in the document itself and in a nested object, a list item and a map value
+that leave the field out. The TypeScript validating parsers,
+`parse<Type>Json`, `parse<Type>JsonNonStrict`, `parse<Type>Yaml` and
+`parse<Type>YamlNonStrict`, fill the same ones before they validate, so a
+nested object that leaves a defaulted field out is not refused as missing
+a required field. `apply<Type>Defaults` does the filling alone: it returns
+a copy of a value with every default filled in, and validates nothing.
+
 A list and a map take one default each, the empty one:
 `Default<T[], '[]'>` and `Default<Record<string, T>, '{}'>`. A payload
 that leaves the key out then reads as an empty list or an empty map in
@@ -214,6 +223,18 @@ its lines and checks the country code:
 | `uploadMaxBytes` | file-upload scalars |
 | `precision`, `scale` | `Generic.Decimal`, a value or each element of a list: at most `scale` digits after the point, 0 unless set, and at most `precision - scale` before it; a DB column is `NUMERIC(p,s)` |
 | `dimensions` | `Embedding.Vector`, a value or each element of a list: exactly that many numbers; a DB column is pgvector's `vector(n)` |
+
+On a list field a value constraint holds for each element and a list
+constraint for the list. Both go in one config, or the element carries
+its own:
+
+```ts
+tags: Validate<string[], { minLength: 1; maxLength: 40; listMax: 6 }>;
+tags: Validate<Validate<string, { minLength: 1; maxLength: 40 }>[], { listMax: 6 }>;
+```
+
+The two read the same. A `Validate` around a type that has one adds its
+keys to that type's; a key both set fails the load.
 
 The build checks a pattern with Go's `regexp`, and the generated
 validators and SDKs and the schema runtimes match it as Go does.
@@ -432,10 +453,9 @@ declare:
 
 An `@omitEmpty` field is not in the `required` list of the type's OpenAPI
 schema, since a document without it is valid, and the Rust validators do
-not ask for it. The TypeScript validating parse, `parse<Type>Json`, fills
-the defaults of the document's own type and not those of a value nested in
-it, as for every default: read a document whose nested values may leave an
-`@omitEmpty` field out with `parse<Type>FromJSON`.
+not ask for it. The TypeScript validating parse, `parse<Type>Json`, reads
+its absent key as empty in the document and in every value nested in it,
+as it fills every default.
 
 Each rule is `writeNull`, `omitEmpty` or `orderedKeys: true` on the field
 in a JSON or YAML schema. The TypeScript writer (`format --to=ts`) writes
@@ -545,9 +565,11 @@ mode serves.
 By default the decoders are lenient about keys a type does not declare, in
 the way each language usually is:
 
-- Go: `FeedItemFromJSON` and `FeedItemFromJSONNonStrict` skip an unknown
-  key, as `encoding/json` does; a server refuses one at the top level of
-  an input body.
+- Go: `FeedItemFromJSON`, `FeedItemFromYAML` and `FeedItemFromMapStrict`
+  refuse an unknown key at any depth and name its path;
+  `FeedItemFromJSONNonStrict` and `json.Unmarshal` skip one, as
+  `encoding/json` does; a server refuses one at the top level of an input
+  body.
 - TypeScript: `parseFeedItemJson` refuses one and `parseFeedItemJsonNonStrict`
   skips it.
 - Python: the pydantic models skip unknown keys.
@@ -599,7 +621,9 @@ export abstract class PlaidError {
 
 - Go: `UnmarshalJSON` keeps only the declared keys before it decodes, so
   `PlaidErrorFromJSON` drops `display_message`, and `Error_Code`, which
-  `encoding/json` would read into `error_code`.
+  `encoding/json` would read into `error_code`. The strict decoders, which
+  refuse an undeclared key at any depth, drop these wherever the type is
+  nested, and still refuse one of an ordinary type nested in it.
 - TypeScript: `parsePlaidErrorJson` and its siblings drop the keys, and so
   does `parsePlaidErrorFromJSON`, which reads the type where it is nested.
 - Python: the pydantic model skips them, as it does for any type.

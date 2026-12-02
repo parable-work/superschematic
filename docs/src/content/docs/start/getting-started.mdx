@@ -137,9 +137,9 @@ Each package declares the same type:
 <Tabs syncKey="lang">
   <TabItem label="Go">
     <Snippet file="testdata/generated/types/go/shop-common/types.go" symbol="Price" />
-    Next to the struct are `Validate`, `PriceFromJSON`, `PriceFromYAML`, the
-    `NonStrict` variants that accept unknown keys, and JSON and YAML
-    marshalling.
+    Next to the struct are `Validate`, `PriceFromJSON`, `PriceFromYAML`,
+    which refuse an unknown key at any depth, the `NonStrict` variants that
+    accept unknown keys, and JSON and YAML marshalling.
   </TabItem>
   <TabItem label="TypeScript">
     <Snippet file="testdata/generated/types/typescript/shop-common/types/types.ts" symbol="Price" />

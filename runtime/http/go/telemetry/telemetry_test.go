@@ -10,24 +10,33 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/middleware"
 	"github.com/parable-work/superschematic/runtime/http/go/telemetry"
 	"github.com/parable-work/superschematic/runtime/http/go/telemetry/otlptest"
+	"github.com/parable-work/superschematic/runtime/http/go/worker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // The variables a test clears, so the developer's shell does not turn
 // export on or change it.
 var variables = []string{
 	telemetry.EndpointVariable, telemetry.TracesEndpointVariable,
+	telemetry.MetricsEndpointVariable, telemetry.LogsEndpointVariable,
 	telemetry.ProtocolVariable, telemetry.TracesProtocolVariable,
+	telemetry.MetricsProtocolVariable, telemetry.LogsProtocolVariable,
 	telemetry.SamplerVariable, telemetry.SamplerArgVariable,
 	telemetry.PropagatorsVariable, telemetry.DisabledVariable,
-	"OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES", "OTEL_EXPORTER_OTLP_HEADERS",
+	telemetry.HeadersVariable, telemetry.TracesHeadersVariable,
+	telemetry.MetricsHeadersVariable, telemetry.LogsHeadersVariable,
+	telemetry.TimeoutVariable, telemetry.TracesTimeoutVariable,
+	telemetry.MetricsTimeoutVariable, telemetry.LogsTimeoutVariable,
+	"OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES",
 }
 
 func clean(t *testing.T) {
@@ -221,13 +230,17 @@ func TestUnsupportedValuesAreRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		variable, value, want string
 	}{
-		"grpc":            {telemetry.ProtocolVariable, "grpc", "OTEL_EXPORTER_OTLP_PROTOCOL is \"grpc\""},
-		"json":            {telemetry.TracesProtocolVariable, "http/json", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL is \"http/json\""},
-		"b3":              {telemetry.PropagatorsVariable, "tracecontext,b3", "OTEL_PROPAGATORS names \"b3\""},
-		"sampler":         {telemetry.SamplerVariable, "jaeger_remote", "OTEL_TRACES_SAMPLER is \"jaeger_remote\""},
-		"ratio":           {telemetry.SamplerArgVariable, "2", "OTEL_TRACES_SAMPLER_ARG is \"2\""},
-		"endpoint":        {telemetry.EndpointVariable, "localhost:4318", "OTEL_EXPORTER_OTLP_ENDPOINT is \"localhost:4318\""},
-		"resource syntax": {"OTEL_RESOURCE_ATTRIBUTES", "stack", "OTEL_RESOURCE_ATTRIBUTES"},
+		"grpc":             {telemetry.ProtocolVariable, "grpc", "OTEL_EXPORTER_OTLP_PROTOCOL is \"grpc\""},
+		"json":             {telemetry.TracesProtocolVariable, "http/json", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL is \"http/json\""},
+		"metrics protocol": {telemetry.MetricsProtocolVariable, "grpc", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL is \"grpc\""},
+		"logs protocol":    {telemetry.LogsProtocolVariable, "http/json", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL is \"http/json\""},
+		"b3":               {telemetry.PropagatorsVariable, "tracecontext,b3", "OTEL_PROPAGATORS names \"b3\""},
+		"sampler":          {telemetry.SamplerVariable, "jaeger_remote", "OTEL_TRACES_SAMPLER is \"jaeger_remote\""},
+		"ratio":            {telemetry.SamplerArgVariable, "2", "OTEL_TRACES_SAMPLER_ARG is \"2\""},
+		"endpoint":         {telemetry.EndpointVariable, "localhost:4318", "OTEL_EXPORTER_OTLP_ENDPOINT is \"localhost:4318\""},
+		"metrics endpoint": {telemetry.MetricsEndpointVariable, "localhost:4318", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is \"localhost:4318\""},
+		"logs endpoint":    {telemetry.LogsEndpointVariable, "localhost:4318", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT is \"localhost:4318\""},
+		"resource syntax":  {"OTEL_RESOURCE_ATTRIBUTES", "stack", "OTEL_RESOURCE_ATTRIBUTES"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clean(t)
@@ -259,4 +272,210 @@ func TestSamplerAndPropagatorsAreRead(t *testing.T) {
 	assert.Empty(t, otel.GetTextMapPropagator().Fields(), "none propagates nothing")
 	stop()
 	assert.Empty(t, receiver.Spans(), "always_off samples nothing")
+}
+
+func TestMetricsExportHTTPMemoryStoreAndWorker(t *testing.T) {
+	receiver, stop := start(t)
+
+	// HTTP request duration metric through otelhttp + RequestLogMiddleware.
+	handler := telemetry.Handler(router(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/orders/42", nil))
+
+	// Memory store metrics through global MeterProvider.
+	store := memorystore.NewInProcess("shop-cache")
+	_, err := store.Count(context.Background(), memorystore.Ref{Declaration: "views", Name: "views:p1"})
+	require.NoError(t, err)
+	store.Close()
+
+	// Worker queue metrics.
+	claimed := false
+	wctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- worker.Run(wctx, worker.Queue{
+			Name:  "OrderPlaced",
+			Lease: time.Minute,
+			Claim: func(context.Context, int, time.Duration) ([]worker.Message, error) {
+				if claimed {
+					return nil, nil
+				}
+				claimed = true
+				return []worker.Message{{
+					ID:      "m-1",
+					Token:   "tok-1",
+					Attempt: 1,
+					Handle:  func(context.Context) error { cancel(); return nil },
+				}}, nil
+			},
+			Extend:   func(context.Context, string, string, time.Duration) error { return nil },
+			Complete: func(context.Context, string, string) error { return nil },
+			Fail:     func(context.Context, string, string, string) (bool, error) { return false, nil },
+			Release:  func(context.Context, string, string) error { return nil },
+		}, worker.Options{Idle: 5 * time.Millisecond})
+	}()
+	require.NoError(t, <-done)
+
+	stop()
+	assert.Empty(t, receiver.Failures())
+
+	byName := map[string]otlptest.Metric{}
+	for _, m := range receiver.Metrics() {
+		byName[m.Name] = m
+	}
+	httpDur, ok := byName["http.server.request.duration"]
+	require.True(t, ok, "missing http.server.request.duration in %v", byName)
+	assert.Equal(t, "histogram", httpDur.Kind)
+	assert.Equal(t, "shop-orders", httpDur.Resource["service.name"])
+	foundRoute := false
+	for _, pt := range httpDur.Points {
+		if pt.Attributes["http.route"] == "/api/orders/{id}" && pt.Attributes["http.request.method"] == "GET" && pt.Count >= 1 {
+			foundRoute = true
+		}
+	}
+	assert.True(t, foundRoute, "http.server.request.duration points: %+v", httpDur.Points)
+
+	msKey, ok := byName[memorystore.MetricKey]
+	require.True(t, ok, "missing %s in %v", memorystore.MetricKey, byName)
+	require.NotEmpty(t, msKey.Points)
+	assert.Equal(t, int64(1), msKey.Points[0].IntValue)
+
+	claimsMetric, ok := byName[worker.MetricClaims]
+	require.True(t, ok, "missing %s in %v", worker.MetricClaims, byName)
+	require.NotEmpty(t, claimsMetric.Points)
+	assert.Equal(t, "OrderPlaced", claimsMetric.Points[0].Attributes["messaging.destination.name"])
+	assert.Equal(t, "ok", claimsMetric.Points[0].Attributes["outcome"])
+	assert.Equal(t, int64(1), claimsMetric.Points[0].IntValue)
+
+	outcomesMetric, ok := byName[worker.MetricOutcomes]
+	require.True(t, ok, "missing %s in %v", worker.MetricOutcomes, byName)
+	require.NotEmpty(t, outcomesMetric.Points)
+	assert.Equal(t, "completed", outcomesMetric.Points[0].Attributes["outcome"])
+
+	procDur, ok := byName[worker.MetricProcessDuration]
+	require.True(t, ok, "missing %s in %v", worker.MetricProcessDuration, byName)
+	require.NotEmpty(t, procDur.Points)
+	assert.GreaterOrEqual(t, procDur.Points[0].Count, uint64(1))
+}
+
+func TestLogsExportOverOTLPWithTraceCorrelation(t *testing.T) {
+	receiver, stop := start(t)
+
+	core, observed := observer.New(zap.InfoLevel)
+	wrapped := telemetry.WrapLogger(zap.New(core))
+
+	type loggerKey struct{}
+	setLogger := func(ctx context.Context, l *zap.Logger) context.Context {
+		return context.WithValue(ctx, loggerKey{}, l)
+	}
+	getLogger := func(ctx context.Context) *zap.Logger {
+		if l, ok := ctx.Value(loggerKey{}).(*zap.Logger); ok {
+			return l
+		}
+		return wrapped
+	}
+
+	r := chi.NewRouter()
+	r.Use(middleware.Logger(wrapped, setLogger))
+	r.Use(middleware.RequestLogMiddleware(getLogger))
+	r.Get("/api/orders/{id}", func(w http.ResponseWriter, req *http.Request) {
+		getLogger(req.Context()).Info("order fetched", zap.String("order", "42"))
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := telemetry.Handler(r)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/orders/42", nil))
+
+	// Non-HTTP job log correlated via telemetry.Logger(ctx, wrapped).
+	var jobTraceparent string
+	require.NoError(t, telemetry.Job(context.Background(), "ShipOrders", func(ctx context.Context) error {
+		jobTraceparent = telemetry.Traceparent(ctx)
+		telemetry.Logger(ctx, wrapped).Info("shipping batch", zap.Int("count", 3))
+		return nil
+	}))
+	// Debug logs below InfoLevel are not forwarded to OTLP.
+	wrapped.Debug("hidden debug")
+
+	stop()
+	assert.Empty(t, receiver.Failures())
+
+	spans := receiver.Spans()
+	var httpSpan, jobSpan otlptest.Span
+	for _, s := range spans {
+		switch s.Kind {
+		case otlptest.KindServer:
+			httpSpan = s
+		case otlptest.KindInternal:
+			jobSpan = s
+		}
+	}
+	require.NotEmpty(t, httpSpan.TraceID)
+	require.NotEmpty(t, jobSpan.TraceID)
+	assert.Equal(t, "00-"+jobSpan.TraceID+"-"+jobSpan.SpanID+"-01", jobTraceparent)
+
+	// Verify JSON/zap observed logs carry lowercase hex trace_id and span_id.
+	var sawHTTP, sawJob bool
+	for _, entry := range observed.All() {
+		ctxMap := entry.ContextMap()
+		if entry.Message == "order fetched" {
+			sawHTTP = true
+			assert.Equal(t, httpSpan.TraceID, ctxMap["trace_id"])
+			assert.Equal(t, httpSpan.SpanID, ctxMap["span_id"])
+			assert.NotContains(t, ctxMap, "dd.trace_id")
+		}
+		if entry.Message == "shipping batch" {
+			sawJob = true
+			assert.Equal(t, jobSpan.TraceID, ctxMap["trace_id"])
+			assert.Equal(t, jobSpan.SpanID, ctxMap["span_id"])
+		}
+	}
+	assert.True(t, sawHTTP, "expected HTTP log entry")
+	assert.True(t, sawJob, "expected job log entry")
+
+	// Verify OTLP /v1/logs received correlated records.
+	logs := receiver.Logs()
+	var otlpHTTP, otlpJob otlptest.LogRecord
+	for _, lr := range logs {
+		assert.NotEqual(t, "hidden debug", lr.Body)
+		if lr.Body == "order fetched" {
+			otlpHTTP = lr
+		}
+		if lr.Body == "shipping batch" {
+			otlpJob = lr
+		}
+	}
+	assert.Equal(t, httpSpan.TraceID, otlpHTTP.TraceID)
+	assert.Equal(t, httpSpan.SpanID, otlpHTTP.SpanID)
+	assert.Equal(t, "42", otlpHTTP.Attributes["order"])
+	assert.Equal(t, "shop-orders", otlpHTTP.Resource["service.name"])
+
+	assert.Equal(t, jobSpan.TraceID, otlpJob.TraceID)
+	assert.Equal(t, jobSpan.SpanID, otlpJob.SpanID)
+	assert.Equal(t, "3", otlpJob.Attributes["count"])
+}
+
+func TestSignalSpecificMetricsAndLogsEndpoints(t *testing.T) {
+	clean(t)
+	receiver := otlptest.Start(t)
+	t.Setenv(telemetry.MetricsEndpointVariable, receiver.URL+"/v1/metrics")
+	t.Setenv(telemetry.LogsEndpointVariable, receiver.URL+"/v1/logs")
+	stop, err := telemetry.Start(context.Background(), telemetry.Defaults{Service: "shop-metrics-only"})
+	require.NoError(t, err)
+	assert.True(t, telemetry.Enabled())
+
+	wrapped := telemetry.WrapLogger(zap.NewNop())
+	assert.NotNil(t, wrapped)
+	core, _ := observer.New(zap.InfoLevel)
+	telemetry.WrapLogger(zap.New(core)).Info("logs only event")
+
+	store := memorystore.NewInProcess("shop-cache")
+	_, err = store.Count(context.Background(), memorystore.Ref{Declaration: "views", Name: "views:p1"})
+	require.NoError(t, err)
+	store.Close()
+
+	stop()
+	assert.Empty(t, receiver.Failures())
+	assert.Empty(t, receiver.Spans(), "traces endpoint was not set")
+	assert.NotEmpty(t, receiver.Metrics())
+	assert.NotEmpty(t, receiver.Logs())
 }

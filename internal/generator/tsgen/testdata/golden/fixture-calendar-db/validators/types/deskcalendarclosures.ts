@@ -141,7 +141,8 @@ function parseDeskCalendarClosuresInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -187,6 +188,16 @@ export function parseDeskCalendarClosuresYaml(input: string | unknown): DeskCale
 
 export function parseDeskCalendarClosuresYamlNonStrict(input: string | unknown): DeskCalendarClosures {
   return parseDeskCalendarClosuresInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a DeskCalendarClosures with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseDeskCalendarClosuresJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyDeskCalendarClosuresDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

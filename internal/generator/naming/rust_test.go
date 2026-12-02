@@ -1,6 +1,9 @@
 package naming
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -22,6 +25,10 @@ func TestTheRustTableDefaultsToTheCore(t *testing.T) {
 		}
 		if got.Rust.WritesEnvFragmentMacros() {
 			t.Errorf("%s: WritesEnvFragmentMacros() is true by default", name)
+		}
+		if got.Rust.OptionalJSONNull != RustOptionalJSONNullValue || got.Rust.ReadsOptionalJSONNullAsAbsent() {
+			t.Errorf("%s: optional_json_null = %q, ReadsOptionalJSONNullAsAbsent() %t; want %q and false",
+				name, got.Rust.OptionalJSONNull, got.Rust.ReadsOptionalJSONNullAsAbsent(), RustOptionalJSONNullValue)
 		}
 	}
 }
@@ -73,6 +80,75 @@ func TestParseReadsTheRustTablesEnvFragmentMacros(t *testing.T) {
 	}
 }
 
+// TestParseReadsTheRustTablesOptionalJSONNull reads the key apart from the
+// table's others: "absent" sets it, and "value", its default written out,
+// parses to the table a file without the key parses to.
+func TestParseReadsTheRustTablesOptionalJSONNull(t *testing.T) {
+	n, err := Parse([]byte("[rust]\noptional_json_null = \"absent\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultRustConfig()
+	want.OptionalJSONNull = RustOptionalJSONNullAbsent
+	if n.Rust != want {
+		t.Errorf("[rust] = %+v, want %+v", n.Rust, want)
+	}
+	if !n.Rust.ReadsOptionalJSONNullAsAbsent() {
+		t.Error("ReadsOptionalJSONNullAsAbsent() is false with the key at \"absent\"")
+	}
+
+	n, err = Parse([]byte("[rust]\noptional_json_null = \"value\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust != defaultRustConfig() || n.Rust.ReadsOptionalJSONNullAsAbsent() {
+		t.Errorf("[rust] = %+v with the key at \"value\", want the default", n.Rust)
+	}
+
+	// Another key of the table leaves it at its default.
+	n, err = Parse([]byte("[rust]\nvalidate_methods = \"on\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust.OptionalJSONNull != RustOptionalJSONNullValue || n.Rust.ReadsOptionalJSONNullAsAbsent() {
+		t.Errorf("optional_json_null = %q beside validate_methods, want %q", n.Rust.OptionalJSONNull, RustOptionalJSONNullValue)
+	}
+}
+
+// TestTheDefaultFileListsEveryRustKey: the repository's own
+// superschematic.toml, the commented default file, sets each key of [rust]
+// to its default, so the table it parses to is the core's output.
+func TestTheDefaultFileListsEveryRustKey(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, found := strings.Cut(string(data), "\n[rust]\n")
+	if !found {
+		t.Fatalf("%s has no [rust] table", FileName)
+	}
+	if next := strings.Index(table, "\n["); next >= 0 {
+		table = table[:next]
+	}
+	fields := reflect.TypeOf(RustConfig{})
+	for i := 0; i < fields.NumField(); i++ {
+		key := fields.Field(i).Tag.Get("toml")
+		if !strings.Contains("\n"+table, "\n"+key+" = ") {
+			t.Errorf("%s does not list rust.%s", FileName, key)
+		}
+	}
+	if !strings.Contains("\n"+table, "\noptional_json_null = \"value\"\n") {
+		t.Errorf("%s does not write rust.optional_json_null at its default, \"value\"", FileName)
+	}
+	n, err := Parse(data, FileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust != defaultRustConfig() {
+		t.Errorf("%s: [rust] = %+v, want %+v", FileName, n.Rust, defaultRustConfig())
+	}
+}
+
 // TestParseRefusesAValueTheRustTableDoesNotTake names the key and the
 // values it takes, and a key the table does not have.
 func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
@@ -80,6 +156,9 @@ func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
 		{"[rust]\nlimit_constants = \"yes\"\n", `rust.limit_constants is "yes": use "on" or "off"`},
 		{"[rust]\nvalidate_methods = \"typed\"\n", `rust.validate_methods is "typed": use "on" or "off"`},
 		{"[rust]\nenv_fragment_macros = \"yes\"\n", `rust.env_fragment_macros is "yes": use "on" or "off"`},
+		{"[rust]\noptional_json_null = \"none\"\n", `rust.optional_json_null is "none": use "value" or "absent"`},
+		{"[rust]\noptional_json_null = \"Absent\"\n", `rust.optional_json_null is "Absent": use "value" or "absent"`},
+		{"[rust]\noptional_json_null = \"off\"\n", `rust.optional_json_null is "off": use "value" or "absent"`},
 		{"[rust]\nvalidate = \"on\"\n", "unknown keys: rust.validate"},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")

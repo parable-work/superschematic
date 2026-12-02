@@ -26,13 +26,13 @@ import { validate{{.Name}}Required, validate{{.Name}} } from '{{.ImportPackage}}
 import { parse{{.Symbol}} as parse{{.Symbol}}FromLib } from '{{$.Naming.ScalarNpmPackage}}/scalars';
 {{end}}
 {{range .ParserNestedImports}}
-import { parse{{.Name}}FromJSON, validate{{.Name}}{{if $.Type.StrictJSON}}Required{{end}} } from '{{.Module}}';
+import { parse{{.Name}}FromJSON, validate{{.Name}}{{if $.Type.StrictJSON}}Required{{end}}{{if containsString $.DefaultNestedTypes .Name}}, apply{{.Name}}Defaults{{end}} } from '{{.Module}}';
 {{end}}
 {{range .ParserUnionImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, validate{{$name}}{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, validate{{$name}}{{if containsString $.DefaultUnionTypes $name}}, apply{{$name}}Defaults{{end}}{{end}} } from '{{.Module}}';
 {{end}}
 {{range .ParserVariantImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSONBy, validate{{$name}}By{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSONBy, validate{{$name}}By{{if containsString $.DefaultVariantTypes $name}}, apply{{$name}}DefaultsBy{{end}}{{end}} } from '{{.Module}}';
 {{end}}
 
 /**
@@ -816,14 +816,10 @@ function parse{{.Type.Name}}Input(
   const candidate = parsed as Record<string, unknown>;
 {{- end}}
 
-  // Apply @default values from the schema for keys absent from the payload.
-  {{range .Type.Fields}}
-  {{if .HasDefault}}
-  if (candidate[{{jsonString .Name}}] === undefined{{if not $.Type.StrictJSON}} || candidate[{{jsonString .Name}}] === null{{end}}) {
-    candidate[{{jsonString .Name}}] = {{.DefaultLiteral}};
-  }
-  {{end}}
-  {{end}}
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
+  {{- template "ownDefaults" $}}
+  {{- template "nestedDefaults" $}}
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -869,6 +865,27 @@ export function parse{{.Type.Name}}Yaml(input: string | unknown): {{.Type.Name}}
 
 export function parse{{.Type.Name}}YamlNonStrict(input: string | unknown): {{.Type.Name}} {
   return parse{{.Type.Name}}Input(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a {{.Type.Name}} with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parse{{.Type.Name}}Json fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function apply{{.Type.Name}}Defaults(input: unknown): unknown {
+  {{- if .AppliesDefaults}}
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  {{- template "ownDefaults" $}}
+  {{- template "nestedDefaults" $}}
+
+  return candidate;
+  {{- else}}
+  return input;
+  {{- end}}
 }
 
 /**
@@ -983,3 +1000,76 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
   {{- end}}
 }
 {{end}}
+{{- /* ownDefaults fills the type's own @default values in candidate, for the
+   keys it leaves out. A null counts as left out, except in a @strictJSON
+   type, where only an absent key does. parse<Type>Input and
+   apply<Type>Defaults share it, so a nested object is filled as a document
+   is. */}}
+{{- define "ownDefaults"}}
+  {{- range .Type.Fields}}
+  {{- if .HasDefault}}
+
+  if (candidate[{{jsonString .Name}}] === undefined{{if not $.Type.StrictJSON}} || candidate[{{jsonString .Name}}] === null{{end}}) {
+    candidate[{{jsonString .Name}}] = {{.DefaultLiteral}};
+  }
+  {{- end}}
+  {{- end}}
+{{- end}}
+{{- /* nestedDefaults replaces each nested value of candidate that holds a
+   @default with a copy that has its defaults filled in: a nested object by
+   apply<Nested>Defaults, a union value by apply<Union>Defaults, which fills
+   the member the union picks, and a variant field (D149) by
+   apply<Union>DefaultsBy, which fills the member its sibling names. It
+   covers every shape validate<Type> validates a nested value in: a single
+   value, each item of a list and of a list of lists, each value of a map and
+   each item of a map of lists. The Go, Rust and Python decoders fill a
+   default wherever its type is decoded. */}}
+{{- define "nestedDefaults"}}
+  {{- range .Type.Fields}}
+  {{- if .IsScalar}}
+  {{- else if .Variant}}
+  {{- if containsString $.DefaultVariantTypes .Type}}
+
+  if (candidate[{{jsonString .Name}}] !== null && candidate[{{jsonString .Name}}] !== undefined) {
+    candidate[{{jsonString .Name}}] = apply{{.Type}}DefaultsBy(candidate[{{jsonString .Variant.ByKey}}], candidate[{{jsonString .Name}}]);
+  }
+  {{- end}}
+  {{- else if or (containsString $.DefaultNestedTypes .Type) (and .IsUnion (containsString $.DefaultUnionTypes .Type))}}
+  {{- if and .IsMap .IsArray}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, items]) => [
+        key,
+        Array.isArray(items) ? items.map((item) => apply{{.Type}}Defaults(item)) : items,
+      ])
+    );
+  }
+  {{- else if .IsMap}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, item]) => [key, apply{{.Type}}Defaults(item)])
+    );
+  }
+  {{- else if .IsArrayOfArrays}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((row) =>
+      Array.isArray(row) ? row.map((item) => apply{{.Type}}Defaults(item)) : row
+    );
+  }
+  {{- else if .IsArray}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((item) => apply{{.Type}}Defaults(item));
+  }
+  {{- else}}
+
+  if (candidate[{{jsonString .Name}}] !== null && candidate[{{jsonString .Name}}] !== undefined) {
+    candidate[{{jsonString .Name}}] = apply{{.Type}}Defaults(candidate[{{jsonString .Name}}]);
+  }
+  {{- end}}
+  {{- end}}
+  {{- end}}
+{{- end}}

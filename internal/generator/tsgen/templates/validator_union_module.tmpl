@@ -8,8 +8,10 @@ export {
   parse{{.Name}}FromJSON,
   validate{{.Name}},
   parse{{.Name}}Json,
+  apply{{.Name}}Defaults,
 {{- if .By}}
   validate{{.Name}}By,
   parse{{.Name}}FromJSONBy,
+  apply{{.Name}}DefaultsBy,
 {{- end}}
 } from '../unions';

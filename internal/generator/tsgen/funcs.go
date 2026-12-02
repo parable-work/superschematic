@@ -495,6 +495,99 @@ func nestedImports(names []string, modules map[string]string) []NestedImport {
 	return imports
 }
 
+// defaultedNames returns the object types and unions whose values
+// apply<Name>Defaults can change: a type that declares a @default, or has a
+// field of such a type or union, and a union with such a member. A type or
+// union a dependency declares (nestedModules, unionModules) counts as one,
+// since its fields are not known here. A type's validator calls
+// apply<Name>Defaults for these names alone, so a package without a default
+// copies nothing.
+func defaultedNames(output *ModuleOutput, nestedModules, unionModules map[string]string) map[string]bool {
+	defaulted := make(map[string]bool)
+	for name := range nestedModules {
+		defaulted[name] = true
+	}
+	for name := range unionModules {
+		defaulted[name] = true
+	}
+	local := make(map[string]bool, len(output.Types))
+	for i := range output.Types {
+		local[output.Types[i].Name] = true
+	}
+	// A type reaches a default through any chain of fields and members, and
+	// a chain may loop: add names until a pass adds none.
+	for changed := true; changed; {
+		changed = false
+		for i := range output.Types {
+			t := &output.Types[i]
+			if defaulted[t.Name] {
+				continue
+			}
+			reaches := t.HasDefaults
+			for _, f := range t.Fields {
+				if !f.IsScalar && defaulted[f.Type] {
+					reaches = true
+					break
+				}
+			}
+			if reaches {
+				defaulted[t.Name] = true
+				changed = true
+			}
+		}
+		for i := range output.Unions {
+			u := &output.Unions[i]
+			if defaulted[u.Name] {
+				continue
+			}
+			for _, member := range u.Members {
+				if defaulted[member.Name] || !local[member.Name] {
+					defaulted[u.Name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return defaulted
+}
+
+// typeDefaultNestedTypes returns the unique types of the nested object
+// fields whose values apply<Type>Defaults fills: a field of a nested
+// generated type (nestedTypeNames), or of the type itself, that holds a
+// default (defaulted).
+func typeDefaultNestedTypes(t *TypeInfo, nestedTypeNames, defaulted map[string]bool) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, f := range t.Fields {
+		if f.IsScalar || f.IsUnion || f.Variant != nil || !nestedTypeNames[f.Type] || !defaulted[f.Type] || seen[f.Type] {
+			continue
+		}
+		seen[f.Type] = true
+		names = append(names, f.Type)
+	}
+	return names
+}
+
+// typeDefaultUnionTypes returns the unique unions of the type's union
+// fields whose values apply<Type>Defaults fills, those that hold a default
+// (defaulted): with variant false the unions of its plain union fields,
+// filled by apply<Union>Defaults, and with variant true those of its
+// variant fields (D149), filled by apply<Union>DefaultsBy.
+func typeDefaultUnionTypes(t *TypeInfo, defaulted map[string]bool, variant bool) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, f := range t.Fields {
+		isVariant := f.Variant != nil
+		if f.IsScalar || (!f.IsUnion && !isVariant) || isVariant != variant || !defaulted[f.Type] || seen[f.Type] {
+			continue
+		}
+		seen[f.Type] = true
+		names = append(names, f.Type)
+	}
+	return names
+}
+
 // typeValidatesNestedObjects reports whether validate<Type> nests a field's
 // errors under its path: a union field's, in any type, and in a type that is
 // not @strictJSON a nested object field's, one whose type is a local

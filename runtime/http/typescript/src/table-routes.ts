@@ -131,6 +131,13 @@ export interface TableOperation {
    * in its options ({ behaviors }) instead of row columns.
    */
   readonly behaviors?: boolean;
+  /**
+   * The @stateMachine transition guards for members of an update's body
+   * (D118), by member: checked against the row's current value before the
+   * update writes, refusing any move not listed with 409 conflict naming
+   * both states.
+   */
+  readonly transitions?: Readonly<Record<string, (from: never, to: never) => boolean>>;
 }
 
 /** The request a table operation's handler takes: what the route decoded of it. */
@@ -222,15 +229,16 @@ function memberRefusal(member: string, validator: string, message: string, cause
   });
 }
 
-/** A Postgres error, as the driver throws one: its SQLSTATE, and the words it has for the row, the columns and the constraint. */
+/** A Postgres error, as the driver throws one: its SQLSTATE, and the words it has for the row, the columns, the constraint, and the message. */
 interface DatabaseError {
   readonly code: string;
   readonly detail?: string;
   readonly column?: string;
   readonly constraint?: string;
+  readonly message?: string;
 }
 
-/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, and a @fenced check refusal. */
+/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, and a @fenced or @stateMachine check refusal. */
 const UNIQUE_VIOLATION = '23505';
 const FOREIGN_KEY_VIOLATION = '23503';
 const NOT_NULL_VIOLATION = '23502';
@@ -246,6 +254,8 @@ const SQLITE_CONSTRAINTS: readonly { readonly words: string; readonly code: stri
   { words: 'FOREIGN KEY constraint failed', code: FOREIGN_KEY_VIOLATION },
 ];
 
+const SQLITE_STATE_GUARD_SUFFIX = ' cannot make this move: its state machine does not list it';
+
 /** Parses a SQLite or D1 constraint message into a Postgres-shaped DatabaseError, or undefined for any other message. */
 function sqliteDatabaseError(message: string): DatabaseError | undefined {
   // A @fenced trigger aborts with "<table>.<column> is fenced: ..." (D119);
@@ -260,6 +270,25 @@ function sqliteDatabaseError(message: string): DatabaseError | undefined {
       const table = target.slice(0, dot);
       const column = target.slice(dot + 1);
       return { code: CHECK_VIOLATION, column, constraint: `${table}_${column}_fence` };
+    }
+  }
+  // A @stateMachine guard aborts with "<table>.<column> cannot make this move: its state machine does not list it" (D118);
+  // map it to Postgres check_violation (23514) with <table>_<column>_transition_guard.
+  const guardAt = message.indexOf(SQLITE_STATE_GUARD_SUFFIX);
+  if (guardAt > 0) {
+    let target = message.slice(0, guardAt);
+    const sep = Math.max(target.lastIndexOf(' '), target.lastIndexOf(':'), target.lastIndexOf('\t'), target.lastIndexOf('\n'));
+    if (sep >= 0) target = target.slice(sep + 1);
+    const dot = target.indexOf('.');
+    if (dot > 0 && dot < target.length - 1) {
+      const table = target.slice(0, dot);
+      const column = target.slice(dot + 1);
+      return {
+        code: CHECK_VIOLATION,
+        column,
+        constraint: `${table}_${column}_transition_guard`,
+        message: `${target}${SQLITE_STATE_GUARD_SUFFIX}`,
+      };
     }
   }
   for (const { words, code } of SQLITE_CONSTRAINTS) {
@@ -311,6 +340,7 @@ function databaseError(error: unknown): DatabaseError | undefined {
         ...(typeof detail === 'string' ? { detail } : {}),
         ...(typeof column === 'string' ? { column } : {}),
         ...(typeof constraint === 'string' ? { constraint } : {}),
+        ...(typeof message === 'string' ? { message } : {}),
       };
     }
     if (typeof message === 'string') {
@@ -423,9 +453,18 @@ function refusalOf(
       return column && body.includes(column.name) ? memberRefusal(column.name, 'required', 'required field', error) : error;
     }
     case CHECK_VIOLATION: {
-      // A @fenced trigger refuses a write that did not advance its counter by
-      // one (D119), naming <table>_<column>_fence.
       if (failed.constraint !== undefined) {
+        // A @stateMachine guard refuses a transition not listed on the
+        // field's machine (D118), naming <table>_<column>_transition_guard.
+        if (failed.constraint.endsWith('_transition_guard')) {
+          const message =
+            failed.message !== undefined && failed.message !== ''
+              ? failed.message
+              : `${operation.type} cannot make that state transition`;
+          return conflict(message, { cause: error });
+        }
+        // A @fenced trigger refuses a write that did not advance its counter by
+        // one (D119), naming <table>_<column>_fence.
         const fence = fences.find(candidate => fenceConstraint(tableName, candidate) === failed.constraint);
         if (fence) {
           const field = fence.field ?? columns.find(candidate => unquoted(candidate.column) === unquoted(fence.column))?.name;
@@ -874,6 +913,16 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
       update[member] = body[member];
     }
     if (Object.keys(update).length === 0) return (await viewsOf(operation, [row], ctx, tx))[0];
+    if (operation.transitions) {
+      for (const [member, canTransition] of Object.entries(operation.transitions)) {
+        if (!Object.hasOwn(update, member)) continue;
+        const from = row[member] ?? null;
+        const to = update[member] ?? null;
+        if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
+          throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
+        }
+      }
+    }
     let updated: Row;
     try {
       updated = await repository.updateOne(row[operation.key!], update);

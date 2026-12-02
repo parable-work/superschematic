@@ -69,6 +69,7 @@ CREATE TABLE "linePosted" (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT "ck_linePosted_amountCents" CHECK ("amountCents" >= -9007199254740991 AND "amountCents" <= 9007199254740991)
@@ -179,7 +180,7 @@ BEGIN
   END IF;
   IF NEW."externalId" IS NOT NULL THEN
     INSERT INTO "linePosted" ("lineId", "amountCents") VALUES (NEW.id, NEW."amountCents")
-      ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();
+      ON CONFLICT ("lineId") WHERE state = 'ready' DO UPDATE SET "amountCents" = excluded."amountCents", due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
   END IF;
   RETURN NULL;
 END;

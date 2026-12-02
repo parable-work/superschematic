@@ -141,7 +141,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE job_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
     complete: `DELETE FROM job_deadline_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE job_deadline_queue SET
@@ -205,7 +205,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE session_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
     complete: `DELETE FROM session_deadline_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE session_deadline_queue SET

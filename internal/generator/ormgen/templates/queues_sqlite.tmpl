@@ -88,11 +88,12 @@ type sqliteQueueTable struct {
 }
 
 // sqliteClaimed is a claimed row: its ID, the claim's token, the attempt,
-// and the message as its JSON.
+// optional W3C traceparent, and the message as its JSON.
 type sqliteClaimed struct {
-	id, token string
-	attempt   int
-	message   []byte
+	id, token   string
+	attempt     int
+	traceparent string
+	message     []byte
 }
 
 // insert writes msg into the table through tx: each member its JSON sets
@@ -127,6 +128,11 @@ func (t sqliteQueueTable) insert(ctx context.Context, tx SQLiteExecer, msg any, 
 		}
 		columns = append(columns, f.column)
 		values = append(values, column)
+		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
+	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
 		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
 	}
 	query := t.statements.insert + " DEFAULT VALUES"
@@ -171,15 +177,20 @@ func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease ti
 	for rows.Next() {
 		var c sqliteClaimed
 		var attempt int64
+		var traceparent sql.NullString
 		columns := make([]any, len(t.fields))
 		dest := []any{&c.id, &c.token, &attempt}
 		for i := range columns {
 			dest = append(dest, &columns[i])
 		}
+		dest = append(dest, &traceparent)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("claim on %s: %w", t.name, err)
 		}
 		c.attempt = int(attempt)
+		if traceparent.Valid {
+			c.traceparent = traceparent.String
+		}
 		if c.message, err = t.messageOf(c.id, columns); err != nil {
 			unreadable = append(unreadable, &queueUnreadable{id: c.id, token: c.token, err: err})
 			continue
@@ -532,7 +543,7 @@ func (q *{{ .Name }}SQLiteQueue) Claim(ctx context.Context, n int, lease time.Du
 	}
 	claims := make([]{{ .Name }}Claim, 0, len(rows))
 	for _, row := range rows {
-		claim := {{ .Name }}Claim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := {{ .Name }}Claim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			{{ lowerFirst .Name }}SQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})

@@ -165,15 +165,14 @@ func TestHazardClasses(t *testing.T) {
 			reason: "backfillOnWhenChange"},
 		{plan: "change-enqueue-on-change-same-when-no-backfill", op: "replaceFunction", phase: Expand},
 
-		// A @stateMachine's guard refuses a write (D118): it is created in
-		// contract, a changed one is dropped in expand, before its function
-		// is replaced, and a removed one is dropped in contract, with no
-		// hazard.
+		// A @stateMachine's guard refuses a write (D118): a new one is created
+		// in contract, a changed one installs its union guard in expand and
+		// tightens to the final guard in contract, and a removed one is dropped
+		// in contract, all with no hazard.
 		{plan: "add-state-machine", op: "createFunction", phase: Expand},
 		{plan: "add-state-machine", op: "createTrigger", phase: Contract},
-		{plan: "change-state-machine", op: "dropTrigger", phase: Expand},
 		{plan: "change-state-machine", op: "replaceFunction", phase: Expand},
-		{plan: "change-state-machine", op: "createTrigger", phase: Contract},
+		{plan: "change-state-machine", op: "replaceFunction", phase: Contract},
 		{plan: "drop-state-machine", op: "dropTrigger", phase: Contract},
 		{plan: "drop-state-machine", op: "dropFunction", phase: Contract},
 

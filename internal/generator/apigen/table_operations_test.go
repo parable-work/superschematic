@@ -1003,3 +1003,135 @@ func TestFenceConflictMapsTo409(t *testing.T) {
 		t.Fatalf("go test in generated API module failed: %v\n%s", err, out)
 	}
 }
+
+// TestTableOperationsStateMachinePreWriteAnd409 verifies that tables.go emits
+// pre-write @stateMachine transition checks for both required and nullable
+// guarded fields on @tableOperation updates, returning 409 naming both states
+// before repo.UpdateOne, and maps Postgres 23514 _transition_guard refusals to
+// HTTP 409 conflict (D118, #686).
+func TestTableOperationsStateMachinePreWriteAnd409(t *testing.T) {
+	api, db := loadFixturePair(t, trackerFixtures)
+	issue := db.Types["Issue"]
+	// Make status required with a state machine, and add a nullable guarded review field.
+	var statusEnum string
+	for _, f := range issue.Fields {
+		if f != nil && f.Name == "status" {
+			statusEnum = f.TypeRef.Name
+			break
+		}
+	}
+	if statusEnum == "" || db.Enums[statusEnum] == nil || len(db.Enums[statusEnum].Values) < 2 {
+		t.Fatalf("fixture Issue.status enum %q missing or too small", statusEnum)
+	}
+	vals := db.Enums[statusEnum].Values
+	s0, s1 := vals[0].Serialized(), vals[1].Serialized()
+	// Add a nullable enum field `review` on Issue and UpdateIssueInput to test
+	// both required (status) and nullable (review) pre-write transition checks.
+	issue.Fields = append(issue.Fields, &ir.FieldDef{
+		Name:    "review",
+		TypeRef: ir.TypeRef{Name: statusEnum},
+	})
+	if updateInput := api.Inputs["UpdateIssueInput"]; updateInput != nil {
+		updateInput.Fields = append(updateInput.Fields, &ir.FieldDef{
+			Name:    "review",
+			TypeRef: ir.TypeRef{Name: statusEnum},
+		})
+	} else if updateType := api.Types["UpdateIssueInput"]; updateType != nil {
+		updateType.Fields = append(updateType.Fields, &ir.FieldDef{
+			Name:    "review",
+			TypeRef: ir.TypeRef{Name: statusEnum},
+		})
+	}
+	issue.StateMachines = []*ir.StateMachine{
+		{
+			Field:       "status",
+			Terminal:    []string{s1},
+			Transitions: []*ir.StateTransition{{From: s0, To: []string{s1}}},
+		},
+		{
+			Field:       "review",
+			FromNull:    []string{s0},
+			Terminal:    []string{s1},
+			Transitions: []*ir.StateTransition{{From: s0, To: []string{s1}, ToNull: true}},
+		},
+	}
+
+	output := generatePairAPI(t, trackerFixtures, api, db)
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	tablesBytes, err := os.ReadFile(filepath.Join(outDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := string(tablesBytes)
+	for _, want := range []string{
+		`strings.HasSuffix(refused.ConstraintName, "_transition_guard")`,
+		`return ConflictError(refused.Message, err).WithCode("conflict")`,
+		`IssueCanTransitionStatus(row.Status, *update.Status)`,
+		`"Issue.status cannot move from "+string(row.Status)+" to "+string(*update.Status)`,
+		`IssueCanTransitionReview(row.Review, nil)`,
+		`"Issue.review cannot move from "+tableStateName(row.Review)+" to null"`,
+		`IssueCanTransitionReview(row.Review, update.Review)`,
+		`"Issue.review cannot move from "+tableStateName(row.Review)+" to "+tableStateName(update.Review)`,
+		`func tableStateName[T ~string](value *T) string`,
+	} {
+		if !strings.Contains(tables, want) {
+			t.Errorf("tables.go missing %q", want)
+		}
+	}
+
+	if testing.Short() {
+		return
+	}
+	apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+	stateGuardTest := `package fixturetrackerapi
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestStateGuardConflictMapsTo409(t *testing.T) {
+	guardErr := &pgconn.PgError{
+		Code:           "23514",
+		ConstraintName: "issue_status_transition_guard",
+		Message:        "issue.status is terminal at done: it cannot move to open",
+	}
+	mapped := tableWriteError(guardErr, rowsOfIssue)
+	var appErr *AppError
+	if !errors.As(mapped, &appErr) {
+		t.Fatalf("mapped = %T (%v), want *AppError", mapped, mapped)
+	}
+	if appErr.HTTPStatus() != http.StatusConflict || appErr.ErrorCode != "conflict" {
+		t.Fatalf("status=%d code=%q, want 409 conflict", appErr.HTTPStatus(), appErr.ErrorCode)
+	}
+	if appErr.Message != guardErr.Message {
+		t.Fatalf("message=%q, want %q", appErr.Message, guardErr.Message)
+	}
+
+	// Column CHECK constraint stays unmapped.
+	colCheck := &pgconn.PgError{
+		Code:           "23514",
+		ConstraintName: "ck_issue_status_values",
+		Message:        "new row violates check constraint",
+	}
+	if got := tableWriteError(colCheck, rowsOfIssue); got != colCheck {
+		t.Fatalf("column CHECK mapped to %v, want original error", got)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "state_guard_409_test.go"), []byte(stateGuardTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buildGoModule(t, apiDir)
+	cmd := exec.Command("go", "test", "-count=1", "-v", "-run", "^TestStateGuardConflictMapsTo409$", ".")
+	cmd.Dir = apiDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test in generated API module failed: %v\n%s", err, out)
+	}
+}

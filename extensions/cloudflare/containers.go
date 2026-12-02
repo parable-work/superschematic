@@ -203,14 +203,13 @@ func lowerContainerWorker(ctx registry.PlatformContext) (registry.Lowered, error
 	}); err != nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
 	}
-	relays, err := addWakes(d, version, true)
+	waits, err := addWakes(d, version, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
 	out := registry.Lowered{Resources: workerNodes(d, v, false, settingBool(d.Settings, "logs", true), version)}
-	deps := append(bindingDependencies(d), relays...)
-	slices.Sort(deps)
-	out.Resources[0].DependsOn = slices.Compact(deps)
+	out.Resources[0].DependsOn = bindingDependencies(d)
+	waitForWakes(out.Resources, waits)
 	return out, nil
 }
 

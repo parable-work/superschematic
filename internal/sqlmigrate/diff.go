@@ -109,9 +109,17 @@ type differ struct {
 	// replacedFunctions are the new model's functions whose definition the
 	// plan replaces in place, by name; replaceFunctionChange maps each to
 	// its opReplaceFunction change so diffTriggers can attach a
-	// backfillOnWhenChange backfill atomically on Postgres (#667).
+	// backfillOnWhenChange backfill atomically on Postgres (#667) or install
+	// an intermediate union state guard (D118); createFunctionChange maps
+	// newly created functions so renamed state-guard columns can do the same.
 	replacedFunctions     map[string]bool
 	replaceFunctionChange map[string]*change
+	createFunctionChange  map[string]*change
+	// expandedTriggers holds intermediate triggers (such as a Postgres union
+	// @stateMachine guard whose Trigger.StateGuard differs from to's) that
+	// expandedModel should record between expand and contract, keyed by
+	// table/name.
+	expandedTriggers map[string]*Trigger
 
 	// alterations are the column changes that may need views or generated
 	// columns taken down around them; they become changes once grouped.
@@ -146,6 +154,8 @@ func newDiffer(from, to *Model, opts Options, impl dialect) (*differ, error) {
 		droppedFunctions:      map[string]bool{},
 		replacedFunctions:     map[string]bool{},
 		replaceFunctionChange: map[string]*change{},
+		createFunctionChange:  map[string]*change{},
+		expandedTriggers:      map[string]*Trigger{},
 		regenerated:           map[string]bool{},
 		seeds:                 map[string]*change{},
 	}, nil

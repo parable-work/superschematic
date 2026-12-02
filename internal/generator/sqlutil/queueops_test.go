@@ -14,7 +14,7 @@ func TestPostgresQueueOperatorStatements(t *testing.T) {
 	want := map[string]string{
 		"dead": `SELECT q.id::text, q.attempts::bigint, COALESCE(q.last_error, ''),
   to_char(q.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-  (to_jsonb(q) - ARRAY['id', 'state', 'attempts', 'due_at', 'claim_expires_at', 'claim_token', 'last_error', 'created_at', 'updated_at']::text[])::text,
+  (to_jsonb(q) - ARRAY['id', 'state', 'attempts', 'due_at', 'claim_expires_at', 'claim_token', 'last_error', 'traceparent', 'created_at', 'updated_at']::text[])::text,
   count(*) OVER ()
 FROM "order_placed_queue" AS q
 WHERE q.state = 'dead'

@@ -84,11 +84,12 @@ type sqliteQueueTable struct {
 }
 
 // sqliteClaimed is a claimed row: its ID, the claim's token, the attempt,
-// and the message as its JSON.
+// optional W3C traceparent, and the message as its JSON.
 type sqliteClaimed struct {
-	id, token string
-	attempt   int
-	message   []byte
+	id, token   string
+	attempt     int
+	traceparent string
+	message     []byte
 }
 
 // insert writes msg into the table through tx: each member its JSON sets
@@ -123,6 +124,11 @@ func (t sqliteQueueTable) insert(ctx context.Context, tx SQLiteExecer, msg any, 
 		}
 		columns = append(columns, f.column)
 		values = append(values, column)
+		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
+	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
 		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
 	}
 	query := t.statements.insert + " DEFAULT VALUES"
@@ -167,15 +173,20 @@ func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease ti
 	for rows.Next() {
 		var c sqliteClaimed
 		var attempt int64
+		var traceparent sql.NullString
 		columns := make([]any, len(t.fields))
 		dest := []any{&c.id, &c.token, &attempt}
 		for i := range columns {
 			dest = append(dest, &columns[i])
 		}
+		dest = append(dest, &traceparent)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("claim on %s: %w", t.name, err)
 		}
 		c.attempt = int(attempt)
+		if traceparent.Valid {
+			c.traceparent = traceparent.String
+		}
 		if c.message, err = t.messageOf(c.id, columns); err != nil {
 			unreadable = append(unreadable, &queueUnreadable{id: c.id, token: c.token, err: err})
 			continue
@@ -499,7 +510,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, object_key, content_hash, reason`,
+RETURNING id, claim_token, attempts, object_key, content_hash, reason, traceparent`,
 		complete: `UPDATE attachment_released_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE attachment_released_queue SET
@@ -559,7 +570,7 @@ func (q *AttachmentReleasedSQLiteQueue) Claim(ctx context.Context, n int, lease 
 	}
 	claims := make([]AttachmentReleasedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := AttachmentReleasedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := AttachmentReleasedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			attachmentReleasedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -636,7 +647,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, holder_table, holder_key, target_table, target_key, role`,
+RETURNING id, claim_token, attempts, holder_table, holder_key, target_table, target_key, role, traceparent`,
 		complete: `UPDATE reference_cleared_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE reference_cleared_queue SET
@@ -696,7 +707,7 @@ func (q *ReferenceClearedSQLiteQueue) Claim(ctx context.Context, n int, lease ti
 	}
 	claims := make([]ReferenceClearedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := ReferenceClearedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := ReferenceClearedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			referenceClearedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})

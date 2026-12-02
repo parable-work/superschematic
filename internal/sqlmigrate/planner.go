@@ -338,11 +338,14 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 	var out []*Trigger
 	named := map[string]bool{}
 	later, gone := map[string]bool{}, map[string]bool{}
+	replaced := map[string]*Trigger{}
 	for _, c := range d.changes {
 		switch {
 		case c.table != table || phase != Expand:
 		case c.op == opCreateTrigger && c.phase == Contract:
 			later[c.trigger.Name] = true
+		case c.op == opReplaceTrigger && c.phase == Contract:
+			replaced[c.trigger.Name] = c.oldTrigger
 		case c.op == opDropTrigger && c.phase == Expand:
 			gone[c.oldTrigger.Name] = true
 		}
@@ -350,9 +353,14 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 	for _, t := range d.to.Triggers {
 		if t.Table == table {
 			named[t.Name] = true
-			if !later[t.Name] {
-				out = append(out, t)
+			if later[t.Name] {
+				continue
 			}
+			if mid := replaced[t.Name]; mid != nil {
+				out = append(out, mid)
+				continue
+			}
+			out = append(out, t)
 		}
 	}
 	if phase == Expand {

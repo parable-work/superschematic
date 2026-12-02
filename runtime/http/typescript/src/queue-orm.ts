@@ -4,6 +4,7 @@ import { inSqliteTurn } from './orm-sqlite.js';
 import {
   canonicalUUID,
   conflictOf,
+  currentQueueTraceparent,
   delayOf,
   errorMessage,
   unset,
@@ -142,6 +143,12 @@ function postgresEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, m
     }
     placeholders.push(`$${values.length}`);
   }
+  const traceparent = currentQueueTraceparent();
+  if (traceparent !== undefined) {
+    columns.push('traceparent');
+    values.push(traceparent);
+    placeholders.push(`$${values.length}`);
+  }
   const text =
     columns.length === 0
       ? `${queue.statements.insert} DEFAULT VALUES`
@@ -237,7 +244,13 @@ export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promi
     name: claims.name,
     leaseSeconds: claims.leaseSeconds,
     claim: async (n, leaseSeconds) =>
-      (await claims.claim(n, leaseSeconds)).map((claim): WorkerMessage => ({ id: claim.id, token: claim.token, attempt: claim.attempt, handle: () => handle(claim.message) })),
+      (await claims.claim(n, leaseSeconds)).map((claim): WorkerMessage => ({
+        id: claim.id,
+        token: claim.token,
+        attempt: claim.attempt,
+        ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
+        handle: () => handle(claim.message),
+      })),
     extend: (id, token, leaseSeconds) => claims.extend(id, token, leaseSeconds),
     complete: (id, token) => claims.complete(id, token),
     fail: (id, token, cause) => claims.fail(id, token, cause),

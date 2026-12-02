@@ -121,6 +121,10 @@ func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string
 		columns = append([]string{"due_at"}, columns...)
 		values = append([]any{delay.Seconds()}, values...)
 	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
+	}
 	sql := t.statements.insert + " DEFAULT VALUES"
 	if len(columns) > 0 {
 		placeholders := make([]string, len(columns))
@@ -186,6 +190,27 @@ func wakeQueue(queue string) {
 		}
 		(*f)(queue)
 	}
+}
+
+// traceparentFromContext is what TraceparentFromContext last gave, or nil.
+var traceparentFromContext atomic.Pointer[func(context.Context) string]
+
+// TraceparentFromContext registers the hook that extracts a W3C traceparent
+// from the enqueue context so claimed queue messages can continue the trace
+// without importing OpenTelemetry into the generated ORM package.
+func TraceparentFromContext(f func(context.Context) string) {
+	if f == nil {
+		traceparentFromContext.Store(nil)
+		return
+	}
+	traceparentFromContext.Store(&f)
+}
+
+func enqueueTraceparent(ctx context.Context) string {
+	if f := traceparentFromContext.Load(); f != nil {
+		return (*f)(ctx)
+	}
+	return ""
 }
 
 // slot takes one of slots locks named for the table, the first that is
@@ -358,7 +383,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE recipe_committed_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.root, q.ref, q."commit", q."sequence"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.root, q.ref, q."commit", q."sequence", q.traceparent`,
 		complete: `UPDATE recipe_committed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE recipe_committed_queue SET
@@ -433,12 +458,14 @@ func (db *Database) RecipeCommittedQueue() *RecipeCommittedQueue {
 }
 
 // RecipeCommittedClaim is a claimed message of RecipeCommitted: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type RecipeCommittedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.RecipeCommitted
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.RecipeCommitted
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -451,8 +478,12 @@ func (q *RecipeCommittedQueue) Claim(ctx context.Context, n int, lease time.Dura
 		msg := &claim.Message
 		var tempRef *types.IdentityUUID
 		var tempSequence *types.GenericInt64
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Root, &tempRef, &msg.Commit, &tempSequence); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Root, &tempRef, &msg.Commit, &tempSequence, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempRef != nil {
 			msg.Ref = tempRef
@@ -544,7 +575,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE recipe_published_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.root, q."commit", q."sequence"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.root, q."commit", q."sequence", q.traceparent`,
 		complete: `UPDATE recipe_published_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE recipe_published_queue SET
@@ -614,12 +645,14 @@ func (db *Database) RecipePublishedQueue() *RecipePublishedQueue {
 }
 
 // RecipePublishedClaim is a claimed message of RecipePublished: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type RecipePublishedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.RecipePublished
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.RecipePublished
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -631,8 +664,12 @@ func (q *RecipePublishedQueue) Claim(ctx context.Context, n int, lease time.Dura
 		var claim RecipePublishedClaim
 		msg := &claim.Message
 		var tempSequence *types.GenericInt64
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Root, &msg.Commit, &tempSequence); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Root, &msg.Commit, &tempSequence, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempSequence != nil {
 			msg.Sequence = tempSequence

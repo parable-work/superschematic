@@ -65,6 +65,20 @@ func (t *TableInfo) Article() string {
 	return "a " + t.Kind
 }
 
+// tableStateMoves is one state's allowed targets inside tableStateMachineRule.
+type tableStateMoves struct {
+	To     []string `json:"to,omitempty"`
+	ToNull bool     `json:"toNull,omitempty"`
+}
+
+// tableStateMachineRule is the runtime's StateMachineRule for pre-write
+// @stateMachine checks on update @tableOperations (D118).
+type tableStateMachineRule struct {
+	Terminal []string                   `json:"terminal,omitempty"`
+	FromNull []string                   `json:"fromNull,omitempty"`
+	Moves    map[string]tableStateMoves `json:"moves,omitempty"`
+}
+
 // tableOperation is the runtime's TableOperation, the members the
 // TypeScript router's literal has.
 type tableOperation struct {
@@ -76,14 +90,15 @@ type tableOperation struct {
 	View    []string `json:"view"`
 	// Decrypted are the view's @decrypted members, and Reveal the ones
 	// only a holder of a permission sees, by member (D156).
-	Decrypted          []string          `json:"decrypted,omitempty"`
-	Reveal             map[string]string `json:"reveal,omitempty"`
-	Body               []string          `json:"body,omitempty"`
-	Search             string            `json:"search,omitempty"`
-	Starts             []string          `json:"starts,omitempty"`
-	Behaviors          bool              `json:"behaviors,omitempty"`
-	By                 []string          `json:"by,omitempty"`
-	OverridePermission string            `json:"overridePermission,omitempty"`
+	Decrypted          []string                         `json:"decrypted,omitempty"`
+	Reveal             map[string]string                `json:"reveal,omitempty"`
+	Body               []string                         `json:"body,omitempty"`
+	Search             string                           `json:"search,omitempty"`
+	Starts             []string                         `json:"starts,omitempty"`
+	Behaviors          bool                             `json:"behaviors,omitempty"`
+	Transitions        map[string]tableStateMachineRule `json:"transitions,omitempty"`
+	By                 []string                         `json:"by,omitempty"`
+	OverridePermission string                           `json:"overridePermission,omitempty"`
 }
 
 // UnservedTable is a table operation the Rust server writes no handler for
@@ -100,7 +115,7 @@ type UnservedTable struct {
 // fills an operation's TableOperation and refuses what no handler serves;
 // IR that did not go through it is refused here, naming the operation,
 // since a handler written from half of it would serve something else.
-func tableInfo(schema *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInfo) (*TableInfo, string, error) {
+func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInfo) (*TableInfo, string, error) {
 	op := endpoint.TableOperation()
 	if op == nil {
 		return nil, "", nil
@@ -218,6 +233,55 @@ func tableInfo(schema *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInf
 		table.Input = "input"
 	case info.Input != nil || len(info.BodyArgs) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
+	}
+	if op.Kind == ir.TableOperationUpdate && len(data.Body) > 0 {
+		db := databases[op.Database]
+		if db == nil && authDB != nil && authDB.Name == op.Database {
+			db = authDB
+		}
+		if db != nil {
+			if td := db.Types[op.Type]; td != nil {
+				for _, member := range data.Body {
+					machine := td.StateMachineOf(member)
+					if machine == nil {
+						continue
+					}
+					nullable := false
+					for _, f := range td.Fields {
+						if f != nil && f.Name == machine.Field {
+							nullable = !f.Required
+							break
+						}
+					}
+					rule := tableStateMachineRule{
+						Terminal: machine.Terminal,
+					}
+					if nullable {
+						rule.FromNull = machine.FromNull
+					}
+					for _, tr := range machine.Transitions {
+						if tr == nil || slices.Contains(machine.Terminal, tr.From) {
+							continue
+						}
+						moves := tableStateMoves{
+							To:     tr.To,
+							ToNull: tr.ToNull && nullable,
+						}
+						if len(moves.To) == 0 && !moves.ToNull {
+							continue
+						}
+						if rule.Moves == nil {
+							rule.Moves = map[string]tableStateMoves{}
+						}
+						rule.Moves[tr.From] = moves
+					}
+					if data.Transitions == nil {
+						data.Transitions = map[string]tableStateMachineRule{}
+					}
+					data.Transitions[member] = rule
+				}
+			}
+		}
 	}
 
 	if op.Kind == ir.TableOperationList {

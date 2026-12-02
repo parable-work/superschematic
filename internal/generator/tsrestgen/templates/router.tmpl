@@ -217,6 +217,13 @@ import {
 {{- end }}
 } from '{{ .Package }}/validators';
 {{- end }}
+{{- range .StateMachineImports }}
+import {
+{{- range .Symbols }}
+  {{ . }},
+{{- end }}
+} from '{{ .Package }}/state-machines';
+{{- end }}
 {{- if .RouterNeedsORM }}
 import type { {{ .Deps.ORM }} } from '{{ .Deps.DatabaseTypesPackage }}/orm';
 {{- end }}

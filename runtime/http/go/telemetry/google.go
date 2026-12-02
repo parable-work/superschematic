@@ -36,15 +36,19 @@ import (
 // The variables the exporter reads its headers from, which may carry an
 // authorization header of their own.
 const (
-	HeadersVariable       = "OTEL_EXPORTER_OTLP_HEADERS"
-	TracesHeadersVariable = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+	HeadersVariable        = "OTEL_EXPORTER_OTLP_HEADERS"
+	TracesHeadersVariable  = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+	MetricsHeadersVariable = "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
+	LogsHeadersVariable    = "OTEL_EXPORTER_OTLP_LOGS_HEADERS"
 )
 
 // The variables the timeout of an export to Google's endpoint is read
 // from, in milliseconds.
 const (
-	TimeoutVariable       = "OTEL_EXPORTER_OTLP_TIMEOUT"
-	TracesTimeoutVariable = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT"
+	TimeoutVariable        = "OTEL_EXPORTER_OTLP_TIMEOUT"
+	TracesTimeoutVariable  = "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT"
+	MetricsTimeoutVariable = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT"
+	LogsTimeoutVariable    = "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT"
 )
 
 // metadataHostVariable names the metadata server in place of
@@ -62,10 +66,10 @@ const googleTokenMargin = 5 * time.Minute
 // maxGoogleTokenBytes bounds the metadata server's answer.
 const maxGoogleTokenBytes = 64 << 10
 
-// googleAuth reports whether export to endpoint sends the account's access
-// token: whether endpoint is an https URL whose host is googleapis.com or
-// under it, and no headers variable names an authorization header.
-func googleAuth(endpoint string, getenv func(string) string) bool {
+// googleAuthFor reports whether export for the signal whose per-signal
+// headers variable is signalHeadersVar sends the account's access token to
+// endpoint.
+func googleAuthFor(endpoint, signalHeadersVar string, getenv func(string) string) bool {
 	u, err := url.Parse(endpoint)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") {
 		return false
@@ -74,7 +78,10 @@ func googleAuth(endpoint string, getenv func(string) string) bool {
 	if host != "googleapis.com" && !strings.HasSuffix(host, ".googleapis.com") {
 		return false
 	}
-	for _, name := range []string{TracesHeadersVariable, HeadersVariable} {
+	for _, name := range []string{signalHeadersVar, HeadersVariable} {
+		if name == "" {
+			continue
+		}
 		for _, pair := range strings.Split(getenv(name), ",") {
 			key, _, _ := strings.Cut(pair, "=")
 			if key, err := url.PathUnescape(strings.TrimSpace(key)); err == nil && strings.EqualFold(key, "authorization") {
@@ -185,11 +192,14 @@ func endpointHost(endpoint string) string {
 	return u.Host
 }
 
-// exportTimeoutOf is the timeout of one export: OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
-// else OTEL_EXPORTER_OTLP_TIMEOUT, in milliseconds, else ten seconds,
-// OpenTelemetry's default, as the exporter reads them for its own client.
-func exportTimeoutOf(getenv func(string) string) time.Duration {
-	for _, name := range []string{TracesTimeoutVariable, TimeoutVariable} {
+// exportTimeoutFor is the timeout of one export for the signal whose
+// per-signal timeout variable is signalTimeoutVar, else
+// OTEL_EXPORTER_OTLP_TIMEOUT, in milliseconds, else ten seconds.
+func exportTimeoutFor(signalTimeoutVar string, getenv func(string) string) time.Duration {
+	for _, name := range []string{signalTimeoutVar, TimeoutVariable} {
+		if name == "" {
+			continue
+		}
 		if ms, err := strconv.ParseInt(strings.TrimSpace(getenv(name)), 10, 64); err == nil && ms > 0 {
 			return time.Duration(ms) * time.Millisecond
 		}

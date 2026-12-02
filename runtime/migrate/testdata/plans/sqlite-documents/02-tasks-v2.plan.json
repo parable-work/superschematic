@@ -208,7 +208,7 @@
     "version": 1
   },
   "from": "e3097cef817d1513784f84c741e7c14927bf5c2a450d9f28dcc806d0c47a229a",
-  "hash": "bec4afd371aaad4db590be1420525a8e2307f5049d0ed6555c92373c087c91f4",
+  "hash": "b2c79c7bc9118fe47721346cba080920047d24daa54031ba097cb167e62fff1b",
   "renames": [
     "task.title=task.summary"
   ],
@@ -323,7 +323,7 @@
       "transactional": true
     }
   ],
-  "to": "d8dfe212563fa8f4937be7c42872769a58dab7265c3151e2f169350c69c80757",
+  "to": "d5762976c3101d8e17e40cd093963e540e12d5992513ddc44768c35f055e0839",
   "toModel": {
     "dialect": "sqlite",
     "service": "tasks-db",
@@ -528,6 +528,21 @@
         "name": "trg_project_status_transition_guard",
         "origin": "Project",
         "refuses": true,
+        "stateGuard": {
+          "column": "status",
+          "field": "status",
+          "moves": [
+            {
+              "from": "active",
+              "to": [
+                "archived"
+              ]
+            }
+          ],
+          "terminal": [
+            "archived"
+          ]
+        },
         "table": "project"
       }
     ],

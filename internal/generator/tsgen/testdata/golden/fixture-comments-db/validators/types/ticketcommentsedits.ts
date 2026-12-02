@@ -169,7 +169,8 @@ function parseTicketCommentsEditsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -215,6 +216,16 @@ export function parseTicketCommentsEditsYaml(input: string | unknown): TicketCom
 
 export function parseTicketCommentsEditsYamlNonStrict(input: string | unknown): TicketCommentsEdits {
   return parseTicketCommentsEditsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a TicketCommentsEdits with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseTicketCommentsEditsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyTicketCommentsEditsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

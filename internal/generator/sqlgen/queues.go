@@ -62,6 +62,7 @@ func convertQueueToTable(typeDef *ir.TypeDef, schema *ir.Schema, deps map[string
 		column(ir.QueueColumnClaimExpiresAt, "TIMESTAMPTZ", true, ""),
 		column(ir.QueueColumnClaimToken, "UUID", true, ""),
 		column(ir.QueueColumnLastError, "TEXT", true, ""),
+		column(ir.QueueColumnTraceparent, "TEXT", true, ""),
 		column(ir.QueueColumnCreatedAt, "TIMESTAMPTZ", false, "CURRENT_TIMESTAMP"),
 		column(ir.QueueColumnUpdatedAt, "TIMESTAMPTZ", false, "CURRENT_TIMESTAMP"),
 	)

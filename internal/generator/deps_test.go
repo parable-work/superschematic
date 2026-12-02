@@ -50,6 +50,12 @@ var depsSteps = []depsStep{
 // scaffolding the implementations under implementationRoot when it is set.
 func buildDeps(t *testing.T, outputRoot, implementationRoot string, paths naming.LocalPaths) {
 	t.Helper()
+	buildDepsNamed(t, outputRoot, implementationRoot, paths, naming.Default())
+}
+
+// buildDepsNamed is buildDeps under the naming names.
+func buildDepsNamed(t *testing.T, outputRoot, implementationRoot string, paths naming.LocalPaths, names naming.Naming) {
+	t.Helper()
 	configs := map[string]*schemaconfig.SchemaConfig{}
 	schemas := map[string]*ir.Schema{}
 	for _, name := range []string{"deps-db", "deps-catalog", "deps-orders", "deps-cache"} {
@@ -63,7 +69,7 @@ func buildDeps(t *testing.T, outputRoot, implementationRoot string, paths naming
 		if _, err := Run(schemas[step.service], configs[step.service], Options{
 			OutputRoot: outputRoot,
 			Paths:      paths,
-			Naming:     naming.Default(),
+			Naming:     names,
 			Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 			LoadDependency: func(name string) (*ir.Schema, error) {
 				if schema, ok := schemas[name]; ok {

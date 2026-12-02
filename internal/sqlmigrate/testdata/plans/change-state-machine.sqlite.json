@@ -1,32 +1,34 @@
 {
   "dialect": "sqlite",
-  "expanded": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
-  "from": "f6a258ce56fb4b9b8d7c8b721324819edd1e3ddd77d15650b212f01bb4339f23",
-  "hash": "c79149dfb6cb3942ed0ef8ca7a5d02635092ef64bf95b186f843c851ad78edd7",
+  "expanded": "66a76b55aa11f0099a526e205e7fbc3450fef359b90288e76287b325ea21d43c",
+  "from": "07560ef7435bcc6222a875646c0b4eb591b867aa45cf1a0708bd035f43184804",
+  "hash": "eeffba774fb95dc420e702da80499cb8c9fc57c4c4a0ecc9b6333077d7e16f8d",
   "service": "shop-db",
   "steps": [
     {
       "index": 1,
-      "op": "dropTrigger",
+      "op": "replaceTrigger",
       "phase": "expand",
       "statements": [
-        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\""
+        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\"",
+        "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "trigger/order/trg_order_status_transition_guard",
       "transactional": true
     },
     {
       "index": 2,
-      "op": "createTrigger",
+      "op": "replaceTrigger",
       "phase": "contract",
       "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\"",
         "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped', 'cancelled')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "trigger/order/trg_order_status_transition_guard",
       "transactional": true
     }
   ],
-  "to": "d2640fa813864a4c55f0471a41eba4fab74b9de4c9657808331ebbf918352c79",
+  "to": "05293b1a48a81f8fcb2721d849ed8b454cafe3ef700ffa640fe44a233ff3145e",
   "toModel": null,
   "version": 1
 }

@@ -167,8 +167,16 @@ func main() {
 }
 ```
 
-`TypeFromJSON` is strict (unknown fields fail). `TypeFromJSONNonStrict`
-accepts them. `Validate` returns field-level errors.
+`TypeFromJSON`, `TypeFromYAML` and `TypeFromMapStrict` are strict: they
+refuse a key the type does not declare at any depth, in a nested type, a
+list item, a map value or a union member, and name its path, as in
+`json: unknown field "items[0].colour"`. An `@allowUnknownFields` type
+drops its undeclared keys instead, while a type nested in it still refuses
+its own. A key that differs from a declared one in case alone is read, as
+`encoding/json` reads it, and a `Generic.JSON` value keeps every key.
+`TypeFromJSONNonStrict`, `TypeFromYAMLNonStrict`, `TypeFromMap` and
+`json.Unmarshal` accept undeclared keys. `Validate` returns field-level
+errors.
 
 Decoding refuses a null list element, since a list element is never null:
 `json.Unmarshal` into a generated type fails with

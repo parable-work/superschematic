@@ -1795,6 +1795,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
           "name": "created_at",
           "type": "TEXT"
@@ -2180,6 +2185,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -3659,6 +3669,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
           "name": "created_at",
           "type": "TEXT"
@@ -4377,6 +4392,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
           "name": "created_at",
           "type": "TEXT"
@@ -4592,6 +4612,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -4884,6 +4909,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -5897,6 +5927,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
           "name": "created_at",
           "type": "TEXT"
@@ -6030,6 +6065,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },

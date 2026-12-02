@@ -69,6 +69,7 @@ CREATE TABLE sandbox_deadline_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_sandbox_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)

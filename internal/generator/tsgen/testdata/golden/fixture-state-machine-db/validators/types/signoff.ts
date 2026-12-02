@@ -81,7 +81,8 @@ function parseSignOffInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["step"] === undefined || candidate["step"] === null) {
     candidate["step"] = "requested" as SignOffStep;
@@ -131,6 +132,25 @@ export function parseSignOffYaml(input: string | unknown): SignOff {
 
 export function parseSignOffYamlNonStrict(input: string | unknown): SignOff {
   return parseSignOffInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a SignOff with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseSignOffJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applySignOffDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["step"] === undefined || candidate["step"] === null) {
+    candidate["step"] = "requested" as SignOffStep;
+  }
+
+  return candidate;
 }
 
 /**

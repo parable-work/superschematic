@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
-  "from": "450a0e3b458fd4584d00ceecc7a9076d0345601f4ad4fc4f0df4790d0a06fc5c",
-  "hash": "580388f66eb5847eb9f8b6eff3159936fbea0c0f72b99762231ee775451f8aef",
+  "expanded": "66a76b55aa11f0099a526e205e7fbc3450fef359b90288e76287b325ea21d43c",
+  "from": "c119178d995b6cd1a55326f283e17b29060c825164ae01791d1b22ccc854702d",
+  "hash": "d80ef4045dc64c5fdda21ff839ebc318b18b4407387c182de3bcd382d8e42918",
   "service": "shop-db",
   "steps": [
     {
@@ -37,23 +37,25 @@
         "ALTER TABLE \"_new_order\" RENAME TO \"order\"",
         "ALTER TABLE \"_new_order_label\" RENAME TO \"order_label\"",
         "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
-        "CREATE INDEX \"idx_order_customer_placed_at\" ON \"order\" (\"customer_id\", \"placed_at\")"
+        "CREATE INDEX \"idx_order_customer_placed_at\" ON \"order\" (\"customer_id\", \"placed_at\")",
+        "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "table/order",
       "transactional": true
     },
     {
       "index": 2,
-      "op": "createTrigger",
+      "op": "replaceTrigger",
       "phase": "contract",
       "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_status_transition_guard\"",
         "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped', 'cancelled')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "trigger/order/trg_order_status_transition_guard",
       "transactional": true
     }
   ],
-  "to": "d2640fa813864a4c55f0471a41eba4fab74b9de4c9657808331ebbf918352c79",
+  "to": "05293b1a48a81f8fcb2721d849ed8b454cafe3ef700ffa640fe44a233ff3145e",
   "toModel": null,
   "version": 1
 }

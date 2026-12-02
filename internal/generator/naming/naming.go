@@ -266,6 +266,15 @@ type Naming struct {
 	// line to the next block tag or the end of the comment.
 	PrivateRemarks string `toml:"private_remarks"`
 
+	// ValuesSchemaWithoutEnvVars is "write" (default) or "skip": whether
+	// a service that declares no @envVars class still writes
+	// values-schema.json when it has variables to list, the fields its
+	// edges derive, its callers field or its client versions. "skip"
+	// writes the file only for a service with an @envVars class of its
+	// own, and removes one an earlier build left. The loaders do not
+	// change.
+	ValuesSchemaWithoutEnvVars string `toml:"values_schema_without_env_vars"`
+
 	// Behaviors is the directory of the project's own behaviors (D103's
 	// step 5), relative to the schemas root: the classes of its
 	// *.behavior.ts files, read by the TypeScript reader through the
@@ -387,6 +396,19 @@ const (
 	PrivateRemarksDrop   = "drop"
 )
 
+// The values of values_schema_without_env_vars.
+const (
+	ValuesSchemaWrite = "write"
+	ValuesSchemaSkip  = "skip"
+)
+
+// WritesValuesSchemaWithoutEnvVars reports whether a service that declares
+// no @envVars class writes values-schema.json (values_schema_without_env_vars
+// is not "skip").
+func (n Naming) WritesValuesSchemaWithoutEnvVars() bool {
+	return n.ValuesSchemaWithoutEnvVars != ValuesSchemaSkip
+}
+
 // SQLConfig is the [sql] table of superschematic.toml. Its defaults are
 // the core's DDL (D83, D88, D118). A project whose databases another
 // compiler built sets it, so the DDL a build writes gives the catalog
@@ -415,6 +437,15 @@ type SQLConfig struct {
 	// StateGuardRefused is the message the Postgres guard raises for a
 	// move the machine does not list, with the same placeholders.
 	StateGuardRefused string `toml:"state_guard_refused"`
+	// ProjectionTimestamptz is "utc" (default) or "naive": the Arrow type
+	// a projection's Arrow schema and docs give a TIMESTAMPTZ column.
+	// "utc" is Timestamp(Microsecond, "UTC"), which keeps the column
+	// apart from a TIMESTAMP one, Timestamp(Microsecond) without a zone.
+	// "naive" gives it no zone either: the column's UTC wall clock, for
+	// a reader that holds every date-time as one physical type or cannot
+	// read a zoned timestamp. The view and its column are the same under
+	// either value.
+	ProjectionTimestamptz string `toml:"projection_timestamptz"`
 }
 
 // The values the [sql] keys take, and the placeholder of the guard
@@ -424,6 +455,8 @@ const (
 	SQLOff               = "off"
 	SQLNowDeclared       = "declared"
 	SQLNowRequired       = "required"
+	SQLTimestamptzUTC    = "utc"
+	SQLTimestamptzNaive  = "naive"
 	SQLGuardColumn       = "{column}"
 	DefaultGuardTerminal = "{column} is terminal at %: it cannot move to %"
 	DefaultGuardRefused  = "{column} cannot move from % to %"
@@ -438,6 +471,9 @@ func (c SQLConfig) check() error {
 	}
 	if c.NowDefaults != "" && c.NowDefaults != SQLNowDeclared && c.NowDefaults != SQLNowRequired {
 		return fmt.Errorf("sql.now_defaults is %q: use %q or %q", c.NowDefaults, SQLNowDeclared, SQLNowRequired)
+	}
+	if c.ProjectionTimestamptz != "" && c.ProjectionTimestamptz != SQLTimestamptzUTC && c.ProjectionTimestamptz != SQLTimestamptzNaive {
+		return fmt.Errorf("sql.projection_timestamptz is %q: use %q or %q", c.ProjectionTimestamptz, SQLTimestamptzUTC, SQLTimestamptzNaive)
 	}
 	for _, kv := range [][2]string{{"state_guard_terminal", c.StateGuardTerminal}, {"state_guard_refused", c.StateGuardRefused}} {
 		if kv[1] == "" {
@@ -1019,12 +1055,15 @@ func Default() Naming {
 		},
 		TypeComments:   TypeCommentsAttached,
 		PrivateRemarks: PrivateRemarksKeep,
+
+		ValuesSchemaWithoutEnvVars: ValuesSchemaWrite,
 		SQL: SQLConfig{
-			ColumnChecks:       SQLOn,
-			ColumnDefaults:     SQLOn,
-			NowDefaults:        SQLNowDeclared,
-			StateGuardTerminal: DefaultGuardTerminal,
-			StateGuardRefused:  DefaultGuardRefused,
+			ColumnChecks:          SQLOn,
+			ColumnDefaults:        SQLOn,
+			NowDefaults:           SQLNowDeclared,
+			StateGuardTerminal:    DefaultGuardTerminal,
+			StateGuardRefused:     DefaultGuardRefused,
+			ProjectionTimestamptz: SQLTimestamptzUTC,
 		},
 		Go:         defaultGoConfig(),
 		Rust:       defaultRustConfig(),
@@ -1093,11 +1132,13 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.ImplementationPaths.RustApp, d.ImplementationPaths.RustApp)
 	fill(&n.TypeComments, d.TypeComments)
 	fill(&n.PrivateRemarks, d.PrivateRemarks)
+	fill(&n.ValuesSchemaWithoutEnvVars, d.ValuesSchemaWithoutEnvVars)
 	fill(&n.SQL.ColumnChecks, d.SQL.ColumnChecks)
 	fill(&n.SQL.ColumnDefaults, d.SQL.ColumnDefaults)
 	fill(&n.SQL.NowDefaults, d.SQL.NowDefaults)
 	fill(&n.SQL.StateGuardTerminal, d.SQL.StateGuardTerminal)
 	fill(&n.SQL.StateGuardRefused, d.SQL.StateGuardRefused)
+	fill(&n.SQL.ProjectionTimestamptz, d.SQL.ProjectionTimestamptz)
 	n.Go.fill(d.Go, fill)
 	n.Rust.fill(d.Rust, fill)
 	n.TypeScript.fill(d.TypeScript, fill)
@@ -1522,6 +1563,9 @@ func Parse(data []byte, name string) (Naming, error) {
 	}
 	if n.PrivateRemarks != PrivateRemarksKeep && n.PrivateRemarks != PrivateRemarksDrop {
 		return Naming{}, fmt.Errorf("naming: %s: private_remarks is %q: use %q or %q", name, n.PrivateRemarks, PrivateRemarksKeep, PrivateRemarksDrop)
+	}
+	if n.ValuesSchemaWithoutEnvVars != ValuesSchemaWrite && n.ValuesSchemaWithoutEnvVars != ValuesSchemaSkip {
+		return Naming{}, fmt.Errorf("naming: %s: values_schema_without_env_vars is %q: use %q or %q", name, n.ValuesSchemaWithoutEnvVars, ValuesSchemaWrite, ValuesSchemaSkip)
 	}
 	if b := n.Behaviors; b != "" && (filepath.IsAbs(b) || strings.Contains(b, `\`) || filepath.ToSlash(filepath.Clean(b)) != b) {
 		return Naming{}, fmt.Errorf("naming: %s: behaviors is %q: a clean slash-separated directory relative to the schemas root", name, b)

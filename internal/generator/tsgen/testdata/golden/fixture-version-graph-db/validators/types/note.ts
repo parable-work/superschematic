@@ -170,7 +170,8 @@ function parseNoteInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
     candidate["deletedOnRef"] = false;
@@ -220,6 +221,25 @@ export function parseNoteYaml(input: string | unknown): Note {
 
 export function parseNoteYamlNonStrict(input: string | unknown): Note {
   return parseNoteInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Note with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseNoteJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyNoteDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["deletedOnRef"] === undefined || candidate["deletedOnRef"] === null) {
+    candidate["deletedOnRef"] = false;
+  }
+
+  return candidate;
 }
 
 /**

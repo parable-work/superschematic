@@ -44,14 +44,15 @@ func TestRunWithFixtureNamingEmitsFixtureNames(t *testing.T) {
 	// registered provider rather than naming an output, and the core
 	// registers only one, so it is exempt. TypeComments and PrivateRemarks
 	// say how the reader reads a comment and name no output, so they are
-	// exempt too, as is Behaviors, the directory of the project's own
-	// behaviors (D103's step 5), and the unexported directory the file was
-	// read from.
+	// exempt too, as is ValuesSchemaWithoutEnvVars, which says whether a
+	// file is written and names nothing in it, Behaviors, the directory of
+	// the project's own behaviors (D103's step 5), and the unexported
+	// directory the file was read from.
 	defaults := reflect.ValueOf(naming.Default())
 	fixture := reflect.ValueOf(names)
 	for i := 0; i < fixture.NumField(); i++ {
 		field := fixture.Type().Field(i)
-		if field.Type.Kind() != reflect.String || !field.IsExported() || field.Name == "AuthProvider" || field.Name == "TypeComments" || field.Name == "PrivateRemarks" || field.Name == "Behaviors" {
+		if field.Type.Kind() != reflect.String || !field.IsExported() || field.Name == "AuthProvider" || field.Name == "TypeComments" || field.Name == "PrivateRemarks" || field.Name == "ValuesSchemaWithoutEnvVars" || field.Name == "Behaviors" {
 			continue
 		}
 		if fixture.Field(i).String() == defaults.Field(i).String() {

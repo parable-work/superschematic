@@ -999,7 +999,8 @@ pub struct Constraint {
     /// The columns the database named, unquoted, when it named any.
     pub columns: Vec<String>,
     /// The constraint name the database reported, when it named one (e.g.
-    /// a `@fenced` trigger's `<table>_<column>_fence`).
+    /// a `@fenced` trigger's `<table>_<column>_fence` or a `@stateMachine`
+    /// guard's `<table>_<column>_transition_guard`).
     pub constraint: Option<String>,
     /// The database's message.
     pub message: String,

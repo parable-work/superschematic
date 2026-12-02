@@ -147,7 +147,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE notice_work_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.step, q.event, q.notice, q.delivery, q.recipient, q.subscription`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.step, q.event, q.notice, q.delivery, q.recipient, q.subscription, q.traceparent`,
     complete: `UPDATE notice_work_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE notice_work_queue SET
@@ -184,7 +184,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, step, event, notice, delivery, recipient, subscription`,
+RETURNING id, claim_token, attempts, step, event, notice, delivery, recipient, subscription, traceparent`,
     complete: `UPDATE notice_work_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE notice_work_queue SET
@@ -250,7 +250,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE reference_cleared_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.holder_table, q.holder_key, q.target_table, q.target_key, q.role`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.holder_table, q.holder_key, q.target_table, q.target_key, q.role, q.traceparent`,
     complete: `UPDATE reference_cleared_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE reference_cleared_queue SET
@@ -287,7 +287,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, holder_table, holder_key, target_table, target_key, role`,
+RETURNING id, claim_token, attempts, holder_table, holder_key, target_table, target_key, role, traceparent`,
     complete: `UPDATE reference_cleared_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE reference_cleared_queue SET

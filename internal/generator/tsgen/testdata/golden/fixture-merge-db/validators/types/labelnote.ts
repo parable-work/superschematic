@@ -145,7 +145,8 @@ function parseLabelNoteInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["revision"] === undefined || candidate["revision"] === null) {
     candidate["revision"] = 0 as GenericInt64;
@@ -195,6 +196,25 @@ export function parseLabelNoteYaml(input: string | unknown): LabelNote {
 
 export function parseLabelNoteYamlNonStrict(input: string | unknown): LabelNote {
   return parseLabelNoteInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a LabelNote with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseLabelNoteJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyLabelNoteDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["revision"] === undefined || candidate["revision"] === null) {
+    candidate["revision"] = 0 as GenericInt64;
+  }
+
+  return candidate;
 }
 
 /**

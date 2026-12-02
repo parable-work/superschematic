@@ -155,6 +155,12 @@ an optional `Generic.JSON` argument the caller does not pass (its default
 is `UNSET`) and sends `None` as null; it sends an input type's field as
 null when the model was given `None` for it.
 
+The naming file's
+[`rust.optional_json_null`](/superschematic/reference/naming/#rustoptional_json_null)
+`= "absent"` makes the "Rust types" row read a null as `None`, so the
+struct writes the document back without the key. The other rows stay as
+the table says.
+
 The rule covers a single value. An optional `Generic.JSON[]`, list of
 lists or map that is null is absent, as any other list or map is. A
 `Generic.JSON` in the query string, a `GET` argument or a

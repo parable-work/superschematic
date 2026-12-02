@@ -230,7 +230,12 @@ const loose = parseMoneyJsonNonStrict(payload);
 ```
 
 Every object type gets `parse<Type>Json`, `parse<Type>JsonNonStrict`,
-`parse<Type>Yaml` and `parse<Type>YamlNonStrict`. Each runs
+`parse<Type>Yaml` and `parse<Type>YamlNonStrict`. Each fills the
+`Default<T, V>` values the payload leaves out, in the document and in
+every object nested in it: a nested object, a list item, a map value and
+the member a union value is. `apply<Type>Defaults`, and
+`apply<Union>Defaults` for a union, return a copy of a value filled the
+same way and validate nothing. Each parser then runs
 `validate<Type>`, which rejects a field value of the wrong JSON type, such
 as `"5"` in a `number` field, with `type` at the field's path. A
 `Generic.JSON` field takes any JSON value but null: a null or missing

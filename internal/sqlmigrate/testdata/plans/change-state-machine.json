@@ -1,42 +1,32 @@
 {
   "dialect": "postgres",
-  "expanded": "c8978703594e9e633030dd97fad1d68e69f3e2df2e53ce9e4f22ef849882ea80",
-  "from": "f1bb15ff8dc07b34f83eaa607d72ca6cebec27b224d804b82b5729254bf08b30",
-  "hash": "9806cce1a6931cc5473f0f43716b03c455570251724a8ce2d261b2211fd85e36",
+  "expanded": "f5be4cfb7de845420cbe55517c10466a61e3dbe264452f41ea2f167d57727af1",
+  "from": "eec11a66d5cd81182ff130fe0230187b44db7961a73b19abfcdc509edad1a283",
+  "hash": "77449adc773beddf3a548e43e80750c7d7908e41c7e0b0dfebc014182ba774ff",
   "service": "shop-db",
   "steps": [
     {
       "index": 1,
-      "op": "dropTrigger",
-      "phase": "expand",
-      "statements": [
-        "DROP TRIGGER trg_order_status_transition_guard ON \"order\""
-      ],
-      "subject": "trigger/order/trg_order_status_transition_guard",
-      "transactional": true
-    },
-    {
-      "index": 2,
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped', 'cancelled') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/order_status_transition_guard",
       "transactional": true
     },
     {
-      "index": 3,
-      "op": "createTrigger",
+      "index": 2,
+      "op": "replaceFunction",
       "phase": "contract",
       "statements": [
-        "CREATE TRIGGER trg_order_status_transition_guard\n  BEFORE UPDATE OF status ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_status_transition_guard()"
+        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped', 'cancelled') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
-      "subject": "trigger/order/trg_order_status_transition_guard",
+      "subject": "function/order_status_transition_guard",
       "transactional": true
     }
   ],
-  "to": "ef5ba50489ad3e31d712239e601371d7467d9f9e0c5ddc981524bbe092354e9e",
+  "to": "56577ba7e1312f295a30df2dbc427ec195298622791c92d759627a24a57aabb6",
   "toModel": null,
   "version": 1
 }

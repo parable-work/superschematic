@@ -5,7 +5,7 @@
   ],
   "functions": [
     {
-      "definition": "CREATE OR REPLACE FUNCTION order_line_enqueue_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderChanged after a write to order_line (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.product_id IS DISTINCT FROM NEW.product_id OR OLD.quantity IS DISTINCT FROM NEW.quantity) THEN\n    RETURN NULL;\n  END IF;\n  IF TG_OP = 'DELETE' THEN\n    IF OLD.product_id IS NOT NULL THEN\n      INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (OLD.order_id, OLD.id, 'low')\n        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();\n    END IF;\n    RETURN NULL;\n  END IF;\n  IF NEW.product_id IS NOT NULL THEN\n    INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (NEW.order_id, NEW.id, 'low')\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
+      "definition": "CREATE OR REPLACE FUNCTION order_line_enqueue_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderChanged after a write to order_line (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.product_id IS DISTINCT FROM NEW.product_id OR OLD.quantity IS DISTINCT FROM NEW.quantity) THEN\n    RETURN NULL;\n  END IF;\n  IF TG_OP = 'DELETE' THEN\n    IF OLD.product_id IS NOT NULL THEN\n      INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (OLD.order_id, OLD.id, 'low')\n        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n    END IF;\n    RETURN NULL;\n  END IF;\n  IF NEW.product_id IS NOT NULL THEN\n    INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (NEW.order_id, NEW.id, 'low')\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
       "name": "order_line_enqueue_order_changed",
       "origin": "OrderLine"
     }
@@ -98,6 +98,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -343,6 +348,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "CURRENT_TIMESTAMP",
           "name": "created_at",
           "type": "TIMESTAMPTZ"
@@ -430,6 +440,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -562,6 +577,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "CURRENT_TIMESTAMP",
           "name": "created_at",
           "type": "TIMESTAMPTZ"
@@ -679,6 +699,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },
@@ -803,6 +828,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },

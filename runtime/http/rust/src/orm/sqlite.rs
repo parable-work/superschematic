@@ -1231,6 +1231,14 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                             message,
                         });
                     }
+                    if let Some((table, column, clean)) = state_guard_target(&message) {
+                        return Error::Constraint(Constraint {
+                            kind: ConstraintKind::Check,
+                            columns: vec![column.to_owned()],
+                            constraint: Some(format!("{table}_{column}_transition_guard")),
+                            message: clean,
+                        });
+                    }
                 }
                 let kind = match code.extended_code {
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
@@ -1273,6 +1281,30 @@ fn fenced_target(message: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((table, column))
+}
+
+const SQLITE_STATE_GUARD_SUFFIX: &str =
+    " cannot make this move: its state machine does not list it";
+
+/// Extracts `(table, column, clean_message)` from a SQLite `@stateMachine`
+/// trigger abort message
+/// (`<table>.<column> cannot make this move: its state machine does not list it`,
+/// D118).
+fn state_guard_target(message: &str) -> Option<(&str, &str, String)> {
+    let before = message.split_once(SQLITE_STATE_GUARD_SUFFIX)?.0;
+    let target = match before.rfind([' ', ':', '\t', '\n']) {
+        Some(i) => &before[i + 1..],
+        None => before,
+    };
+    let (table, column) = target.split_once('.')?;
+    if table.is_empty() || column.is_empty() {
+        return None;
+    }
+    Some((
+        table,
+        column,
+        format!("{target}{SQLITE_STATE_GUARD_SUFFIX}"),
+    ))
 }
 
 /// The columns SQLite's message of a constraint names, `UNIQUE constraint

@@ -1113,6 +1113,11 @@
           "type": "TEXT"
         },
         {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
           "default": "CURRENT_TIMESTAMP",
           "name": "created_at",
           "type": "TIMESTAMPTZ"
@@ -1352,6 +1357,11 @@
         },
         {
           "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
           "nullable": true,
           "type": "TEXT"
         },

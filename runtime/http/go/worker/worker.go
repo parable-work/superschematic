@@ -44,12 +44,29 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
-// scope is the instrumentation scope of a message's span.
+// scope is the instrumentation scope of a message's span and queue metrics.
 const scope = "github.com/parable-work/superschematic/runtime/http/go/worker"
+
+// The queue metrics recorded through the global OpenTelemetry meter provider.
+const (
+	// MetricClaims counts queue claims (claimed messages on ok, failed claim
+	// attempts on error), by messaging.destination.name and outcome.
+	MetricClaims = "superschematic.queue.claims"
+
+	// MetricOutcomes counts settled message outcomes (completed, retried,
+	// dead, released, error), by messaging.destination.name and outcome.
+	MetricOutcomes = "superschematic.queue.outcomes"
+
+	// MetricProcessDuration records message handler duration in seconds, by
+	// messaging.destination.name and outcome (ok or error).
+	MetricProcessDuration = "superschematic.queue.process.duration"
+)
 
 // ConcurrencyVariable is the environment variable a platform sets to the
 // number of messages a worker handles at a time in its environment: the
@@ -180,13 +197,15 @@ const (
 )
 
 // Message is one message a worker claimed: its ID, the claim's token, the
-// attempt this is, from 1, and Handle, which runs the worker's handler on
-// the message.
+// attempt this is, from 1, the optional W3C traceparent captured when the
+// message was enqueued, and Handle, which runs the worker's handler on the
+// message.
 type Message struct {
-	ID      string
-	Token   string
-	Attempt int
-	Handle  func(ctx context.Context) error
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Handle      func(ctx context.Context) error
 }
 
 // Queue is the queue a worker claims from, as the ORM of its database
@@ -387,7 +406,14 @@ func Run(ctx context.Context, q Queue, opts Options) error {
 		}
 		defer release()
 	}
-	w := &loop{q: q, opts: opts, logger: logger, running: map[string]*handling{}, done: make(chan struct{}, opts.Concurrency)}
+	w := &loop{
+		q:       q,
+		opts:    opts,
+		logger:  logger,
+		metrics: newQueueMetrics(q.Name),
+		running: map[string]*handling{},
+		done:    make(chan struct{}, opts.Concurrency),
+	}
 	// The handlers' context outlives ctx by the grace: a stopping worker
 	// cancels it only once the grace is over.
 	w.handlers, w.cancelHandlers = context.WithCancel(context.WithoutCancel(ctx))
@@ -457,11 +483,65 @@ func takeSlot(ctx context.Context, q Queue, drain Drain, logger *zap.Logger) (re
 	return release, true, nil
 }
 
+// queueMetrics records queue claim, outcome and processing duration metrics
+// on the global OpenTelemetry meter provider.
+type queueMetrics struct {
+	queueAttr attribute.KeyValue
+	claims    metric.Int64Counter
+	outcomes  metric.Int64Counter
+	duration  metric.Float64Histogram
+}
+
+func newQueueMetrics(queue string) queueMetrics {
+	meter := otel.GetMeterProvider().Meter(scope)
+	claims, _ := meter.Int64Counter(MetricClaims,
+		metric.WithDescription("Messages claimed from a queue, by queue and outcome"),
+		metric.WithUnit("{message}"))
+	outcomes, _ := meter.Int64Counter(MetricOutcomes,
+		metric.WithDescription("Queue message processing outcomes, by queue and outcome"),
+		metric.WithUnit("{message}"))
+	duration, _ := meter.Float64Histogram(MetricProcessDuration,
+		metric.WithDescription("Duration of queue message processing in seconds"),
+		metric.WithUnit("s"))
+	return queueMetrics{
+		queueAttr: attribute.String("messaging.destination.name", queue),
+		claims:    claims,
+		outcomes:  outcomes,
+		duration:  duration,
+	}
+}
+
+func (m queueMetrics) recordClaim(ctx context.Context, count int, outcome string) {
+	if m.claims == nil || count <= 0 {
+		return
+	}
+	m.claims.Add(ctx, int64(count), metric.WithAttributes(m.queueAttr, attribute.String("outcome", outcome)))
+}
+
+func (m queueMetrics) recordOutcome(ctx context.Context, outcome string) {
+	if m.outcomes == nil {
+		return
+	}
+	m.outcomes.Add(ctx, 1, metric.WithAttributes(m.queueAttr, attribute.String("outcome", outcome)))
+}
+
+func (m queueMetrics) recordDuration(ctx context.Context, d time.Duration, failed bool) {
+	if m.duration == nil {
+		return
+	}
+	outcome := "ok"
+	if failed {
+		outcome = "error"
+	}
+	m.duration.Record(ctx, d.Seconds(), metric.WithAttributes(m.queueAttr, attribute.String("outcome", outcome)))
+}
+
 // loop is one Run.
 type loop struct {
-	q      Queue
-	opts   Options
-	logger *zap.Logger
+	q       Queue
+	opts    Options
+	logger  *zap.Logger
+	metrics queueMetrics
 
 	handlers       context.Context
 	cancelHandlers context.CancelFunc
@@ -514,6 +594,7 @@ func (w *loop) claimLoop(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
+			w.metrics.recordClaim(ctx, 1, "error")
 			if failingSince.IsZero() {
 				failingSince = time.Now()
 			}
@@ -530,6 +611,9 @@ func (w *loop) claimLoop(ctx context.Context) error {
 		}
 		wait = w.opts.Idle
 		failingSince = time.Time{}
+		if len(msgs) > 0 {
+			w.metrics.recordClaim(ctx, len(msgs), "ok")
+		}
 		for _, msg := range msgs {
 			w.start(msg)
 		}
@@ -678,7 +762,7 @@ func (w *loop) start(msg Message) {
 		ctx, span := w.span(msg)
 		defer span.End()
 		extended := make(chan struct{})
-		stopExtending := w.extend(msg, extended)
+		stopExtending := w.extend(ctx, msg, extended)
 		err := handle(ctx, msg)
 		stopExtending()
 		<-extended
@@ -686,15 +770,16 @@ func (w *loop) start(msg Message) {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		}
-		w.finish(h, err)
+		w.finish(ctx, h, err)
 	}()
 }
 
-// span starts the span of msg's handling, a child of nothing: the
-// messaging conventions' process span of the queue (D67).
+// span starts the span of msg's handling: the messaging conventions' process
+// span of the queue (D67), continuing the enqueuer's trace when msg carries
+// a valid W3C traceparent, or starting a new root trace otherwise.
 func (w *loop) span(msg Message) (context.Context, trace.Span) {
-	return otel.Tracer(scope).Start(w.handlers, "process "+w.q.Name,
-		trace.WithNewRoot(),
+	parent := w.handlers
+	opts := []trace.SpanStartOption{
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(
 			attribute.String("messaging.system", "superschematic"),
@@ -704,13 +789,37 @@ func (w *loop) span(msg Message) (context.Context, trace.Span) {
 			attribute.String("messaging.message.id", msg.ID),
 			attribute.Int("superschematic.message.attempt", msg.Attempt),
 		),
-	)
+	}
+	if msg.Traceparent != "" {
+		extracted := otel.GetTextMapPropagator().Extract(parent, propagation.MapCarrier{"traceparent": msg.Traceparent})
+		if trace.SpanContextFromContext(extracted).IsValid() {
+			parent = extracted
+		} else {
+			opts = append(opts, trace.WithNewRoot())
+		}
+	} else {
+		opts = append(opts, trace.WithNewRoot())
+	}
+	return otel.Tracer(scope).Start(parent, "process "+w.q.Name, opts...)
+}
+
+// msgLogger returns w.logger enriched with W3C hex trace_id and span_id when
+// ctx holds a valid span context.
+func (w *loop) msgLogger(ctx context.Context) *zap.Logger {
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		return w.logger.With(
+			zap.String("trace_id", sc.TraceID().String()),
+			zap.String("span_id", sc.SpanID().String()),
+		)
+	}
+	return w.logger
 }
 
 // extend extends msg's claim every third of the lease until the returned
 // function is called, then closes extended.
-func (w *loop) extend(msg Message, extended chan struct{}) func() {
+func (w *loop) extend(msgCtx context.Context, msg Message, extended chan struct{}) func() {
 	stop := make(chan struct{})
+	logger := w.msgLogger(msgCtx)
 	go func() {
 		defer close(extended)
 		ticker := time.NewTicker(w.q.Lease / 3)
@@ -724,7 +833,7 @@ func (w *loop) extend(msg Message, extended chan struct{}) func() {
 				err := w.q.Extend(ctx, msg.ID, msg.Token, w.q.Lease)
 				cancel()
 				if err != nil {
-					w.logger.Warn("extend the claim failed", zap.String("message", msg.ID), zap.Int("attempt", msg.Attempt), zap.Error(err))
+					logger.Warn("extend the claim failed", zap.String("message", msg.ID), zap.Int("attempt", msg.Attempt), zap.Error(err))
 				}
 			}
 		}
@@ -745,25 +854,30 @@ func handle(ctx context.Context, msg Message) (err error) {
 
 // finish records a handler's outcome, unless its message was released
 // while it ran.
-func (w *loop) finish(h *handling, err error) {
+func (w *loop) finish(msgCtx context.Context, h *handling, err error) {
 	w.mu.Lock()
 	delete(w.running, h.msg.ID)
 	released := h.released
 	w.mu.Unlock()
 	msg, took := h.msg, time.Since(h.started)
+	w.metrics.recordDuration(msgCtx, took, err != nil)
+	logger := w.msgLogger(msgCtx)
 	fields := []zap.Field{zap.String("message", msg.ID), zap.Int("attempt", msg.Attempt), zap.Duration("took", took)}
 	if released {
-		w.logger.Warn("message handler returned after its message was released", append(fields, zap.Error(err))...)
+		w.metrics.recordOutcome(msgCtx, "released")
+		logger.Warn("message handler returned after its message was released", append(fields, zap.Error(err))...)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	if err == nil {
 		if cerr := w.q.Complete(ctx, msg.ID, msg.Token); cerr != nil {
-			w.logger.Error("message handled, but completing it failed", append(fields, zap.Error(cerr))...)
+			w.metrics.recordOutcome(msgCtx, "error")
+			logger.Error("message handled, but completing it failed", append(fields, zap.Error(cerr))...)
 			return
 		}
-		w.logger.Info("message handled", fields...)
+		w.metrics.recordOutcome(msgCtx, "completed")
+		logger.Info("message handled", fields...)
 		return
 	}
 	cause := err.Error()
@@ -773,11 +887,14 @@ func (w *loop) finish(h *handling, err error) {
 	dead, ferr := w.q.Fail(ctx, msg.ID, msg.Token, cause)
 	switch {
 	case ferr != nil:
-		w.logger.Error("message failed, and recording the failure failed", append(fields, zap.Error(err), zap.NamedError("recordError", ferr))...)
+		w.metrics.recordOutcome(msgCtx, "error")
+		logger.Error("message failed, and recording the failure failed", append(fields, zap.Error(err), zap.NamedError("recordError", ferr))...)
 	case dead:
-		w.logger.Error("message failed and is dead: its retries are spent", append(fields, zap.Error(err))...)
+		w.metrics.recordOutcome(msgCtx, "dead")
+		logger.Error("message failed and is dead: its retries are spent", append(fields, zap.Error(err))...)
 	default:
-		w.logger.Warn("message failed and will be retried", append(fields, zap.Error(err))...)
+		w.metrics.recordOutcome(msgCtx, "retried")
+		logger.Warn("message failed and will be retried", append(fields, zap.Error(err))...)
 	}
 }
 

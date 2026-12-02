@@ -85,7 +85,8 @@ function parseCustomerInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -131,6 +132,16 @@ export function parseCustomerYaml(input: string | unknown): Customer {
 
 export function parseCustomerYamlNonStrict(input: string | unknown): Customer {
   return parseCustomerInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Customer with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseCustomerJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyCustomerDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

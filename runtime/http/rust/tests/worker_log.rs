@@ -51,6 +51,7 @@ impl WorkerQueue for Memory {
                 id: format!("m{message}"),
                 token: format!("t{message}"),
                 attempt: 1,
+                traceparent: None,
                 message,
             })
             .collect())

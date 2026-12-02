@@ -18,7 +18,7 @@ import { validateStepKindRequired, validateStepKind } from '@schemas/fixture-var
 
 import { parseStepResultFromJSON, validateStepResult } from '@schemas/fixture-variant-field-db-types/validators';
 
-import { parseStepResultFromJSONBy, validateStepResultBy } from '@schemas/fixture-variant-field-db-types/validators';
+import { parseStepResultFromJSONBy, validateStepResultBy, applyStepResultDefaultsBy } from '@schemas/fixture-variant-field-db-types/validators';
 
 /**
  * Validates a StepView object
@@ -120,7 +120,12 @@ function parseStepViewInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
+
+  if (candidate["result"] !== null && candidate["result"] !== undefined) {
+    candidate["result"] = applyStepResultDefaultsBy(candidate["kind"], candidate["result"]);
+  }
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -166,6 +171,25 @@ export function parseStepViewYaml(input: string | unknown): StepView {
 
 export function parseStepViewYamlNonStrict(input: string | unknown): StepView {
   return parseStepViewInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a StepView with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseStepViewJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyStepViewDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["result"] !== null && candidate["result"] !== undefined) {
+    candidate["result"] = applyStepResultDefaultsBy(candidate["kind"], candidate["result"]);
+  }
+
+  return candidate;
 }
 
 /**
