@@ -893,6 +893,293 @@
       }
     },
     {
+      "name": "multi-field sort descending then ascending",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=-placedAt,totalCents",
+      "request": {
+        "cursor": null,
+        "limit": 20,
+        "sort": "-placedAt,totalCents"
+      }
+    },
+    {
+      "name": "multi-field sort ascending then descending",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=totalCents,-placedAt",
+      "request": {
+        "cursor": null,
+        "limit": 20,
+        "sort": "totalCents,-placedAt"
+      }
+    },
+    {
+      "name": "multi-field default sort when none sent",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "-placedAt,totalCents"
+        }
+      },
+      "query": "",
+      "request": {
+        "cursor": null,
+        "limit": 20,
+        "sort": "-placedAt,totalCents"
+      }
+    },
+    {
+      "name": "multi-field bound cursor read back",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=-placedAt,totalCents\u0026cursor=eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19",
+      "request": {
+        "cursor": "eyJpZCI6IjViNGExYzJlLTBmM2QtNGI2YS05ZThmLTFhMmIzYzRkNWU2ZiIsInBsYWNlZEF0IjoiMjAyNi0xMC0wOVQxNDozMDowMFoifQ",
+        "limit": 20,
+        "sort": "-placedAt,totalCents"
+      }
+    },
+    {
+      "name": "multi-field bound cursor read back under multi-field default",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "-placedAt,totalCents"
+        }
+      },
+      "query": "cursor=eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19",
+      "request": {
+        "cursor": "eyJpZCI6IjViNGExYzJlLTBmM2QtNGI2YS05ZThmLTFhMmIzYzRkNWU2ZiIsInBsYWNlZEF0IjoiMjAyNi0xMC0wOVQxNDozMDowMFoifQ",
+        "limit": 20,
+        "sort": "-placedAt,totalCents"
+      }
+    },
+    {
+      "name": "multi-field bound cursor sent under single-field sort",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=-placedAt\u0026cursor=eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "cursor is not one this sort returned",
+        "details": {
+          "location": "query",
+          "parameter": "cursor",
+          "reason": "returned under another sort"
+        }
+      }
+    },
+    {
+      "name": "multi-field bound cursor sent in swapped order",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=totalCents,-placedAt\u0026cursor=eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "cursor is not one this sort returned",
+        "details": {
+          "location": "query",
+          "parameter": "cursor",
+          "reason": "returned under another sort"
+        }
+      }
+    },
+    {
+      "name": "multi-field sort with trailing comma",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=placedAt,",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "Invalid query parameter sort: expected one of placedAt, -placedAt, totalCents, -totalCents",
+        "details": {
+          "location": "query",
+          "parameter": "sort",
+          "reason": "expected one of placedAt, -placedAt, totalCents, -totalCents"
+        }
+      }
+    },
+    {
+      "name": "multi-field sort with leading comma",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=,placedAt",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "Invalid query parameter sort: expected one of placedAt, -placedAt, totalCents, -totalCents",
+        "details": {
+          "location": "query",
+          "parameter": "sort",
+          "reason": "expected one of placedAt, -placedAt, totalCents, -totalCents"
+        }
+      }
+    },
+    {
+      "name": "multi-field sort with empty segment",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=placedAt,,totalCents",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "Invalid query parameter sort: expected one of placedAt, -placedAt, totalCents, -totalCents",
+        "details": {
+          "location": "query",
+          "parameter": "sort",
+          "reason": "expected one of placedAt, -placedAt, totalCents, -totalCents"
+        }
+      }
+    },
+    {
+      "name": "multi-field sort with duplicate field",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=placedAt,placedAt",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "Invalid query parameter sort: duplicate sort field placedAt",
+        "details": {
+          "location": "query",
+          "parameter": "sort",
+          "reason": "duplicate sort field placedAt"
+        }
+      }
+    },
+    {
+      "name": "multi-field sort with duplicate field opposite direction",
+      "spec": {
+        "defaultLimit": 20,
+        "maxLimit": 100,
+        "sort": {
+          "param": "sort",
+          "fields": [
+            "placedAt",
+            "totalCents"
+          ],
+          "default": "placedAt"
+        }
+      },
+      "query": "sort=placedAt,-placedAt",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "Invalid query parameter sort: duplicate sort field placedAt",
+        "details": {
+          "location": "query",
+          "parameter": "sort",
+          "reason": "duplicate sort field placedAt"
+        }
+      }
+    },
+    {
       "name": "an empty sort reads the default",
       "spec": {
         "defaultLimit": 20,
@@ -2271,6 +2558,12 @@
       "bound": "eyJzb3J0IjoiLXBsYWNlZEF0Iiwia2V5Ijp7ImlkIjoiNWI0YTFjMmUtMGYzZC00YjZhLTllOGYtMWEyYjNjNGQ1ZTZmIiwicGxhY2VkQXQiOiIyMDI2LTEwLTA5VDE0OjMwOjAwWiJ9fQ"
     },
     {
+      "name": "an order's position under -placedAt,totalCents",
+      "sort": "-placedAt,totalCents",
+      "cursor": "eyJpZCI6IjViNGExYzJlLTBmM2QtNGI2YS05ZThmLTFhMmIzYzRkNWU2ZiIsInBsYWNlZEF0IjoiMjAyNi0xMC0wOVQxNDozMDowMFoifQ",
+      "bound": "eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19"
+    },
+    {
       "name": "an order's position under placedAt",
       "sort": "placedAt",
       "cursor": "eyJpZCI6IjViNGExYzJlLTBmM2QtNGI2YS05ZThmLTFhMmIzYzRkNWU2ZiIsInBsYWNlZEF0IjoiMjAyNi0xMC0wOVQxNDozMDowMFoifQ",
@@ -2557,6 +2850,51 @@
           "location": "query",
           "parameter": "cursor",
           "reason": "not a cursor this operation returned"
+        }
+      }
+    },
+    {
+      "name": "an envelope whose sort has a duplicate field",
+      "sort": "placedAt",
+      "cursor": "eyJzb3J0IjoicGxhY2VkQXQsLXBsYWNlZEF0Iiwia2V5IjoxfQ",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "cursor is not one this operation returned",
+        "details": {
+          "location": "query",
+          "parameter": "cursor",
+          "reason": "not a cursor this operation returned"
+        }
+      }
+    },
+    {
+      "name": "an envelope whose sort has an empty segment",
+      "sort": "placedAt",
+      "cursor": "eyJzb3J0IjoicGxhY2VkQXQsIiwia2V5IjoxfQ",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "cursor is not one this operation returned",
+        "details": {
+          "location": "query",
+          "parameter": "cursor",
+          "reason": "not a cursor this operation returned"
+        }
+      }
+    },
+    {
+      "name": "a multi-field cursor read under a single field",
+      "sort": "-placedAt",
+      "cursor": "eyJzb3J0IjoiLXBsYWNlZEF0LHRvdGFsQ2VudHMiLCJrZXkiOnsiaWQiOiI1YjRhMWMyZS0wZjNkLTRiNmEtOWU4Zi0xYTJiM2M0ZDVlNmYiLCJwbGFjZWRBdCI6IjIwMjYtMTAtMDlUMTQ6MzA6MDBaIn19",
+      "problem": {
+        "status": 400,
+        "code": "bad_request",
+        "detail": "cursor is not one this sort returned",
+        "details": {
+          "location": "query",
+          "parameter": "cursor",
+          "reason": "returned under another sort"
         }
       }
     },

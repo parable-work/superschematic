@@ -100,23 +100,35 @@ func (e EndpointInfo) FilterParam() string {
 }
 
 // QueryExpr is the query object a request sends, given the expression that
-// holds the method's: the expression itself, or, for a filtered endpoint,
-// withFilter of it, which writes the filter as the bracket form.
+// holds the method's: wrapping with withSort when the endpoint takes a sort
+// and withFilter when it takes a filter.
 func (e EndpointInfo) QueryExpr(expr string) string {
-	if e.Filter == nil {
-		return expr
+	out := expr
+	if e.Sort != nil {
+		out = "withSort(" + out + ", '" + e.SortParam() + "')"
 	}
-	return "withFilter(" + expr + ", '" + e.FilterParam() + "')"
+	if e.Filter != nil {
+		out = "withFilter(" + out + ", '" + e.FilterParam() + "')"
+	}
+	return out
 }
 
-// QueryType is the type of the method's query object: any, or, for a
-// filtered endpoint, an object whose filter member is the filter's type
-// and whose other members are any.
+// QueryType is the type of the method's query object: any, or, for a filtered
+// or sorted endpoint, an object whose filter and/or sort members carry their
+// generated types and whose other members are any.
 func (e EndpointInfo) QueryType() string {
-	if e.Filter == nil {
+	if e.Filter == nil && e.Sort == nil {
 		return "any"
 	}
-	return "{ " + tsPropertyName(e.FilterParam()) + "?: " + e.FilterType + "; [name: string]: any }"
+	var members []string
+	if e.Filter != nil {
+		members = append(members, tsPropertyName(e.FilterParam())+"?: "+e.FilterType)
+	}
+	if e.Sort != nil {
+		members = append(members, tsPropertyName(e.SortParam())+"?: "+e.SortType)
+	}
+	members = append(members, "[name: string]: any")
+	return "{ " + strings.Join(members, "; ") + " }"
 }
 
 // filterTypeImports are the types of the types package the filter's type

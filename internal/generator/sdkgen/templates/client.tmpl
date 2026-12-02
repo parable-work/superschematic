@@ -240,6 +240,30 @@ export function withFilter(
 }
 
 {{ end -}}
+{{ if .HasSortedEndpoints -}}
+/**
+ * Writes a typed sort (SortBy, D60 amended) as a comma-separated query value
+ * when given a sequence of sort terms, or leaves a single term as-is.
+ */
+export function withSort(
+  params: Record<string, unknown> | null | undefined,
+  argument: string
+): Record<string, unknown> | undefined {
+  if (params === undefined || params === null) {
+    return undefined;
+  }
+  const value = params[argument];
+  if (!Array.isArray(value)) {
+    return params;
+  }
+  const { [argument]: _, ...others } = params;
+  if (value.length === 0) {
+    return others;
+  }
+  return { ...others, [argument]: value.join(',') };
+}
+
+{{ end -}}
 /**
  * The filename a Content-Disposition offers (D81): filename*, the name in
  * UTF-8 (RFC 8187), before filename, quoted or not; null for none.

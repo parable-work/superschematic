@@ -714,21 +714,24 @@ func FieldToJSONSchemaProperty(
 	return value
 }
 
-// SortProperty is a sort argument's property (D60, amended): a string of
-// its values, as the OpenAPI document's enum lists them, described by
-// apigen.PageSortDescription and a sentence that names the values and the
-// default (SortDescription), and marked under the sort key.
+// SortProperty is a sort argument's property (D60, amended): a string with
+// enum when only one field is offered or a comma-separated pattern when
+// multiple fields are offered, described by SortDescription, and marked under
+// the sort key.
 func SortProperty(property JSONSchemaProperty, sort *apigen.SortParam) JSONSchemaProperty {
 	property.Type = "string"
-	property.Enum = append([]string(nil), sort.Values...)
+	if len(sort.Fields) == 1 {
+		property.Enum = append([]string(nil), sort.Values...)
+	} else {
+		property.Pattern = sort.Pattern()
+	}
 	property.Description = SortDescription(sort)
 	property.Sort = true
 	return property
 }
 
 // SortDescription describes a sort argument in the tool documents:
-// apigen.PageSortDescription, then "One of `name`, `-name`, `sku` or
-// `-sku`; `name` when left out."
+// apigen.SortOpenAPIDescription, then the allowed terms and default when set.
 func SortDescription(sort *apigen.SortParam) string {
 	values := make([]string, len(sort.Values))
 	for i, value := range sort.Values {
@@ -738,7 +741,17 @@ func SortDescription(sort *apigen.SortParam) string {
 	if len(values) > 1 {
 		list = strings.Join(values[:len(values)-1], ", ") + " or " + values[len(values)-1]
 	}
-	return fmt.Sprintf("%s One of %s; `%s` when left out.", apigen.PageSortDescription, list, sort.Default)
+	base := apigen.SortOpenAPIDescription(sort)
+	if len(sort.Fields) == 1 {
+		if sort.Default != "" {
+			return fmt.Sprintf("%s One of %s; `%s` when left out.", base, list, sort.Default)
+		}
+		return fmt.Sprintf("%s One of %s.", base, list)
+	}
+	if sort.Default != "" {
+		return fmt.Sprintf("%s Terms: %s; `%s` when left out.", base, list, sort.Default)
+	}
+	return fmt.Sprintf("%s Terms: %s.", base, list)
 }
 
 // wrapArrayProperty wraps an item property in depth array levels. The

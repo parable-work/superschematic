@@ -54,6 +54,9 @@ func TestSortVerifies(t *testing.T) {
 	for name, edit := range map[string]func(*ir.FieldDef, *ir.ArgumentDef, *ir.TypeDef){
 		"as declared":           nil,
 		"descending by default": func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page.DefaultSort = "-totalCents" },
+		"multi-field defaultSort": func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) {
+			op.Page.DefaultSort = "-placedAt,totalCents"
+		},
 		"by an integer and a text": func(op *ir.FieldDef, s *ir.ArgumentDef, _ *ir.TypeDef) {
 			s.Sort = []string{"number", "id"}
 			op.Page.DefaultSort = "-id"
@@ -63,6 +66,15 @@ func TestSortVerifies(t *testing.T) {
 			item.Fields = append(item.Fields, &ir.FieldDef{Name: "dueAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}})
 			s.Sort = []string{"placedAt", "dueAt"}
 			op.Page.DefaultSort = "-dueAt"
+		},
+		"an unpaged sorted list without id": func(op *ir.FieldDef, _ *ir.ArgumentDef, item *ir.TypeDef) {
+			op.Page = nil
+			item.Fields = item.Fields[1:]
+		},
+		"an unpaged sorted list with valid default": func(op *ir.FieldDef, s *ir.ArgumentDef, _ *ir.TypeDef) {
+			op.Page = nil
+			def := "-placedAt,totalCents"
+			s.Default = &def
 		},
 		"an unsorted page": func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) {
 			op.Arguments = op.Arguments[:1]
@@ -89,8 +101,20 @@ func TestSortsNeedAPagedList(t *testing.T) {
 		edit func(op *ir.FieldDef, sort *ir.ArgumentDef, item *ir.TypeDef)
 		want []string
 	}{
-		{"no page", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page = nil },
-			[]string{"Orders.listOrders: sort argument sort orders a page, and the operation has no @paginated"}},
+		{"unpaged POST", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page = nil; op.HTTPMethod = "POST" },
+			[]string{"Orders.listOrders: sort argument sort orders a list, and the operation is not a GET whose result is a list"}},
+		{"unpaged non-list", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page = nil; op.TypeRef.IsArray = false },
+			[]string{"Orders.listOrders: sort argument sort orders a list, and the operation is not a GET whose result is a list"}},
+		{"unpaged invalid default", func(op *ir.FieldDef, s *ir.ArgumentDef, _ *ir.TypeDef) {
+			op.Page = nil
+			bad := "placedAt,-number"
+			s.Default = &bad
+		}, []string{"Orders.listOrders: sort argument sort default placedAt,-number is not one of sort's values: placedAt, -placedAt, totalCents, -totalCents"}},
+		{"unpaged duplicate default", func(op *ir.FieldDef, s *ir.ArgumentDef, _ *ir.TypeDef) {
+			op.Page = nil
+			bad := "placedAt,-placedAt"
+			s.Default = &bad
+		}, []string{"Orders.listOrders: sort argument sort default placedAt,-placedAt names placedAt twice"}},
 		{"two", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) {
 			op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: "order", TypeRef: ir.TypeRef{Name: "string"}, IsQuery: true, Sort: []string{"number"}})
 		}, []string{"Orders.listOrders: has two sort arguments, sort and order"}},
@@ -159,6 +183,10 @@ func TestSortsNeedAPagedList(t *testing.T) {
 		}, []string{"Orders.listOrders: sort argument sort has Validate's min, max, minLength, maxLength, listMin, listMax, pattern; a sort's values are its fields, which the sort checks itself"}},
 		{"a defaultSort of another field", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page.DefaultSort = "-number" },
 			[]string{"Orders.listOrders: @paginated defaultSort -number is not one of sort's values: placedAt, -placedAt, totalCents, -totalCents"}},
+		{"a defaultSort with an empty segment", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page.DefaultSort = "placedAt," },
+			[]string{"Orders.listOrders: @paginated defaultSort placedAt, is not one of sort's values: placedAt, -placedAt, totalCents, -totalCents"}},
+		{"a defaultSort with a duplicate field", func(op *ir.FieldDef, _ *ir.ArgumentDef, _ *ir.TypeDef) { op.Page.DefaultSort = "placedAt,-placedAt" },
+			[]string{"Orders.listOrders: @paginated defaultSort placedAt,-placedAt names placedAt twice"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			errs, warnings := sortFindings(sortSchema(tc.edit), Input{})

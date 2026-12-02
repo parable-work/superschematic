@@ -111,6 +111,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -379,18 +380,34 @@ func TestFindPageOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "P
 	}
 
 	// ParseTenantSort reads a page request's sort and refuses any other.
-	if got, err := ParseTenantSort("-seatCount"); err != nil || got != (TenantSort{Field: TenantSortBySeatCount, Desc: true}) {
+	if got, err := ParseTenantSort("-seatCount"); err != nil || !reflect.DeepEqual(got, TenantSort{Field: TenantSortBySeatCount, Desc: true}) {
 		t.Errorf("ParseTenantSort(-seatCount) = %+v, %v", got, err)
 	}
-	if got, err := ParseTenantSort("id"); err != nil || got != (TenantSort{Field: TenantSortById}) {
+	if got, err := ParseTenantSort("id"); err != nil || !reflect.DeepEqual(got, TenantSort{Field: TenantSortById}) {
 		t.Errorf("ParseTenantSort(id) = %+v, %v", got, err)
 	}
-	for _, refused := range []string{"status", "isActive", "metadata", "", "-", "--name", "Name", "seat_count"} {
-		if got, err := ParseTenantSort(refused); err == nil || got != (TenantSort{}) {
+	if got, err := ParseTenantSort("-seatCount,name"); err != nil || !reflect.DeepEqual(got, TenantSort{Field: TenantSortBySeatCount, Desc: true, Then: []TenantSort{{Field: TenantSortByName}}}) {
+		t.Errorf("ParseTenantSort(-seatCount,name) = %+v, %v", got, err)
+	}
+	for _, refused := range []string{"status", "isActive", "metadata", "", "-", "--name", "Name", "seat_count", "name,", ",name"} {
+		if got, err := ParseTenantSort(refused); err == nil || !reflect.DeepEqual(got, TenantSort{}) {
 			t.Errorf("ParseTenantSort(%q) = %+v, %v; want an error", refused, got, err)
 		} else if want := fmt.Sprintf("orm: Tenant sorts by id, createdAt, updatedAt, name, slug, email and seatCount, not %q", refused); err.Error() != want {
 			t.Errorf("ParseTenantSort(%q) = %q, want %q", refused, err, want)
 		}
+	}
+	if _, err := ParseTenantSort("name,-name"); err == nil {
+		t.Errorf("ParseTenantSort(name,-name) succeeded, want duplicate field error")
+	}
+	// Multi-field sorts with mixed directions and nullable columns (D60, amended).
+	if got := walk(nil, "seatCount,-name", 2); got != "[Easel Drill] [Anvil Chisel] [Bellows]" {
+		t.Errorf("multi-field walk(seatCount,-name) = %s", got)
+	}
+	if got := walk(nil, "-updatedAt,name", 1); got != "[Chisel] [Bellows] [Easel] [Anvil] [Drill]" {
+		t.Errorf("multi-field walk(-updatedAt,name) = %s", got)
+	}
+	if got := walk(nil, "updatedAt,-name", 1); got != "[Easel] [Bellows] [Chisel] [Drill] [Anvil]" {
+		t.Errorf("multi-field walk(updatedAt,-name) = %s", got)
 	}
 
 	// Anvil's members, one deleted: pages leave it out, and keep it with
@@ -494,6 +511,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"

@@ -15,6 +15,7 @@ import {
   parseSort,
   problemBody,
   readPage,
+  readSort,
   sortText,
   sortValues,
   unbindCursor,
@@ -179,15 +180,32 @@ describe('page parity vectors', () => {
 
 describe('sorted pages', () => {
   const spec: PageSpec = { defaultLimit: 2, maxLimit: 5, sort: { param: 'sort', fields: ['placedAt', 'totalCents'], default: 'placedAt' } };
-  const descending: PageSort = { field: 'totalCents', desc: true };
+  const descending: PageSort = { field: 'totalCents', desc: true, terms: [{ field: 'totalCents', desc: true }] };
+  const multi: PageSort = {
+    field: 'placedAt',
+    desc: true,
+    terms: [
+      { field: 'placedAt', desc: true },
+      { field: 'id', desc: false },
+    ],
+  };
 
   test('a sort reads and writes as its text', () => {
     expect(sortValues(spec.sort!)).toEqual(['placedAt', '-placedAt', 'totalCents', '-totalCents']);
     expect(sortText(descending)).toBe('-totalCents');
     expect(parseSort('-totalCents')).toEqual(descending);
-    for (const text of ['', '-', '--placedAt', '+placedAt', 'placedAt,id', '2nd', 'placed At']) {
+    expect(sortText(multi)).toBe('-placedAt,id');
+    expect(parseSort('-placedAt,id')).toEqual(multi);
+    for (const text of ['', '-', '--placedAt', '+placedAt', 'placedAt,', ',placedAt', 'placedAt,,id', 'placedAt,placedAt', 'placedAt,-placedAt', '2nd', 'placed At']) {
       expect(parseSort(text)).toBeUndefined();
     }
+    expect(readSort(new URLSearchParams(''), { param: 'sort', fields: ['placedAt', 'totalCents'] })).toBeUndefined();
+    expect(readSort(new URLSearchParams('sort=-placedAt,totalCents'), { param: 'sort', fields: ['placedAt', 'totalCents'] })).toEqual(
+      parseSort('-placedAt,totalCents')
+    );
+    expect(problemOf(() => readSort(new URLSearchParams('sort=placedAt,-placedAt'), { param: 'sort', fields: ['placedAt', 'totalCents'] })).detail).toBe(
+      'Invalid query parameter sort: duplicate sort field placedAt'
+    );
   });
 
   test('the router binds the next page to its sort and reads its own cursor back', () => {

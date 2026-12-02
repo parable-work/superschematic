@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"net/url"
+	"strings"
 
 	"example.com/schemas/sdk/go/fixture-paged-api/runtime"
 	types "example.com/schemas/types/go/fixture-paged-api"
@@ -56,10 +57,58 @@ func (n *CatalogNamespace) GetItem(
 	return out, nil
 }
 
+// CatalogListItemsSortTerm is one sort term of ListItems (SortBy, D60 amended).
+type CatalogListItemsSortTerm string
+
+const (
+	CatalogListItemsSortNameAsc  CatalogListItemsSortTerm = "name"
+	CatalogListItemsSortNameDesc CatalogListItemsSortTerm = "-name"
+	CatalogListItemsSortSkuAsc   CatalogListItemsSortTerm = "sku"
+	CatalogListItemsSortSkuDesc  CatalogListItemsSortTerm = "-sku"
+)
+
+// CatalogListItemsSort is the sort order of ListItems (SortBy, D60 amended):
+// one or more terms serialized comma-separated on the wire.
+type CatalogListItemsSort []CatalogListItemsSortTerm
+
+// String joins the sort terms with "," as the wire query value.
+func (s CatalogListItemsSort) String() string {
+	parts := make([]string, len(s))
+	for i, term := range s {
+		parts[i] = string(term)
+	}
+	return strings.Join(parts, ",")
+}
+
+// MarshalJSON writes the sort as its comma-separated wire string.
+func (s CatalogListItemsSort) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.String())
+}
+
+// UnmarshalJSON reads a comma-separated wire sort string into terms.
+func (s *CatalogListItemsSort) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == "" {
+		*s = nil
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	terms := make(CatalogListItemsSort, len(parts))
+	for i, part := range parts {
+		terms[i] = CatalogListItemsSortTerm(part)
+	}
+	*s = terms
+	return nil
+}
+
 type CatalogListItemsQueryParams struct {
 	Ids     []types.IdentityUUID `json:"ids,omitzero"`
 	InStock *bool                `json:"inStock,omitempty"`
-	Sort    *string              `json:"sort,omitempty"`
+	// Sort orders the results (SortBy, D60 amended); empty uses the server default.
+	Sort CatalogListItemsSort `json:"sort,omitempty"`
 }
 
 // ListItems The items, two to a page unless the caller asks for up to five, by their ids or their stock, in order of their names unless the caller sorts them by name or sku, either way.
@@ -103,8 +152,8 @@ func (n *CatalogNamespace) ListItems(
 		if query.InStock != nil {
 			runtime.AddQueryParam(queryValues, "inStock", *query.InStock)
 		}
-		if query.Sort != nil {
-			runtime.AddQueryParam(queryValues, "sort", *query.Sort)
+		if len(query.Sort) > 0 {
+			runtime.AddQueryParam(queryValues, "sort", query.Sort.String())
 		}
 	}
 	runtime.AddPageRequest(queryValues, page)
@@ -231,8 +280,56 @@ func (f *CatalogListPartsFilter) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// CatalogListPartsSortTerm is one sort term of ListParts (SortBy, D60 amended).
+type CatalogListPartsSortTerm string
+
+const (
+	CatalogListPartsSortNameAsc      CatalogListPartsSortTerm = "name"
+	CatalogListPartsSortNameDesc     CatalogListPartsSortTerm = "-name"
+	CatalogListPartsSortQuantityAsc  CatalogListPartsSortTerm = "quantity"
+	CatalogListPartsSortQuantityDesc CatalogListPartsSortTerm = "-quantity"
+)
+
+// CatalogListPartsSort is the sort order of ListParts (SortBy, D60 amended):
+// one or more terms serialized comma-separated on the wire.
+type CatalogListPartsSort []CatalogListPartsSortTerm
+
+// String joins the sort terms with "," as the wire query value.
+func (s CatalogListPartsSort) String() string {
+	parts := make([]string, len(s))
+	for i, term := range s {
+		parts[i] = string(term)
+	}
+	return strings.Join(parts, ",")
+}
+
+// MarshalJSON writes the sort as its comma-separated wire string.
+func (s CatalogListPartsSort) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.String())
+}
+
+// UnmarshalJSON reads a comma-separated wire sort string into terms.
+func (s *CatalogListPartsSort) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == "" {
+		*s = nil
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	terms := make(CatalogListPartsSort, len(parts))
+	for i, part := range parts {
+		terms[i] = CatalogListPartsSortTerm(part)
+	}
+	*s = terms
+	return nil
+}
+
 type CatalogListPartsQueryParams struct {
-	Sort *string `json:"sort,omitempty"`
+	// Sort orders the results (SortBy, D60 amended); empty uses the server default.
+	Sort CatalogListPartsSort `json:"sort,omitempty"`
 	// Filter keeps the rows its members find (D106); nil keeps every row.
 	Filter *CatalogListPartsFilter `json:"filter,omitempty"`
 }
@@ -257,8 +354,8 @@ func (n *CatalogNamespace) ListParts(
 	}
 	queryValues := url.Values{}
 	if query != nil {
-		if query.Sort != nil {
-			runtime.AddQueryParam(queryValues, "sort", *query.Sort)
+		if len(query.Sort) > 0 {
+			runtime.AddQueryParam(queryValues, "sort", query.Sort.String())
 		}
 		// The filter (D106) travels as the bracket form, filter[field]=value
 		// and filter[field][op]=value, which filterparse.Query writes. One

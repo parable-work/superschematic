@@ -96,6 +96,148 @@ pub struct {{.FilterStructName}} {
 }
 
 {{end}}
+{{- if .Sort}}
+/// One sort term of `{{.MethodName}}` (D60, amended).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
+pub enum {{.SortTermEnumName}} {
+{{- range .SortTerms}}
+    {{.Variant}},
+{{- end}}
+}
+
+impl {{.SortTermEnumName}} {
+    /// The wire query token of this sort term.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+{{- range .SortTerms}}
+            Self::{{.Variant}} => "{{.Wire}}",
+{{- end}}
+        }
+    }
+
+    /// The item field this sort term orders by.
+    pub const fn field(&self) -> &'static str {
+        match self {
+{{- range .SortTerms}}
+            Self::{{.Variant}} => "{{.Field}}",
+{{- end}}
+        }
+    }
+
+    /// Parses one wire sort term.
+    pub fn parse(term: &str) -> Option<Self> {
+        match term {
+{{- range .SortTerms}}
+            "{{.Wire}}" => Some(Self::{{.Variant}}),
+{{- end}}
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for {{.SortTermEnumName}} {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The sort order of `{{.MethodName}}` (D60, amended): one or more
+/// [`{{.SortTermEnumName}}`] terms, serialized as comma-separated wire text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct {{.SortStructName}}(pub Vec<{{.SortTermEnumName}}>);
+
+impl {{.SortStructName}} {
+    /// Sorts by a single term.
+    pub fn by(term: {{.SortTermEnumName}}) -> Self {
+        Self(vec![term])
+    }
+
+    /// Sorts by multiple terms in order.
+    pub fn many(terms: impl IntoIterator<Item = {{.SortTermEnumName}}>) -> Self {
+        Self(terms.into_iter().collect())
+    }
+
+    /// The sort terms in order.
+    pub fn terms(&self) -> &[{{.SortTermEnumName}}] {
+        &self.0
+    }
+
+    /// Reports whether no sort terms are set.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Parses comma-separated wire sort text into typed terms.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.is_empty() {
+            return Err("sort must not be empty".to_string());
+        }
+        let mut terms = Vec::new();
+        for part in raw.split(',') {
+            let term = {{.SortTermEnumName}}::parse(part)
+                .ok_or_else(|| format!("unknown sort term: {part}"))?;
+            if terms.iter().any(|existing: &{{.SortTermEnumName}}| existing.field() == term.field()) {
+                return Err(format!("duplicate sort field: {}", term.field()));
+            }
+            terms.push(term);
+        }
+        Ok(Self(terms))
+    }
+}
+
+impl From<{{.SortTermEnumName}}> for {{.SortStructName}} {
+    fn from(term: {{.SortTermEnumName}}) -> Self {
+        Self::by(term)
+    }
+}
+
+impl From<Vec<{{.SortTermEnumName}}>> for {{.SortStructName}} {
+    fn from(terms: Vec<{{.SortTermEnumName}}>) -> Self {
+        Self(terms)
+    }
+}
+
+impl<const N: usize> From<[{{.SortTermEnumName}}; N]> for {{.SortStructName}} {
+    fn from(terms: [{{.SortTermEnumName}}; N]) -> Self {
+        Self(terms.into())
+    }
+}
+
+impl std::str::FromStr for {{.SortStructName}} {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for {{.SortStructName}} {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, term) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(term.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for {{.SortStructName}} {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for {{.SortStructName}} {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+{{end}}
 {{- if .HasQueryParams}}
 #[derive(Debug, Clone{{if .QueryDerivesDefault}}, Default{{end}})]
 pub struct {{.QueryStructName}} {
@@ -655,6 +797,12 @@ that is never null, and more filters than a request may hold. */}}
                 }
 {{- end}}
                 runtime::check_filter_count(query_params.len() - query_filter_start)?;
+            }
+{{- else if .IsSort}}
+            if let Some(query_sort) = &query.{{.RustName}} {
+                if !query_sort.is_empty() {
+                    query_params.push(("{{.Name}}".to_string(), query_sort.to_string()));
+                }
             }
 {{- else}}
 {{- template "queryParamChecked" .}}

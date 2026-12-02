@@ -472,7 +472,7 @@ func TestListItemsPagesTheCatalog(t *testing.T) {
 	// Each request had the default limit and sort; only the first had no
 	// cursor.
 	for i, request := range impl.pages {
-		if request.Limit != 2 || request.Sort != (paging.Sort{Field: "name"}) || (request.Cursor == "") != (i == 0) {
+		if request.Limit != 2 || !request.Sort.Equal(paging.Sort{Field: "name"}) || (request.Cursor == "") != (i == 0) {
 			t.Errorf("page request %d = %+v", i, request)
 		}
 	}
@@ -516,7 +516,7 @@ func TestListTagsPagesAPrimitive(t *testing.T) {
 	if !reflect.DeepEqual(items, []any{"blue", "green", "red"}) || next != nil {
 		t.Fatalf("default limit: items %v, next %v", items, next)
 	}
-	if got := impl.pages[0]; got != (paging.Request{Limit: 20}) {
+	if got := impl.pages[0]; !reflect.DeepEqual(got, paging.Request{Limit: 20}) {
 		t.Fatalf("page request = %+v, want the default limit of @paginated()", got)
 	}
 
@@ -563,7 +563,7 @@ func TestListItemsSortsThePage(t *testing.T) {
 		}
 		sort, _ := paging.ParseSort(tc.sort)
 		for _, request := range impl.pages[before:] {
-			if request.Sort != sort {
+			if !request.Sort.Equal(sort) {
 				t.Errorf("sort=%s: page request %+v", tc.sort, request)
 			}
 		}
@@ -721,7 +721,7 @@ func TestRoutesReadThePageAsTheVectors(t *testing.T) {
 			if vector.Request.Sort != "" {
 				want.Sort, _ = paging.ParseSort(vector.Request.Sort)
 			}
-			if got := impl.pages[before]; got != want {
+			if got := impl.pages[before]; !reflect.DeepEqual(got, want) {
 				t.Errorf("page request = %+v, want %+v", got, want)
 			}
 		})
@@ -980,7 +980,7 @@ func TestListPartsFiltersEachPageOfASort(t *testing.T) {
 		sort, _ := paging.ParseSort(tc.sort)
 		for i, request := range impl.pages[before:] {
 			filter := impl.filters[before+i]
-			if request.Sort != sort || request.Limit != 1 || (request.Cursor == "") != (i == 0) ||
+			if !request.Sort.Equal(sort) || request.Limit != 1 || (request.Cursor == "") != (i == 0) ||
 				filter.Kind == nil || len(filter.Kind.In) != 2 || filter.Discontinued == nil || *filter.Discontinued.Eq {
 				t.Errorf("sort=%s: page %d: request %+v, filter %s", tc.sort, i, request, describe(filter))
 			}

@@ -58,7 +58,7 @@ field that may be null. The SDK writes the filter as `filter[field]=value` and
 `filter[field][op]=value`, and a `*_all` method sends it with every page.
 
 ```rust
-use your_sdk_crate::namespaces::issues::{ListIssuesFilter, ListIssuesQueryParams};
+use your_sdk_crate::namespaces::issues::{ListIssuesFilter, ListIssuesQueryParams, ListIssuesSortTerm};
 use your_sdk_crate::{Equals, Ordered, Text};
 
 let query = ListIssuesQueryParams {
@@ -70,7 +70,7 @@ let query = ListIssuesQueryParams {
         assignee_id: Some(Equals { is_null: Some(true), ..Default::default() }),
         ..Default::default()
     }),
-    sort: Some("-createdAt".to_string()),
+    sort: Some(ListIssuesSortTerm::CreatedAtDesc.into()),
     limit: Some(50),
     ..Default::default()
 };

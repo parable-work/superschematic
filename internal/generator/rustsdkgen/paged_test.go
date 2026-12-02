@@ -116,6 +116,29 @@ func addBinsOperation(schema *ir.Schema) error {
 	return fmt.Errorf("schema %s has no Catalog operation set", schema.Name)
 }
 
+// addSortedItemsOperation adds catalog.listAllItems to fixture-paged-api:
+// an unpaged list with a typed multi-field sort (D60, amended).
+func addSortedItemsOperation(schema *ir.Schema) error {
+	for _, set := range schema.OperationSets {
+		if set.Name != "Catalog" {
+			continue
+		}
+		set.Operations = append(set.Operations, &ir.FieldDef{
+			Name:     "listAllItems",
+			Comment:  "All items without pagination, optionally sorted by name or sku.",
+			TypeRef:  ir.TypeRef{Name: "ItemView", IsArray: true},
+			Required: true,
+			Arguments: []*ir.ArgumentDef{
+				{Name: "sort", TypeRef: ir.TypeRef{Name: "string"}, IsQuery: true, Sort: []string{"name", "sku"}},
+			},
+			HTTPMethod: "GET",
+			RestPath:   "items/all",
+		})
+		return nil
+	}
+	return fmt.Errorf("schema %s has no Catalog operation set", schema.Name)
+}
+
 // writePagedSDK writes the Rust SDK crate of fixture-paged-api to sdkDir
 // against the types crate in typesDir.
 func writePagedSDK(t *testing.T, apiOutput *apigen.APIOutput, sdkDir, typesDir string) *SDKOutput {
@@ -181,8 +204,11 @@ func TestPagedMethodsReturnAPageAndAPager(t *testing.T) {
 			t.Errorf("%s limit = %+v", tc.method, limit)
 		}
 	}
-	if sort := endpoints["list_items"].QueryParams[2]; sort.RustType != "String" || sort.Required {
+	if sort := endpoints["list_items"].QueryParams[2]; sort.RustType != "ListItemsSort" || sort.Required || !sort.IsSort {
 		t.Errorf("list_items sort = %+v", sort)
+	}
+	if sort := endpoints["list_parts"].QueryParams[0]; sort.RustType != "ListPartsSort" || sort.Required || !sort.IsSort {
+		t.Errorf("list_parts sort = %+v", sort)
 	}
 	for _, method := range []string{"get_item", "place_basket"} {
 		if endpoint := endpoints[method]; endpoint.Page != nil || endpoint.AllMethodName != "" || endpoint.HasQueryParams {
@@ -366,7 +392,7 @@ func TestPagedSDKCrateBuildsAndRuns(t *testing.T) {
 		t.Skip("cargo not available; skipping the Rust SDK build")
 	}
 	paths := testpaths.Local(t)
-	schema, apiOutput := loadPagedAPI(t, addShelfTagsOperation, addBinsOperation)
+	schema, apiOutput := loadPagedAPI(t, addShelfTagsOperation, addBinsOperation, addSortedItemsOperation)
 
 	root := t.TempDir()
 	typesDir := filepath.Join(root, "types", "rust", pagedService)
@@ -426,8 +452,9 @@ use base64::Engine;
 use serde_json::{json, Value};
 use SDK_CRATE::errors::SDKError;
 use SDK_CRATE::namespaces::catalog::{
-    ListBinsFilter, ListBinsQueryParams, ListItemsQueryParams, ListPartsFilter, ListPartsQueryParams,
-    ListShelfTagsQueryParams, ListTagsQueryParams,
+    ListAllItemsQueryParams, ListAllItemsSort, ListAllItemsSortTerm, ListBinsFilter, ListBinsQueryParams,
+    ListItemsQueryParams, ListItemsSort, ListItemsSortTerm, ListPartsFilter, ListPartsQueryParams,
+    ListPartsSortTerm, ListShelfTagsQueryParams, ListTagsQueryParams,
 };
 use SDK_CRATE::types;
 use SDK_CRATE::{ClientConfig, Equals, FixturePagedApiSdk, Ordered, Page, Pager, Text};
@@ -608,6 +635,12 @@ fn serve() -> (String, Stub) {
                         ("200 OK", json!({"data": page, "meta": {"requestId": "req-1"}}))
                     }
                 }
+            } else if url.path() == "/api/items/all" {
+                let mut items = items.clone();
+                if param("sort").is_some_and(|sort| sort.starts_with('-')) {
+                    items.reverse();
+                }
+                ("200 OK", json!({"data": items, "meta": {"requestId": "req-1"}}))
             } else if url.path() == "/api/parts" {
                 let mut parts = parts.clone();
                 if param("sort").is_some_and(|sort| sort.starts_with('-')) {
@@ -802,7 +835,7 @@ async fn a_pager_keeps_its_sort() {
     let (base_url, stub) = serve();
     let sdk = sdk(base_url);
     let query = ListItemsQueryParams {
-        sort: Some("-name".to_string()),
+        sort: Some(ListItemsSortTerm::NameDesc.into()),
         limit: Some(2),
         ..Default::default()
     };
@@ -820,6 +853,41 @@ async fn a_pager_keeps_its_sort() {
             pairs(&[("sort", "-name"), ("cursor", &cursor_after(1)), ("limit", "2")]),
         ]
     );
+
+    // Multi-field sort serializes as comma-separated wire tokens and an empty
+    // sort is omitted from the query string.
+    let multi = ListItemsQueryParams {
+        sort: Some(ListItemsSort::many([ListItemsSortTerm::NameDesc, ListItemsSortTerm::SkuAsc])),
+        limit: Some(2),
+        ..Default::default()
+    };
+    let page = sdk.catalog.list_items(Some(&multi), None).await.unwrap();
+    assert_eq!(names(&page.items), reversed[..2]);
+    assert_eq!(stub.take(), vec![("/api/items".to_string(), pairs(&[("sort", "-name,sku"), ("limit", "2")]))]);
+
+    let empty_sort = ListItemsQueryParams {
+        sort: Some(ListItemsSort::default()),
+        ..Default::default()
+    };
+    sdk.catalog.list_items(Some(&empty_sort), None).await.unwrap();
+    assert_eq!(stub.take(), vec![("/api/items".to_string(), vec![])]);
+
+    // Parse and serde round-trip match wire format and reject unknown/duplicate fields.
+    let parsed: ListItemsSort = "-name,sku".parse().unwrap();
+    assert_eq!(parsed.terms(), &[ListItemsSortTerm::NameDesc, ListItemsSortTerm::SkuAsc]);
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"-name,sku\"");
+    assert_eq!(serde_json::from_str::<ListItemsSort>("\"-name,sku\"").unwrap(), parsed);
+    assert!(ListItemsSort::parse("").is_err());
+    assert!(ListItemsSort::parse("unknown").is_err());
+    assert!(ListItemsSort::parse("name,-name").is_err());
+
+    // Unpaged sorted list sends typed single and multi-field sorts without pagination.
+    let unpaged_query = ListAllItemsQueryParams {
+        sort: Some(ListAllItemsSort::from([ListAllItemsSortTerm::SkuDesc, ListAllItemsSortTerm::NameAsc])),
+    };
+    let unpaged = sdk.catalog.list_all_items(Some(&unpaged_query), None).await.unwrap();
+    assert_eq!(names(&unpaged), reversed);
+    assert_eq!(stub.take(), vec![("/api/items/all".to_string(), pairs(&[("sort", "-sku,name")]))]);
 }
 
 #[tokio::test]
@@ -1012,7 +1080,7 @@ async fn a_filter_is_written_in_the_bracket_form() {
     // is one value, its comma and all. A value is the text a query
     // parameter of its type is sent as.
     let query = ListPartsQueryParams {
-        sort: Some("quantity".to_string()),
+        sort: Some(ListPartsSortTerm::QuantityAsc.into()),
         filter: Some(every_kind()),
         limit: Some(5),
         ..Default::default()
@@ -1089,7 +1157,7 @@ async fn a_pager_keeps_its_filter_beside_its_sort() {
     let (base_url, stub) = serve();
     let sdk = sdk(base_url);
     let query = ListPartsQueryParams {
-        sort: Some("-quantity".to_string()),
+        sort: Some(ListPartsSortTerm::QuantityDesc.into()),
         filter: Some(ListPartsFilter {
             kind: Some(Equals {
                 one_of: PART_KINDS.into_iter().map(|kind| typed(json!(kind))).collect(),

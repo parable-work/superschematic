@@ -1052,42 +1052,79 @@ impl<'a> Plan<'a> {
             .limit
             .filter(|limit| *limit > 0)
             .unwrap_or(self.definition.default_limit);
-        let field = options.sort.as_deref().unwrap_or(&table.key);
-        let column = table
-            .columns
-            .iter()
-            .find(|column| column.name == field && (column.key || column.sortable))
-            .ok_or_else(|| {
-                let mut fields = vec![table.key.as_str()];
-                fields.extend(
-                    table
-                        .columns
-                        .iter()
-                        .filter(|column| column.sortable && !column.key)
-                        .map(|column| column.name.as_str()),
-                );
-                invalid(format!(
-                    "{} sorts by {}, not {field}",
-                    table.name,
-                    fields.join(", ")
-                ))
-            })?;
-        let by_key = column.key;
         let s = &table.statements;
         let c = &self.definition.clauses;
+        let raw_sorts: Vec<(&str, bool)> = if !options.sorts.is_empty() {
+            options
+                .sorts
+                .iter()
+                .map(|term| (term.field.as_str(), term.desc))
+                .collect()
+        } else {
+            vec![(options.sort.as_deref().unwrap_or(&table.key), options.desc)]
+        };
+        struct ResolvedTerm<'a> {
+            column: &'a Column,
+            desc: bool,
+            nulls: bool,
+            page_key: String,
+        }
+        let mut resolved = Vec::with_capacity(raw_sorts.len());
+        let mut key_index = None;
+        for (i, (field, desc)) in raw_sorts.into_iter().enumerate() {
+            let column = table
+                .columns
+                .iter()
+                .find(|column| column.name == field && (column.key || column.sortable))
+                .ok_or_else(|| {
+                    let mut fields = vec![table.key.as_str()];
+                    fields.extend(
+                        table
+                            .columns
+                            .iter()
+                            .filter(|column| column.sortable && !column.key)
+                            .map(|column| column.name.as_str()),
+                    );
+                    invalid(format!(
+                        "{} sorts by {}, not {field}",
+                        table.name,
+                        fields.join(", ")
+                    ))
+                })?;
+            if resolved
+                .iter()
+                .any(|seen: &ResolvedTerm<'_>| seen.column.name == column.name)
+            {
+                return Err(invalid(format!(
+                    "{} sort repeats field {field}",
+                    table.name
+                )));
+            }
+            if column.key {
+                key_index = Some(i);
+            }
+            let nulls = !column.key && !column.required;
+            let page_key = fill(&c.page_key, &[&column.column])?;
+            resolved.push(ResolvedTerm {
+                column,
+                desc,
+                nulls,
+                page_key,
+            });
+        }
+        let primary = &resolved[0];
+        let has_key = key_index.is_some();
+        let first_is_key = key_index == Some(0);
         let mut args = Vec::new();
         let mut conditions = self.conditions(table, filter, &mut args)?;
         if table.soft_delete && !options.include_deleted {
             conditions.push(s.live_condition.clone());
         }
-        let (comparison, direction) = if options.desc {
+        let (comparison, direction) = if primary.desc {
             ("<", "DESC")
         } else {
             (">", "ASC")
         };
-        // A column that may be null orders its nulls last in either
-        // direction (D112).
-        let nulls = !by_key && !column.required;
         let mut key_exists = None;
         if let Some(after) = options.after.as_ref().filter(|after| !after.is_null()) {
             let key = table.key_column();
@@ -1107,32 +1144,31 @@ impl<'a> Plan<'a> {
             args.push(bound.clone());
             let placeholder = self.placeholder(args.len())?;
             let after_key = fill(&s.page_after_key, &[&comparison, &placeholder])?;
-            if by_key {
+            if first_is_key {
                 conditions.push(after_key);
-            } else {
-                let page_key = fill(&c.page_key, &[&column.column])?;
+            } else if resolved.len() == 1 {
                 // The key's row gives the sort field's value. After a null
                 // come the nulls past the key; after a value, every null
                 // and the values past it.
                 let mut after_value = fill(
                     &s.page_after,
                     &[
-                        &column.qualified,
+                        &primary.column.qualified,
                         &comparison,
-                        &page_key,
+                        &primary.page_key,
                         &placeholder,
                         &placeholder,
                     ],
                 )?;
-                if nulls {
+                if primary.nulls {
                     after_value = fill(
                         &s.page_after_nulls,
                         &[
-                            &page_key,
+                            &primary.page_key,
                             &placeholder,
-                            &column.qualified,
+                            &primary.column.qualified,
                             &after_key,
-                            &column.qualified,
+                            &primary.column.qualified,
                             &after_value,
                         ],
                     )?;
@@ -1144,17 +1180,115 @@ impl<'a> Plan<'a> {
                     sql: s.page_key_exists.clone(),
                     args: vec![bound],
                 });
+            } else {
+                let pk_page_key = fill(&c.page_key, &[&key.column])?;
+                let last_desc = resolved.last().is_some_and(|term| term.desc);
+                let mut keyset_terms: Vec<(&str, &str, bool, bool)> = match key_index {
+                    Some(idx) => resolved[..=idx]
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.column.qualified.as_str(),
+                                t.page_key.as_str(),
+                                t.nulls,
+                                t.desc,
+                            )
+                        })
+                        .collect(),
+                    None => {
+                        let mut v: Vec<(&str, &str, bool, bool)> = resolved
+                            .iter()
+                            .map(|t| {
+                                (
+                                    t.column.qualified.as_str(),
+                                    t.page_key.as_str(),
+                                    t.nulls,
+                                    t.desc,
+                                )
+                            })
+                            .collect();
+                        v.push((
+                            key.qualified.as_str(),
+                            pk_page_key.as_str(),
+                            false,
+                            last_desc,
+                        ));
+                        v
+                    }
+                };
+                let mut branches = Vec::with_capacity(keyset_terms.len());
+                let mut prefixes = Vec::with_capacity(keyset_terms.len());
+                let count = keyset_terms.len();
+                for (i, (col_sql, key_sql, nulls, desc)) in keyset_terms.drain(..).enumerate() {
+                    let op = if desc { "<" } else { ">" };
+                    let (after_term, eq_term) = if nulls {
+                        (
+                            format!(
+                                "(({key_sql} IS NOT NULL AND {col_sql} IS NULL) OR ({col_sql} IS NOT NULL AND {key_sql} IS NOT NULL AND {col_sql} {op} {key_sql}))"
+                            ),
+                            format!(
+                                "(({col_sql} IS NULL AND {key_sql} IS NULL) OR ({col_sql} IS NOT NULL AND {key_sql} IS NOT NULL AND {col_sql} = {key_sql}))"
+                            ),
+                        )
+                    } else {
+                        (
+                            format!("{col_sql} {op} {key_sql}"),
+                            format!("{col_sql} = {key_sql}"),
+                        )
+                    };
+                    if prefixes.is_empty() {
+                        branches.push(after_term);
+                    } else {
+                        branches.push(format!("({} AND {after_term})", prefixes.join(" AND ")));
+                    }
+                    if i + 1 < count {
+                        prefixes.push(eq_term);
+                    }
+                }
+                conditions.push(format!(
+                    "EXISTS (SELECT 1 FROM {} AS page_key WHERE {pk_page_key} = {placeholder} AND ({}))",
+                    table.table,
+                    branches.join(" OR ")
+                ));
+                key_exists = Some(Statement {
+                    sql: s.page_key_exists.clone(),
+                    args: vec![bound],
+                });
             }
         }
-        let order_format = if nulls {
-            &s.page_order_nulls
+        let order = if resolved.len() == 1 {
+            let order_format = if primary.nulls {
+                &s.page_order_nulls
+            } else {
+                &s.page_order
+            };
+            let mut order = fill(order_format, &[&primary.column.qualified, &direction])?;
+            if !first_is_key {
+                order.push_str(&fill(&s.page_tiebreak, &[&direction])?);
+            }
+            order
         } else {
-            &s.page_order
+            let mut parts: Vec<String> = resolved
+                .iter()
+                .map(|t| {
+                    let dir = if t.desc { "DESC" } else { "ASC" };
+                    if t.nulls {
+                        format!("{} {dir} NULLS LAST", t.column.qualified)
+                    } else {
+                        format!("{} {dir}", t.column.qualified)
+                    }
+                })
+                .collect();
+            if !has_key {
+                let dir = if resolved.last().is_some_and(|t| t.desc) {
+                    "DESC"
+                } else {
+                    "ASC"
+                };
+                parts.push(format!("{} {dir}", table.key_column().qualified));
+            }
+            format!(" ORDER BY {}", parts.join(", "))
         };
-        let mut order = fill(order_format, &[&column.qualified, &direction])?;
-        if !by_key {
-            order.push_str(&fill(&s.page_tiebreak, &[&direction])?);
-        }
         let sql = fill(
             &s.page,
             &[

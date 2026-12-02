@@ -1138,13 +1138,47 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = EntrySortById
+	var rawSorts []EntrySort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, EntrySort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, EntrySort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := entrySortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: Entry sorts by id, amountCents, bookedOn, memo, externalId, reviewedAt, settlesAt, createdAt and updatedAt, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[EntrySortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = EntrySortById
+		}
+		column, ok := entrySortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: Entry sorts by id, amountCents, bookedOn, memo, externalId, reviewedAt, settlesAt, createdAt and updatedAt, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: Entry sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == EntrySortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
+	}
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := entrySortColumns[EntrySortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
 	}
 	var after any
 	if opts.After != nil {
@@ -1159,7 +1193,53 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	}
 	var args []any
 	conditions := filter.sqliteConditions(&args)
-	records, err := entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: column.sql, key: column.key, nulls: column.nulls}, field == EntrySortById, opts.Sort.Desc, after, limit, opts.IncludeDeleted)
+	var records []sqliteRecord
+	var err error
+	if len(terms) == 1 {
+		records, err = entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+	} else {
+		if entrySQLite.softDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, entrySQLite.st.liveCondition)
+		}
+		if after != nil {
+			args = append(args, after)
+			placeholder := fmt.Sprintf("?%d", len(args))
+			if firstIsKey {
+				cmp := ">"
+				if terms[0].desc {
+					cmp = "<"
+				}
+				conditions = append(conditions, fmt.Sprintf(entrySQLite.st.pageAfterKey, cmp, placeholder))
+			} else {
+				conditions = append(conditions, pageMultiAfter(entrySQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+			}
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
+		}
+		order := pageMultiOrder(terms, hasKey, `entry.id`)
+		records, err = entrySQLite.query(ctx, r.q(), fmt.Sprintf(entrySQLite.st.page, entrySQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
+			existsRows, existsErr := r.q().QueryContext(ctx, entrySQLite.st.pageKeyExists, after)
+			if existsErr != nil {
+				return nil, sqliteFailure(existsErr)
+			}
+			exists := false
+			if existsRows.Next() {
+				if scanErr := existsRows.Scan(&exists); scanErr != nil {
+					_ = existsRows.Close()
+					return nil, sqliteFailure(scanErr)
+				}
+			}
+			if closeErr := existsRows.Close(); closeErr != nil {
+				return nil, sqliteFailure(closeErr)
+			}
+			if !exists {
+				return nil, fmt.Errorf("%w: no Entry row has the key's id", ErrPageKey)
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

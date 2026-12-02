@@ -222,6 +222,40 @@ describe('a list', () => {
     expect(decodeCursor<unknown>(page.next!)).toEqual({ id: 'i2' });
   });
 
+  test('passes multi-field sort terms through to findPage in order', async () => {
+    const { orm, calls } = fake('issue', issueColumns, { findPage: () => ({ rows, next: null }) });
+    await tableList(
+      orm,
+      list,
+      ctx,
+      request({ teamId: 't1' }),
+      {
+        limit: 2,
+        sort: {
+          field: 'title',
+          desc: true,
+          terms: [
+            { field: 'title', desc: true },
+            { field: 'id', desc: false },
+          ],
+        },
+      }
+    );
+    expect(calls).toEqual([
+      [
+        'findPage',
+        { allOf: [{ teamId: { eq: 't1' } }] },
+        {
+          limit: 2,
+          sort: [
+            { field: 'title', desc: true },
+            { field: 'id', desc: false },
+          ],
+        },
+      ],
+    ]);
+  });
+
   test('without a sort, a cursor, a filter, a search or a parent it asks for the first page of every row', async () => {
     const plain: TableOperation = { kind: 'list', type: 'Team', repository: 'team', view: ['id', 'key'] };
     const { orm, calls } = fake('team', teamColumns, { findPage: () => ({ rows: [{ id: 't1', key: 'core', name: 'Core' }], next: null }) });

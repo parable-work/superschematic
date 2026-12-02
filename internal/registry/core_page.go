@@ -25,7 +25,7 @@ var pageArgs = json.RawMessage(`{
 			"properties": {
 				"defaultLimit": {"description": "How many items a page holds when the caller sends no limit: 20, or maxLimit when that is less.", "type": "integer", "minimum": 1, "maximum": 1000},
 				"maxLimit": {"description": "The most items a caller may ask a page to hold: 1 to 1000, 100 when left out.", "type": "integer", "minimum": 1, "maximum": 1000},
-				"defaultSort": {"description": "The order of a request that sends no sort: one of the SortBy argument's values, a field or - and a field. Required with a SortBy argument, and refused without one.", "type": "string", "pattern": "^-?[A-Za-z_][A-Za-z0-9_]*$"}
+				"defaultSort": {"description": "The order of a request that sends no sort: one or more comma-separated sort terms from the SortBy argument's fields, each a field or - and a field, with no duplicate fields. Required with a SortBy argument, and refused without one.", "type": "string", "pattern": "^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$"}
 			}
 		}
 	}

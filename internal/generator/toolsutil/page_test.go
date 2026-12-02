@@ -2,6 +2,7 @@ package toolsutil
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -84,8 +85,8 @@ func TestSortedToolParametersAndDescription(t *testing.T) {
 		}
 		return string(encoded)
 	}
-	description := apigen.PageSortDescription + " One of `name`, `-name`, `sku` or `-sku`; `name` when left out."
-	shape := `"type":"string","description":"` + description + `","enum":["name","-name","sku","-sku"]}`
+	description := SortDescription(sort)
+	shape := `"type":"string","description":"` + description + `","pattern":"^-?(?:name|sku)(?:,-?(?:name|sku))*$"}`
 	if got, want := encode(apigen.DefaultToolKeys()), `{"x-superschematic-sort":true,`+shape; got != want {
 		t.Fatalf("sort =\n%s\nwant\n%s", got, want)
 	}
@@ -94,6 +95,23 @@ func TestSortedToolParametersAndDescription(t *testing.T) {
 	}
 	if got, want := encode(apigen.ToolKeys{}), `{`+shape; got != want {
 		t.Fatalf("unkeyed sort =\n%s\nwant\n%s", got, want)
+	}
+
+	// An unpaged sort without default emits pattern + x-superschematic-sort without page parameters.
+	unpagedSort := &apigen.SortParam{Fields: []string{"name", "sku"}, Values: []string{"name", "-name", "sku", "-sku"}, Unpaged: true}
+	unpagedSchema := BuildParametersSchema(nil, []ToolQueryArg{{Name: "sort", Type: "string", Sort: unpagedSort}}, false, "", nil, nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil, nil)
+	if _, hasCursor := unpagedSchema.Properties["cursor"]; hasCursor {
+		t.Fatalf("unpaged sorted tool should not emit cursor")
+	}
+	if !unpagedSchema.Holds().Sort {
+		t.Fatalf("unpaged sorted tool did not mark sort")
+	}
+	unpagedEncoded, err := json.Marshal(unpagedSchema.Properties["sort"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unpagedEncoded), "when left out") || !strings.Contains(string(unpagedEncoded), `"pattern":"^-?(?:name|sku)(?:,-?(?:name|sku))*$"`) {
+		t.Fatalf("unpaged sort = %s", unpagedEncoded)
 	}
 
 	want := "The items. Pages: pass the result's `next` back as `cursor`, with the same `sort`, for the next page; `next` is null after the last."

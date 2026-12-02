@@ -262,14 +262,22 @@ func buildQueryParams(params []Param, scalarExamples, scalarDescriptions, scalar
 			definition["explode"] = false
 		}
 		if param.Sort != nil {
-			// A sort is one of its values, its default when absent (D60,
-			// amended).
-			definition["description"] = PageSortDescription
-			definition["schema"] = map[string]interface{}{
-				"type":    "string",
-				"enum":    param.Sort.Values,
-				"default": param.Sort.Default,
+			// A sort accepts single terms (enum when only one field is offered)
+			// or comma-separated multi-field combinations (pattern when multiple
+			// fields are offered), with an optional default (D60, amended).
+			definition["description"] = SortOpenAPIDescription(param.Sort)
+			schema := map[string]interface{}{
+				"type": "string",
 			}
+			if len(param.Sort.Fields) == 1 {
+				schema["enum"] = param.Sort.Values
+			} else {
+				schema["pattern"] = param.Sort.Pattern()
+			}
+			if param.Sort.Default != "" {
+				schema["default"] = param.Sort.Default
+			}
+			definition["schema"] = schema
 		}
 		openAPIParameterKeys(definition, param, keys)
 		result = append(result, definition)

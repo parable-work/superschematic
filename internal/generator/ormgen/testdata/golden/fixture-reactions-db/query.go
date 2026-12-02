@@ -295,6 +295,77 @@ type ArrayDecimalFilter struct {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -421,22 +492,45 @@ const (
 )
 
 // ProjectSort is the order FindPage reads Project rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type ProjectSort struct {
 	Field ProjectSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []ProjectSort
 }
 
-// ParseProjectSort reads a sort as a page request writes it, "name" or
-// "-name": an error for a field Project cannot be sorted by.
+// ParseProjectSort reads a sort as a page request writes it, "name",
+// "-name", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Project cannot be sorted by.
 func ParseProjectSort(text string) (ProjectSort, error) {
-	parsed := ProjectSort{Field: ProjectSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case ProjectSortById, ProjectSortByName, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[ProjectSortField]bool, len(parts))
+	terms := make([]ProjectSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", text)
+		}
+		parsed := ProjectSort{Field: ProjectSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case ProjectSortById, ProjectSortByName, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
+		default:
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return ProjectSort{}, fmt.Errorf("orm: Project sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // ProjectUniqueKey names a unique key of Project that UpsertOne and
@@ -482,6 +576,9 @@ type ProjectPageOptions struct {
 	Fields ProjectFields
 	// Sort is the order the rows are read in.
 	Sort ProjectSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []ProjectSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *ProjectPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -637,22 +734,45 @@ const (
 )
 
 // TaskSort is the order FindPage reads Task rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type TaskSort struct {
 	Field TaskSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []TaskSort
 }
 
-// ParseTaskSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Task cannot be sorted by.
+// ParseTaskSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Task cannot be sorted by.
 func ParseTaskSort(text string) (TaskSort, error) {
-	parsed := TaskSort{Field: TaskSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case TaskSortById, TaskSortByTitle, TaskSortByPriority, TaskSortByStatus, TaskSortByStatusEnteredAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[TaskSortField]bool, len(parts))
+	terms := make([]TaskSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return TaskSort{}, fmt.Errorf("orm: Task sorts by id, title, priority, status and statusEnteredAt, not %q", text)
+		}
+		parsed := TaskSort{Field: TaskSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case TaskSortById, TaskSortByTitle, TaskSortByPriority, TaskSortByStatus, TaskSortByStatusEnteredAt:
+		default:
+			return TaskSort{}, fmt.Errorf("orm: Task sorts by id, title, priority, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return TaskSort{}, fmt.Errorf("orm: Task sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return TaskSort{}, fmt.Errorf("orm: Task sorts by id, title, priority, status and statusEnteredAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // TaskUniqueKey names a unique key of Task that UpsertOne and
@@ -698,6 +818,9 @@ type TaskPageOptions struct {
 	Fields TaskFields
 	// Sort is the order the rows are read in.
 	Sort TaskSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []TaskSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *TaskPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

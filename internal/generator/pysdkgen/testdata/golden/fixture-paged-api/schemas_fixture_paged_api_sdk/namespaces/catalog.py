@@ -6,7 +6,7 @@ import importlib
 import re
 from collections.abc import Iterator
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Mapping, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, TypedDict, Union
 
 from ..client import DownloadedFile, EncryptedRequestOptions, FilePart, FilterField, SyncHTTPClient, filter_query_params, path_segment
 from ..errors import SDKError, ValidationError
@@ -42,6 +42,11 @@ if TYPE_CHECKING:
         PartKind,
         PartView,
     )
+# Typed sort terms and multi-field sort order for list_items (D60, amended).
+ListItemsSortTerm = Literal["name", "-name", "sku", "-sku"]
+ListItemsSort = Union[ListItemsSortTerm, Sequence[ListItemsSortTerm]]
+
+
 
 
 # The operators of each field of ListPartsFilter (D106), all optional:
@@ -132,6 +137,11 @@ _LIST_PARTS_FILTER_FIELDS = (
     FilterField("retired_on", "retiredOn", "str", ("eq", "ne", "in", "not_in", "gt", "gte", "lt", "lte", "is_null")),
     FilterField("supplier_id", "supplierId", "str", ("eq", "ne", "in", "not_in", "is_null")),
 )
+
+
+# Typed sort terms and multi-field sort order for list_parts (D60, amended).
+ListPartsSortTerm = Literal["name", "-name", "quantity", "-quantity"]
+ListPartsSort = Union[ListPartsSortTerm, Sequence[ListPartsSortTerm]]
 
 
 class CatalogNamespace:
@@ -585,7 +595,7 @@ class CatalogNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "ItemView", False)
-    def list_items(self, ids: list[str] | None = None, in_stock: bool | None = None, *, sort: str | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[ItemView]:
+    def list_items(self, ids: list[str] | None = None, in_stock: bool | None = None, *, sort: ListItemsSort | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[ItemView]:
         path = "/api/items"
         query_params: dict[str, Any] | None = {}
         if ids is not None:
@@ -595,7 +605,13 @@ class CatalogNamespace:
         if in_stock is not None:
             query_params["inStock"] = in_stock
         if sort is not None:
-            query_params["sort"] = sort
+            if isinstance(sort, str):
+                if sort:
+                    query_params["sort"] = sort
+            else:
+                sort_value = ",".join(sort)
+                if sort_value:
+                    query_params["sort"] = sort_value
         if cursor:
             self._validate_query_param_constraints(
                 cursor,
@@ -620,7 +636,7 @@ class CatalogNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_page(response, "ItemView")
-    def list_items_all(self, ids: list[str] | None = None, in_stock: bool | None = None, *, sort: str | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Iterator[ItemView]:
+    def list_items_all(self, ids: list[str] | None = None, in_stock: bool | None = None, *, sort: ListItemsSort | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Iterator[ItemView]:
         """Yield every item of list_items, page after page (D60).
 
         The first page is the one cursor names, the first of the list when
@@ -637,11 +653,17 @@ class CatalogNamespace:
             if page.next == cursor:
                 raise SDKError("list_items returned the cursor it was sent")
             cursor = page.next
-    def list_parts(self, *, sort: str | None = None, filter: ListPartsFilter | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[PartView]:
+    def list_parts(self, *, sort: ListPartsSort | None = None, filter: ListPartsFilter | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[PartView]:
         path = "/api/parts"
         query_params: dict[str, Any] | None = {}
         if sort is not None:
-            query_params["sort"] = sort
+            if isinstance(sort, str):
+                if sort:
+                    query_params["sort"] = sort
+            else:
+                sort_value = ",".join(sort)
+                if sort_value:
+                    query_params["sort"] = sort_value
         if filter is not None:
             # The filter is written in the bracket form (D106):
             # filter[field]=value, or filter[field][op]=value.
@@ -672,7 +694,7 @@ class CatalogNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_page(response, "PartView")
-    def list_parts_all(self, *, sort: str | None = None, filter: ListPartsFilter | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Iterator[PartView]:
+    def list_parts_all(self, *, sort: ListPartsSort | None = None, filter: ListPartsFilter | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Iterator[PartView]:
         """Yield every item of list_parts, page after page (D60).
 
         The first page is the one cursor names, the first of the list when

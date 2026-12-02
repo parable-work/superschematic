@@ -23,11 +23,156 @@ pub const LIST_ITEMS_HTTP_METHOD: &str = "GET";
 /// The path of `CatalogNamespace::list_items` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const LIST_ITEMS_PATH_TEMPLATE: &str = "/api/items";
+/// One sort term of `list_items` (D60, amended).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
+pub enum ListItemsSortTerm {
+    NameAsc,
+    NameDesc,
+    SkuAsc,
+    SkuDesc,
+}
+
+impl ListItemsSortTerm {
+    /// The wire query token of this sort term.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::NameAsc => "name",
+            Self::NameDesc => "-name",
+            Self::SkuAsc => "sku",
+            Self::SkuDesc => "-sku",
+        }
+    }
+
+    /// The item field this sort term orders by.
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::NameAsc => "name",
+            Self::NameDesc => "name",
+            Self::SkuAsc => "sku",
+            Self::SkuDesc => "sku",
+        }
+    }
+
+    /// Parses one wire sort term.
+    pub fn parse(term: &str) -> Option<Self> {
+        match term {
+            "name" => Some(Self::NameAsc),
+            "-name" => Some(Self::NameDesc),
+            "sku" => Some(Self::SkuAsc),
+            "-sku" => Some(Self::SkuDesc),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ListItemsSortTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The sort order of `list_items` (D60, amended): one or more
+/// [`ListItemsSortTerm`] terms, serialized as comma-separated wire text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ListItemsSort(pub Vec<ListItemsSortTerm>);
+
+impl ListItemsSort {
+    /// Sorts by a single term.
+    pub fn by(term: ListItemsSortTerm) -> Self {
+        Self(vec![term])
+    }
+
+    /// Sorts by multiple terms in order.
+    pub fn many(terms: impl IntoIterator<Item = ListItemsSortTerm>) -> Self {
+        Self(terms.into_iter().collect())
+    }
+
+    /// The sort terms in order.
+    pub fn terms(&self) -> &[ListItemsSortTerm] {
+        &self.0
+    }
+
+    /// Reports whether no sort terms are set.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Parses comma-separated wire sort text into typed terms.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.is_empty() {
+            return Err("sort must not be empty".to_string());
+        }
+        let mut terms = Vec::new();
+        for part in raw.split(',') {
+            let term = ListItemsSortTerm::parse(part)
+                .ok_or_else(|| format!("unknown sort term: {part}"))?;
+            if terms.iter().any(|existing: &ListItemsSortTerm| existing.field() == term.field()) {
+                return Err(format!("duplicate sort field: {}", term.field()));
+            }
+            terms.push(term);
+        }
+        Ok(Self(terms))
+    }
+}
+
+impl From<ListItemsSortTerm> for ListItemsSort {
+    fn from(term: ListItemsSortTerm) -> Self {
+        Self::by(term)
+    }
+}
+
+impl From<Vec<ListItemsSortTerm>> for ListItemsSort {
+    fn from(terms: Vec<ListItemsSortTerm>) -> Self {
+        Self(terms)
+    }
+}
+
+impl<const N: usize> From<[ListItemsSortTerm; N]> for ListItemsSort {
+    fn from(terms: [ListItemsSortTerm; N]) -> Self {
+        Self(terms.into())
+    }
+}
+
+impl std::str::FromStr for ListItemsSort {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for ListItemsSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, term) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(term.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for ListItemsSort {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ListItemsSort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+
 #[derive(Debug, Clone, Default)]
 pub struct ListItemsQueryParams {
     pub ids: Option<Vec<types::IdentityUUID>>,
     pub in_stock: Option<bool>,
-    pub sort: Option<String>,
+    pub sort: Option<ListItemsSort>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -56,9 +201,154 @@ pub struct ListPartsFilter {
 }
 
 
+/// One sort term of `list_parts` (D60, amended).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
+pub enum ListPartsSortTerm {
+    NameAsc,
+    NameDesc,
+    QuantityAsc,
+    QuantityDesc,
+}
+
+impl ListPartsSortTerm {
+    /// The wire query token of this sort term.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::NameAsc => "name",
+            Self::NameDesc => "-name",
+            Self::QuantityAsc => "quantity",
+            Self::QuantityDesc => "-quantity",
+        }
+    }
+
+    /// The item field this sort term orders by.
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::NameAsc => "name",
+            Self::NameDesc => "name",
+            Self::QuantityAsc => "quantity",
+            Self::QuantityDesc => "quantity",
+        }
+    }
+
+    /// Parses one wire sort term.
+    pub fn parse(term: &str) -> Option<Self> {
+        match term {
+            "name" => Some(Self::NameAsc),
+            "-name" => Some(Self::NameDesc),
+            "quantity" => Some(Self::QuantityAsc),
+            "-quantity" => Some(Self::QuantityDesc),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ListPartsSortTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The sort order of `list_parts` (D60, amended): one or more
+/// [`ListPartsSortTerm`] terms, serialized as comma-separated wire text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ListPartsSort(pub Vec<ListPartsSortTerm>);
+
+impl ListPartsSort {
+    /// Sorts by a single term.
+    pub fn by(term: ListPartsSortTerm) -> Self {
+        Self(vec![term])
+    }
+
+    /// Sorts by multiple terms in order.
+    pub fn many(terms: impl IntoIterator<Item = ListPartsSortTerm>) -> Self {
+        Self(terms.into_iter().collect())
+    }
+
+    /// The sort terms in order.
+    pub fn terms(&self) -> &[ListPartsSortTerm] {
+        &self.0
+    }
+
+    /// Reports whether no sort terms are set.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Parses comma-separated wire sort text into typed terms.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.is_empty() {
+            return Err("sort must not be empty".to_string());
+        }
+        let mut terms = Vec::new();
+        for part in raw.split(',') {
+            let term = ListPartsSortTerm::parse(part)
+                .ok_or_else(|| format!("unknown sort term: {part}"))?;
+            if terms.iter().any(|existing: &ListPartsSortTerm| existing.field() == term.field()) {
+                return Err(format!("duplicate sort field: {}", term.field()));
+            }
+            terms.push(term);
+        }
+        Ok(Self(terms))
+    }
+}
+
+impl From<ListPartsSortTerm> for ListPartsSort {
+    fn from(term: ListPartsSortTerm) -> Self {
+        Self::by(term)
+    }
+}
+
+impl From<Vec<ListPartsSortTerm>> for ListPartsSort {
+    fn from(terms: Vec<ListPartsSortTerm>) -> Self {
+        Self(terms)
+    }
+}
+
+impl<const N: usize> From<[ListPartsSortTerm; N]> for ListPartsSort {
+    fn from(terms: [ListPartsSortTerm; N]) -> Self {
+        Self(terms.into())
+    }
+}
+
+impl std::str::FromStr for ListPartsSort {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for ListPartsSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, term) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(term.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for ListPartsSort {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ListPartsSort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+
 #[derive(Debug, Clone, Default)]
 pub struct ListPartsQueryParams {
-    pub sort: Option<String>,
+    pub sort: Option<ListPartsSort>,
     pub filter: Option<ListPartsFilter>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
@@ -144,8 +434,10 @@ impl CatalogNamespace {
             if let Some(query_param_value) = &query.in_stock {
             query_params.push(("inStock".to_string(), query_param_value.to_string()));
             }
-            if let Some(query_param_value) = &query.sort {
-            query_params.push(("sort".to_string(), query_param_value.to_string()));
+            if let Some(query_sort) = &query.sort {
+                if !query_sort.is_empty() {
+                    query_params.push(("sort".to_string(), query_sort.to_string()));
+                }
             }
             // An empty value is left out, as the route reads it: none.
             if let Some(query_param_value) = query.cursor.as_ref().filter(|text| !text.is_empty()) {
@@ -229,8 +521,10 @@ impl CatalogNamespace {
         let path = "/api/parts";
         let mut query_params: Vec<(String, String)> = Vec::new();
         if let Some(query) = query {
-            if let Some(query_param_value) = &query.sort {
-            query_params.push(("sort".to_string(), query_param_value.to_string()));
+            if let Some(query_sort) = &query.sort {
+                if !query_sort.is_empty() {
+                    query_params.push(("sort".to_string(), query_sort.to_string()));
+                }
             }
             // The filter is written in the bracket form (D106):
             // filter[field]=value, or filter[field][op]=value.

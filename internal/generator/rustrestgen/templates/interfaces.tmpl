@@ -9,7 +9,7 @@
 
 #![allow(unused_imports)]
 
-{{ if or .HasPages .HasFilters }}use crate::runtime;
+{{ if or .HasPages .HasFilters .HasUnpagedSorts }}use crate::runtime;
 {{ end }}use crate::types;
 use async_trait::async_trait;
 {{- if or .WebhookProviders .ManualEndpoints }}
@@ -63,6 +63,10 @@ pub struct {{ .ArgsName }} {
     /// cursor from the sort and binds the page's `next` to it.
 {{- end }}
     pub page: runtime::page::PageRequest,
+{{- else if .Sort }}
+    /// The `{{ .Sort.Param }}` sort parameter (SortBy, D60 amended): one or
+    /// more comma-separated terms of {{ join .Sort.Fields ", " }}{{ if .Sort.Default }}, defaulting to `{{ .Sort.Default }}` when absent{{ else }}, `None` when absent{{ end }}.
+    pub {{ .Sort.Field }}: Option<runtime::page::Sort>,
 {{- end }}
 {{- with .Input }}
     /// The request body.

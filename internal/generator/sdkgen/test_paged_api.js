@@ -44,6 +44,7 @@ const sorts = {
   "-name": [5, 4, 3, 2, 1],
   sku: [1, 2, 3, 4, 5],
   "-sku": [5, 4, 3, 2, 1],
+  "-name,sku": [5, 4, 3, 2, 1],
 };
 
 // sortedCursorOf is the cursor after the item at index (1-based) of a
@@ -849,5 +850,19 @@ describe("TypeScript SDK paged lists", () => {
         expect(Object.entries(filterParams({ [field]: values[0] }))).toEqual(vector.pairs);
       }
     }
+  });
+
+  test("multi-field sort array serializes as comma-separated wire text", async () => {
+    const client = sdk();
+    const collected = [];
+    for await (const item of client.catalog.listItemsAll({ sort: ["-name", "sku"], limit: 2 })) {
+      collected.push(item.name);
+    }
+    expect(collected).toEqual(["easel", "drum", "crate", "bucket", "anvil"]);
+    expect(queries()).toEqual([
+      [["limit", "2"], ["sort", "-name,sku"]],
+      [["limit", "2"], ["cursor", sortedCursorOf("-name,sku", 2)], ["sort", "-name,sku"]],
+      [["limit", "2"], ["cursor", sortedCursorOf("-name,sku", 4)], ["sort", "-name,sku"]],
+    ]);
   });
 });

@@ -83,13 +83,25 @@ type Param struct {
 }
 
 // SortParam is a sort argument's order (D60, amended): the fields it
-// sorts by, by their JSON names; the values it takes, each field and then
-// the field after "-" (ir.SortValues); and @paginated's defaultSort, the
-// order of a request that sends none.
+// sorts by, by their JSON names; the single-term values it takes, each field
+// and then the field after "-" (ir.SortValues); the optional default sort
+// expression (@paginated's defaultSort, or an unpaged list's Default<SortBy<...>>);
+// and whether the operation is unpaged (no @paginated).
 type SortParam struct {
 	Fields  []string
 	Values  []string
 	Default string
+	Unpaged bool
+}
+
+// Pattern returns a JSON Schema / OpenAPI ECMA-262 regex matching one or more
+// comma-separated sort terms naming allowed fields (with optional leading '-').
+func (s *SortParam) Pattern() string {
+	if s == nil || len(s.Fields) == 0 {
+		return ""
+	}
+	alts := strings.Join(s.Fields, "|")
+	return "^-?(?:" + alts + ")(?:,-?(?:" + alts + "))*$"
 }
 
 // ArrayDepth is 0 for T, 1 for T[] and 2 for T[][], as ir.TypeRef.ArrayDepth.
@@ -316,6 +328,10 @@ type EndpointInfo struct {
 	// arguments and so not in QueryParams: each writer renders them from
 	// Page, and wraps the response, still OutputIsArray, in the page.
 	Page *PageInfo
+
+	// Sort is the operation's SortBy argument (D60, amended), populated for
+	// both @paginated operations (matching Page.Sort) and unpaged GET lists.
+	Sort *PageSort
 
 	// ManualRouteRegistration marks an operation whose handler is the
 	// service's (@manualRouteRegistration): RegisterRoutes mounts the one
@@ -775,10 +791,10 @@ func (e EndpointInfo) ArgumentsInBody() bool {
 }
 
 // RoutesNeedPaging gates the paging import in routes.go: a handler factory
-// of a paged endpoint reads the page, an implemented one's and a table
-// operation's alike (D60, D106).
+// of a paged or unpaged-sorted endpoint reads its page or sort, an
+// implemented one's and a table operation's alike (D60, D106).
 func (o *APIOutput) RoutesNeedPaging() bool {
-	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool { return ep.Page != nil })
+	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool { return ep.Page != nil || ep.Sort != nil })
 }
 
 // RoutesNeedFilters gates the filterparse import in routes.go: a handler
@@ -1363,11 +1379,33 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		if arg.Sort != nil {
 			// The loader refuses any other sort (D60, amended); a generator
 			// holds IR built without it to the same.
-			if !arg.IsQuery || arg.Required || op.Page == nil || op.Page.DefaultSort == "" || ir.SortArgument(op) != arg ||
-				!slices.Contains(ir.SortValues(arg.Sort), op.Page.DefaultSort) {
-				return nil, fmt.Errorf("apigen: operation %s.%s argument %s: a sort argument is the one optional query parameter of a @paginated operation whose defaultSort is one of its values", namespace, op.Name, arg.Name)
+			if !arg.IsQuery || arg.Required || ir.SortArgument(op) != arg {
+				return nil, fmt.Errorf("apigen: operation %s.%s argument %s: a sort argument is the one optional query parameter of a GET list operation", namespace, op.Name, arg.Name)
 			}
-			param.Sort = &SortParam{Fields: arg.Sort, Values: ir.SortValues(arg.Sort), Default: op.Page.DefaultSort}
+			var defaultSort string
+			if op.Page != nil {
+				if op.Page.DefaultSort == "" || !ir.ValidSortExpression(op.Page.DefaultSort, arg.Sort) {
+					return nil, fmt.Errorf("apigen: operation %s.%s argument %s: a @paginated operation's defaultSort must be a valid sort expression of its SortBy fields", namespace, op.Name, arg.Name)
+				}
+				defaultSort = op.Page.DefaultSort
+			} else {
+				if method != "GET" || !op.TypeRef.IsArray {
+					return nil, fmt.Errorf("apigen: operation %s.%s argument %s: a sort argument is the one optional query parameter of a GET list operation", namespace, op.Name, arg.Name)
+				}
+				if arg.Default != nil {
+					text := *arg.Default
+					if !ir.ValidSortExpression(text, arg.Sort) {
+						return nil, fmt.Errorf("apigen: operation %s.%s argument %s: default sort %q must be a valid sort expression of its SortBy fields", namespace, op.Name, arg.Name, text)
+					}
+					defaultSort = text
+				}
+			}
+			param.Sort = &SortParam{
+				Fields:  arg.Sort,
+				Values:  ir.SortValues(arg.Sort),
+				Default: defaultSort,
+				Unpaged: op.Page == nil,
+			}
 		}
 
 		// A @query argument whose name is also embedded in the rest path is a
@@ -1527,6 +1565,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		Encrypted:                    operationEncrypted(set, op),
 		Filter:                       filter,
 		Page:                         pageInfo(set, op),
+		Sort:                         sortInfo(op),
 		ManualRouteRegistration:      op.ManualRouteRegistration,
 		IdentityOperation:            op.IdentityOperation,
 		IsWebhook:                    op.Webhook,

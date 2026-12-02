@@ -33,6 +33,7 @@ type NamespaceInfo struct {
 	HasAuth              bool           // Whether any endpoint requires auth
 	HasEncryptedPayload  bool           // Whether namespace has encrypted POST/PUT/PATCH endpoints
 	HasFilteredEndpoints bool           // Whether an endpoint takes a filter (FilterBy, D106); the namespace then imports withFilter
+	HasSortedEndpoints   bool           // Whether an endpoint takes a sort (SortBy, D60 amended); the namespace then imports withSort
 	HasFileUpload        bool           // Whether namespace has a file upload endpoint, whose methods name RequestOptions
 	HasFileDownload      bool           // Whether namespace has a FileDownload endpoint (D81), whose methods resolve to DownloadedFile
 	HasBinaryStream      bool           // Whether namespace has an @httpBinaryStream endpoint (D167), whose methods resolve to BinaryStreamResponse
@@ -132,6 +133,9 @@ type EndpointInfo struct {
 	Encrypted      bool               // Whether endpoint payload must be encrypted
 	Filter         *apigen.FilterInfo // FilterBy (D106); nil when the endpoint takes no filter
 	FilterType     string             // the filter's exported type (CatalogListPartsFilter); set with Filter
+	Sort           *apigen.PageSort   // SortBy (D60, amended), paged or unpaged; nil when the endpoint does not sort
+	SortTermType   string             // exported single-term union type (CatalogListItemsSortTerm); set with Sort
+	SortType       string             // exported sort input type (CatalogListItemsSort); set with Sort
 	Page           *apigen.PageInfo   // @paginated (D60); nil when the endpoint does not page
 	PageType       string             // the namespace's name for the SDK's Page; set with Page
 
@@ -481,7 +485,10 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 		if sdkEndpoint.Page != nil {
 			namespaceMap[ns].HasPagedEndpoints = true
 			output.HasPagedEndpoints = true
-			output.HasSortedEndpoints = output.HasSortedEndpoints || sdkEndpoint.Page.Sort != nil
+		}
+		if sdkEndpoint.Sort != nil {
+			namespaceMap[ns].HasSortedEndpoints = true
+			output.HasSortedEndpoints = true
 		}
 		if sdkEndpoint.Subscribable != nil {
 			namespaceMap[ns].HasSubscribableEndpoints = true
@@ -646,6 +653,9 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		Encrypted:        ep.Encrypted,
 		Filter:           ep.Filter,
 		FilterType:       filterTypeName(ep),
+		Sort:             ep.Sort,
+		SortTermType:     sortTermTypeName(ep),
+		SortType:         sortTypeName(ep),
 		Page:             ep.Page,
 		HasFileUpload:    ep.HasFileUpload,
 		FileUploadFields: fileUploadFields,

@@ -1115,16 +1115,18 @@ export interface FindOptions<F extends string, Row = unknown, R = unknown> exten
  */
 export type TotalOf<O> = O extends { readonly count?: infer C } ? (C extends false ? undefined : number) : number;
 
-/** The order findPage reads rows in: a sort field, ascending or descending; ties break by the key in the same direction. */
+/** The order findPage reads rows in: a sort field, ascending or descending; ties break by the key in the direction of the last term. */
 export interface PageSortOf<S extends string> {
   readonly field: S;
   readonly desc?: boolean;
+  /** Optional multi-field terms when passed a PageSort from readPage (D60, amended). */
+  readonly terms?: readonly { readonly field: S; readonly desc?: boolean }[];
 }
 
 /** The options of findPage. */
 export interface PageOptions<S extends string, K, Row = unknown, R = unknown> extends ReadOptions<Row, R> {
-  /** The order; the key ascending unless set. */
-  readonly sort?: PageSortOf<S>;
+  /** The order: one sort term or an ordered list of terms; the key ascending unless set. */
+  readonly sort?: PageSortOf<S> | readonly PageSortOf<S>[];
   /** The key of the last row of the page before; the first page without it. */
   readonly after?: K | null;
   /** The rows a page holds, 1 or more; 100 unless set. */
@@ -2484,24 +2486,56 @@ class TableRepository implements PlainRepository<Values> {
     if (options.limit !== undefined && options.limit < 0) throw new Error(`orm: a page of ${this.def.name} rows holds 1 or more, not ${options.limit}`);
     const limit = options.limit ? options.limit : this.orm.defaultLimit;
     const key = this.keyColumn();
-    const field = options.sort?.field ?? this.def.key;
-    const column = this.def.columns.find(c => c.name === field && (c.key || c.sortable));
-    if (!column) {
-      const fields = [this.def.key, ...this.def.columns.filter(c => c.sortable && !c.key).map(c => c.name)];
-      throw new Error(`orm: ${this.def.name} sorts by ${fields.join(', ')}, not ${JSON.stringify(field)}`);
+    let rawSorts: readonly { readonly field: string; readonly desc?: boolean }[];
+    if (options.sort === undefined) {
+      rawSorts = [{ field: this.def.key, desc: false }];
+    } else if (Array.isArray(options.sort)) {
+      rawSorts = options.sort.length > 0 ? options.sort : [{ field: this.def.key, desc: false }];
+    } else {
+      const single = options.sort as PageSortOf<string>;
+      rawSorts = single.terms && single.terms.length > 0 ? single.terms : [single];
     }
-    const byKey = column.key === true;
     const s = this.def.statements;
+    const resolved: {
+      readonly column: TableColumn;
+      readonly desc: boolean;
+      readonly nulls: boolean;
+      readonly pageKey: string;
+    }[] = [];
+    const seen = new Set<string>();
+    let keyIndex = -1;
+    for (let i = 0; i < rawSorts.length; i++) {
+      const term = rawSorts[i]!;
+      const column = this.def.columns.find(c => c.name === term.field && (c.key || c.sortable));
+      if (!column) {
+        const fields = [this.def.key, ...this.def.columns.filter(c => c.sortable && !c.key).map(c => c.name)];
+        throw new Error(`orm: ${this.def.name} sorts by ${fields.join(', ')}, not ${JSON.stringify(term.field)}`);
+      }
+      if (seen.has(column.name)) {
+        throw new Error(`orm: ${this.def.name} sort repeats field ${JSON.stringify(column.name)}`);
+      }
+      seen.add(column.name);
+      if (column.key === true) keyIndex = i;
+      // A column that may be null orders its nulls last in either direction
+      // (D112), by statements the types carry since.
+      const nulls = column.key !== true && !column.required;
+      if (nulls && (!s.pageAfterNulls || !s.pageOrderNulls)) {
+        throw new Error(`orm: ${this.def.name}.${column.name} may be null, and these types hold no statement that pages by one: build them again`);
+      }
+      resolved.push({
+        column,
+        desc: Boolean(term.desc),
+        nulls,
+        pageKey: fill(this.clauses.pageKey, column.column),
+      });
+    }
+    const primary = resolved[0]!;
+    const hasKey = keyIndex >= 0;
+    const firstIsKey = keyIndex === 0;
     const args: unknown[] = [];
     const conditions = this.conditions(filter, args, 0);
     if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
-    const [comparison, direction] = options.sort?.desc ? ['<', 'DESC'] : ['>', 'ASC'];
-    // A column that may be null orders its nulls last in either direction
-    // (D112), by statements the types carry since.
-    const nulls = !byKey && !column.required;
-    if (nulls && (!s.pageAfterNulls || !s.pageOrderNulls)) {
-      throw new Error(`orm: ${this.def.name}.${column.name} may be null, and these types hold no statement that pages by one: build them again`);
-    }
+    const [comparison, direction] = primary.desc ? ['<', 'DESC'] : ['>', 'ASC'];
     let after: unknown;
     if (options.after) {
       const value = options.after[this.def.key];
@@ -2512,22 +2546,52 @@ class TableRepository implements PlainRepository<Values> {
       args.push(after);
       const placeholder = fill(this.clauses.placeholder, args.length);
       const afterKey = fill(s.pageAfterKey, comparison, placeholder);
-      const pageKey = fill(this.clauses.pageKey, column.column);
-      // The key's row gives the sort field's value. After a null come the
-      // nulls past the key; after a value, every null and the values past
-      // it.
-      let afterValue = fill(s.pageAfter, column.qualified, comparison, pageKey, placeholder, placeholder);
-      if (nulls) afterValue = fill(s.pageAfterNulls!, pageKey, placeholder, column.qualified, afterKey, column.qualified, afterValue);
-      conditions.push(byKey ? afterKey : afterValue);
+      if (firstIsKey) {
+        conditions.push(afterKey);
+      } else if (resolved.length === 1) {
+        // The key's row gives the sort field's value. After a null come the
+        // nulls past the key; after a value, every null and the values past
+        // it.
+        let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
+        if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
+        conditions.push(afterValue);
+      } else {
+        const pkPageKey = fill(this.clauses.pageKey, key.column);
+        const keysetTerms = hasKey
+          ? resolved.slice(0, keyIndex + 1)
+          : [...resolved, { column: key, desc: resolved[resolved.length - 1]!.desc, nulls: false, pageKey: pkPageKey }];
+        const branches: string[] = [];
+        const prefixes: string[] = [];
+        for (let i = 0; i < keysetTerms.length; i++) {
+          const t = keysetTerms[i]!;
+          const op = t.desc ? '<' : '>';
+          const afterTerm = t.nulls
+            ? `((${t.pageKey} IS NOT NULL AND ${t.column.qualified} IS NULL) OR (${t.column.qualified} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.column.qualified} ${op} ${t.pageKey}))`
+            : `${t.column.qualified} ${op} ${t.pageKey}`;
+          const eqTerm = t.nulls
+            ? `((${t.column.qualified} IS NULL AND ${t.pageKey} IS NULL) OR (${t.column.qualified} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.column.qualified} = ${t.pageKey}))`
+            : `${t.column.qualified} = ${t.pageKey}`;
+          branches.push(prefixes.length === 0 ? afterTerm : `(${prefixes.join(' AND ')} AND ${afterTerm})`);
+          if (i + 1 < keysetTerms.length) prefixes.push(eqTerm);
+        }
+        conditions.push(`EXISTS (SELECT 1 FROM ${this.def.table} AS page_key WHERE ${pkPageKey} = ${placeholder} AND (${branches.join(' OR ')}))`);
+      }
     }
-    let order = fill(nulls ? s.pageOrderNulls! : s.pageOrder, column.qualified, direction);
-    if (!byKey) order += fill(s.pageTiebreak, direction);
+    let order: string;
+    if (resolved.length === 1) {
+      order = fill(primary.nulls ? s.pageOrderNulls! : s.pageOrder, primary.column.qualified, direction);
+      if (!firstIsKey) order += fill(s.pageTiebreak, direction);
+    } else {
+      const parts = resolved.map(t => `${t.column.qualified} ${t.desc ? 'DESC' : 'ASC'}${t.nulls ? ' NULLS LAST' : ''}`);
+      if (!hasKey) parts.push(`${key.qualified} ${resolved[resolved.length - 1]!.desc ? 'DESC' : 'ASC'}`);
+      order = ` ORDER BY ${parts.join(', ')}`;
+    }
     // A page reads its rows' keys whatever it selects: the next key holds
     // the last one's.
     const selection = TableRepository.selects(options) ? this.selection(options, [], true) : undefined;
     const columns = selection ? this.selectText(selection) : s.qualifiedColumns;
     const { rows } = await run(this.runner, fill(s.page, columns, this.whereOf(conditions), order, limit + 1), args);
-    if (rows.length === 0 && options.after && !byKey) {
+    if (rows.length === 0 && options.after && !firstIsKey) {
       // A key whose row no longer exists places no row: only then is the
       // page empty without being the last.
       const exists = await run(this.runner, s.pageKeyExists, [after]);

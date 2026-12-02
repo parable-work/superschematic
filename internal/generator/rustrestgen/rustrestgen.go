@@ -52,6 +52,9 @@ type EndpointInfo struct {
 	// Args carry the page asked for, read from the cursor and limit query
 	// parameters, and it returns a page of the list it declares.
 	Page *PageInfo
+	// Sort is an unpaged list operation's SortBy argument (D60, amended),
+	// nil for paged operations (which carry Page.Sort) and unsorted ones.
+	Sort *SortInfo
 	// Filter is the operation's FilterBy (D106), nil for every other: its
 	// Args carry what the request filters by, typed, read from the bracket
 	// form's query parameters after the operation's own.
@@ -278,18 +281,38 @@ func (e EndpointInfo) SnakeName() string {
 	return e.ImplementationsField() + "_" + e.FunctionName
 }
 
+// SortInfo is an unpaged list operation's SortBy argument (D60, amended).
+type SortInfo struct {
+	Param   string
+	Field   string
+	Fields  []string
+	Default string
+}
+
+// SpecExpr is the SortSpec expression for the route's standalone SortBy.
+func (s SortInfo) SpecExpr() string {
+	fields := make([]string, len(s.Fields))
+	for i, field := range s.Fields {
+		fields[i] = rustString(field)
+	}
+	if s.Default == "" {
+		return fmt.Sprintf("SortSpec::optional(%s, &[%s])", rustString(s.Param), strings.Join(fields, ", "))
+	}
+	return fmt.Sprintf("SortSpec::new(%s, &[%s], %s)", rustString(s.Param), strings.Join(fields, ", "), rustString(s.Default))
+}
+
 // HasArgs reports whether the implementation method takes an Args struct:
-// a paged operation's holds its page, and a filtered one's its filter,
-// even without an argument.
+// a paged operation's holds its page, an unpaged sorted one's its sort,
+// and a filtered one's its filter, even without another argument.
 func (e EndpointInfo) HasArgs() bool {
-	return e.Input != nil || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Filter != nil
+	return e.Input != nil || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
 }
 
 // ReadsQuery reports whether the handler's decode function reads the query
-// string: for a query argument, for the filters, or for the page's cursor
-// and limit.
+// string: for a query argument, for the filters, for an unpaged sort, or
+// for the page's cursor and limit.
 func (e EndpointInfo) ReadsQuery() bool {
-	return len(e.QueryArgs) > 0 || e.Page != nil || e.Filter != nil
+	return len(e.QueryArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
 }
 
 // DecodeSteps are what the handler's decode function reads, in its order,
@@ -301,6 +324,8 @@ func (e EndpointInfo) DecodeSteps() string {
 	}
 	if e.Page != nil {
 		steps = append(steps, "the page")
+	} else if e.Sort != nil {
+		steps = append(steps, "the sort")
 	}
 	return strings.Join(append(steps, "input"), ", ") + ", then body fields"
 }
@@ -701,6 +726,17 @@ func (o *APIOutput) HasPages() bool {
 func (o *APIOutput) HasSortedPages() bool {
 	for _, endpoint := range o.Endpoints {
 		if endpoint.Page != nil && endpoint.Page.Sort != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// HasUnpagedSorts reports whether a mounted operation declares SortBy without
+// @paginated (D60, amended): the router then names the runtime's SortSpec.
+func (o *APIOutput) HasUnpagedSorts() bool {
+	for _, endpoint := range o.Endpoints {
+		if endpoint.Sort != nil {
 			return true
 		}
 	}

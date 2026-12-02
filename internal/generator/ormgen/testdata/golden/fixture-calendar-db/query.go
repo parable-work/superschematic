@@ -295,6 +295,77 @@ type ArrayDecimalFilter struct {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -462,22 +533,45 @@ const (
 )
 
 // BookingSort is the order FindPage reads Booking rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type BookingSort struct {
 	Field BookingSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []BookingSort
 }
 
-// ParseBookingSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Booking cannot be sorted by.
+// ParseBookingSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Booking cannot be sorted by.
 func ParseBookingSort(text string) (BookingSort, error) {
-	parsed := BookingSort{Field: BookingSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case BookingSortById, BookingSortByTitle, BookingSortBySlotStart, BookingSortBySlotEnd, BookingSortByHoldsState, BookingSortByStatus, BookingSortByStatusEnteredAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[BookingSortField]bool, len(parts))
+	terms := make([]BookingSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return BookingSort{}, fmt.Errorf("orm: Booking sorts by id, title, slotStart, slotEnd, holdsState, status and statusEnteredAt, not %q", text)
+		}
+		parsed := BookingSort{Field: BookingSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case BookingSortById, BookingSortByTitle, BookingSortBySlotStart, BookingSortBySlotEnd, BookingSortByHoldsState, BookingSortByStatus, BookingSortByStatusEnteredAt:
+		default:
+			return BookingSort{}, fmt.Errorf("orm: Booking sorts by id, title, slotStart, slotEnd, holdsState, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return BookingSort{}, fmt.Errorf("orm: Booking sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return BookingSort{}, fmt.Errorf("orm: Booking sorts by id, title, slotStart, slotEnd, holdsState, status and statusEnteredAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // BookingUniqueKey names a unique key of Booking that UpsertOne and
@@ -523,6 +617,9 @@ type BookingPageOptions struct {
 	Fields BookingFields
 	// Sort is the order the rows are read in.
 	Sort BookingSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []BookingSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *BookingPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -643,22 +740,45 @@ const (
 )
 
 // DeskSort is the order FindPage reads Desk rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type DeskSort struct {
 	Field DeskSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []DeskSort
 }
 
-// ParseDeskSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Desk cannot be sorted by.
+// ParseDeskSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Desk cannot be sorted by.
 func ParseDeskSort(text string) (DeskSort, error) {
-	parsed := DeskSort{Field: DeskSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case DeskSortById, DeskSortByTitle:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[DeskSortField]bool, len(parts))
+	terms := make([]DeskSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return DeskSort{}, fmt.Errorf("orm: Desk sorts by id and title, not %q", text)
+		}
+		parsed := DeskSort{Field: DeskSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case DeskSortById, DeskSortByTitle:
+		default:
+			return DeskSort{}, fmt.Errorf("orm: Desk sorts by id and title, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return DeskSort{}, fmt.Errorf("orm: Desk sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return DeskSort{}, fmt.Errorf("orm: Desk sorts by id and title, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // DeskUniqueKey names a unique key of Desk that UpsertOne and
@@ -704,6 +824,9 @@ type DeskPageOptions struct {
 	Fields DeskFields
 	// Sort is the order the rows are read in.
 	Sort DeskSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []DeskSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *DeskPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

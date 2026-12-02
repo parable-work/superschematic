@@ -1839,4 +1839,176 @@ mod tests {
         assert_eq!(found.rows.len(), 1);
         assert_eq!(found.rows[0]["title"], "Alpha");
     }
+
+    #[test]
+    fn find_page_sorts_by_multiple_fields_with_mixed_directions_and_nulls_last() {
+        let mut value: Value = serde_json::from_str(NOTE).unwrap();
+        value["tables"][0]["columns"] = serde_json::json!([
+            {"name": "id", "column": "id", "field": "id", "qualified": "note.id", "key": true, "required": true, "sortable": true},
+            {"name": "rank", "column": "rank", "field": "rank", "qualified": "note.rank", "required": true, "sortable": true},
+            {"name": "due", "column": "due", "field": "due", "qualified": "note.due", "required": false, "sortable": true},
+            {"name": "title", "column": "title", "field": "title", "qualified": "note.title", "required": true, "sortable": true}
+        ]);
+        value["tables"][0]["statements"]["columns"] =
+            Value::from(r#""id", "rank", "due", "title""#);
+        value["tables"][0]["statements"]["qualifiedColumns"] =
+            Value::from(r#"note."id", note."rank", note."due", note."title""#);
+        value["tables"][0]["statements"]["page"] = Value::from("SELECT %s FROM note%s%s LIMIT %d");
+        value["tables"][0]["statements"]["pageAfterKey"] = Value::from("note.id %s %s");
+        value["tables"][0]["statements"]["pageAfter"] = Value::from(
+            "(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)",
+        );
+        value["tables"][0]["statements"]["pageAfterNulls"] = Value::from(
+            "CASE (SELECT %s IS NULL FROM note AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        );
+        value["tables"][0]["statements"]["pageOrder"] = Value::from(" ORDER BY %s %s");
+        value["tables"][0]["statements"]["pageOrderNulls"] =
+            Value::from(" ORDER BY %s %s NULLS LAST");
+        value["tables"][0]["statements"]["pageTiebreak"] = Value::from(", note.id %s");
+        value["tables"][0]["statements"]["pageKeyExists"] =
+            Value::from("SELECT EXISTS (SELECT 1 FROM note WHERE note.id = ?1)");
+        let definition = Definition::parse(&value.to_string()).unwrap();
+
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE note (id TEXT PRIMARY KEY, rank INTEGER NOT NULL, due TEXT, title TEXT NOT NULL); \
+                 INSERT INTO note (id, rank, due, title) VALUES \
+                 ('t1', 2, '2026-05-02', 'Beta'), \
+                 ('t2', 2, '2026-05-01', 'Alpha'), \
+                 ('t3', 2, NULL, 'Gamma'), \
+                 ('t4', 2, NULL, 'Delta'), \
+                 ('t5', 1, '2026-05-03', 'Epsilon'), \
+                 ('t6', 1, NULL, 'Zeta');",
+            )
+            .unwrap();
+
+        let orm = Repositories::new(&connection, &definition).unwrap();
+        let repo = orm.table("Note").unwrap();
+
+        let walk = |sorts: Vec<super::super::OrderBy>, limit: u32| -> Vec<Vec<String>> {
+            let mut pages = Vec::new();
+            let mut after = None;
+            while pages.len() < 10 {
+                let page = repo
+                    .find_page(
+                        None,
+                        &PageOptions {
+                            sorts: sorts.clone(),
+                            after,
+                            limit: Some(limit),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                pages.push(
+                    page.rows
+                        .iter()
+                        .map(|r| r["title"].as_str().unwrap().to_owned())
+                        .collect(),
+                );
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            pages
+        };
+
+        let pages = walk(
+            vec![
+                super::super::OrderBy {
+                    field: "rank".to_owned(),
+                    desc: true,
+                },
+                super::super::OrderBy {
+                    field: "due".to_owned(),
+                    desc: false,
+                },
+                super::super::OrderBy {
+                    field: "title".to_owned(),
+                    desc: true,
+                },
+            ],
+            2,
+        );
+        assert_eq!(
+            pages,
+            vec![
+                vec!["Alpha", "Beta"],
+                vec!["Gamma", "Delta"],
+                vec!["Epsilon", "Zeta"],
+            ]
+        );
+
+        let single_pages = walk(
+            vec![
+                super::super::OrderBy {
+                    field: "due".to_owned(),
+                    desc: true,
+                },
+                super::super::OrderBy {
+                    field: "title".to_owned(),
+                    desc: false,
+                },
+            ],
+            1,
+        );
+        assert_eq!(
+            single_pages,
+            vec![
+                vec!["Epsilon"],
+                vec!["Beta"],
+                vec!["Alpha"],
+                vec!["Delta"],
+                vec!["Gamma"],
+                vec!["Zeta"],
+            ]
+        );
+
+        // Missing cursor row returns Error::PageKey under multi-field sort.
+        let missing = repo
+            .find_page(
+                None,
+                &PageOptions {
+                    sorts: vec![
+                        super::super::OrderBy {
+                            field: "rank".to_owned(),
+                            desc: true,
+                        },
+                        super::super::OrderBy {
+                            field: "title".to_owned(),
+                            desc: false,
+                        },
+                    ],
+                    after: Some(Value::from("missing")),
+                    limit: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(missing, Error::PageKey(_)), "{missing:?}");
+
+        // Duplicate field is refused as Error::Invalid.
+        let dup = repo
+            .find_page(
+                None,
+                &PageOptions {
+                    sorts: vec![
+                        super::super::OrderBy {
+                            field: "rank".to_owned(),
+                            desc: true,
+                        },
+                        super::super::OrderBy {
+                            field: "rank".to_owned(),
+                            desc: false,
+                        },
+                    ],
+                    limit: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(dup, Error::Invalid(_)), "{dup:?}");
+    }
 }

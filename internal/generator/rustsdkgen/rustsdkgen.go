@@ -207,6 +207,14 @@ type EndpointInfo struct {
 	FilterStructName string
 	FilterFieldName  string
 	FilterFields     []FilterField
+	// Sort is the operation's SortBy (D60, amended), nil for an operation
+	// without one. Its method takes the sort typed, SortStructName
+	// (ListItemsSort) holding one or more SortTermEnumName
+	// (ListItemsSortTerm) values, serialized as comma-separated wire text.
+	Sort             *apigen.PageSort
+	SortTermEnumName string
+	SortStructName   string
+	SortTerms        []SortTerm
 	// SupportsListAll marks limit/offset-paginated list endpoints that emit
 	// an auto-paginating `{method}_all` variant. Requires a schema-declared
 	// max on the `limit` query param so the generated page size matches the
@@ -264,6 +272,16 @@ type FilterField struct {
 	Nullable bool
 }
 
+// SortTerm is one allowed sort term of an operation's typed sort (D60, amended).
+type SortTerm struct {
+	// Variant is the Rust enum variant (NameAsc, NameDesc).
+	Variant string
+	// Wire is the wire query token ("name", "-name").
+	Wire string
+	// Field is the wire field name ("name").
+	Field string
+}
+
 // QueryParam represents a query string parameter.
 type QueryParam struct {
 	Name     string
@@ -275,6 +293,10 @@ type QueryParam struct {
 	// struct, and these are its members, each written in the bracket form
 	// rather than as one value.
 	FilterFields []FilterField
+	// IsSort marks the operation's typed sort parameter (D60, amended):
+	// RustType is the sort struct, omitted when empty and serialized via
+	// Display as comma-separated wire terms.
+	IsSort bool
 	// IsArray marks a list parameter (QueryParam<T[]>), sent as one
 	// comma-separated value (?name=a,b). An empty list is left out, the
 	// route refusing a present empty value, and a required one is refused.
@@ -783,11 +805,14 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		})
 	}
 
+	methodPrefix := toRustTypeName(ep.Name)
 	queryParams := make([]QueryParam, 0, len(ep.QueryParams))
 	hasRequiredQueryParams := false
 	for _, param := range ep.QueryParams {
 		rustType := mapURLParamToRust(param.Type)
-		if param.IsArray {
+		if param.Sort != nil {
+			rustType = methodPrefix + "Sort"
+		} else if param.IsArray {
 			rustType = "Vec<" + rustType + ">"
 		}
 		queryParams = append(queryParams, QueryParam{
@@ -798,6 +823,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 			IsArray:    param.IsArray,
 			ItemIsText: param.IsArray && sendsText(param),
 			ValueRules: runtimeRules(param.ValueRules),
+			IsSort:     param.Sort != nil,
 		})
 		if param.Required {
 			hasRequiredQueryParams = true
@@ -805,7 +831,6 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	}
 	// The filter (D106) is the query struct's field after the operation's
 	// own and before a page's cursor and limit.
-	methodPrefix := toRustTypeName(ep.Name)
 	var filterFields []FilterField
 	if ep.Filter != nil {
 		filterFields = convertFilterFields(ep.Filter)
@@ -915,6 +940,13 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		converted.FilterFieldName = toRustFieldName(ep.Filter.Argument)
 		converted.QueryDerivesDefault = !hasRequiredQueryParams
 	}
+	if ep.Sort != nil {
+		converted.Sort = ep.Sort
+		converted.SortTermEnumName = methodPrefix + "SortTerm"
+		converted.SortStructName = methodPrefix + "Sort"
+		converted.SortTerms = convertSortTerms(ep.Sort)
+		converted.QueryDerivesDefault = !hasRequiredQueryParams
+	}
 	if ep.Page != nil {
 		converted.Page = ep.Page
 		converted.PageItemRustType = outputType(ep.OutputType, ep.OutputArrayDepth()-1, false, false)
@@ -923,6 +955,20 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		converted.QueryDerivesDefault = !hasRequiredQueryParams
 	}
 	return converted
+}
+
+// convertSortTerms returns the ascending and descending Rust enum terms for
+// each field in an operation's SortBy, preserving field order.
+func convertSortTerms(sort *apigen.PageSort) []SortTerm {
+	terms := make([]SortTerm, 0, len(sort.Fields)*2)
+	for _, field := range sort.Fields {
+		base := toRustTypeName(field)
+		terms = append(terms,
+			SortTerm{Variant: base + "Asc", Wire: field, Field: field},
+			SortTerm{Variant: base + "Desc", Wire: "-" + field, Field: field},
+		)
+	}
+	return terms
 }
 
 // convertFilterFields are the members of an operation's typed filter

@@ -216,21 +216,43 @@ var documentListEntrySortColumns = map[DocumentListEntrySortField]struct {
 }
 
 // DocumentListEntrySort is the order FindPage reads DocumentListEntry rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type DocumentListEntrySort struct {
 	Field DocumentListEntrySortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []DocumentListEntrySort
 }
 
-// ParseDocumentListEntrySort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field DocumentListEntry cannot be sorted by.
+// ParseDocumentListEntrySort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field DocumentListEntry cannot be sorted by.
 func ParseDocumentListEntrySort(text string) (DocumentListEntrySort, error) {
-	parsed := DocumentListEntrySort{Field: DocumentListEntrySortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	if _, ok := documentListEntrySortColumns[parsed.Field]; ok {
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[DocumentListEntrySortField]bool, len(parts))
+	terms := make([]DocumentListEntrySort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return DocumentListEntrySort{}, fmt.Errorf("orm: DocumentListEntry sorts by id and title, not %q", text)
+		}
+		parsed := DocumentListEntrySort{Field: DocumentListEntrySortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		if _, ok := documentListEntrySortColumns[parsed.Field]; !ok {
+			return DocumentListEntrySort{}, fmt.Errorf("orm: DocumentListEntry sorts by id and title, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return DocumentListEntrySort{}, fmt.Errorf("orm: DocumentListEntry sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return DocumentListEntrySort{}, fmt.Errorf("orm: DocumentListEntry sorts by id and title, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // DocumentListEntryPageKey is the position of a DocumentListEntry row in a FindPage order:
@@ -253,6 +275,9 @@ func (k *DocumentListEntryPageKey) arg() (any, error) {
 type DocumentListEntryPageOptions struct {
 	// Sort is the order the rows are read in.
 	Sort DocumentListEntrySort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []DocumentListEntrySort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *DocumentListEntryPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -363,19 +388,52 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = DocumentListEntrySortById
+	var rawSorts []DocumentListEntrySort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, DocumentListEntrySort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, DocumentListEntrySort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := documentListEntrySortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: DocumentListEntry sorts by id and title, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[DocumentListEntrySortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = DocumentListEntrySortById
+		}
+		column, ok := documentListEntrySortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: DocumentListEntry sorts by id and title, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: DocumentListEntry sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == DocumentListEntrySortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
 	}
-	byKey := field == DocumentListEntrySortById
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := documentListEntrySortColumns[DocumentListEntrySortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
+	}
 	var args []interface{}
 	conditions := withAccess(ctx, "DocumentListEntry", filter.conditions(&args, 0), &args)
 	comparison, direction := ">", "ASC"
-	if opts.Sort.Desc {
+	if terms[0].desc {
 		comparison, direction = "<", "DESC"
 	}
 	var key any
@@ -387,31 +445,38 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
 		afterKey := fmt.Sprintf(`document_list.id %s %s`, comparison, placeholder)
-		if byKey {
+		if firstIsKey {
 			conditions = append(conditions, afterKey)
-		} else {
+		} else if len(terms) == 1 {
 			after := fmt.Sprintf(`(%s, document_list.id) %s ((SELECT %s FROM document_list AS page_key WHERE page_key.id = %s), %s)`,
-				column.sql, comparison, column.key, placeholder, placeholder)
-			if column.nulls {
+				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+			if terms[0].nulls {
 				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM document_list AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					column.key, placeholder, column.sql, afterKey, column.sql, after)
+					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
 			}
 			conditions = append(conditions, after)
+		} else {
+			conditions = append(conditions, pageMultiAfter(`document_list`, `page_key.id`, placeholder, keysetTerms))
 		}
 	}
-	orderByClause := fmt.Sprintf(" ORDER BY %s %s", column.sql, direction)
-	if column.nulls {
-		orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", column.sql, direction)
-	}
-	if !byKey {
-		orderByClause += fmt.Sprintf(`, document_list.id %s`, direction)
+	var orderByClause string
+	if len(terms) == 1 {
+		orderByClause = fmt.Sprintf(" ORDER BY %s %s", terms[0].sql, direction)
+		if terms[0].nulls {
+			orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)
+		}
+		if !firstIsKey {
+			orderByClause += fmt.Sprintf(`, document_list.id %s`, direction)
+		}
+	} else {
+		orderByClause = pageMultiOrder(terms, hasKey, `document_list.id`)
 	}
 	query := fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT %d`, `"document_list"."id", "document_list"."title"`, documentListEntryWhere(conditions), orderByClause, limit+1)
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 && opts.After != nil && !byKey {
+	if len(rows) == 0 && opts.After != nil && !firstIsKey {
 		// A key whose row no longer exists places no row: only then is the
 		// page empty without being the last.
 		exists, err := r.q.Query(ctx, `SELECT EXISTS (SELECT 1 FROM document_list WHERE document_list.id = $1)`, key)

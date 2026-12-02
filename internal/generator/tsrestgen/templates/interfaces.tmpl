@@ -106,6 +106,9 @@ export interface {{ .ArgsTypeName }} {
   /** The page asked for (D60): the cursor of the page before, absent for the first page, and the limit, 1 to {{ .Page.MaxLimit }}, {{ .Page.DefaultLimit }} when the caller sends none. */
 {{- end }}
   page: PageRequest;
+{{- else if .Sort }}
+  /** The sort asked for (SortBy, D60 amended): one or more terms of {{ join .Sort.Fields ", " }}{{ if .Sort.Default }}, defaulting to {{ .Sort.Default }} when absent{{ else }}, undefined when absent{{ end }}. */
+  {{ .Sort.TSName }}?: PageSort;
 {{- end }}
 }
 {{- else }}

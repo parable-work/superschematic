@@ -182,6 +182,21 @@ func (b *builder) params(ep apigen.EndpointInfo, info *EndpointInfo) error {
 	if err := b.filter(ep, info, prefix, fields); err != nil {
 		return err
 	}
+	// An unpaged list's SortBy reaches the implementation as Option<Sort>
+	// under its argument's field name (D60, amended).
+	if ep.Page == nil && ep.Sort != nil {
+		field := rustutil.Identifier(ep.Sort.Param, "sort")
+		if other, taken := fields[field]; taken {
+			return fmt.Errorf("rustrestgen: operation %s.%s arguments %s and %s are both the Rust field %s", ep.Namespace, ep.Name, other, ep.Sort.Param, field)
+		}
+		fields[field] = ep.Sort.Param
+		info.Sort = &SortInfo{
+			Param:   ep.Sort.Param,
+			Field:   field,
+			Fields:  ep.Sort.Fields,
+			Default: ep.Sort.Default,
+		}
+	}
 	scalarPlace := inBody
 	if strings.EqualFold(ep.Method, "GET") {
 		scalarPlace = inQuery

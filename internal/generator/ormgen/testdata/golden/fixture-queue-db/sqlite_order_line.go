@@ -604,13 +604,47 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = OrderLineSortById
+	var rawSorts []OrderLineSort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, OrderLineSort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, OrderLineSort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := orderLineSortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: OrderLine sorts by id, quantity and note, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[OrderLineSortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = OrderLineSortById
+		}
+		column, ok := orderLineSortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: OrderLine sorts by id, quantity and note, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: OrderLine sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == OrderLineSortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
+	}
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := orderLineSortColumns[OrderLineSortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
 	}
 	var after any
 	if opts.After != nil {
@@ -625,7 +659,53 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 	}
 	var args []any
 	conditions := filter.sqliteConditions(&args)
-	records, err := orderLineSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: column.sql, key: column.key, nulls: column.nulls}, field == OrderLineSortById, opts.Sort.Desc, after, limit, opts.IncludeDeleted)
+	var records []sqliteRecord
+	var err error
+	if len(terms) == 1 {
+		records, err = orderLineSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+	} else {
+		if orderLineSQLite.softDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, orderLineSQLite.st.liveCondition)
+		}
+		if after != nil {
+			args = append(args, after)
+			placeholder := fmt.Sprintf("?%d", len(args))
+			if firstIsKey {
+				cmp := ">"
+				if terms[0].desc {
+					cmp = "<"
+				}
+				conditions = append(conditions, fmt.Sprintf(orderLineSQLite.st.pageAfterKey, cmp, placeholder))
+			} else {
+				conditions = append(conditions, pageMultiAfter(orderLineSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+			}
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
+		}
+		order := pageMultiOrder(terms, hasKey, `order_line.id`)
+		records, err = orderLineSQLite.query(ctx, r.q(), fmt.Sprintf(orderLineSQLite.st.page, orderLineSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
+			existsRows, existsErr := r.q().QueryContext(ctx, orderLineSQLite.st.pageKeyExists, after)
+			if existsErr != nil {
+				return nil, sqliteFailure(existsErr)
+			}
+			exists := false
+			if existsRows.Next() {
+				if scanErr := existsRows.Scan(&exists); scanErr != nil {
+					_ = existsRows.Close()
+					return nil, sqliteFailure(scanErr)
+				}
+			}
+			if closeErr := existsRows.Close(); closeErr != nil {
+				return nil, sqliteFailure(closeErr)
+			}
+			if !exists {
+				return nil, fmt.Errorf("%w: no OrderLine row has the key's id", ErrPageKey)
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

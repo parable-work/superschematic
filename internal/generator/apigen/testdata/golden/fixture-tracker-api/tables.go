@@ -967,7 +967,11 @@ func tableNotesListNotes(ctx context.Context, db orm.DatabaseInterface, filters 
 			}
 			where.AllOf = append(where.AllOf, orm.NoteFilter{AnyOf: []orm.NoteFilter{{Owner: &orm.UUIDFilter{Eq: &caller}}, {SharedWith: &orm.UUIDFilter{Eq: &caller}}}})
 		}
-		options := &orm.NotePageOptions{Fields: orm.NoteFields{}.All(), Limit: page.Limit, Sort: orm.NoteSort{Field: orm.NoteSortField(page.Sort.Field), Desc: page.Sort.Desc}}
+		sorts := make([]orm.NoteSort, 0, len(page.Sort.All()))
+		for _, term := range page.Sort.All() {
+			sorts = append(sorts, orm.NoteSort{Field: orm.NoteSortField(term.Field), Desc: term.Desc})
+		}
+		options := &orm.NotePageOptions{Fields: orm.NoteFields{}.All(), Limit: page.Limit, Sorts: sorts}
 		if page.Cursor != "" {
 			options.After = &orm.NotePageKey{}
 			if err := paging.DecodeCursor(page.Cursor, options.After); err != nil {
@@ -1258,7 +1262,11 @@ func tableIssuesListIssues(ctx context.Context, db orm.DatabaseInterface, TeamId
 		if filter := filters.CreatedBy; filter != nil {
 			where.CreatedBy = &orm.UUIDFilter{Eq: filter.Eq, Ne: filter.Ne, In: filter.In, NotIn: filter.NotIn}
 		}
-		options := &orm.IssuePageOptions{Fields: orm.IssueFields{}.All(), Limit: page.Limit, Sort: orm.IssueSort{Field: orm.IssueSortField(page.Sort.Field), Desc: page.Sort.Desc}}
+		sorts := make([]orm.IssueSort, 0, len(page.Sort.All()))
+		for _, term := range page.Sort.All() {
+			sorts = append(sorts, orm.IssueSort{Field: orm.IssueSortField(term.Field), Desc: term.Desc})
+		}
+		options := &orm.IssuePageOptions{Fields: orm.IssueFields{}.All(), Limit: page.Limit, Sorts: sorts}
 		if page.Cursor != "" {
 			options.After = &orm.IssuePageKey{}
 			if err := paging.DecodeCursor(page.Cursor, options.After); err != nil {

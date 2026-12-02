@@ -279,6 +279,8 @@ export const operationSpecs = {
 {{- end }}
 {{- if .Page }}
     page: {{ .PageSpecLiteral }},
+{{- else if .Sort }}
+    sort: {{ .Sort.SpecLiteral }},
 {{- end }}
 {{- if .OutputIsArrayOfArrays }}
     outputIsArrayOfArrays: true,
@@ -939,6 +941,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
 {{- if .Page }}
           page: readPage(ctx.query, operationSpecs.{{ .Key }}.page),
+{{- else if .Sort }}
+          {{ .Sort.TSName }}: readSort(ctx.query, operationSpecs.{{ .Key }}.sort),
 {{- end }}
         },
 {{- end }}

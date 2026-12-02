@@ -110,10 +110,15 @@ func TestValidateOperationPage(t *testing.T) {
 		{OperationPage{DefaultLimit: 50, MaxLimit: 10}, "Catalog.listItems: @paginated defaultLimit 50 is more than its maxLimit 10"},
 		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt"}, ""},
 		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "-placed_at2"}, ""},
-		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "--placedAt"}, `Catalog.listItems: @paginated defaultSort "--placedAt" is a field's name, or - and a field's name`},
-		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt,id"}, `Catalog.listItems: @paginated defaultSort "placedAt,id" is a field's name, or - and a field's name`},
-		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "+placedAt"}, `Catalog.listItems: @paginated defaultSort "+placedAt" is a field's name, or - and a field's name`},
-		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "-"}, `Catalog.listItems: @paginated defaultSort "-" is a field's name, or - and a field's name`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "-placedAt,id"}, ""},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt,-totalCents,id"}, ""},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "--placedAt"}, `Catalog.listItems: @paginated defaultSort "--placedAt" is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt,"}, `Catalog.listItems: @paginated defaultSort "placedAt," is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: ",placedAt"}, `Catalog.listItems: @paginated defaultSort ",placedAt" is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt,,id"}, `Catalog.listItems: @paginated defaultSort "placedAt,,id" is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "placedAt,-placedAt"}, `Catalog.listItems: @paginated defaultSort "placedAt,-placedAt" is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "+placedAt"}, `Catalog.listItems: @paginated defaultSort "+placedAt" is one or more comma-separated field names`},
+		{OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "-"}, `Catalog.listItems: @paginated defaultSort "-" is one or more comma-separated field names`},
 	} {
 		err := ValidateOperationPage("Catalog.listItems", &FieldDef{Page: &tc.page})
 		switch {
@@ -151,27 +156,41 @@ func TestSortValues(t *testing.T) {
 
 func TestParseSort(t *testing.T) {
 	for _, tc := range []struct {
-		text  string
-		field string
-		desc  bool
-		ok    bool
+		text string
+		want []SortTerm
+		ok   bool
 	}{
-		{"placedAt", "placedAt", false, true},
-		{"-placedAt", "placedAt", true, true},
-		{"_id", "_id", false, true},
-		{"-total_cents2", "total_cents2", true, true},
-		{"", "", false, false},
-		{"-", "", false, false},
-		{"--placedAt", "", false, false},
-		{"+placedAt", "", false, false},
-		{" placedAt", "", false, false},
-		{"placedAt,id", "", false, false},
-		{"2placedAt", "", false, false},
-		{"placed.at", "", false, false},
+		{"placedAt", []SortTerm{{Field: "placedAt", Desc: false}}, true},
+		{"-placedAt", []SortTerm{{Field: "placedAt", Desc: true}}, true},
+		{"_id", []SortTerm{{Field: "_id", Desc: false}}, true},
+		{"-total_cents2", []SortTerm{{Field: "total_cents2", Desc: true}}, true},
+		{"-placedAt,id", []SortTerm{{Field: "placedAt", Desc: true}, {Field: "id", Desc: false}}, true},
+		{"placedAt,-totalCents,id", []SortTerm{{Field: "placedAt"}, {Field: "totalCents", Desc: true}, {Field: "id"}}, true},
+		{"", nil, false},
+		{"-", nil, false},
+		{"--placedAt", nil, false},
+		{"+placedAt", nil, false},
+		{" placedAt", nil, false},
+		{"placedAt, id", nil, false},
+		{"placedAt,", nil, false},
+		{",placedAt", nil, false},
+		{"placedAt,,id", nil, false},
+		{"placedAt,placedAt", nil, false},
+		{"placedAt,-placedAt", nil, false},
+		{"2placedAt", nil, false},
+		{"placed.at", nil, false},
 	} {
-		field, desc, ok := ParseSort(tc.text)
-		if field != tc.field || desc != tc.desc || ok != tc.ok {
-			t.Errorf("ParseSort(%q) = %q, %v, %v; want %q, %v, %v", tc.text, field, desc, ok, tc.field, tc.desc, tc.ok)
+		got, ok := ParseSort(tc.text)
+		if !reflect.DeepEqual(got, tc.want) || ok != tc.ok {
+			t.Errorf("ParseSort(%q) = %+v, %v; want %+v, %v", tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+	if !ValidSortExpression("-placedAt,totalCents", []string{"placedAt", "totalCents"}) {
+		t.Error("ValidSortExpression rejected valid multi-field expression")
+	}
+	for _, bad := range []string{"", "placedAt,", "placedAt,-placedAt", "placedAt,unknown"} {
+		if ValidSortExpression(bad, []string{"placedAt", "totalCents"}) {
+			t.Errorf("ValidSortExpression(%q) = true, want false", bad)
 		}
 	}
 }

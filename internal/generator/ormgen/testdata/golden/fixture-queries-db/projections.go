@@ -470,21 +470,43 @@ var lineListEntrySortColumns = map[LineListEntrySortField]struct {
 }
 
 // LineListEntrySort is the order FindPage reads LineListEntry rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type LineListEntrySort struct {
 	Field LineListEntrySortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []LineListEntrySort
 }
 
-// ParseLineListEntrySort reads a sort as a page request writes it, "date" or
-// "-date": an error for a field LineListEntry cannot be sorted by.
+// ParseLineListEntrySort reads a sort as a page request writes it, "date",
+// "-date", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field LineListEntry cannot be sorted by.
 func ParseLineListEntrySort(text string) (LineListEntrySort, error) {
-	parsed := LineListEntrySort{Field: LineListEntrySortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	if _, ok := lineListEntrySortColumns[parsed.Field]; ok {
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[LineListEntrySortField]bool, len(parts))
+	terms := make([]LineListEntrySort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return LineListEntrySort{}, fmt.Errorf("orm: LineListEntry sorts by id, date, name, accountId, accountName, categoryId and categoryName, not %q", text)
+		}
+		parsed := LineListEntrySort{Field: LineListEntrySortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		if _, ok := lineListEntrySortColumns[parsed.Field]; !ok {
+			return LineListEntrySort{}, fmt.Errorf("orm: LineListEntry sorts by id, date, name, accountId, accountName, categoryId and categoryName, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return LineListEntrySort{}, fmt.Errorf("orm: LineListEntry sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return LineListEntrySort{}, fmt.Errorf("orm: LineListEntry sorts by id, date, name, accountId, accountName, categoryId and categoryName, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // LineListEntryPageKey is the position of a LineListEntry row in a FindPage order:
@@ -507,6 +529,9 @@ func (k *LineListEntryPageKey) arg() (any, error) {
 type LineListEntryPageOptions struct {
 	// Sort is the order the rows are read in.
 	Sort LineListEntrySort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []LineListEntrySort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *LineListEntryPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -614,19 +639,52 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = LineListEntrySortById
+	var rawSorts []LineListEntrySort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, LineListEntrySort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, LineListEntrySort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := lineListEntrySortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: LineListEntry sorts by id, date, name, accountId, accountName, categoryId and categoryName, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[LineListEntrySortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = LineListEntrySortById
+		}
+		column, ok := lineListEntrySortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: LineListEntry sorts by id, date, name, accountId, accountName, categoryId and categoryName, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: LineListEntry sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == LineListEntrySortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
 	}
-	byKey := field == LineListEntrySortById
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := lineListEntrySortColumns[LineListEntrySortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
+	}
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	comparison, direction := ">", "ASC"
-	if opts.Sort.Desc {
+	if terms[0].desc {
 		comparison, direction = "<", "DESC"
 	}
 	var key any
@@ -638,31 +696,38 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
 		afterKey := fmt.Sprintf(`line_list.id %s %s`, comparison, placeholder)
-		if byKey {
+		if firstIsKey {
 			conditions = append(conditions, afterKey)
-		} else {
+		} else if len(terms) == 1 {
 			after := fmt.Sprintf(`(%s, line_list.id) %s ((SELECT %s FROM line_list AS page_key WHERE page_key.id = %s), %s)`,
-				column.sql, comparison, column.key, placeholder, placeholder)
-			if column.nulls {
+				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+			if terms[0].nulls {
 				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM line_list AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					column.key, placeholder, column.sql, afterKey, column.sql, after)
+					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
 			}
 			conditions = append(conditions, after)
+		} else {
+			conditions = append(conditions, pageMultiAfter(`line_list`, `page_key.id`, placeholder, keysetTerms))
 		}
 	}
-	orderByClause := fmt.Sprintf(" ORDER BY %s %s", column.sql, direction)
-	if column.nulls {
-		orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", column.sql, direction)
-	}
-	if !byKey {
-		orderByClause += fmt.Sprintf(`, line_list.id %s`, direction)
+	var orderByClause string
+	if len(terms) == 1 {
+		orderByClause = fmt.Sprintf(" ORDER BY %s %s", terms[0].sql, direction)
+		if terms[0].nulls {
+			orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)
+		}
+		if !firstIsKey {
+			orderByClause += fmt.Sprintf(`, line_list.id %s`, direction)
+		}
+	} else {
+		orderByClause = pageMultiOrder(terms, hasKey, `line_list.id`)
 	}
 	query := fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT %d`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, lineListEntryWhere(conditions), orderByClause, limit+1)
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 && opts.After != nil && !byKey {
+	if len(rows) == 0 && opts.After != nil && !firstIsKey {
 		// A key whose row no longer exists places no row: only then is the
 		// page empty without being the last.
 		exists, err := r.q.Query(ctx, `SELECT EXISTS (SELECT 1 FROM line_list WHERE line_list.id = $1)`, key)

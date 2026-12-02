@@ -295,6 +295,77 @@ type ArrayDecimalFilter struct {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -398,22 +469,45 @@ const (
 )
 
 // CourierSort is the order FindPage reads Courier rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type CourierSort struct {
 	Field CourierSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []CourierSort
 }
 
-// ParseCourierSort reads a sort as a page request writes it, "name" or
-// "-name": an error for a field Courier cannot be sorted by.
+// ParseCourierSort reads a sort as a page request writes it, "name",
+// "-name", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Courier cannot be sorted by.
 func ParseCourierSort(text string) (CourierSort, error) {
-	parsed := CourierSort{Field: CourierSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case CourierSortById, CourierSortByName:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[CourierSortField]bool, len(parts))
+	terms := make([]CourierSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return CourierSort{}, fmt.Errorf("orm: Courier sorts by id and name, not %q", text)
+		}
+		parsed := CourierSort{Field: CourierSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case CourierSortById, CourierSortByName:
+		default:
+			return CourierSort{}, fmt.Errorf("orm: Courier sorts by id and name, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return CourierSort{}, fmt.Errorf("orm: Courier sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return CourierSort{}, fmt.Errorf("orm: Courier sorts by id and name, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // CourierUniqueKey names a unique key of Courier that UpsertOne and
@@ -459,6 +553,9 @@ type CourierPageOptions struct {
 	Fields CourierFields
 	// Sort is the order the rows are read in.
 	Sort CourierSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []CourierSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *CourierPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -630,22 +727,45 @@ const (
 )
 
 // DeliverySort is the order FindPage reads Delivery rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type DeliverySort struct {
 	Field DeliverySortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []DeliverySort
 }
 
-// ParseDeliverySort reads a sort as a page request writes it, "address" or
-// "-address": an error for a field Delivery cannot be sorted by.
+// ParseDeliverySort reads a sort as a page request writes it, "address",
+// "-address", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Delivery cannot be sorted by.
 func ParseDeliverySort(text string) (DeliverySort, error) {
-	parsed := DeliverySort{Field: DeliverySortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case DeliverySortById, DeliverySortByAddress, DeliverySortByPlanVersion, DeliverySortByAttempts, DeliverySortByProof, DeliverySortByRunVersion, DeliverySortByNote, DeliverySortByUpdatedAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[DeliverySortField]bool, len(parts))
+	terms := make([]DeliverySort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return DeliverySort{}, fmt.Errorf("orm: Delivery sorts by id, address, planVersion, attempts, proof, runVersion, note and updatedAt, not %q", text)
+		}
+		parsed := DeliverySort{Field: DeliverySortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case DeliverySortById, DeliverySortByAddress, DeliverySortByPlanVersion, DeliverySortByAttempts, DeliverySortByProof, DeliverySortByRunVersion, DeliverySortByNote, DeliverySortByUpdatedAt:
+		default:
+			return DeliverySort{}, fmt.Errorf("orm: Delivery sorts by id, address, planVersion, attempts, proof, runVersion, note and updatedAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return DeliverySort{}, fmt.Errorf("orm: Delivery sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return DeliverySort{}, fmt.Errorf("orm: Delivery sorts by id, address, planVersion, attempts, proof, runVersion, note and updatedAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // DeliveryUniqueKey names a unique key of Delivery that UpsertOne and
@@ -691,6 +811,9 @@ type DeliveryPageOptions struct {
 	Fields DeliveryFields
 	// Sort is the order the rows are read in.
 	Sort DeliverySort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []DeliverySort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *DeliveryPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -827,22 +950,45 @@ const (
 )
 
 // DepotSort is the order FindPage reads Depot rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type DepotSort struct {
 	Field DepotSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []DepotSort
 }
 
-// ParseDepotSort reads a sort as a page request writes it, "name" or
-// "-name": an error for a field Depot cannot be sorted by.
+// ParseDepotSort reads a sort as a page request writes it, "name",
+// "-name", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Depot cannot be sorted by.
 func ParseDepotSort(text string) (DepotSort, error) {
-	parsed := DepotSort{Field: DepotSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case DepotSortById, DepotSortByName, DepotSortByCapacity, DepotSortByRevision:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[DepotSortField]bool, len(parts))
+	terms := make([]DepotSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return DepotSort{}, fmt.Errorf("orm: Depot sorts by id, name, capacity and revision, not %q", text)
+		}
+		parsed := DepotSort{Field: DepotSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case DepotSortById, DepotSortByName, DepotSortByCapacity, DepotSortByRevision:
+		default:
+			return DepotSort{}, fmt.Errorf("orm: Depot sorts by id, name, capacity and revision, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return DepotSort{}, fmt.Errorf("orm: Depot sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return DepotSort{}, fmt.Errorf("orm: Depot sorts by id, name, capacity and revision, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // DepotUniqueKey names a unique key of Depot that UpsertOne and
@@ -888,6 +1034,9 @@ type DepotPageOptions struct {
 	Fields DepotFields
 	// Sort is the order the rows are read in.
 	Sort DepotSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []DepotSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *DepotPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -1025,22 +1174,45 @@ const (
 )
 
 // ParcelSort is the order FindPage reads Parcel rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type ParcelSort struct {
 	Field ParcelSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []ParcelSort
 }
 
-// ParseParcelSort reads a sort as a page request writes it, "trackingCode" or
-// "-trackingCode": an error for a field Parcel cannot be sorted by.
+// ParseParcelSort reads a sort as a page request writes it, "trackingCode",
+// "-trackingCode", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Parcel cannot be sorted by.
 func ParseParcelSort(text string) (ParcelSort, error) {
-	parsed := ParcelSort{Field: ParcelSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case ParcelSortById, ParcelSortByTrackingCode, ParcelSortByWeightGrams, ParcelSortByNote, ParcelSortByVersion:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[ParcelSortField]bool, len(parts))
+	terms := make([]ParcelSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return ParcelSort{}, fmt.Errorf("orm: Parcel sorts by id, trackingCode, weightGrams, note and version, not %q", text)
+		}
+		parsed := ParcelSort{Field: ParcelSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case ParcelSortById, ParcelSortByTrackingCode, ParcelSortByWeightGrams, ParcelSortByNote, ParcelSortByVersion:
+		default:
+			return ParcelSort{}, fmt.Errorf("orm: Parcel sorts by id, trackingCode, weightGrams, note and version, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return ParcelSort{}, fmt.Errorf("orm: Parcel sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return ParcelSort{}, fmt.Errorf("orm: Parcel sorts by id, trackingCode, weightGrams, note and version, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // ParcelUniqueKey names a unique key of Parcel that UpsertOne and
@@ -1087,6 +1259,9 @@ type ParcelPageOptions struct {
 	Fields ParcelFields
 	// Sort is the order the rows are read in.
 	Sort ParcelSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []ParcelSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *ParcelPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

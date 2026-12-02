@@ -890,7 +890,9 @@ func TestGenerateFindPage(t *testing.T) {
 		"TenantSortByName:      {`tenant.\"name\"`, `page_key.\"name\"`, false},",
 		"TenantSortByUpdatedAt: {`tenant.updated_at`, `page_key.updated_at`, true},",
 		"after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM tenant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,",
-		`orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", column.sql, direction)`,
+		`orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)`,
+		"orderByClause = pageMultiOrder(terms, hasKey, `tenant.id`)",
+		"conditions = append(conditions, pageMultiAfter(`tenant`, `page_key.id`, placeholder, keysetTerms))",
 		"func (r *TenantRepository) FindPage(ctx context.Context, filter *TenantFilter, opts *TenantPageOptions) (*TenantPage, error) {",
 		"column, ok := tenantSortColumns[field]",
 		"afterKey := fmt.Sprintf(`tenant.id %s %s`, comparison, placeholder)",
@@ -1041,7 +1043,8 @@ func TestSortableColumns(t *testing.T) {
 	for _, want := range []string{
 		"EntrySortByRank:      {`entry.rank`, `page_key.rank`, false},",
 		"EntrySortBySubtitle:  {`entry.subtitle`, `page_key.subtitle`, true},",
-		"byKey := field == EntrySortByEntryId",
+		"if field == EntrySortByEntryId {",
+		"firstIsKey := keyIndex == 0",
 		"FROM entry AS page_key WHERE page_key.entry_id = %s",
 	} {
 		if !strings.Contains(string(repository), want) {

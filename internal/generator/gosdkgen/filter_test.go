@@ -44,7 +44,7 @@ func TestFilteredMethodsTakeATypedFilter(t *testing.T) {
 		structName, goName, queryStruct string
 		queryParams                     int
 	}{
-		"ListParts": {"CatalogListPartsFilter", "Filter", "CatalogListPartsQueryParams", 1},
+		"ListParts": {"CatalogListPartsFilter", "Filter", "CatalogListPartsQueryParams", 0},
 		"FindParts": {"CatalogFindPartsFilter", "Where", "CatalogFindPartsQueryParams", 0},
 	}
 	for _, ep := range sdkOutput.Namespaces[0].Endpoints {

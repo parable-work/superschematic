@@ -134,8 +134,11 @@ func TestPagedMethodsTakeCursorAndLimit(t *testing.T) {
 			t.Errorf("%s limit = %+v", tc.method, limit)
 		}
 	}
-	if !hasMethodParam(endpoints["list_items"], "sort: str | None = None") {
-		t.Errorf("list_items has no parameter sort: str | None = None")
+	if !hasMethodParam(endpoints["list_items"], "sort: ListItemsSort | None = None") {
+		t.Errorf("list_items has no parameter sort: ListItemsSort | None = None")
+	}
+	if !hasMethodParam(endpoints["list_parts"], "sort: ListPartsSort | None = None") {
+		t.Errorf("list_parts has no parameter sort: ListPartsSort | None = None")
 	}
 	for method, first := range map[string]string{"list_items": "sort", "list_tags": "cursor", "list_parts": "sort"} {
 		var keywords []string
@@ -420,12 +423,14 @@ class Handler(BaseHTTPRequestHandler):
         cursor = query.get("cursor", [None])[0]
         if url.path == "/api/items":
             limit = int(query.get("limit", ["2"])[0])
-            # A sort orders the items by its field, ties by id, either way.
+            # A sort orders the items by its terms in order, ties by id.
             order = ITEMS
             sort = query.get("sort", [None])[0]
             if sort is not None:
-                field = sort.removeprefix("-")
-                order = sorted(ITEMS, key=lambda item: (item[field], item["id"]), reverse=sort.startswith("-"))
+                order = sorted(ITEMS, key=lambda item: item["id"])
+                for term in reversed(sort.split(",")):
+                    field = term.removeprefix("-")
+                    order = sorted(order, key=lambda item: item[field], reverse=term.startswith("-"))
             start = 0
             if cursor is not None:
                 try:
@@ -519,7 +524,7 @@ assert [query for _, query in requests[before:]] == [
 assert names_of(catalog.list_items_all(cursor=second.next)) == NAMES[4:]
 
 # A sort is sent with every page the iterator asks for (D60, amended), as
-# the str it is.
+# a single term or a comma-separated sequence of terms.
 before = len(requests)
 assert names_of(catalog.list_items_all(sort="-name", limit=2)) == NAMES[::-1]
 assert [query for _, query in requests[before:]] == [
@@ -527,6 +532,9 @@ assert [query for _, query in requests[before:]] == [
     {"sort": ["-name"], "limit": ["2"], "cursor": [encode_cursor({"id": ITEMS[3]["id"]})]},
     {"sort": ["-name"], "limit": ["2"], "cursor": [encode_cursor({"id": ITEMS[1]["id"]})]},
 ], requests[before:]
+before = len(requests)
+assert names_of(catalog.list_items(sort=["-name", "sku"], limit=2).items) == NAMES[::-1][:2]
+assert requests[before:] == [("/api/items", {"sort": ["-name,sku"], "limit": ["2"]})], requests[before:]
 assert [str(item) for item in catalog.list_tags().items] == ["blue", "green"]
 
 # An error raises where the iteration reaches it, after the items before it.
@@ -950,5 +958,148 @@ assert [type(item) for item in page.items] == [types_package.Page], page.items
 assert page.items[0].title == "Anvils" and page.next is None, page
 one = catalog.get_page(GUIDE["id"])
 assert isinstance(one, types_package.Page) and one.title == "Anvils", one
+server.shutdown()
+`
+
+// TestTypedSortOnPagedAndUnpagedListsRuns verifies that both paged and unpaged
+// sorted lists emit typed SortTerm/Sort aliases and serialize single terms and
+// multi-field sequences to comma-separated query parameters at runtime.
+func TestTypedSortOnPagedAndUnpagedListsRuns(t *testing.T) {
+	schema, _ := loadPagedAPI(t)
+	for _, set := range schema.OperationSets {
+		if set.Name != "Catalog" {
+			continue
+		}
+		set.Operations = append(set.Operations, &ir.FieldDef{
+			Name:       "listAllItems",
+			Comment:    "All items without pagination, optionally sorted.",
+			TypeRef:    ir.TypeRef{Name: "ItemView", IsArray: true},
+			Required:   true,
+			HTTPMethod: "GET",
+			RestPath:   "items/all",
+			Arguments: []*ir.ArgumentDef{{
+				Name:    "sort",
+				TypeRef: ir.TypeRef{Name: "string"},
+				IsQuery: true,
+				Sort:    []string{"name", "sku"},
+			}},
+		})
+	}
+	apiOutput, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: pagedService,
+		Clock:      nestedArraysClock,
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	sdkOutput := generatePagedSDK(t, apiOutput)
+	root := t.TempDir()
+	sdkDir := filepath.Join(root, "sdk")
+	if err := WriteSDK(sdkOutput, sdkDir); err != nil {
+		t.Fatalf("WriteSDK: %v", err)
+	}
+	module, err := os.ReadFile(filepath.Join(sdkDir, sdkOutput.PackageName, "namespaces", sdkOutput.Namespaces[0].ModuleName+".py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(module)
+	for _, want := range []string{
+		`ListAllItemsSortTerm = Literal["name", "-name", "sku", "-sku"]`,
+		`ListAllItemsSort = Union[ListAllItemsSortTerm, Sequence[ListAllItemsSortTerm]]`,
+		`def list_all_items(self, *, sort: ListAllItemsSort | None = None,`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("catalog.py lacks %q", want)
+		}
+	}
+	if strings.Contains(source, "def list_all_items_all(") {
+		t.Error("unpaged list_all_items should not generate list_all_items_all")
+	}
+
+	if testing.Short() {
+		return
+	}
+	python, err := findCompatiblePython()
+	if err != nil {
+		t.Skipf("no compatible python: %v", err)
+	}
+	// Strip Page from the schema's operations so the runtime probe runs even
+	// in environments without pydantic (which only page.py imports at top level).
+	for _, set := range schema.OperationSets {
+		for _, op := range set.Operations {
+			op.Page = nil
+		}
+	}
+	unpagedAPI, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: pagedService,
+		Clock:      nestedArraysClock,
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate (unpaged): %v", err)
+	}
+	unpagedSDK := generatePagedSDK(t, unpagedAPI)
+	unpagedDir := filepath.Join(root, "unpaged-sdk")
+	if err := WriteSDK(unpagedSDK, unpagedDir); err != nil {
+		t.Fatalf("WriteSDK (unpaged): %v", err)
+	}
+	probe := exec.Command(python, "-c", typedSortProbe,
+		unpagedDir, unpagedSDK.PackageName, unpagedSDK.SDKClassName, unpagedSDK.Namespaces[0].AccessorName)
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("Python typed sort probe failed: %v\n%s", err, out)
+	}
+}
+
+const typedSortProbe = `
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+sdk_dir, sdk_name, sdk_class, accessor = sys.argv[1:]
+sys.path.insert(0, sdk_dir)
+sdk_package = __import__(sdk_name)
+
+requests = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query, keep_blank_values=True)
+        requests.append((url.path, query))
+        body = json.dumps({"data": [], "meta": {"requestId": "req-1"}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+sdk = getattr(sdk_package, sdk_class)(sdk_package.ClientConfig(base_url=f"http://127.0.0.1:{server.server_address[1]}", max_network_retries=0))
+catalog = getattr(sdk, accessor)
+
+catalog.list_items(sort="-name")
+catalog.list_items(sort=["-name", "sku"])
+catalog.list_items(sort=[])
+catalog.list_all_items()
+catalog.list_all_items(sort="name")
+catalog.list_all_items(sort=("-sku", "name"))
+
+assert requests == [
+    ("/api/items", {"sort": ["-name"]}),
+    ("/api/items", {"sort": ["-name,sku"]}),
+    ("/api/items", {}),
+    ("/api/items/all", {}),
+    ("/api/items/all", {"sort": ["name"]}),
+    ("/api/items/all", {"sort": ["-sku,name"]}),
+], requests
 server.shutdown()
 `

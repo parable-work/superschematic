@@ -46,10 +46,12 @@ use {{ .RuntimeCrateIdent }}::{
     ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
     RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
 };
-{{- if .HasSortedPages }}
+{{- if and .HasPages (or .HasSortedPages .HasUnpagedSorts) }}
 use {{ .RuntimeCrateIdent }}::page::{PageSpec, SortSpec};
 {{- else if .HasPages }}
 use {{ .RuntimeCrateIdent }}::page::PageSpec;
+{{- else if .HasUnpagedSorts }}
+use {{ .RuntimeCrateIdent }}::page::SortSpec;
 {{- end }}
 {{- if .HasFilters }}
 use {{ .RuntimeCrateIdent }}::filter::{self, FieldSpec, FilterSpec, Operator};
@@ -496,6 +498,8 @@ fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName
 {{- else }}
         page: {{ .ArgsName }}::PAGE.query(query)?,
 {{- end }}
+{{- else if .Sort }}
+        {{ .Sort.Field }}: {{ .ArgsName }}::SORT.resolve({{ .ArgsName }}::SORT.query(query)?)?,
 {{- end }}
 {{- with .Input }}
         input: {{ if .Required }}required_input{{ else }}input{{ end }}({{ if $endpoint.BodyArgs }}body.clone(){{ else }}body{{ end }}, {{ .Parse }})?,
@@ -562,6 +566,12 @@ impl {{ .ArgsName }} {
 {{- end }}
     pub const PAGE: PageSpec = {{ .SpecExpr }};
 {{ end }}
+{{- with .Sort }}
+    /// The route's SortBy (D60, amended): the router reads the `{{ .Param }}`
+    /// query parameter into `{{ .Field }}` by it, and `check` holds a caller's
+    /// `{{ .Field }}` to it.
+    pub const SORT: SortSpec = {{ .SpecExpr }};
+{{ end }}
     /// Checks arguments a caller built, in-process rather than in a
     /// request, as the router checks a request's: each by its parameter's
 {{- if and .Filter .Page }}
@@ -589,6 +599,8 @@ impl {{ .ArgsName }} {
 {{- end }}
 {{- if .Page }}
         Self::PAGE.check(&self.page)?;
+{{- else if .Sort }}
+        Self::SORT.check(&self.{{ .Sort.Field }})?;
 {{- end }}
 {{- with .Input }}
 {{- if .Prepare }}

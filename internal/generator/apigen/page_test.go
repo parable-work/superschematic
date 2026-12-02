@@ -239,19 +239,59 @@ func TestAFilterTheLoaderRefusesIsAGeneratorError(t *testing.T) {
 
 // TestASortTheLoaderRefusesIsAGeneratorError: IR built without the loader
 // holds a sort argument to its rules in apigen too (D60, amended): an
-// optional query parameter, the operation's one, of a @paginated operation
-// whose defaultSort is one of the sort's values.
+// optional query parameter, the operation's one, on a GET list operation,
+// with a valid sort expression for @paginated.defaultSort or unpaged Default.
 func TestASortTheLoaderRefusesIsAGeneratorError(t *testing.T) {
-	for name, edit := range map[string]func(op *ir.FieldDef, sort *ir.ArgumentDef){
-		"a required sort":                  func(_ *ir.FieldDef, sort *ir.ArgumentDef) { sort.Required = true },
-		"a sort that is no query":          func(_ *ir.FieldDef, sort *ir.ArgumentDef) { sort.IsQuery = false },
-		"a sort without a defaultSort":     func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "" },
-		"a defaultSort of another field":   func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "-inStock" },
-		"a defaultSort of no sort's value": func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "--name" },
-		"a second sort": func(op *ir.FieldDef, sort *ir.ArgumentDef) {
-			second := *sort
-			second.Name = "order"
-			op.Arguments = append([]*ir.ArgumentDef{&second}, op.Arguments...)
+	badDefault := "name,-name"
+	for name, tc := range map[string]struct {
+		edit func(op *ir.FieldDef, sort *ir.ArgumentDef)
+		want string
+	}{
+		"a required sort": {
+			edit: func(_ *ir.FieldDef, sort *ir.ArgumentDef) { sort.Required = true },
+			want: "a sort argument is the one optional query parameter",
+		},
+		"a sort that is no query": {
+			edit: func(_ *ir.FieldDef, sort *ir.ArgumentDef) { sort.IsQuery = false },
+			want: "a sort argument is the one optional query parameter",
+		},
+		"a sort without a defaultSort": {
+			edit: func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "" },
+			want: "defaultSort must be a valid sort expression",
+		},
+		"a defaultSort of another field": {
+			edit: func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "-inStock" },
+			want: "defaultSort must be a valid sort expression",
+		},
+		"a defaultSort of no sort's value": {
+			edit: func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "--name" },
+			want: "defaultSort must be a valid sort expression",
+		},
+		"a defaultSort with duplicate fields": {
+			edit: func(op *ir.FieldDef, _ *ir.ArgumentDef) { op.Page.DefaultSort = "name,-name" },
+			want: "defaultSort must be a valid sort expression",
+		},
+		"an unpaged sort with invalid default": {
+			edit: func(op *ir.FieldDef, sort *ir.ArgumentDef) {
+				op.Page = nil
+				sort.Default = &badDefault
+			},
+			want: "default sort \"name,-name\" must be a valid sort expression",
+		},
+		"an unpaged sort on a POST": {
+			edit: func(op *ir.FieldDef, _ *ir.ArgumentDef) {
+				op.Page = nil
+				op.HTTPMethod = "POST"
+			},
+			want: "a sort argument is the one optional query parameter of a GET list operation",
+		},
+		"a second sort": {
+			edit: func(op *ir.FieldDef, sort *ir.ArgumentDef) {
+				second := *sort
+				second.Name = "order"
+				op.Arguments = append([]*ir.ArgumentDef{&second}, op.Arguments...)
+			},
+			want: "a sort argument is the one optional query parameter",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -267,17 +307,61 @@ func TestASortTheLoaderRefusesIsAGeneratorError(t *testing.T) {
 			if listItems == nil || ir.SortArgument(listItems) == nil {
 				t.Fatal("fixture-paged-api's listItems has no sort")
 			}
-			edit(listItems, ir.SortArgument(listItems))
+			tc.edit(listItems, ir.SortArgument(listItems))
 			_, err := apigen.Generate(schema, apigen.Options{
 				Provider:    sessionauth.Provider{},
 				SchemaName:  "fixture-paged-api",
 				ModulePath:  "example.com/schemas/api/fixture-paged-api",
 				TypesModule: "example.com/schemas/types/go/fixture-paged-api",
 			})
-			if err == nil || !strings.Contains(err.Error(), "a sort argument is the one optional query parameter of a @paginated operation whose defaultSort is one of its values") {
-				t.Fatalf("Generate = %v, want the sort's refusal", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Generate = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestUnpagedSortedListGeneratesSortWithoutPage(t *testing.T) {
+	schema := loadPagedAPI(t)
+	var listItems *ir.FieldDef
+	for _, set := range schema.OperationSets {
+		for _, op := range set.Operations {
+			if op.Name == "listItems" {
+				listItems = op
+			}
+		}
+	}
+	listItems.Page = nil
+	def := "-name,sku"
+	ir.SortArgument(listItems).Default = &def
+	output, err := apigen.Generate(schema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-paged-api",
+		ModulePath:  "example.com/schemas/api/fixture-paged-api",
+		TypesModule: "example.com/schemas/types/go/fixture-paged-api",
+	})
+	if err != nil {
+		t.Fatalf("Generate unpaged sorted list: %v", err)
+	}
+	if !output.HasUnpagedSortedEndpoints() || !output.HasPagingImport() || !output.RoutesNeedPaging() {
+		t.Fatalf("flags: unpaged=%t pagingImport=%t routesNeedPaging=%t", output.HasUnpagedSortedEndpoints(), output.HasPagingImport(), output.RoutesNeedPaging())
+	}
+	var ep *apigen.EndpointInfo
+	for i := range output.Endpoints {
+		if output.Endpoints[i].Name == "listItems" {
+			ep = &output.Endpoints[i]
+		}
+	}
+	if ep == nil || ep.Page != nil || ep.Sort == nil || ep.Sort.Default != "-name,sku" {
+		t.Fatalf("endpoint = %+v", ep)
+	}
+	if got := ep.Sort.GoSpec(); !strings.Contains(got, `paging.SortOf(paging.SortTerm{Field: "name", Desc: true}, paging.SortTerm{Field: "sku"})`) {
+		t.Errorf("Sort.GoSpec() = %s", got)
+	}
+	for _, p := range ep.ArgQueryParams() {
+		if p.Sort != nil {
+			t.Errorf("ArgQueryParams still includes sort parameter %s", p.Name)
+		}
 	}
 }
 

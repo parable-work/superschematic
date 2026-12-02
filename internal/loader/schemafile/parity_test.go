@@ -170,7 +170,9 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"a defaultSort that is no sort", "core", `{"kind": "OperationSet", "name": "Catalog", "operations": [
 		{"name": "listItems", "typeRef": {"name": "Item", "isArray": true}, "page": {"defaultSort": "--sku"}}]}`},
 	{"a defaultSort of two fields", "core", `{"kind": "OperationSet", "name": "Catalog", "operations": [
-		{"name": "listItems", "typeRef": {"name": "Item", "isArray": true}, "page": {"defaultSort": "sku,id"}}]}`},
+		{"name": "listItems", "typeRef": {"name": "Item", "isArray": true}, "page": {"defaultSort": "-sku,id"}}]}`},
+	{"a defaultSort with an empty segment", "core", `{"kind": "OperationSet", "name": "Catalog", "operations": [
+		{"name": "listItems", "typeRef": {"name": "Item", "isArray": true}, "page": {"defaultSort": "sku,"}}]}`},
 	// The user model's traits (D50): User's config and UserRole's empty
 	// object, which a pointer keeps.
 	{"the user model's traits", "core", `{"kind": "DB", "name": "accounts", "types": {

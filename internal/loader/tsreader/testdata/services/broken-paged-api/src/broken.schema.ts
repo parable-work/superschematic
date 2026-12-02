@@ -38,9 +38,16 @@ export class Catalog {
     throw new Error("schema declaration only");
   }
 
-  // A sort of a list that does not page, of items without an id.
-  @rest(HttpMethod.GET, "items/sorted")
+  // A sort on a POST operation (not a GET list).
+  @rest(HttpMethod.POST, "items/sorted")
   sortedItems(sort: SortBy<Item, ["name"]>): Item[] {
+    throw new Error("schema declaration only");
+  }
+
+  // A paged sort of items without an id.
+  @rest(HttpMethod.GET, "items/paged-sorted")
+  @paginated({ defaultSort: "name" })
+  pagedSortedItems(sort: SortBy<Item, ["name"]>): Item[] {
     throw new Error("schema declaration only");
   }
 

@@ -47,6 +47,9 @@ type ToolDefinition struct {
 	Filter               *apigen.FilterInfo // FilterBy (D106): the filter joins the query; nil otherwise
 	FilterParam          string             // the filter's parameter, the argument's name in camelCase; set with Filter
 	FilterType           string             // the SDK's type of the filter, which tools/index.ts types the parameter with; set with Filter
+	Sort                 *apigen.PageSort   // SortBy (D60, amended): paged or unpaged; nil otherwise
+	SortParam            string             // the sort's parameter in camelCase; set with Sort
+	SortType             string             // the SDK's type of the sort; set with Sort
 	Encrypted            bool               // Whether endpoint payload must be encrypted
 	IdempotencyKeyOption bool               // Whether @idempotent adds an idempotencyKey option parameter (#594)
 	MCPBinding           MCPToolBinding     // Explicit MCP invocation binding metadata
@@ -80,6 +83,7 @@ type ToolsOutput struct {
 	Tools             []ToolDefinition            // All tool definitions
 	TypeImports       []string                    // types-package types tools/index.ts imports, sorted
 	FilterTypes       []string                    // the SDK's filter types tools/index.ts imports (D106), sorted
+	SortTypes         []string                    // the SDK's sort types tools/index.ts imports (D60, amended), sorted
 	VisibleTools      []ToolDefinition            // Tools with a visible @mcp record: the provider tool lists
 	Namespaces        []ToolsNamespace            // Tools grouped by namespace
 	Timestamp         string                      // Generation timestamp
@@ -139,6 +143,7 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 	scalars := apiOutput.Scalars
 	typeImports := map[string]bool{}
 	filterTypes := map[string]bool{}
+	sortTypes := map[string]bool{}
 
 	// A @requireService operation keeps its SDK method, which a service
 	// calls, but is no tool: no end user's agent can call it. The SDK
@@ -186,6 +191,9 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 				output.HasFilters = true
 				filterTypes[tool.FilterType] = true
 			}
+			if tool.Sort != nil {
+				sortTypes[tool.SortType] = true
+			}
 			if tool.MCP != nil && !tool.MCP.Hidden {
 				output.VisibleTools = append(output.VisibleTools, tool)
 			}
@@ -195,6 +203,7 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 	}
 	output.TypeImports = sortedSet(typeImports)
 	output.FilterTypes = sortedSet(filterTypes)
+	output.SortTypes = sortedSet(sortTypes)
 
 	return output, nil
 }
@@ -299,6 +308,9 @@ func endpointToTool(
 		Filter:               endpoint.Filter,
 		FilterParam:          endpoint.FilterParam(),
 		FilterType:           endpoint.FilterType,
+		Sort:                 endpoint.Sort,
+		SortParam:            endpoint.SortParam(),
+		SortType:             endpoint.SortType,
 		Encrypted:            endpoint.Encrypted,
 		IdempotencyKeyOption: hasIdempotencyOption,
 		MCPBinding:           binding,
@@ -370,6 +382,9 @@ func toolParamTSTypes(
 	}
 	if endpoint.Filter != nil {
 		types[endpoint.FilterParam()] = endpoint.FilterType
+	}
+	if endpoint.Sort != nil {
+		types[endpoint.SortParam()] = endpoint.SortType
 	}
 	return types, sortedSet(imports)
 }

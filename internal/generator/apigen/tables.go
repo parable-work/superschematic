@@ -1217,7 +1217,13 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 				return fmt.Errorf("apigen: operation %s: its sort names %s, a column the repository of %s does not page by (D106)", owner, field, typeName)
 			}
 		}
-		options += ", Sort: orm." + typeName + "Sort{Field: orm." + typeName + "SortField(page.Sort.Field), Desc: page.Sort.Desc}"
+		body = append(body,
+			"sorts := make([]orm."+typeName+"Sort, 0, len(page.Sort.All()))",
+			"for _, term := range page.Sort.All() {",
+			"sorts = append(sorts, orm."+typeName+"Sort{Field: orm."+typeName+"SortField(term.Field), Desc: term.Desc})",
+			"}",
+		)
+		options += ", Sorts: sorts"
 	}
 	body = append(body,
 		"options := &orm."+typeName+"PageOptions{"+options+"}",

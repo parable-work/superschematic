@@ -83,6 +83,8 @@ type NamespaceInfo struct {
 	// HasFilteredEndpoints gates the imports of FilterField and
 	// filter_query_params, for an operation that takes a filter (D106).
 	HasFilteredEndpoints bool
+	// HasSortedEndpoints gates Literal, Sequence, Union for typed SortBy aliases (D60, amended).
+	HasSortedEndpoints bool
 	// HasBinaryStream gates the BinaryStream import, for an
 	// @httpBinaryStream operation (D167).
 	HasBinaryStream bool
@@ -232,6 +234,11 @@ type EndpointInfo struct {
 	FilterTypeName   string
 	FilterFieldsName string
 	FilterFields     []FilterField
+	// Sort is the operation's SortBy (D60, amended), paged or unpaged.
+	Sort             *apigen.PageSort
+	SortTermTypeName string
+	SortTypeName     string
+	SortTermLiterals string
 	// FileDownload marks a FileDownload result (D81): the method returns
 	// the client's DownloadedFile, the bytes and the filename.
 	FileDownload bool
@@ -340,6 +347,11 @@ type QueryParam struct {
 	// and this the module's tuple of its fields, by which the filter is
 	// written in the bracket form rather than as one value.
 	FilterFieldsName string
+
+	// IsSort marks the operation's typed sort parameter (D60, amended):
+	// accepts a single sort term literal or a sequence of sort terms,
+	// serialized as comma-separated wire text.
+	IsSort bool
 }
 
 // ScalarArg represents a scalar input argument for an endpoint.
@@ -525,6 +537,9 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 			namespace.HasFilteredEndpoints = true
 			output.HasFilteredEndpoints = true
 		}
+		if converted.Sort != nil {
+			namespace.HasSortedEndpoints = true
+		}
 		if converted.BinaryStreamContentType != "" {
 			namespace.HasBinaryStream = true
 		}
@@ -675,11 +690,24 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		})
 	}
 
+	sortTermTypeName := toPythonClassName(endpoint.Name) + "SortTerm"
+	sortTypeName := toPythonClassName(endpoint.Name) + "Sort"
+	var sortTermLiterals string
+	if endpoint.Sort != nil {
+		values := endpoint.Sort.Values()
+		quoted := make([]string, len(values))
+		for i, v := range values {
+			quoted[i] = fmt.Sprintf("%q", v)
+		}
+		sortTermLiterals = strings.Join(quoted, ", ")
+	}
 	queryParams := make([]QueryParam, 0, len(endpoint.QueryParams))
 	for _, param := range endpoint.QueryParams {
 		pyElementType := ""
 		pyType := pythonParamType(param)
-		if param.IsArray {
+		if param.Sort != nil {
+			pyType = sortTypeName
+		} else if param.IsArray {
 			pyElementType = pyType
 			pyType = pythonListType(pyType, 1)
 		}
@@ -692,6 +720,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 			PyElementType: pyElementType,
 			ValueRules:    param.ValueRules,
 			Paging:        param.Sort != nil,
+			IsSort:        param.Sort != nil,
 		})
 	}
 	// The filter (D106) is a keyword after the operation's own query
@@ -845,6 +874,12 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		converted.FilterTypeName = filterTypeName
 		converted.FilterFieldsName = filterFieldsName
 		converted.FilterFields = filterFields
+	}
+	if endpoint.Sort != nil {
+		converted.Sort = endpoint.Sort
+		converted.SortTermTypeName = sortTermTypeName
+		converted.SortTypeName = sortTypeName
+		converted.SortTermLiterals = sortTermLiterals
 	}
 	if endpoint.Page != nil {
 		converted.Paged = true

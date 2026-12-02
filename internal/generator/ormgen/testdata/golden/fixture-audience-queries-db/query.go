@@ -305,6 +305,77 @@ func uuidListArgs(ids []types.IdentityUUID) [][16]byte {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -469,22 +540,45 @@ const (
 )
 
 // DocumentSort is the order FindPage reads Document rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type DocumentSort struct {
 	Field DocumentSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []DocumentSort
 }
 
-// ParseDocumentSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Document cannot be sorted by.
+// ParseDocumentSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Document cannot be sorted by.
 func ParseDocumentSort(text string) (DocumentSort, error) {
-	parsed := DocumentSort{Field: DocumentSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case DocumentSortById, DocumentSortByTitle, DocumentSortByCreatedAt, DocumentSortByAudience, DocumentSortByAgentAccess, DocumentSortByEffectiveAgents:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[DocumentSortField]bool, len(parts))
+	terms := make([]DocumentSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return DocumentSort{}, fmt.Errorf("orm: Document sorts by id, title, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+		}
+		parsed := DocumentSort{Field: DocumentSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case DocumentSortById, DocumentSortByTitle, DocumentSortByCreatedAt, DocumentSortByAudience, DocumentSortByAgentAccess, DocumentSortByEffectiveAgents:
+		default:
+			return DocumentSort{}, fmt.Errorf("orm: Document sorts by id, title, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return DocumentSort{}, fmt.Errorf("orm: Document sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return DocumentSort{}, fmt.Errorf("orm: Document sorts by id, title, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // DocumentUniqueKey names a unique key of Document that UpsertOne and
@@ -530,6 +624,9 @@ type DocumentPageOptions struct {
 	Fields DocumentFields
 	// Sort is the order the rows are read in.
 	Sort DocumentSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []DocumentSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *DocumentPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -703,22 +800,45 @@ const (
 )
 
 // FolderSort is the order FindPage reads Folder rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type FolderSort struct {
 	Field FolderSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []FolderSort
 }
 
-// ParseFolderSort reads a sort as a page request writes it, "name" or
-// "-name": an error for a field Folder cannot be sorted by.
+// ParseFolderSort reads a sort as a page request writes it, "name",
+// "-name", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Folder cannot be sorted by.
 func ParseFolderSort(text string) (FolderSort, error) {
-	parsed := FolderSort{Field: FolderSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case FolderSortById, FolderSortByName, FolderSortByOwner, FolderSortByCreatedAt, FolderSortByAudience, FolderSortByAgentAccess, FolderSortByEffectiveAgents:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[FolderSortField]bool, len(parts))
+	terms := make([]FolderSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return FolderSort{}, fmt.Errorf("orm: Folder sorts by id, name, owner, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+		}
+		parsed := FolderSort{Field: FolderSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case FolderSortById, FolderSortByName, FolderSortByOwner, FolderSortByCreatedAt, FolderSortByAudience, FolderSortByAgentAccess, FolderSortByEffectiveAgents:
+		default:
+			return FolderSort{}, fmt.Errorf("orm: Folder sorts by id, name, owner, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return FolderSort{}, fmt.Errorf("orm: Folder sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return FolderSort{}, fmt.Errorf("orm: Folder sorts by id, name, owner, createdAt, audience, agentAccess and effectiveAgents, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // FolderUniqueKey names a unique key of Folder that UpsertOne and
@@ -764,6 +884,9 @@ type FolderPageOptions struct {
 	Fields FolderFields
 	// Sort is the order the rows are read in.
 	Sort FolderSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []FolderSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *FolderPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

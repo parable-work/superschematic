@@ -262,14 +262,21 @@
       "registry": "core",
       "input": "{\"kind\": \"OperationSet\", \"name\": \"Catalog\", \"operations\": [\n\t\t{\"name\": \"listItems\", \"typeRef\": {\"name\": \"Item\", \"isArray\": true}, \"page\": {\"defaultSort\": \"--sku\"}}]}",
       "accept": false,
-      "error": "a defaultSort that is no sort: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/OperationSetFile'\n- at '/operations/0/page/defaultSort': '--sku' does not match pattern '^-?[A-Za-z_][A-Za-z0-9_]*$'"
+      "error": "a defaultSort that is no sort: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/OperationSetFile'\n- at '/operations/0/page/defaultSort': '--sku' does not match pattern '^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$'"
     },
     {
       "name": "a defaultSort of two fields",
       "registry": "core",
-      "input": "{\"kind\": \"OperationSet\", \"name\": \"Catalog\", \"operations\": [\n\t\t{\"name\": \"listItems\", \"typeRef\": {\"name\": \"Item\", \"isArray\": true}, \"page\": {\"defaultSort\": \"sku,id\"}}]}",
+      "input": "{\"kind\": \"OperationSet\", \"name\": \"Catalog\", \"operations\": [\n\t\t{\"name\": \"listItems\", \"typeRef\": {\"name\": \"Item\", \"isArray\": true}, \"page\": {\"defaultSort\": \"-sku,id\"}}]}",
+      "accept": true,
+      "canonical": "{\"operationSets\":[{\"name\":\"Catalog\",\"operations\":[{\"name\":\"listItems\",\"page\":{\"defaultSort\":\"-sku,id\"},\"typeRef\":{\"isArray\":true,\"name\":\"Item\"}}]}]}"
+    },
+    {
+      "name": "a defaultSort with an empty segment",
+      "registry": "core",
+      "input": "{\"kind\": \"OperationSet\", \"name\": \"Catalog\", \"operations\": [\n\t\t{\"name\": \"listItems\", \"typeRef\": {\"name\": \"Item\", \"isArray\": true}, \"page\": {\"defaultSort\": \"sku,\"}}]}",
       "accept": false,
-      "error": "a defaultSort of two fields: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/OperationSetFile'\n- at '/operations/0/page/defaultSort': 'sku,id' does not match pattern '^-?[A-Za-z_][A-Za-z0-9_]*$'"
+      "error": "a defaultSort with an empty segment: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/OperationSetFile'\n- at '/operations/0/page/defaultSort': 'sku,' does not match pattern '^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$'"
     },
     {
       "name": "the user model's traits",

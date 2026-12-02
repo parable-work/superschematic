@@ -118,6 +118,46 @@ func TestGeneratePagedShape(t *testing.T) {
 	}
 }
 
+func TestGenerateUnpagedSortShape(t *testing.T) {
+	f := pagedFixtureWith(t, func(listParts *ir.FieldDef) {
+		listParts.Page = nil
+		def := "-name,quantity"
+		ir.SortArgument(listParts).Default = &def
+	})
+	output := generateFixture(t, f)
+	if !output.HasUnpagedSorts {
+		t.Fatalf("HasUnpagedSorts = false, want true")
+	}
+	if got, want := output.OperationTableType(), "OperationSpec & { readonly filter?: FilterSpec; readonly page?: PageSpec; readonly sort?: SortSpec }"; got != want {
+		t.Errorf("OperationTableType = %q, want %q", got, want)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	ifaces, err := os.ReadFile(filepath.Join(dir, "interfaces.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ifaces), "PageSort") || !strings.Contains(string(ifaces), "sort?: PageSort;") {
+		t.Errorf("interfaces.ts missing PageSort:\n%s", string(ifaces))
+	}
+	router, err := os.ReadFile(filepath.Join(dir, "router.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"readSort",
+		"type SortSpec",
+		"sort: { param: 'sort', fields: ['name', 'quantity'], default: '-name,quantity' },",
+		"sort: readSort(ctx.query, operationSpecs.listParts.sort),",
+	} {
+		if !strings.Contains(string(router), want) {
+			t.Errorf("router.ts missing %q", want)
+		}
+	}
+}
+
 // TestGeneratePagedFilterShape: an operation with a FilterBy carries its
 // filter (D106), each field with its operators, the shape of its filter,
 // the TypeScript type of one of its values and that value's spec as a

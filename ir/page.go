@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -23,10 +24,11 @@ type OperationPage struct {
 	MaxLimit int `json:"maxLimit,omitempty" yaml:"maxLimit,omitempty"`
 
 	// DefaultSort is the order of a request that sends no sort (D60,
-	// amended): one of the operation's SortBy argument's values, a field
-	// ("placedAt") or "-" and a field ("-placedAt"). Required when the
-	// operation has a sort argument, and refused when it has none. The
-	// loader does not fill it.
+	// amended): one or more comma-separated sort terms from the operation's
+	// SortBy argument's fields, each a field ("placedAt") or "-" and a field
+	// ("-placedAt"), with no duplicate fields. Required when a @paginated
+	// operation has a sort argument, and refused when it has none. The loader
+	// does not fill it.
 	DefaultSort string `json:"defaultSort,omitempty" yaml:"defaultSort,omitempty"`
 }
 
@@ -54,11 +56,27 @@ const PageCursorPattern = "^[A-Za-z0-9_-]+$"
 // operation may declare an argument by none of them.
 var PageParameterNames = []string{"cursor", "limit", "page"}
 
-// PageSortPattern is the pattern of a sort's text (D60, amended): a
-// field's name, ascending, or "-" and a field's name, descending.
-const PageSortPattern = "^-?[A-Za-z_][A-Za-z0-9_]*$"
+// PageSortPattern is the pattern of a sort's text (D60, amended): one or
+// more comma-separated sort terms, each a field's name (ascending) or "-"
+// and a field's name (descending).
+const PageSortPattern = "^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$"
 
 var pageSortPattern = regexp.MustCompile(PageSortPattern)
+
+// SortTerm is one term of a sort expression (D60, amended): a field's name,
+// ascending, or descending when Desc is true ("placedAt" or "-placedAt").
+type SortTerm struct {
+	Field string
+	Desc  bool
+}
+
+// String is the term as a query writes it: "placedAt" or "-placedAt".
+func (t SortTerm) String() string {
+	if t.Desc {
+		return "-" + t.Field
+	}
+	return t.Field
+}
 
 // WithDefaults fills the members the author left unsaid, zero: MaxLimit
 // takes [DefaultPageMaxLimit], then DefaultLimit takes [DefaultPageLimit],
@@ -100,14 +118,16 @@ func ValidateOperationPage(owner string, op *FieldDef) error {
 	if len(errs) == 0 && page.DefaultLimit > page.MaxLimit {
 		errs = append(errs, fmt.Errorf("%s: @paginated defaultLimit %d is more than its maxLimit %d", owner, page.DefaultLimit, page.MaxLimit))
 	}
-	if page.DefaultSort != "" && !pageSortPattern.MatchString(page.DefaultSort) {
-		errs = append(errs, fmt.Errorf("%s: @paginated defaultSort %q is a field's name, or - and a field's name", owner, page.DefaultSort))
+	if page.DefaultSort != "" {
+		if _, ok := ParseSort(page.DefaultSort); !ok {
+			errs = append(errs, fmt.Errorf("%s: @paginated defaultSort %q is one or more comma-separated field names (each optionally prefixed with -), with no duplicate fields", owner, page.DefaultSort))
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// SortValues are the values a sort argument takes, in its fields' order:
-// each field, then the field after "-" (placedAt, -placedAt, ...).
+// SortValues are the single-term values a sort argument takes, in its fields'
+// order: each field, then the field after "-" (placedAt, -placedAt, ...).
 func SortValues(fields []string) []string {
 	out := make([]string, 0, 2*len(fields))
 	for _, field := range fields {
@@ -116,15 +136,42 @@ func SortValues(fields []string) []string {
 	return out
 }
 
-// ParseSort reads "placedAt" or "-placedAt": the field, and whether it
-// descends. ok is false for any other text: one that does not match
-// [PageSortPattern].
-func ParseSort(text string) (field string, desc bool, ok bool) {
+// ParseSort reads one or more comma-separated sort terms ("placedAt",
+// "-placedAt", "-placedAt,id"): each term is a field's name, ascending, or
+// "-" and a field's name, descending. ok is false for empty text, empty
+// segments, terms that do not match [PageSortPattern], or duplicate field
+// names in one expression.
+func ParseSort(text string) ([]SortTerm, bool) {
 	if !pageSortPattern.MatchString(text) {
-		return "", false, false
+		return nil, false
 	}
-	field, desc = strings.CutPrefix(text, "-")
-	return field, desc, true
+	parts := strings.Split(text, ",")
+	terms := make([]SortTerm, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		field, desc := strings.CutPrefix(part, "-")
+		if seen[field] {
+			return nil, false
+		}
+		seen[field] = true
+		terms = append(terms, SortTerm{Field: field, Desc: desc})
+	}
+	return terms, true
+}
+
+// ValidSortExpression reports whether text is a valid sort expression
+// (ParseSort) whose every term names one of fields, with no duplicate fields.
+func ValidSortExpression(text string, fields []string) bool {
+	terms, ok := ParseSort(text)
+	if !ok {
+		return false
+	}
+	for _, term := range terms {
+		if !slices.Contains(fields, term.Field) {
+			return false
+		}
+	}
+	return true
 }
 
 // SortArgument is the operation's sort argument (SortBy, D60 amended), the

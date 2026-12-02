@@ -232,12 +232,14 @@ func parityCorpus(t *testing.T) parityFile {
 	// by default; and reviews by createdAt or rating under the parameter
 	// order, newest first by default.
 	orders := paritySpec{DefaultLimit: 20, MaxLimit: 100, Sort: &paritySortSpec{Param: "sort", Fields: []string{"placedAt", "totalCents"}, Default: "placedAt"}}
+	ordersMulti := paritySpec{DefaultLimit: 20, MaxLimit: 100, Sort: &paritySortSpec{Param: "sort", Fields: []string{"placedAt", "totalCents"}, Default: "-placedAt,totalCents"}}
 	items := paritySpec{DefaultLimit: 2, MaxLimit: 5, Sort: &paritySortSpec{Param: "sort", Fields: []string{"name", "sku"}, Default: "name"}}
 	reviews := paritySpec{DefaultLimit: 20, MaxLimit: 100, Sort: &paritySortSpec{Param: "order", Fields: []string{"createdAt", "rating"}, Default: "-createdAt"}}
 	orderKey := mustEncode(t, json.RawMessage(`{"id":"5b4a1c2e-0f3d-4b6a-9e8f-1a2b3c4d5e6f","placedAt":"2026-10-09T14:30:00Z"}`))
 	itemKey := mustEncode(t, json.RawMessage(`{"id":"b2","sku":"ANV-2"}`))
 	byPlacedAt := mustBind(t, orderKey, "placedAt")
 	byTotal := mustBind(t, orderKey, "-totalCents")
+	byMulti := mustBind(t, orderKey, "-placedAt,totalCents")
 	bySKU := mustBind(t, itemKey, "-sku")
 	reads = append(reads,
 		parityRead{Name: "no sort sent reads the default", Spec: orders, Query: ""},
@@ -245,6 +247,18 @@ func parityCorpus(t *testing.T) parityFile {
 		parityRead{Name: "a sort descending", Spec: orders, Query: "sort=-totalCents"},
 		parityRead{Name: "the default sort sent", Spec: orders, Query: "sort=placedAt"},
 		parityRead{Name: "the default descending", Spec: orders, Query: "sort=-placedAt"},
+		parityRead{Name: "multi-field sort descending then ascending", Spec: orders, Query: "sort=-placedAt,totalCents"},
+		parityRead{Name: "multi-field sort ascending then descending", Spec: orders, Query: "sort=totalCents,-placedAt"},
+		parityRead{Name: "multi-field default sort when none sent", Spec: ordersMulti, Query: ""},
+		parityRead{Name: "multi-field bound cursor read back", Spec: orders, Query: "sort=-placedAt,totalCents&cursor=" + byMulti},
+		parityRead{Name: "multi-field bound cursor read back under multi-field default", Spec: ordersMulti, Query: "cursor=" + byMulti},
+		parityRead{Name: "multi-field bound cursor sent under single-field sort", Spec: orders, Query: "sort=-placedAt&cursor=" + byMulti},
+		parityRead{Name: "multi-field bound cursor sent in swapped order", Spec: orders, Query: "sort=totalCents,-placedAt&cursor=" + byMulti},
+		parityRead{Name: "multi-field sort with trailing comma", Spec: orders, Query: "sort=placedAt,"},
+		parityRead{Name: "multi-field sort with leading comma", Spec: orders, Query: "sort=,placedAt"},
+		parityRead{Name: "multi-field sort with empty segment", Spec: orders, Query: "sort=placedAt,,totalCents"},
+		parityRead{Name: "multi-field sort with duplicate field", Spec: orders, Query: "sort=placedAt,placedAt"},
+		parityRead{Name: "multi-field sort with duplicate field opposite direction", Spec: orders, Query: "sort=placedAt,-placedAt"},
 		parityRead{Name: "an empty sort reads the default", Spec: orders, Query: "sort="},
 		parityRead{Name: "a sort sent twice", Spec: orders, Query: "sort=-placedAt&sort=totalCents"},
 		parityRead{Name: "an empty sort before another", Spec: orders, Query: "sort=&sort=-totalCents"},
@@ -396,6 +410,7 @@ func parityCorpus(t *testing.T) parityFile {
 	// bytes, a cursor of 1024 characters; one of 742 bytes is past them.
 	bindings := []parityBinding{
 		{Name: "an order's position under -placedAt", Sort: "-placedAt", Cursor: orderKey},
+		{Name: "an order's position under -placedAt,totalCents", Sort: "-placedAt,totalCents", Cursor: orderKey},
 		{Name: "an order's position under placedAt", Sort: "placedAt", Cursor: orderKey},
 		{Name: "an order's position under totalCents", Sort: "totalCents", Cursor: orderKey},
 		{Name: "a number", Sort: "name", Cursor: mustEncode(t, json.RawMessage(`2`))},
@@ -427,6 +442,9 @@ func parityCorpus(t *testing.T) parityFile {
 		{Name: "an envelope whose sort is escaped", Sort: "placedAt", Cursor: envelope(`{"sort":"place\u0064At","key":1}`)},
 		{Name: "an envelope whose sort is empty", Sort: "placedAt", Cursor: envelope(`{"sort":"","key":1}`)},
 		{Name: "an envelope whose sort is no sort's text", Sort: "placedAt", Cursor: envelope(`{"sort":"placed At","key":1}`)},
+		{Name: "an envelope whose sort has a duplicate field", Sort: "placedAt", Cursor: envelope(`{"sort":"placedAt,-placedAt","key":1}`)},
+		{Name: "an envelope whose sort has an empty segment", Sort: "placedAt", Cursor: envelope(`{"sort":"placedAt,","key":1}`)},
+		{Name: "a multi-field cursor read under a single field", Sort: "-placedAt", Cursor: byMulti},
 		{Name: "an envelope whose sort never closes", Sort: "placedAt", Cursor: envelope(`{"sort":"placedAt`)},
 		{Name: "a broken envelope of another sort", Sort: "totalCents", Cursor: envelope(`{"sort":"placedAt","key":}`)},
 		{Name: "an envelope with padding", Sort: "placedAt", Cursor: base64.URLEncoding.EncodeToString([]byte(`{"sort":"placedAt","key":12}`))},

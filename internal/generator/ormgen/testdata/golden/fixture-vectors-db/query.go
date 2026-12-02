@@ -322,6 +322,77 @@ type ArrayDecimalFilter struct {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -443,22 +514,45 @@ const (
 )
 
 // ChunkSort is the order FindPage reads Chunk rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type ChunkSort struct {
 	Field ChunkSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []ChunkSort
 }
 
-// ParseChunkSort reads a sort as a page request writes it, "text" or
-// "-text": an error for a field Chunk cannot be sorted by.
+// ParseChunkSort reads a sort as a page request writes it, "text",
+// "-text", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Chunk cannot be sorted by.
 func ParseChunkSort(text string) (ChunkSort, error) {
-	parsed := ChunkSort{Field: ChunkSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case ChunkSortById, ChunkSortByText:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[ChunkSortField]bool, len(parts))
+	terms := make([]ChunkSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return ChunkSort{}, fmt.Errorf("orm: Chunk sorts by id and text, not %q", text)
+		}
+		parsed := ChunkSort{Field: ChunkSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case ChunkSortById, ChunkSortByText:
+		default:
+			return ChunkSort{}, fmt.Errorf("orm: Chunk sorts by id and text, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return ChunkSort{}, fmt.Errorf("orm: Chunk sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return ChunkSort{}, fmt.Errorf("orm: Chunk sorts by id and text, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // ChunkUniqueKey names a unique key of Chunk that UpsertOne and
@@ -504,6 +598,9 @@ type ChunkPageOptions struct {
 	Fields ChunkFields
 	// Sort is the order the rows are read in.
 	Sort ChunkSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []ChunkSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *ChunkPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -657,22 +754,45 @@ const (
 )
 
 // LedgerLineSort is the order FindPage reads LedgerLine rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type LedgerLineSort struct {
 	Field LedgerLineSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []LedgerLineSort
 }
 
-// ParseLedgerLineSort reads a sort as a page request writes it, "amount" or
-// "-amount": an error for a field LedgerLine cannot be sorted by.
+// ParseLedgerLineSort reads a sort as a page request writes it, "amount",
+// "-amount", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field LedgerLine cannot be sorted by.
 func ParseLedgerLineSort(text string) (LedgerLineSort, error) {
-	parsed := LedgerLineSort{Field: LedgerLineSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case LedgerLineSortById, LedgerLineSortByAmount, LedgerLineSortByCurrency, LedgerLineSortByRate, LedgerLineSortByConfidence, LedgerLineSortByQuantity, LedgerLineSortByBookedAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[LedgerLineSortField]bool, len(parts))
+	terms := make([]LedgerLineSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return LedgerLineSort{}, fmt.Errorf("orm: LedgerLine sorts by id, amount, currency, rate, confidence, quantity and bookedAt, not %q", text)
+		}
+		parsed := LedgerLineSort{Field: LedgerLineSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case LedgerLineSortById, LedgerLineSortByAmount, LedgerLineSortByCurrency, LedgerLineSortByRate, LedgerLineSortByConfidence, LedgerLineSortByQuantity, LedgerLineSortByBookedAt:
+		default:
+			return LedgerLineSort{}, fmt.Errorf("orm: LedgerLine sorts by id, amount, currency, rate, confidence, quantity and bookedAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return LedgerLineSort{}, fmt.Errorf("orm: LedgerLine sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return LedgerLineSort{}, fmt.Errorf("orm: LedgerLine sorts by id, amount, currency, rate, confidence, quantity and bookedAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // LedgerLineUniqueKey names a unique key of LedgerLine that UpsertOne and
@@ -718,6 +838,9 @@ type LedgerLinePageOptions struct {
 	Fields LedgerLineFields
 	// Sort is the order the rows are read in.
 	Sort LedgerLineSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []LedgerLineSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *LedgerLinePageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -866,22 +989,45 @@ const (
 )
 
 // PassageSort is the order FindPage reads Passage rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type PassageSort struct {
 	Field PassageSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []PassageSort
 }
 
-// ParsePassageSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Passage cannot be sorted by.
+// ParsePassageSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Passage cannot be sorted by.
 func ParsePassageSort(text string) (PassageSort, error) {
-	parsed := PassageSort{Field: PassageSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case PassageSortById, PassageSortByTitle, PassageSortByTopic:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[PassageSortField]bool, len(parts))
+	terms := make([]PassageSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return PassageSort{}, fmt.Errorf("orm: Passage sorts by id, title and topic, not %q", text)
+		}
+		parsed := PassageSort{Field: PassageSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case PassageSortById, PassageSortByTitle, PassageSortByTopic:
+		default:
+			return PassageSort{}, fmt.Errorf("orm: Passage sorts by id, title and topic, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return PassageSort{}, fmt.Errorf("orm: Passage sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return PassageSort{}, fmt.Errorf("orm: Passage sorts by id, title and topic, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // PassageUniqueKey names a unique key of Passage that UpsertOne and
@@ -927,6 +1073,9 @@ type PassagePageOptions struct {
 	Fields PassageFields
 	// Sort is the order the rows are read in.
 	Sort PassageSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []PassageSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *PassagePageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -1047,22 +1196,45 @@ const (
 )
 
 // TextEmbeddingSort is the order FindPage reads TextEmbedding rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type TextEmbeddingSort struct {
 	Field TextEmbeddingSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []TextEmbeddingSort
 }
 
-// ParseTextEmbeddingSort reads a sort as a page request writes it, "text" or
-// "-text": an error for a field TextEmbedding cannot be sorted by.
+// ParseTextEmbeddingSort reads a sort as a page request writes it, "text",
+// "-text", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field TextEmbedding cannot be sorted by.
 func ParseTextEmbeddingSort(text string) (TextEmbeddingSort, error) {
-	parsed := TextEmbeddingSort{Field: TextEmbeddingSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case TextEmbeddingSortById, TextEmbeddingSortByText:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[TextEmbeddingSortField]bool, len(parts))
+	terms := make([]TextEmbeddingSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return TextEmbeddingSort{}, fmt.Errorf("orm: TextEmbedding sorts by id and text, not %q", text)
+		}
+		parsed := TextEmbeddingSort{Field: TextEmbeddingSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case TextEmbeddingSortById, TextEmbeddingSortByText:
+		default:
+			return TextEmbeddingSort{}, fmt.Errorf("orm: TextEmbedding sorts by id and text, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return TextEmbeddingSort{}, fmt.Errorf("orm: TextEmbedding sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return TextEmbeddingSort{}, fmt.Errorf("orm: TextEmbedding sorts by id and text, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // TextEmbeddingUniqueKey names a unique key of TextEmbedding that UpsertOne and
@@ -1108,6 +1280,9 @@ type TextEmbeddingPageOptions struct {
 	Fields TextEmbeddingFields
 	// Sort is the order the rows are read in.
 	Sort TextEmbeddingSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []TextEmbeddingSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *TextEmbeddingPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

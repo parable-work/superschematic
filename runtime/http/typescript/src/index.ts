@@ -152,13 +152,15 @@ export {
   pageFromRows,
   parseSort,
   readPage,
+  readSort,
   refusedCursor,
+  sortTerms,
   sortText,
   sortValues,
   sortedCursor,
   unbindCursor,
 } from './page.js';
-export type { Page, PageQuery, PageRequest, PageSort, PageSpec, SortSpec } from './page.js';
+export type { Page, PageQuery, PageRequest, PageSort, PageSpec, SortInput, SortSpec, SortTerm } from './page.js';
 export { FILTER_OPERATORS, FILTER_PARAM, MAX_FILTERS, MAX_FILTER_IN_VALUES, readFilter, readFilters } from './filter.js';
 export type {
   EqualsFilter,

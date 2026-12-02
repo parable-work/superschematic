@@ -330,18 +330,13 @@
             }
           },
           {
-            "description": "The order of the page: a field, or - and a field for descending; ties break by id. A cursor holds the sort it was returned under.",
+            "description": "The order of the page: one or more comma-separated sort terms (`field` ascending or `-field` descending; allowed fields: `name`, `sku`), with no duplicate fields; ties break by id. A cursor holds the sort it was returned under.",
             "in": "query",
             "name": "sort",
             "required": false,
             "schema": {
               "default": "name",
-              "enum": [
-                "name",
-                "-name",
-                "sku",
-                "-sku"
-              ],
+              "pattern": "^-?(?:name|sku)(?:,-?(?:name|sku))*$",
               "type": "string"
             },
             "x-superschematic-sort": true
@@ -510,18 +505,13 @@
         "operationId": "CatalogListPartsHandler",
         "parameters": [
           {
-            "description": "The order of the page: a field, or - and a field for descending; ties break by id. A cursor holds the sort it was returned under.",
+            "description": "The order of the page: one or more comma-separated sort terms (`field` ascending or `-field` descending; allowed fields: `name`, `quantity`), with no duplicate fields; ties break by id. A cursor holds the sort it was returned under.",
             "in": "query",
             "name": "sort",
             "required": false,
             "schema": {
               "default": "name",
-              "enum": [
-                "name",
-                "-name",
-                "quantity",
-                "-quantity"
-              ],
+              "pattern": "^-?(?:name|quantity)(?:,-?(?:name|quantity))*$",
               "type": "string"
             },
             "x-superschematic-sort": true

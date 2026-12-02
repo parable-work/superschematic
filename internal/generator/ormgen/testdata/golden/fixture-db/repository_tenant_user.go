@@ -1270,15 +1270,48 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = TenantUserSortById
+	var rawSorts []TenantUserSort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, TenantUserSort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, TenantUserSort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := tenantUserSortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: TenantUser sorts by id, createdAt, updatedAt and displayName, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[TenantUserSortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = TenantUserSortById
+		}
+		column, ok := tenantUserSortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: TenantUser sorts by id, createdAt, updatedAt and displayName, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: TenantUser sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == TenantUserSortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
 	}
-	byKey := field == TenantUserSortById
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := tenantUserSortColumns[TenantUserSortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
+	}
 
 	// Next is the key of the page's last row, so the page reads its primary
 	// key whatever Fields selects.
@@ -1298,7 +1331,7 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 		conditions = append(conditions, `tenant_user.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
-	if opts.Sort.Desc {
+	if terms[0].desc {
 		comparison, direction = "<", "DESC"
 	}
 	var key any
@@ -1310,34 +1343,41 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
 		afterKey := fmt.Sprintf(`tenant_user.id %s %s`, comparison, placeholder)
-		if byKey {
+		if firstIsKey {
 			conditions = append(conditions, afterKey)
-		} else {
+		} else if len(terms) == 1 {
 			// The key's row gives the sort field's value: no deleted_at
 			// condition and no filter, so a row soft-deleted or changed
 			// since the page before still places this one.
 			after := fmt.Sprintf(`(%s, tenant_user.id) %s ((SELECT %s FROM tenant_user AS page_key WHERE page_key.id = %s), %s)`,
-				column.sql, comparison, column.key, placeholder, placeholder)
-			if column.nulls {
+				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+			if terms[0].nulls {
 				// Nulls come last in either direction (D112): after a
 				// null, the nulls past the key; after a value, every null
 				// and the values past it.
 				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM tenant_user AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					column.key, placeholder, column.sql, afterKey, column.sql, after)
+					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
 			}
 			conditions = append(conditions, after)
+		} else {
+			conditions = append(conditions, pageMultiAfter(`tenant_user`, `page_key.id`, placeholder, keysetTerms))
 		}
 	}
 	whereClause := ""
 	if len(conditions) > 0 {
 		whereClause = " WHERE " + strings.Join(conditions, " AND ")
 	}
-	orderByClause := fmt.Sprintf(" ORDER BY %s %s", column.sql, direction)
-	if column.nulls {
-		orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", column.sql, direction)
-	}
-	if !byKey {
-		orderByClause += fmt.Sprintf(`, tenant_user.id %s`, direction)
+	var orderByClause string
+	if len(terms) == 1 {
+		orderByClause = fmt.Sprintf(" ORDER BY %s %s", terms[0].sql, direction)
+		if terms[0].nulls {
+			orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)
+		}
+		if !firstIsKey {
+			orderByClause += fmt.Sprintf(`, tenant_user.id %s`, direction)
+		}
+	} else {
+		orderByClause = pageMultiOrder(terms, hasKey, `tenant_user.id`)
 	}
 	query := fmt.Sprintf(`SELECT %s FROM tenant_user%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
 
@@ -1345,7 +1385,7 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 && opts.After != nil && !byKey {
+	if len(rows) == 0 && opts.After != nil && !firstIsKey {
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.

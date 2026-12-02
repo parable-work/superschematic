@@ -297,6 +297,14 @@ type EndpointInfo struct {
 	FilterStructName string
 	FilterGoName     string
 	FilterFields     []FilterField
+	// Sort is the endpoint's SortBy (D60, amended), paged or unpaged, nil
+	// when the endpoint does not sort. The query struct holds SortTypeName
+	// under SortGoName instead of a raw *string query parameter.
+	Sort             *apigen.PageSort
+	SortTypeName     string
+	SortTermTypeName string
+	SortGoName       string
+	SortTerms        []SortTerm
 	// FileDownload marks a FileDownload result (D81): the method returns
 	// the runtime's DownloadedFile, the bytes and the filename.
 	FileDownload bool
@@ -451,6 +459,48 @@ type FileUploadField struct {
 	Name     string
 	GoName   string
 	Required bool
+}
+
+// SortTerm is one typed sort term constant (e.g. CatalogListItemsSortNameAsc = "name").
+type SortTerm struct {
+	ConstName string
+	Value     string
+}
+
+func sortTypeName(sort *apigen.PageSort, prefix string) string {
+	if sort == nil {
+		return ""
+	}
+	return prefix + "Sort"
+}
+
+func sortTermTypeName(sort *apigen.PageSort, prefix string) string {
+	if sort == nil {
+		return ""
+	}
+	return prefix + "SortTerm"
+}
+
+func sortGoName(sort *apigen.PageSort) string {
+	if sort == nil {
+		return ""
+	}
+	return goutil.GoPublicIdentifier(sort.Param)
+}
+
+func sortTerms(sort *apigen.PageSort, prefix string) []SortTerm {
+	if sort == nil {
+		return nil
+	}
+	terms := make([]SortTerm, 0, len(sort.Fields)*2)
+	for _, field := range sort.Fields {
+		ident := goutil.GoPublicIdentifier(field)
+		terms = append(terms,
+			SortTerm{ConstName: prefix + "Sort" + ident + "Asc", Value: field},
+			SortTerm{ConstName: prefix + "Sort" + ident + "Desc", Value: "-" + field},
+		)
+	}
+	return terms
 }
 
 // FilterField is one member of a filter's struct (D106): the field's
@@ -616,7 +666,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 		}
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
-			output.HasSortedEndpoints = output.HasSortedEndpoints || converted.Page.Sort != nil
+		}
+		if converted.Sort != nil {
+			output.HasSortedEndpoints = true
 		}
 		if converted.Filter != nil {
 			output.HasFilteredEndpoints = true
@@ -715,6 +767,9 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 
 	queryParams := make([]QueryParam, 0, len(ep.QueryParams))
 	for _, param := range ep.QueryParams {
+		if param.Sort != nil {
+			continue
+		}
 		queryParam := QueryParam{
 			Name:       param.Name,
 			GoName:     goutil.GoPublicIdentifier(param.Name),
@@ -817,8 +872,8 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		HasScalarArgs:           len(scalarArgs) > 0,
 		ScalarInputStructName:   nsPrefix + methodName + "Input",
 		QueryStructName:         nsPrefix + methodName + "QueryParams",
-		// The query struct holds the query parameters and the filter (D106).
-		HasQueryParams:   len(queryParams) > 0 || ep.Filter != nil,
+		// The query struct holds the query parameters, the sort (D60) and the filter (D106).
+		HasQueryParams:   len(queryParams) > 0 || ep.Filter != nil || ep.Sort != nil,
 		Description:      ep.Description,
 		Encrypted:        ep.Encrypted,
 		HasEncryptedBody: hasEncryptedBody,
@@ -829,6 +884,11 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		FilterStructName: filterStructName(ep.Filter, nsPrefix+methodName),
 		FilterGoName:     filterGoName(ep.Filter),
 		FilterFields:     filterFields(ep.Filter, scalarSymbols),
+		Sort:             ep.Sort,
+		SortTypeName:     sortTypeName(ep.Sort, nsPrefix+methodName),
+		SortTermTypeName: sortTermTypeName(ep.Sort, nsPrefix+methodName),
+		SortGoName:       sortGoName(ep.Sort),
+		SortTerms:        sortTerms(ep.Sort, nsPrefix+methodName),
 		Page:             ep.Page,
 		ItemGoType:       itemGoType,
 		AllMethodName:    allMethodName,
@@ -1046,7 +1106,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 			NeedsStrings:     needsStrings,
 			NeedsRegexp:      needsRegexp,
 			NeedsFilterparse: needsFilterparse,
-			NeedsJSON:        needsFilterparse,
+			NeedsJSON:        needsFilterparse || namespaceSorts(ns),
 			NeedsIter:        namespacePages(ns),
 		}
 		namespacePath := filepath.Join(outputDir, "namespaces", strings.ToLower(ns.Name)+".go")
@@ -1395,6 +1455,11 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 			needsFilterparse = true
 			needsFmt = true
 		}
+		if ep.Sort != nil {
+			needsStrings = true
+			needsURL = true
+			needsRuntime = true
+		}
 		if ep.Page != nil {
 			// The page request is sent in the query, and the page and its
 			// iterator are the runtime's.
@@ -1403,6 +1468,17 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 		}
 	}
 	return
+}
+
+// namespaceSorts reports whether an endpoint of the namespace takes a typed
+// sort (SortBy, D60 amended), whose JSON methods import encoding/json.
+func namespaceSorts(ns NamespaceInfo) bool {
+	for _, ep := range ns.AllEndpoints() {
+		if ep.Sort != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // namespacePages reports whether an endpoint of the namespace pages its

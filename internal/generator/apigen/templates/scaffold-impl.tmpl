@@ -12,7 +12,7 @@ package {{ toPackageName .Endpoint.Namespace }}
 import (
 	"context"
 	"errors"
-{{- if .Endpoint.Page }}
+{{- if or .Endpoint.Page .Endpoint.Sort }}
 
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
 {{- end }}
@@ -106,7 +106,7 @@ import (
 //   - *{{ .Endpoint.OutputGoType }}: Success response
 {{- end }}
 //   - error: Error if operation fails
-func (impl *Implementation) {{ .Endpoint.ShortImplName }}(ctx context.Context{{- range .Endpoint.PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .Endpoint.ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}{{- if .Endpoint.Filter }}, {{ .Endpoint.Filter.Argument }} api.{{ .Endpoint.GoFilterTypeName }}{{- end }}{{- if .Endpoint.HasInput }}, input *types.{{ .Endpoint.InputType }}{{- else if .Endpoint.ScalarArgs }}{{- range .Endpoint.ScalarArgs }}, {{ .Name }} {{ .GoListType }}{{- end }}{{- end }}{{- if .Endpoint.HasFileUpload }}, files map[string]*api.FileUploadData{{- end }}{{- if .Endpoint.Page }}, page paging.Request{{- end }}) ({{ .Endpoint.GoImplResultType }}, error) {
+func (impl *Implementation) {{ .Endpoint.ShortImplName }}(ctx context.Context{{- range .Endpoint.PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .Endpoint.ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}{{- if .Endpoint.Filter }}, {{ .Endpoint.Filter.Argument }} api.{{ .Endpoint.GoFilterTypeName }}{{- end }}{{- if .Endpoint.HasInput }}, input *types.{{ .Endpoint.InputType }}{{- else if .Endpoint.ScalarArgs }}{{- range .Endpoint.ScalarArgs }}, {{ .Name }} {{ .GoListType }}{{- end }}{{- end }}{{- if .Endpoint.HasFileUpload }}, files map[string]*api.FileUploadData{{- end }}{{- if .Endpoint.Page }}, page paging.Request{{- end }}{{- with .Endpoint.UnpagedSort }}, {{ .Param }} paging.Sort{{- end }}) ({{ .Endpoint.GoImplResultType }}, error) {
 	// TODO: Implement {{ .Endpoint.ShortImplName }}
 	//
 	// Example implementation patterns:

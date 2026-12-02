@@ -95,55 +95,183 @@ type Request struct {
 	Sort Sort
 }
 
-// Sort is the order a page is read in (D60, amended): a field of the item
-// type, by its JSON name, ascending, or descending when Desc; ties break
-// by the item's id in the same direction. Zero for an operation without a
-// SortBy argument.
-type Sort struct {
+// SortTerm is one term of a sort order (D60, amended): a field of the item
+// type, by its JSON name, ascending, or descending when Desc.
+type SortTerm struct {
 	Field string
 	Desc  bool
 }
 
-// String is the sort as a query writes it: "placedAt", "-placedAt"; "" for
-// the zero Sort.
-func (s Sort) String() string {
-	if s.Desc {
-		return "-" + s.Field
+// String is the term as a query writes it: "placedAt", "-placedAt"; "" for
+// the zero SortTerm.
+func (t SortTerm) String() string {
+	if t.Desc {
+		return "-" + t.Field
 	}
-	return s.Field
+	return t.Field
 }
 
-// ParseSort reads a sort as a query writes it, "placedAt" or "-placedAt":
-// ok is false for any other text, a field's name being a letter or _, then
-// letters, digits and _.
+// Sort is the order a list is read in (D60, amended): one or more sort
+// terms in priority order ("placedAt", "-placedAt", "-placedAt,id"). Field
+// and Desc hold the primary term (or the sole term when constructed directly
+// as Sort{Field, Desc}); Terms holds every term in order. Zero for an
+// operation without a SortBy argument or an unpaged list with no sort sent.
+type Sort struct {
+	Field string
+	Desc  bool
+	Terms []SortTerm
+}
+
+// SortOf builds a Sort from one or more terms, populating Field and Desc
+// from the primary term alongside Terms.
+func SortOf(terms ...SortTerm) Sort {
+	if len(terms) == 0 {
+		return Sort{}
+	}
+	copied := make([]SortTerm, len(terms))
+	copy(copied, terms)
+	return Sort{Field: copied[0].Field, Desc: copied[0].Desc, Terms: copied}
+}
+
+// All returns the ordered sort terms, normalizing a single-field struct
+// literal Sort{Field, Desc} into a one-element slice.
+func (s Sort) All() []SortTerm {
+	if len(s.Terms) > 0 {
+		return s.Terms
+	}
+	if s.Field != "" {
+		return []SortTerm{{Field: s.Field, Desc: s.Desc}}
+	}
+	return nil
+}
+
+// IsZero reports whether the sort has no terms.
+func (s Sort) IsZero() bool {
+	return len(s.Terms) == 0 && s.Field == ""
+}
+
+// Equal reports whether s and other name the same sort terms in the same
+// order and directions.
+func (s Sort) Equal(other Sort) bool {
+	return slices.Equal(s.All(), other.All())
+}
+
+// normalize fills Field, Desc, and Terms consistently.
+func normalizeSort(s Sort) Sort {
+	terms := s.All()
+	if len(terms) == 0 {
+		return Sort{}
+	}
+	return SortOf(terms...)
+}
+
+// String is the sort as a query writes it: "placedAt", "-placedAt",
+// "-placedAt,id"; "" for the zero Sort.
+func (s Sort) String() string {
+	terms := s.All()
+	if len(terms) == 0 {
+		return ""
+	}
+	if len(terms) == 1 {
+		return terms[0].String()
+	}
+	parts := make([]string, len(terms))
+	for i, term := range terms {
+		parts[i] = term.String()
+	}
+	return strings.Join(parts, ",")
+}
+
+// ParseSort reads a sort as a query writes it, "placedAt", "-placedAt", or
+// comma-separated terms "-placedAt,id": ok is false for empty text, empty
+// segments, malformed field names, or duplicate field names in one
+// expression.
 func ParseSort(text string) (sort Sort, ok bool) {
 	if !sortPattern.MatchString(text) {
 		return Sort{}, false
 	}
-	field, desc := strings.CutPrefix(text, "-")
-	return Sort{Field: field, Desc: desc}, true
+	parts := strings.Split(text, ",")
+	terms := make([]SortTerm, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		field, desc := strings.CutPrefix(part, "-")
+		if seen[field] {
+			return Sort{}, false
+		}
+		seen[field] = true
+		terms = append(terms, SortTerm{Field: field, Desc: desc})
+	}
+	return SortOf(terms...), true
 }
 
-// sortPattern is a sort's text: a field's name, after a "-" descending.
-var sortPattern = regexp.MustCompile(`^-?[A-Za-z_][A-Za-z0-9_]*$`)
+// sortTermPattern is one sort term: a field's name, after a "-" descending.
+var sortTermPattern = regexp.MustCompile(`^-?[A-Za-z_][A-Za-z0-9_]*$`)
+
+// sortPattern is one or more comma-separated sort terms.
+var sortPattern = regexp.MustCompile(`^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$`)
 
 // SortSpec is an operation's SortBy argument as the router carries it: its
-// query parameter, its fields by their JSON names, and @paginated's
-// defaultSort, the order of a request that sends none.
+// query parameter, its fields by their JSON names, and the order of a
+// request that sends none (zero for an unpaged list with no default).
 type SortSpec struct {
 	Param   string
 	Fields  []string
 	Default Sort
 }
 
-// Values are the values the parameter takes: each field, then the field
-// after "-" (placedAt, -placedAt, totalCents, -totalCents).
+// Values are the single-term values the parameter takes: each field, then
+// the field after "-" (placedAt, -placedAt, totalCents, -totalCents).
 func (s SortSpec) Values() []string {
 	values := make([]string, 0, 2*len(s.Fields))
 	for _, field := range s.Fields {
 		values = append(values, field, "-"+field)
 	}
 	return values
+}
+
+// parseSortForSpec validates a non-empty sort parameter against spec: every
+// comma-separated term must name an offered field, and no field may appear
+// more than once.
+func parseSortForSpec(text string, spec SortSpec) (Sort, *apperror.AppError) {
+	parts := strings.Split(text, ",")
+	terms := make([]SortTerm, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		if !sortTermPattern.MatchString(part) {
+			return Sort{}, refuse(spec.Param, "expected one of "+strings.Join(spec.Values(), ", "), "")
+		}
+		field, desc := strings.CutPrefix(part, "-")
+		if !slices.Contains(spec.Fields, field) {
+			return Sort{}, refuse(spec.Param, "expected one of "+strings.Join(spec.Values(), ", "), "")
+		}
+		if seen[field] {
+			return Sort{}, refuse(spec.Param, "duplicate sort field "+field, "")
+		}
+		seen[field] = true
+		terms = append(terms, SortTerm{Field: field, Desc: desc})
+	}
+	return SortOf(terms...), nil
+}
+
+// ParseSortSpec reads a standalone sort query parameter (for an unpaged
+// list with SortBy) according to spec: the first value of spec.Param, an
+// empty one as absent (returning spec.Default, which may be zero).
+func ParseSortSpec(query url.Values, spec SortSpec) (Sort, *apperror.AppError) {
+	if text := query.Get(spec.Param); text != "" {
+		return parseSortForSpec(text, spec)
+	}
+	return normalizeSort(spec.Default), nil
+}
+
+// ReadSort reads a standalone sort (ParseSortSpec) from r's raw query. On a
+// refusal it writes the 400 problem, with the request's id, and returns false.
+func ReadSort(w http.ResponseWriter, r *http.Request, spec SortSpec) (Sort, bool) {
+	sort, refusal := ParseSortSpec(QueryValues(r.URL.RawQuery), spec)
+	if refusal != nil {
+		response.LoggedErrorWithDetails(w, r, refusal.HTTPStatus(), refusal.Message, refusal.ErrorCode, refusal.Details)
+		return Sort{}, false
+	}
+	return sort, true
 }
 
 // Page is what a paged operation returns: the page's items, which may be
@@ -397,14 +525,11 @@ func Parse(query url.Values, spec Spec) (Request, *apperror.AppError) {
 	if spec.Sort == nil {
 		return request, nil
 	}
-	request.Sort = spec.Sort.Default
-	if text := query.Get(spec.Sort.Param); text != "" {
-		values := spec.Sort.Values()
-		if !slices.Contains(values, text) {
-			return Request{}, refuse(spec.Sort.Param, "expected one of "+strings.Join(values, ", "), "")
-		}
-		request.Sort, _ = ParseSort(text)
+	sort, refusal := ParseSortSpec(query, *spec.Sort)
+	if refusal != nil {
+		return Request{}, refusal
 	}
+	request.Sort = sort
 	if request.Cursor != "" {
 		cursor, refusal := UnbindCursor(request.Cursor, request.Sort)
 		if refusal != nil {
@@ -425,7 +550,7 @@ const (
 
 // BindCursor is the cursor of the implementation's cursor under sort
 // (D60, amended): the unpadded base64url of exactly the bytes
-// {"sort":"-placedAt","key":K}, K the key's JSON as the implementation's
+// {"sort":"-placedAt,id","key":K}, K the key's JSON as the implementation's
 // cursor holds it, byte for byte. A cursor DecodeCursor would refuse, a
 // sort that is no sort's text, and a bound cursor past CursorMaxLength
 // characters are errors, the implementation's.
@@ -437,8 +562,8 @@ func BindCursor(cursor string, sort Sort) (string, error) {
 	// The key's bytes as the cursor holds them, which DecodeCursor read.
 	key, _ := base64.RawURLEncoding.Strict().DecodeString(cursor)
 	text := sort.String()
-	if !sortPattern.MatchString(text) {
-		return "", fmt.Errorf("paging: bind a cursor: the sort %q is not a field, or - and a field", text)
+	if _, ok := ParseSort(text); !ok {
+		return "", fmt.Errorf("paging: bind a cursor: the sort %q is not a valid sort expression", text)
 	}
 	data := make([]byte, 0, len(boundPrefix)+len(text)+len(boundKey)+len(key)+len(boundSuffix))
 	data = append(append(append(append(append(data, boundPrefix...), text...), boundKey...), key...), boundSuffix...)
@@ -450,7 +575,7 @@ func BindCursor(cursor string, sort Sort) (string, error) {
 }
 
 // UnbindCursor is the implementation's cursor of one bound under sort
-// (D60, amended): the key's JSON of {"sort":"-placedAt","key":K}, read by
+// (D60, amended): the key's JSON of {"sort":"-placedAt,id","key":K}, read by
 // its bytes, encoded again as EncodeCursor would. A cursor bound under
 // another sort is the 400 SortedCursorDetail at cursor; one that is not of
 // the alphabet, not canonical unpadded base64url, or not those bytes
@@ -469,10 +594,13 @@ func UnbindCursor(cursor string, sort Sort) (string, *apperror.AppError) {
 		return "", RefusedCursor()
 	}
 	end := bytes.IndexByte(rest, '"')
-	if end < 0 || !sortPattern.Match(rest[:end]) {
+	if end < 0 {
 		return "", RefusedCursor()
 	}
 	text := string(rest[:end])
+	if _, ok := ParseSort(text); !ok {
+		return "", RefusedCursor()
+	}
 	rest, ok = bytes.CutPrefix(rest[end:], []byte(boundKey))
 	if !ok {
 		return "", RefusedCursor()
@@ -497,7 +625,7 @@ func SortedCursor() *apperror.AppError {
 // as it is when the request has no sort or the page no next. Its error is
 // BindCursor's, the implementation's.
 func Bind[T any](page Page[T], request Request) (Page[T], error) {
-	if page.Next == nil || request.Sort == (Sort{}) {
+	if page.Next == nil || request.Sort.IsZero() {
 		return page, nil
 	}
 	bound, err := BindCursor(*page.Next, request.Sort)

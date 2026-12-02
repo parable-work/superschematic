@@ -566,7 +566,7 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 			// SortBy names the item the operation lists.
 			item = e.renderTypeName(op.TypeRef.Name, argOwner)
 		}
-		params = append(params, fmt.Sprintf("%s: %s", e.ident(arg.Name, "argument"), e.argumentTypeExpr(arg, item, argOwner)))
+		params = append(params, fmt.Sprintf("%s: %s", e.ident(arg.Name, "argument"), e.argumentTypeExpr(arg, item, op.Page != nil, argOwner)))
 	}
 
 	if op.Filter != nil {

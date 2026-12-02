@@ -542,3 +542,137 @@ describe('agent read:* discovery and create reaches on SQLite', () => {
     }
   });
 });
+
+describe('multi-field findPage on SQLite', () => {
+  const baseDef = clockDefinition.tables.note!;
+  const multiDef: OrmDefinition = {
+    ...clockDefinition,
+    tables: {
+      task: {
+        name: 'Task',
+        table: 'task',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'task.id', key: true, required: true, sortable: true },
+          { name: 'rank', column: 'rank', field: 'rank', qualified: 'task.rank', required: true, sortable: true },
+          { name: 'due', column: 'due', field: 'due', qualified: 'task.due', sortable: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'task.title', required: true, sortable: true },
+        ],
+        statements: {
+          ...baseDef.statements,
+          columns: '"id", "rank", "due", "title"',
+          qualifiedColumns: 'task.id, task.rank, task.due, task.title',
+          page: 'SELECT %s FROM task%s%s LIMIT %d',
+          pageAfterKey: 'task.id %s %s',
+          pageAfter: '(%s, task.id) %s ((SELECT %s FROM task AS page_key WHERE page_key.id = %s), %s)',
+          pageAfterNulls: 'CASE (SELECT %s IS NULL FROM task AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END',
+          pageOrder: ' ORDER BY %s %s',
+          pageOrderNulls: ' ORDER BY %s %s NULLS LAST',
+          pageTiebreak: ', task.id %s',
+          pageKeyExists: 'SELECT EXISTS (SELECT 1 FROM task WHERE task.id = ?1)',
+          insert: 'INSERT INTO task (%s) VALUES (%s) RETURNING %s',
+        },
+        uniqueKeys: {},
+      },
+    },
+  };
+
+  interface TaskRepositories {
+    readonly task: {
+      createOne(input: Record<string, unknown>): Promise<{ id: string }>;
+      findPage(
+        filter: Record<string, unknown> | null,
+        options: {
+          readonly sort?:
+            | { readonly field: string; readonly desc?: boolean }
+            | readonly { readonly field: string; readonly desc?: boolean }[];
+          readonly after?: { readonly id: string } | null;
+          readonly limit?: number;
+        }
+      ): Promise<{ readonly rows: { readonly id: string; readonly title: string }[]; readonly next: { readonly id: string } | null }>;
+    };
+  }
+
+  test('pages across mixed ASC/DESC terms and nullable columns with NULLS LAST, and rejects missing cursor or duplicate fields', async () => {
+    const db = openSqlite(join(dir, 'multi-page.sqlite'));
+    try {
+      await db.exec('CREATE TABLE task (id TEXT NOT NULL PRIMARY KEY, rank INTEGER NOT NULL, due TEXT, title TEXT NOT NULL)');
+      const orm = sqliteOrm<TaskRepositories>(db, multiDef) as Orm<TaskRepositories>;
+      for (const row of [
+        { id: 't1', rank: 2, due: '2026-05-02', title: 'Beta' },
+        { id: 't2', rank: 2, due: '2026-05-01', title: 'Alpha' },
+        { id: 't3', rank: 2, due: null, title: 'Gamma' },
+        { id: 't4', rank: 2, due: null, title: 'Delta' },
+        { id: 't5', rank: 1, due: '2026-05-03', title: 'Epsilon' },
+        { id: 't6', rank: 1, due: null, title: 'Zeta' },
+      ]) {
+        await orm.task.createOne(row);
+      }
+
+      const walk = async (sort: readonly { readonly field: string; readonly desc?: boolean }[], limit: number) => {
+        const pages: string[][] = [];
+        let after: { readonly id: string } | null = null;
+        while (pages.length < 10) {
+          const page = await orm.task.findPage(null, { sort, after, limit });
+          pages.push(page.rows.map(r => r.title));
+          if (!page.next) break;
+          after = page.next;
+        }
+        return pages;
+      };
+
+      // -rank, due (ASC NULLS LAST), -title:
+      // rank 2: Alpha (May 1), Beta (May 2), Gamma (null, G>D), Delta (null)
+      // rank 1: Epsilon (May 3), Zeta (null)
+      expect(
+        await walk(
+          [
+            { field: 'rank', desc: true },
+            { field: 'due', desc: false },
+            { field: 'title', desc: true },
+          ],
+          2
+        )
+      ).toEqual([
+        ['Alpha', 'Beta'],
+        ['Gamma', 'Delta'],
+        ['Epsilon', 'Zeta'],
+      ]);
+      // Limit 1 walks across every value/null boundary without dropping or repeating rows.
+      expect(
+        await walk(
+          [
+            { field: 'due', desc: true },
+            { field: 'title', desc: false },
+          ],
+          1
+        )
+      ).toEqual([['Epsilon'], ['Beta'], ['Alpha'], ['Delta'], ['Gamma'], ['Zeta']]);
+
+      // Hard-deleted cursor row triggers PageKeyError under multi-field sort.
+      await expect(
+        orm.task.findPage(null, {
+          sort: [
+            { field: 'rank', desc: true },
+            { field: 'title', desc: false },
+          ],
+          after: { id: 'missing' },
+          limit: 2,
+        })
+      ).rejects.toThrow(/no Task row has the key/);
+
+      // Duplicate field in multi-field sort is refused.
+      await expect(
+        orm.task.findPage(null, {
+          sort: [
+            { field: 'rank', desc: true },
+            { field: 'rank', desc: false },
+          ],
+          limit: 2,
+        })
+      ).rejects.toThrow(/repeats field/);
+    } finally {
+      db.close();
+    }
+  });
+});

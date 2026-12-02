@@ -3,7 +3,7 @@ import { behaviorCaller, behaviorOperation } from './behavior-routes.js';
 import type { FieldFilter, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
 import type { MergeableRepository, PlainRepository } from './orm.js';
-import { decodeCursor, encodeCursor, refusedCursor, type Page, type PageRequest } from './page.js';
+import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized } from './problem.js';
 import { HOLDS } from './row-rule.js';
 import { revealed } from './secret.js';
@@ -709,9 +709,14 @@ export function tableList(
       after = decodeCursor<unknown>(page.cursor);
       if (after === null || typeof after !== 'object' || Array.isArray(after)) throw refusedCursor();
     }
+    let sortOption: { readonly field: string; readonly desc: boolean } | readonly { readonly field: string; readonly desc: boolean }[] | undefined;
+    if (page.sort) {
+      const terms = sortTerms(page.sort);
+      sortOption = terms.length === 1 ? { field: terms[0]!.field, desc: terms[0]!.desc } : terms.map(t => ({ field: t.field, desc: t.desc }));
+    }
     const found = await repository.findPage(rows, {
       limit: page.limit,
-      ...(page.sort ? { sort: { field: page.sort.field, desc: page.sort.desc } } : {}),
+      ...(sortOption !== undefined ? { sort: sortOption } : {}),
       ...(after !== undefined ? { after } : {}),
     });
     return {

@@ -28,8 +28,8 @@ func TestPageVerifyFindingsReachTheTypeScriptAuthor(t *testing.T) {
 		"Catalog.listItems: @paginated adds the query parameters cursor and limit, and an implementation takes them as page; the operation declares an argument named limit",
 		"Catalog.listItemsAll: an SDK names listItemsAll the paged Catalog.listItems's iterator; rename one of them",
 		"Catalog.firstItem: @paginated needs a list result, not Item",
-		"Catalog.sortedItems: sort argument sort orders a page, and the operation has no @paginated",
-		"Catalog.sortedItems: a sort breaks ties by id, and Item declares no id",
+		"Catalog.sortedItems: sort argument sort orders a list, and the operation is not a GET whose result is a list",
+		"Catalog.pagedSortedItems: a sort breaks ties by id, and Item declares no id",
 		"Catalog.orderedItems: @paginated defaultSort name orders a sort argument, and the operation declares none (SortBy)",
 		"Catalog.referredTools: sort argument sort refers to Tool (RefersTo); a sort's value names a field of its item",
 		"Catalog.validatedTools: sort argument sort has Validate's maxLength; a sort's values are its fields, which the sort checks itself",
@@ -108,7 +108,8 @@ operationSets:
 	for _, tc := range []struct {
 		name, arguments, page, want string
 	}{
-		{"a sort without a page", sort("[name]"), "", "Catalog.listItems: sort argument sort orders a page, and the operation has no @paginated"},
+		{"a defaultSort with a duplicate field", sort("[name, id]"), "        page: { defaultSort: \"name,-name\" }",
+			"Catalog.listItems: @paginated defaultSort \"name,-name\" is one or more comma-separated field names"},
 		{"a sort by a boolean", sort("[name, inStock]"), "        page: { defaultSort: name }",
 			"Catalog.listItems: sort argument sort names ItemView.inStock, which holds boolean; a page is sorted by one text, number or time"},
 		{"a defaultSort of another field", sort("[name]"), "        page: { defaultSort: -id }",
@@ -152,14 +153,28 @@ operationSets:
 
 	dir := writeService(t, map[string]string{
 		"schema.config.yaml":      "name: catalog\nkind: API\noutputs: {}\n",
-		"src/catalog.schema.yaml": schema(sort("[name, id]"), "        page: { defaultSort: -name }"),
+		"src/catalog.schema.yaml": schema(sort("[name, id]"), "        page: { defaultSort: \"-name,id\" }"),
 	})
 	loaded, err := LoadService(dir)
 	if err != nil {
 		t.Fatalf("a sort that verifies: %v", err)
 	}
 	op := loaded.OperationSets[0].Operations[0]
-	if op.Page.DefaultSort != "-name" || ir.SortArgument(op) == nil || strings.Join(ir.SortArgument(op).Sort, ",") != "name,id" {
+	if op.Page.DefaultSort != "-name,id" || ir.SortArgument(op) == nil || strings.Join(ir.SortArgument(op).Sort, ",") != "name,id" {
 		t.Fatalf("loaded page %+v, sort %+v", op.Page, ir.SortArgument(op))
+	}
+
+	// An unpaged GET list with SortBy also verifies.
+	unpagedDir := writeService(t, map[string]string{
+		"schema.config.yaml":      "name: catalog\nkind: API\noutputs: {}\n",
+		"src/catalog.schema.yaml": schema(sort("[name, id]"), ""),
+	})
+	unpagedLoaded, err := LoadService(unpagedDir)
+	if err != nil {
+		t.Fatalf("an unpaged sort that verifies: %v", err)
+	}
+	unpagedOp := unpagedLoaded.OperationSets[0].Operations[0]
+	if unpagedOp.Page != nil || ir.SortArgument(unpagedOp) == nil || strings.Join(ir.SortArgument(unpagedOp).Sort, ",") != "name,id" {
+		t.Fatalf("loaded unpaged page %+v, sort %+v", unpagedOp.Page, ir.SortArgument(unpagedOp))
 	}
 }

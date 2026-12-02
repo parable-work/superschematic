@@ -186,21 +186,43 @@ var {{ lowerFirst .TypeName }}SortColumns = map[{{ .TypeName }}SortField]struct 
 }
 
 // {{ .TypeName }}Sort is the order FindPage reads {{ .TypeName }} rows in: Field,
-// ascending, or descending when Desc; ties break by {{ $pk.Name }} in the same
-// direction. The zero value orders by {{ $pk.Name }}, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by {{ $pk.Name }} in the direction of the last term when {{ $pk.Name }}
+// is not already named. The zero value orders by {{ $pk.Name }}, ascending.
 type {{ .TypeName }}Sort struct {
 	Field {{ .TypeName }}SortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []{{ .TypeName }}Sort
 }
 
-// Parse{{ .TypeName }}Sort reads a sort as a page request writes it, "{{ .SortExample }}" or
-// "-{{ .SortExample }}": an error for a field {{ .TypeName }} cannot be sorted by.
+// Parse{{ .TypeName }}Sort reads a sort as a page request writes it, "{{ .SortExample }}",
+// "-{{ .SortExample }}", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field {{ .TypeName }} cannot be sorted by.
 func Parse{{ .TypeName }}Sort(text string) ({{ .TypeName }}Sort, error) {
-	parsed := {{ .TypeName }}Sort{Field: {{ .TypeName }}SortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	if _, ok := {{ lowerFirst .TypeName }}SortColumns[parsed.Field]; ok {
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[{{ .TypeName }}SortField]bool, len(parts))
+	terms := make([]{{ .TypeName }}Sort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return {{ .TypeName }}Sort{}, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", text)
+		}
+		parsed := {{ .TypeName }}Sort{Field: {{ .TypeName }}SortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		if _, ok := {{ lowerFirst .TypeName }}SortColumns[parsed.Field]; !ok {
+			return {{ .TypeName }}Sort{}, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return {{ .TypeName }}Sort{}, fmt.Errorf("orm: {{ .TypeName }} sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return {{ .TypeName }}Sort{}, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // {{ .TypeName }}PageKey is the position of a {{ .TypeName }} row in a FindPage order:
@@ -223,6 +245,9 @@ func (k *{{ .TypeName }}PageKey) arg() (any, error) {
 type {{ .TypeName }}PageOptions struct {
 	// Sort is the order the rows are read in.
 	Sort {{ .TypeName }}Sort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []{{ .TypeName }}Sort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *{{ .TypeName }}PageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -337,19 +362,52 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = {{ .TypeName }}SortBy{{ toGoName $pk.Name }}
+	var rawSorts []{{ .TypeName }}Sort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := {{ lowerFirst .TypeName }}SortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = {{ .TypeName }}SortBy{{ toGoName $pk.Name }}
+		}
+		column, ok := {{ lowerFirst .TypeName }}SortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: {{ .TypeName }} sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == {{ .TypeName }}SortBy{{ toGoName $pk.Name }} {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
 	}
-	byKey := field == {{ .TypeName }}SortBy{{ toGoName $pk.Name }}
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := {{ lowerFirst .TypeName }}SortColumns[{{ .TypeName }}SortBy{{ toGoName $pk.Name }}]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
+	}
 	var args []interface{}
 	conditions := {{ if $.HeldByAccess }}withAccess(ctx, {{ printf "%q" .TypeName }}, filter.conditions(&args, 0), &args){{ else }}filter.conditions(&args, 0){{ end }}
 	comparison, direction := ">", "ASC"
-	if opts.Sort.Desc {
+	if terms[0].desc {
 		comparison, direction = "<", "DESC"
 	}
 	var key any
@@ -361,31 +419,38 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
 		afterKey := fmt.Sprintf({{ goRawString .SQL.PageAfterKey }}, comparison, placeholder)
-		if byKey {
+		if firstIsKey {
 			conditions = append(conditions, afterKey)
-		} else {
+		} else if len(terms) == 1 {
 			after := fmt.Sprintf({{ goRawString .SQL.PageAfter }},
-				column.sql, comparison, column.key, placeholder, placeholder)
-			if column.nulls {
+				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+			if terms[0].nulls {
 				after = fmt.Sprintf({{ goRawString .SQL.PageAfterNulls }},
-					column.key, placeholder, column.sql, afterKey, column.sql, after)
+					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
 			}
 			conditions = append(conditions, after)
+		} else {
+			conditions = append(conditions, pageMultiAfter({{ goRawString .QuotedRelation }}, {{ goRawString $pk.SQL.PageKey }}, placeholder, keysetTerms))
 		}
 	}
-	orderByClause := fmt.Sprintf({{ printf "%q" .SQL.PageOrder }}, column.sql, direction)
-	if column.nulls {
-		orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrderNulls }}, column.sql, direction)
-	}
-	if !byKey {
-		orderByClause += fmt.Sprintf({{ goRawString .SQL.PageTiebreak }}, direction)
+	var orderByClause string
+	if len(terms) == 1 {
+		orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrder }}, terms[0].sql, direction)
+		if terms[0].nulls {
+			orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrderNulls }}, terms[0].sql, direction)
+		}
+		if !firstIsKey {
+			orderByClause += fmt.Sprintf({{ goRawString .SQL.PageTiebreak }}, direction)
+		}
+	} else {
+		orderByClause = pageMultiOrder(terms, hasKey, {{ goRawString $pk.SQL.Qualified }})
 	}
 	query := fmt.Sprintf({{ goRawString .SQL.Page }}, {{ goRawString .SQL.QualifiedColumns }}, {{ lowerFirst .TypeName }}Where(conditions), orderByClause, limit+1)
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 && opts.After != nil && !byKey {
+	if len(rows) == 0 && opts.After != nil && !firstIsKey {
 		// A key whose row no longer exists places no row: only then is the
 		// page empty without being the last.
 		exists, err := r.q.Query(ctx, {{ goRawString .SQL.PageKeyExists }}, key)

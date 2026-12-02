@@ -543,9 +543,9 @@ func TestListItemsAllCollectsEveryItemLazily(t *testing.T) {
 func TestListItemsAllKeepsTheSort(t *testing.T) {
 	client, pages := serve(t)
 	ctx := context.Background()
-	sort := "-name"
+	sort := namespaces.CatalogListItemsSort{namespaces.CatalogListItemsSortNameDesc}
 	var got []string
-	for item, err := range client.CatalogNamespace.ListItemsAll(ctx, &namespaces.CatalogListItemsQueryParams{Sort: &sort}, runtime.PageRequest{Limit: 2}) {
+	for item, err := range client.CatalogNamespace.ListItemsAll(ctx, &namespaces.CatalogListItemsQueryParams{Sort: sort}, runtime.PageRequest{Limit: 2}) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -563,11 +563,22 @@ func TestListItemsAllKeepsTheSort(t *testing.T) {
 		t.Fatalf("queries = %v, want %v", requests, want)
 	}
 
+	// Multi-field typed sort joins terms with commas on the wire.
+	client, pages = serve(t)
+	multi := namespaces.CatalogListItemsSort{
+		namespaces.CatalogListItemsSortNameDesc,
+		namespaces.CatalogListItemsSortSkuAsc,
+	}
+	_, _ = client.CatalogNamespace.ListItems(ctx, &namespaces.CatalogListItemsQueryParams{Sort: multi}, runtime.PageRequest{Limit: 2})
+	if requests := pages.requests(); !reflect.DeepEqual(requests, []url.Values{{"sort": {"-name,sku"}, "limit": {"2"}}}) {
+		t.Fatalf("multi-field queries = %v", requests)
+	}
+
 	// The SDK sends a sort as it is; the server refuses one it does not
 	// offer.
 	client, pages = serve(t)
-	unknown := "price"
-	_, err := client.CatalogNamespace.ListItems(ctx, &namespaces.CatalogListItemsQueryParams{Sort: &unknown}, runtime.PageRequest{})
+	unknown := namespaces.CatalogListItemsSort{namespaces.CatalogListItemsSortTerm("price")}
+	_, err := client.CatalogNamespace.ListItems(ctx, &namespaces.CatalogListItemsQueryParams{Sort: unknown}, runtime.PageRequest{})
 	var apiErr *sdk.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest ||
 		apiErr.Message != "Invalid query parameter sort: expected one of name, -name, sku, -sku" {
@@ -811,9 +822,9 @@ func TestListPartsSendsNoFilterItsMembersDoNotSet(t *testing.T) {
 func TestListPartsAllKeepsTheSortAndTheFilter(t *testing.T) {
 	client, pages := serve(t)
 	ctx := context.Background()
-	sort := "-quantity"
+	sort := namespaces.CatalogListPartsSort{namespaces.CatalogListPartsSortQuantityDesc}
 	query := &namespaces.CatalogListPartsQueryParams{
-		Sort: &sort,
+		Sort: sort,
 		Filter: &namespaces.CatalogListPartsFilter{
 			Quantity:     &filterparse.Ordered[int64]{Gte: ptr(int64(1))},
 			Discontinued: &filterparse.Equals[bool]{In: []bool{true, false}},
@@ -1062,7 +1073,7 @@ func TestAToolCallsFilterDecodesIntoTheQuery(t *testing.T) {
 		Discontinued: &filterparse.Equals[bool]{Eq: ptr(false)},
 		RetiredOn:    &filterparse.Ordered[types.TemporalDate]{IsNull: ptr(true)},
 	}
-	if query.Sort == nil || *query.Sort != "-quantity" || query.Filter == nil || !reflect.DeepEqual(*query.Filter, want) {
+	if len(query.Sort) != 1 || query.Sort[0] != namespaces.CatalogListPartsSortQuantityDesc || query.Filter == nil || !reflect.DeepEqual(*query.Filter, want) {
 		t.Fatalf("query = %+v, filter %+v", query, query.Filter)
 	}
 

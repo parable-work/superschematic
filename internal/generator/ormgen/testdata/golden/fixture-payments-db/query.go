@@ -295,6 +295,77 @@ type ArrayDecimalFilter struct {
 // that binds a cursor to its sort.
 var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
+// pageSortTerm is one validated sort term for multi-field FindPage queries
+// (D60, amended): its qualified column, its page_key column, whether it may be
+// NULL (NULLS LAST in either direction, D112), and whether it descends.
+type pageSortTerm struct {
+	sql, key string
+	nulls    bool
+	desc     bool
+}
+
+// pageMultiOrder writes the ORDER BY clause for a multi-field keyset page,
+// appending the primary key in the direction of the last term when it is not
+// already among terms.
+func pageMultiOrder(terms []pageSortTerm, hasKey bool, keySQL string) string {
+	parts := make([]string, 0, len(terms)+1)
+	for _, t := range terms {
+		dir := "ASC"
+		if t.desc {
+			dir = "DESC"
+		}
+		if t.nulls {
+			parts = append(parts, t.sql+" "+dir+" NULLS LAST")
+		} else {
+			parts = append(parts, t.sql+" "+dir)
+		}
+	}
+	if !hasKey && len(terms) > 0 {
+		dir := "ASC"
+		if terms[len(terms)-1].desc {
+			dir = "DESC"
+		}
+		parts = append(parts, keySQL+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// pageMultiAfter writes the lexicographic EXISTS keyset predicate for a
+// multi-field page after the row identified by placeholder on pkPageKey. It
+// expands each term explicitly (rather than using SQL row-value comparisons)
+// so mixed ASC/DESC directions and NULLS LAST (D112) behave identically on
+// Postgres and SQLite.
+func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageSortTerm) string {
+	branches := make([]string, 0, len(terms))
+	prefixes := make([]string, 0, len(terms))
+	for i, t := range terms {
+		op := ">"
+		if t.desc {
+			op = "<"
+		}
+		var after, eq string
+		if t.nulls {
+			after = fmt.Sprintf("((%s IS NOT NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s %s %s))",
+				t.key, t.sql, t.sql, t.key, t.sql, op, t.key)
+			eq = fmt.Sprintf("((%s IS NULL AND %s IS NULL) OR (%s IS NOT NULL AND %s IS NOT NULL AND %s = %s))",
+				t.sql, t.key, t.sql, t.key, t.sql, t.key)
+		} else {
+			after = fmt.Sprintf("%s %s %s", t.sql, op, t.key)
+			eq = fmt.Sprintf("%s = %s", t.sql, t.key)
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, after)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+after+")")
+		}
+		if i+1 < len(terms) {
+			prefixes = append(prefixes, eq)
+		}
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
+		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -492,22 +563,45 @@ const (
 )
 
 // OrderSort is the order FindPage reads Order rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type OrderSort struct {
 	Field OrderSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []OrderSort
 }
 
-// ParseOrderSort reads a sort as a page request writes it, "title" or
-// "-title": an error for a field Order cannot be sorted by.
+// ParseOrderSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Order cannot be sorted by.
 func ParseOrderSort(text string) (OrderSort, error) {
-	parsed := OrderSort{Field: OrderSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case OrderSortById, OrderSortByTitle, OrderSortByTotalCents, OrderSortByPaymentsDue, OrderSortByPaymentsAuthorized, OrderSortByPaymentsCaptured, OrderSortByPaymentsRefunded, OrderSortByPaymentsOutstanding, OrderSortByPaymentsOverpaid, OrderSortByPaymentsCurrency, OrderSortByPaymentsState, OrderSortByStatus, OrderSortByStatusEnteredAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[OrderSortField]bool, len(parts))
+	terms := make([]OrderSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return OrderSort{}, fmt.Errorf("orm: Order sorts by id, title, totalCents, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+		}
+		parsed := OrderSort{Field: OrderSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case OrderSortById, OrderSortByTitle, OrderSortByTotalCents, OrderSortByPaymentsDue, OrderSortByPaymentsAuthorized, OrderSortByPaymentsCaptured, OrderSortByPaymentsRefunded, OrderSortByPaymentsOutstanding, OrderSortByPaymentsOverpaid, OrderSortByPaymentsCurrency, OrderSortByPaymentsState, OrderSortByStatus, OrderSortByStatusEnteredAt:
+		default:
+			return OrderSort{}, fmt.Errorf("orm: Order sorts by id, title, totalCents, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return OrderSort{}, fmt.Errorf("orm: Order sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return OrderSort{}, fmt.Errorf("orm: Order sorts by id, title, totalCents, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // OrderUniqueKey names a unique key of Order that UpsertOne and
@@ -553,6 +647,9 @@ type OrderPageOptions struct {
 	Fields OrderFields
 	// Sort is the order the rows are read in.
 	Sort OrderSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []OrderSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *OrderPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.
@@ -772,22 +869,45 @@ const (
 )
 
 // RefundSort is the order FindPage reads Refund rows in: Field,
-// ascending, or descending when Desc; ties break by id in the same
-// direction. The zero value orders by id, ascending.
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
 type RefundSort struct {
 	Field RefundSortField
 	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []RefundSort
 }
 
-// ParseRefundSort reads a sort as a page request writes it, "amountCents" or
-// "-amountCents": an error for a field Refund cannot be sorted by.
+// ParseRefundSort reads a sort as a page request writes it, "amountCents",
+// "-amountCents", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Refund cannot be sorted by.
 func ParseRefundSort(text string) (RefundSort, error) {
-	parsed := RefundSort{Field: RefundSortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
-	switch parsed.Field {
-	case RefundSortById, RefundSortByAmountCents, RefundSortByReason, RefundSortByPaymentsDue, RefundSortByPaymentsAuthorized, RefundSortByPaymentsCaptured, RefundSortByPaymentsRefunded, RefundSortByPaymentsOutstanding, RefundSortByPaymentsOverpaid, RefundSortByPaymentsCurrency, RefundSortByPaymentsState, RefundSortByStatus, RefundSortByStatusEnteredAt:
-		return parsed, nil
+	parts := strings.Split(text, ",")
+	seen := make(map[RefundSortField]bool, len(parts))
+	terms := make([]RefundSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return RefundSort{}, fmt.Errorf("orm: Refund sorts by id, amountCents, reason, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+		}
+		parsed := RefundSort{Field: RefundSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case RefundSortById, RefundSortByAmountCents, RefundSortByReason, RefundSortByPaymentsDue, RefundSortByPaymentsAuthorized, RefundSortByPaymentsCaptured, RefundSortByPaymentsRefunded, RefundSortByPaymentsOutstanding, RefundSortByPaymentsOverpaid, RefundSortByPaymentsCurrency, RefundSortByPaymentsState, RefundSortByStatus, RefundSortByStatusEnteredAt:
+		default:
+			return RefundSort{}, fmt.Errorf("orm: Refund sorts by id, amountCents, reason, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return RefundSort{}, fmt.Errorf("orm: Refund sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
 	}
-	return RefundSort{}, fmt.Errorf("orm: Refund sorts by id, amountCents, reason, paymentsDue, paymentsAuthorized, paymentsCaptured, paymentsRefunded, paymentsOutstanding, paymentsOverpaid, paymentsCurrency, paymentsState, status and statusEnteredAt, not %q", text)
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
 }
 
 // RefundUniqueKey names a unique key of Refund that UpsertOne and
@@ -833,6 +953,9 @@ type RefundPageOptions struct {
 	Fields RefundFields
 	// Sort is the order the rows are read in.
 	Sort RefundSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []RefundSort
 	// After is the key of the last row of the page before, nil for the first page.
 	After *RefundPageKey
 	// Limit is the rows a page holds: 1 or more, 100 when 0.

@@ -74,6 +74,61 @@ func TestAFilteredListWithoutAPage(t *testing.T) {
 	}
 }
 
+// TestASortedListWithoutAPage verifies that an unpaged GET list with SortBy
+// emits SortSpec, Option<runtime::page::Sort> on Args, router decoding with
+// SORT.resolve(SORT.query(query)?), and Args::check validation without any page.
+func TestASortedListWithoutAPage(t *testing.T) {
+	output := generateRustAPI(t, pagedService, false, "", nil, func(schema *ir.Schema) {
+		for _, set := range schema.OperationSets {
+			set.Operations = slices.DeleteFunc(set.Operations, func(op *ir.FieldDef) bool { return op.Name != "listItems" })
+			for _, op := range set.Operations {
+				op.Page = nil
+				def := "-name,sku"
+				ir.SortArgument(op).Default = &def
+			}
+		}
+	})
+	if len(output.Endpoints) != 1 || output.HasPages() || !output.HasUnpagedSorts() {
+		t.Fatalf("endpoints = %d, HasPages = %v, HasUnpagedSorts = %v", len(output.Endpoints), output.HasPages(), output.HasUnpagedSorts())
+	}
+	ep := output.Endpoints[0]
+	if !ep.HasArgs() || !ep.ReadsQuery() || ep.Sort == nil || ep.OutputRustType != "Vec<types::ItemView>" {
+		t.Fatalf("listItems: HasArgs=%v ReadsQuery=%v Sort=%+v output=%s", ep.HasArgs(), ep.ReadsQuery(), ep.Sort, ep.OutputRustType)
+	}
+	if err := SetReplacePaths(output, naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust"}, "/repo/schemas/dist/api/"+pagedService); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	for file, wants := range map[string][]string{
+		"interfaces.rs": {
+			"use crate::runtime;\n",
+			"pub sort: Option<runtime::page::Sort>,",
+		},
+		"router.rs": {
+			"use superschematic_http_runtime::page::SortSpec;",
+			`pub const SORT: SortSpec = SortSpec::new("sort", &["name", "sku"], "-name,sku");`,
+			"sort: CatalogListItemsArgs::SORT.resolve(CatalogListItemsArgs::SORT.query(query)?)?,",
+			"Self::SORT.check(&self.sort)?;",
+		},
+	} {
+		text, err := os.ReadFile(filepath.Join(dir, "src", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range wants {
+			if !strings.Contains(string(text), want) {
+				t.Errorf("%s does not contain %q", file, want)
+			}
+		}
+		if strings.Contains(string(text), "PageSpec") || strings.Contains(string(text), "PageRequest") {
+			t.Errorf("%s names a page", file)
+		}
+	}
+}
+
 // TestFilterFieldsOfOneRustName: two fields of a filter that are one Rust
 // identifier, and a filter whose argument is another argument's field, are
 // refused, naming both.

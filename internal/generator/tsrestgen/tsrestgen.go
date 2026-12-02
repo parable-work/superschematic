@@ -142,6 +142,9 @@ type EndpointInfo struct {
 	// router binds the page's next to (bindPage); it is not among
 	// QueryParams.
 	Page *apigen.PageInfo
+	// Sort is an unpaged list operation's SortBy argument (D60, amended),
+	// nil for paged operations (which carry Page.Sort) and unsorted ones.
+	Sort *SortInfo
 	// Filter is the operation's FilterBy (D106), nil for an operation that
 	// takes no filter. The operation table carries its fields, and the
 	// router reads the request's filters with the runtime's readFilter
@@ -538,10 +541,27 @@ func serviceCallersText(clause *ir.ServiceCallers, sep, none string) string {
 	return strings.Join(clause.From, sep)
 }
 
+// SortInfo is an unpaged list operation's SortBy argument (D60, amended).
+type SortInfo struct {
+	Param   string
+	TSName  string
+	Fields  []string
+	Default string
+}
+
+// SpecLiteral renders the SortSpec object literal for operationSpecs.
+func (s SortInfo) SpecLiteral() string {
+	if s.Default == "" {
+		return fmt.Sprintf("{ param: %s, fields: %s }", tsString(s.Param), tsStringList(s.Fields))
+	}
+	return fmt.Sprintf("{ param: %s, fields: %s, default: %s }", tsString(s.Param), tsStringList(s.Fields), tsString(s.Default))
+}
+
 // HasArgs reports whether the implementation method takes any argument; a
-// paged operation's takes its page, and a filtered one's its filter.
+// paged operation's takes its page, an unpaged sorted one's its sort, and a
+// filtered one's its filter.
 func (e EndpointInfo) HasArgs() bool {
-	return e.HasInput || len(e.PathParams) > 0 || len(e.QueryParams) > 0 || len(e.BodyParams) > 0 || e.Page != nil || e.Filter != nil
+	return e.HasInput || len(e.PathParams) > 0 || len(e.QueryParams) > 0 || len(e.BodyParams) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
 }
 
 // FilterInfo is an endpoint's FilterBy (D106) as the package writes it:
@@ -741,6 +761,9 @@ type APIOutput struct {
 	// HasSortedPages reports whether a paged endpoint sorts (D60,
 	// amended): the router then imports the runtime's bindPage.
 	HasSortedPages bool
+	// HasUnpagedSorts reports whether an unpaged endpoint declares SortBy
+	// (D60, amended): the router then imports readSort and SortSpec.
+	HasUnpagedSorts bool
 	// HasFilters reports whether any endpoint takes a filter (D106): the
 	// operation table carries its FilterSpec.
 	HasFilters bool
@@ -991,6 +1014,17 @@ func (o *APIOutput) ImplementsPages() bool {
 	return false
 }
 
+// ImplementsUnpagedSorts reports whether an implemented operation declares
+// SortBy without @paginated: interfaces.ts then imports PageSort.
+func (o *APIOutput) ImplementsUnpagedSorts() bool {
+	for _, endpoint := range o.Endpoints {
+		if endpoint.Sort != nil && endpoint.Behavior == nil && endpoint.Table == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // HasBehaviors reports whether the API serves a table's behavior
 // operations (D103): RouterOptions then takes orm, the repositories of the
 // API's database, which run them.
@@ -1071,6 +1105,9 @@ func (o *APIOutput) InterfaceRuntimeTypes() []string {
 		types["Page"] = struct{}{}
 		types["PageRequest"] = struct{}{}
 	}
+	if o.ImplementsUnpagedSorts() {
+		types["PageSort"] = struct{}{}
+	}
 	for _, endpoint := range o.FilteredEndpoints() {
 		for _, field := range endpoint.Filter.Fields {
 			types[field.Shape+"Filter"] = struct{}{}
@@ -1081,8 +1118,8 @@ func (o *APIOutput) InterfaceRuntimeTypes() []string {
 
 // OperationTableType is the type router.ts holds its operation table to:
 // the runtime's OperationSpec, with a filtered operation's FilterSpec
-// (D106) and a paged one's PageSpec (D60), which the router reads beside
-// it.
+// (D106), a paged one's PageSpec (D60), and an unpaged sorted one's
+// SortSpec, which the router reads beside it.
 func (o *APIOutput) OperationTableType() string {
 	var members []string
 	if o.HasFilters {
@@ -1090,6 +1127,9 @@ func (o *APIOutput) OperationTableType() string {
 	}
 	if o.HasPages {
 		members = append(members, "readonly page?: PageSpec")
+	}
+	if o.HasUnpagedSorts {
+		members = append(members, "readonly sort?: SortSpec")
 	}
 	if len(members) == 0 {
 		return "OperationSpec"
@@ -1126,6 +1166,9 @@ func (o *APIOutput) RuntimeImport() string {
 	}
 	if o.HasPages {
 		values = append(values, "readPage")
+	}
+	if o.HasUnpagedSorts {
+		values = append(values, "readSort")
 	}
 	if o.HasAccessGrants() {
 		values = append(values, "accessGrantsOperation")
@@ -1166,6 +1209,9 @@ func (o *APIOutput) RuntimeImport() string {
 	}
 	if o.HasRowFeatures() {
 		types = append(types, "RowFeatureOperation")
+	}
+	if o.HasUnpagedSorts {
+		types = append(types, "SortSpec")
 	}
 	if o.HasTableOperations() {
 		types = append(types, "TableOperation")
@@ -1387,6 +1433,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		output.Endpoints = append(output.Endpoints, endpoint)
 		output.HasPages = output.HasPages || endpoint.Page != nil
 		output.HasSortedPages = output.HasSortedPages || (endpoint.Page != nil && endpoint.Page.Sort != nil)
+		output.HasUnpagedSorts = output.HasUnpagedSorts || endpoint.Sort != nil
 		output.HasFilters = output.HasFilters || endpoint.Filter != nil
 		output.HasDownloads = output.HasDownloads || (endpoint.Download != nil && !endpoint.ManualRouteRegistration)
 		if endpoint.WebhookProvider != "" {
@@ -1911,6 +1958,13 @@ func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 	if ep.Page != nil {
 		page := *ep.Page
 		endpoint.Page = &page
+	} else if ep.Sort != nil {
+		endpoint.Sort = &SortInfo{
+			Param:   ep.Sort.Param,
+			TSName:  tsutil.ToCamelCase(ep.Sort.Param),
+			Fields:  ep.Sort.Fields,
+			Default: ep.Sort.Default,
+		}
 	}
 	if ep.ServiceCallers != nil {
 		clause := *ep.ServiceCallers

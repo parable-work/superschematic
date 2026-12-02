@@ -20,11 +20,13 @@ import (
 // ProjectionRepository is a projection's repository.
 type ProjectionRepository struct {
 	// TypeName is the projection's type, Name its repository's,
-	// Relation the view as a reader names it, Doc the class's comment.
-	TypeName string
-	Name     string
-	Relation string
-	Doc      string
+	// Relation the view as a reader names it, QuotedRelation the SQL-quoted
+	// view name, Doc the class's comment.
+	TypeName       string
+	Name           string
+	Relation       string
+	QuotedRelation string
+	Doc            string
 
 	// Fields are the view's columns, Members them as the scan templates
 	// read them, Key the key's field and SortFields the fields FindPage
@@ -182,10 +184,11 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 		view := &views[i]
 		td := schema.Types[view.Type]
 		p := ProjectionRepository{
-			TypeName: view.Type,
-			Name:     view.Type + "Repository",
-			Relation: td.Projection.Relation(),
-			Doc:      codegen.DocText(td.Description, td.Comment),
+			TypeName:       view.Type,
+			Name:           view.Type + "Repository",
+			Relation:       td.Projection.Relation(),
+			QuotedRelation: view.Quoted,
+			Doc:            codegen.DocText(td.Description, td.Comment),
 			SQL:      sqlutil.TableStatementsOf(view),
 			Source:   td.Projection.Source,
 			// A view whose source has search fields searches the source's

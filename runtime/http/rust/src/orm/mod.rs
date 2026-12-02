@@ -1106,6 +1106,9 @@ pub struct PageOptions {
     pub sort: Option<String>,
     /// Descending.
     pub desc: bool,
+    /// Multi-field sort terms (D60, amended). When non-empty, takes precedence
+    /// over `sort` and `desc`.
+    pub sorts: Vec<OrderBy>,
     /// The key of the last row of the page before, in its wire form; the
     /// first page without it.
     pub after: Option<Value>,

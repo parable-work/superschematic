@@ -62,20 +62,17 @@ const BOUND_SUFFIX: &[u8] = b"}";
 /// JavaScript's numbers stop at.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-/// The order a page is read in (D60, amended): a field of the item type,
-/// by its JSON name, ascending, or descending; ties break by the item's id
-/// in the same direction. It writes and reads as its text, `placedAt` or
-/// `-placedAt`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Sort {
+/// One term of a sort order (D60, amended): a field of the item type, by
+/// its JSON name, ascending or descending.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SortTerm {
     field: String,
     desc: bool,
 }
 
-impl Sort {
-    /// Reads `placedAt` or `-placedAt`; `None` for any other text, a
-    /// field's name being a letter or `_`, then letters, digits and `_`.
+impl SortTerm {
+    /// Reads one sort term, `placedAt` or `-placedAt`; `None` for any other
+    /// text, a field's name being a letter or `_`, then letters, digits and `_`.
     pub fn parse(text: &str) -> Option<Self> {
         let (field, desc) = match text.strip_prefix('-') {
             Some(field) => (field, true),
@@ -99,12 +96,12 @@ impl Sort {
         &self.field
     }
 
-    /// Whether the page descends.
+    /// Whether this term descends.
     pub fn desc(&self) -> bool {
         self.desc
     }
 
-    /// The sort by the same field in the other direction.
+    /// The term in the opposite direction.
     pub fn reversed(&self) -> Self {
         Self {
             field: self.field.clone(),
@@ -113,7 +110,7 @@ impl Sort {
     }
 }
 
-impl fmt::Display for Sort {
+impl fmt::Display for SortTerm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.desc {
             f.write_str("-")?;
@@ -122,11 +119,77 @@ impl fmt::Display for Sort {
     }
 }
 
+/// The order a list or page is read in (D60, amended): one or more fields of
+/// the item type, by their JSON names, ascending or descending; on paged
+/// operations, ties break by the item's id in the direction of the last term.
+/// It writes and reads as its comma-separated text, `placedAt`, `-placedAt`,
+/// or `-placedAt,id`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Sort {
+    terms: Vec<SortTerm>,
+}
+
+impl Sort {
+    /// Reads `placedAt`, `-placedAt`, or a comma-separated list such as
+    /// `-placedAt,id`; `None` for empty segments, malformed terms, or duplicate
+    /// field names.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut terms = Vec::new();
+        for part in text.split(',') {
+            let term = SortTerm::parse(part)?;
+            if terms.iter().any(|seen: &SortTerm| seen.field == term.field) {
+                return None;
+            }
+            terms.push(term);
+        }
+        Some(Self { terms })
+    }
+
+    /// All terms in order. Always non-empty.
+    pub fn terms(&self) -> &[SortTerm] {
+        &self.terms
+    }
+
+    /// The primary (first) field, by its JSON name.
+    pub fn field(&self) -> &str {
+        &self.terms[0].field
+    }
+
+    /// Whether the primary (first) term descends.
+    pub fn desc(&self) -> bool {
+        self.terms[0].desc
+    }
+
+    /// The sort with every term's direction reversed.
+    pub fn reversed(&self) -> Self {
+        Self {
+            terms: self.terms.iter().map(SortTerm::reversed).collect(),
+        }
+    }
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, term) in self.terms.iter().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            write!(f, "{term}")?;
+        }
+        Ok(())
+    }
+}
+
 impl TryFrom<String> for Sort {
     type Error = String;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        Self::parse(&text).ok_or_else(|| format!("{text:?} is not a field, or - and a field"))
+        Self::parse(&text)
+            .ok_or_else(|| format!("{text:?} is not a comma-separated list of sort fields"))
     }
 }
 
@@ -137,13 +200,14 @@ impl From<Sort> for String {
 }
 
 /// An operation's `SortBy` argument (D60, amended), as its `Args` carry it
-/// in `PAGE`: the query parameter, the fields by their JSON names, and
-/// `@paginated`'s `defaultSort`, the order of a request that sends none.
+/// in `PAGE` or `SORT`: the query parameter, the fields by their JSON names,
+/// and the optional default sort expression (`@paginated`'s `defaultSort` or
+/// an unpaged operation's `Default<SortBy<...>>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortSpec {
     param: &'static str,
     fields: &'static [&'static str],
-    default: &'static str,
+    default: Option<&'static str>,
 }
 
 impl SortSpec {
@@ -155,7 +219,17 @@ impl SortSpec {
         Self {
             param,
             fields,
-            default,
+            default: Some(default),
+        }
+    }
+
+    /// A standalone sort spec with no default order (for an unpaged list whose
+    /// `SortBy` argument has no `Default`).
+    pub const fn optional(param: &'static str, fields: &'static [&'static str]) -> Self {
+        Self {
+            param,
+            fields,
+            default: None,
         }
     }
 
@@ -164,18 +238,26 @@ impl SortSpec {
         self.param
     }
 
-    /// The fields a page sorts by, by their JSON names.
+    /// The fields a list or page sorts by, by their JSON names.
     pub const fn fields(&self) -> &'static [&'static str] {
         self.fields
     }
 
-    /// The order of a request that sends none, as its text.
+    /// The order of a request that sends none, as its text, or `""` when none.
     pub const fn default(&self) -> &'static str {
+        match self.default {
+            Some(default) => default,
+            None => "",
+        }
+    }
+
+    /// The optional default order of a request that sends none.
+    pub const fn default_opt(&self) -> Option<&'static str> {
         self.default
     }
 
-    /// The values the parameter takes: each field, then the field after
-    /// `-` (`placedAt`, `-placedAt`, `totalCents`, `-totalCents`).
+    /// The single-term values the parameter takes: each field, then the field
+    /// after `-` (`placedAt`, `-placedAt`, `totalCents`, `-totalCents`).
     pub fn values(&self) -> Vec<String> {
         self.fields
             .iter()
@@ -183,29 +265,88 @@ impl SortSpec {
             .collect()
     }
 
-    /// Whether `sort` is one of the values.
+    /// Whether every term of `sort` names an offered field without duplicates.
     pub fn offers(&self, sort: &Sort) -> bool {
-        self.fields.contains(&sort.field())
+        !sort.terms().is_empty()
+            && sort
+                .terms()
+                .iter()
+                .all(|term| self.fields.contains(&term.field()))
+    }
+
+    /// Reads a standalone sort query parameter from `query`: the first value
+    /// of `self.param`, an empty one as absent (`Ok(None)`).
+    pub fn query(&self, query: &QueryValues) -> Result<Option<Sort>, ApiError> {
+        match query.all(self.param).first().copied() {
+            None | Some("") => Ok(None),
+            Some(text) => self.read(text).map(Some),
+        }
+    }
+
+    /// Parses a standalone sort value (such as from an in-process caller or
+    /// form), treating `None` or `Some("")` as absent.
+    pub fn request(&self, sort: Option<&str>) -> Result<Option<Sort>, ApiError> {
+        match sort {
+            None | Some("") => Ok(None),
+            Some(text) => self.read(text).map(Some),
+        }
+    }
+
+    /// Validates an optional sort value against this spec (`Args::check`).
+    pub fn check(&self, sort: &Option<Sort>) -> Result<(), ApiError> {
+        match sort {
+            None => Ok(()),
+            Some(sort) if self.offers(sort) => Ok(()),
+            Some(_) => Err(self.refuse()),
+        }
+    }
+
+    /// Resolves an optional sort against this spec, filling in `self.default`
+    /// when `sort` is `None` and a default is configured.
+    pub fn resolve(&self, sort: Option<Sort>) -> Result<Option<Sort>, ApiError> {
+        match sort {
+            Some(sort) if self.offers(&sort) => Ok(Some(sort)),
+            Some(_) => Err(self.refuse()),
+            None => match self.default {
+                Some(_) => self.default_sort().map(Some),
+                None => Ok(None),
+            },
+        }
     }
 
     /// The default as a [`Sort`]; a default that is no sort's text is the
     /// generator's error, a 500.
     fn default_sort(&self) -> Result<Sort, ApiError> {
-        Sort::parse(self.default).ok_or_else(|| {
+        let text = self.default.unwrap_or("");
+        Sort::parse(text).ok_or_else(|| {
             ApiError::internal(format!(
-                "the default sort {:?} is not a field, or - and a field",
-                self.default
+                "the default sort {:?} is not a comma-separated list of sort fields",
+                text
             ))
         })
     }
 
-    /// The sort of a value as sent: one of the values, or the 400 an enum
-    /// query parameter gets.
+    /// The sort of a value as sent: one or more comma-separated offered terms
+    /// with no duplicate fields, or the 400 refusal.
     fn read(&self, text: &str) -> Result<Sort, ApiError> {
-        match Sort::parse(text) {
-            Some(sort) if self.offers(&sort) => Ok(sort),
-            _ => Err(self.refuse()),
+        let mut terms = Vec::new();
+        for part in text.split(',') {
+            let Some(term) = SortTerm::parse(part) else {
+                return Err(self.refuse());
+            };
+            if !self.fields.contains(&term.field()) {
+                return Err(self.refuse());
+            }
+            if terms
+                .iter()
+                .any(|seen: &SortTerm| seen.field() == term.field())
+            {
+                let reason = format!("duplicate sort field {}", term.field());
+                return Err(refuse(self.param, &reason, None));
+            }
+            terms.push(term);
         }
+        Ok(Sort { terms })
     }
 
     fn refuse(&self) -> ApiError {
@@ -952,18 +1093,52 @@ mod tests {
             "-",
             "--placedAt",
             "+placedAt",
-            "placedAt,id",
+            "placedAt,",
+            ",placedAt",
+            "placedAt,,id",
+            "placedAt,placedAt",
+            "placedAt,-placedAt",
             "2nd",
             "placed At",
-            "é",
+            "\u{00e9}",
         ] {
             assert_eq!(Sort::parse(text), None, "{text}");
         }
+        let multi = Sort::parse("-placedAt,totalCents").unwrap();
+        assert_eq!((multi.field(), multi.desc()), ("placedAt", true));
+        assert_eq!(multi.terms().len(), 2);
+        assert_eq!(
+            (multi.terms()[1].field(), multi.terms()[1].desc()),
+            ("totalCents", false)
+        );
+        assert_eq!(multi.to_string(), "-placedAt,totalCents");
+        assert_eq!(multi.reversed().to_string(), "placedAt,-totalCents");
         assert_eq!(
             SORTED.sort().unwrap().values(),
             ["placedAt", "-placedAt", "totalCents", "-totalCents"]
         );
         assert_eq!(SPEC.sort(), None);
+
+        // Standalone SortSpec for unpaged lists (with and without default).
+        let unpaged = SortSpec::optional("sort", &["placedAt", "totalCents"]);
+        assert_eq!(unpaged.resolve(None).unwrap(), None);
+        assert_eq!(
+            unpaged
+                .resolve(unpaged.request(Some("-placedAt,totalCents")).unwrap())
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "-placedAt,totalCents"
+        );
+        assert_eq!(
+            reason(&unpaged.request(Some("placedAt,-placedAt")).unwrap_err()),
+            "duplicate sort field placedAt"
+        );
+        let defaulted = SortSpec::new("sort", &["placedAt", "totalCents"], "-placedAt,totalCents");
+        assert_eq!(
+            defaulted.resolve(None).unwrap().unwrap().to_string(),
+            "-placedAt,totalCents"
+        );
 
         // An unsorted request writes as it did before sorts.
         assert_eq!(

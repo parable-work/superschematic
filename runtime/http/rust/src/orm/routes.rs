@@ -31,8 +31,8 @@ use serde_json::{Map, Value};
 use super::plan::{Plan, ROW_RULE_HOLDS};
 use super::run::{Client, Runner};
 use super::{
-    Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, PageOptions, Refusal,
-    Table, Values, WriteOptions, ACCESS_LOG, MERGE_OUT_OF_REACH,
+    Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, OrderBy, PageOptions,
+    Refusal, Table, Values, WriteOptions, ACCESS_LOG, MERGE_OUT_OF_REACH,
 };
 use crate::auth::{covers, Principal};
 use crate::error::ApiError;
@@ -910,6 +910,19 @@ impl<C: Client> Routes<'_, C> {
         let options = PageOptions {
             sort: page.sort.as_ref().map(|sort| sort.field().to_owned()),
             desc: page.sort.as_ref().is_some_and(crate::page::Sort::desc),
+            sorts: page
+                .sort
+                .as_ref()
+                .map(|sort| {
+                    sort.terms()
+                        .iter()
+                        .map(|term| OrderBy {
+                            field: term.field().to_owned(),
+                            desc: term.desc(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             after,
             limit: u32::try_from(page.limit).ok().filter(|limit| *limit > 0),
             include_deleted: false,

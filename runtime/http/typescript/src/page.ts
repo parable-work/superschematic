@@ -19,14 +19,14 @@ runs on Workers too.
 
 /**
  * An operation's SortBy argument (D60, amended), as the router carries it:
- * its query parameter, its fields by their JSON names, and @paginated's
- * defaultSort, the order of a request that sends none ("placedAt" or
- * "-placedAt").
+ * its query parameter, its fields by their JSON names, and the order of a
+ * request that sends none ("placedAt", "-placedAt", or "-placedAt,id";
+ * absent for an unpaged list with no default).
  */
 export interface SortSpec {
   readonly param: string;
   readonly fields: readonly string[];
-  readonly default: string;
+  readonly default?: string;
 }
 
 /** An operation's @paginated limits, and its SortBy argument when it has one, as the router carries them. */
@@ -37,14 +37,27 @@ export interface PageSpec {
 }
 
 /**
- * The order a page is read in (D60, amended): a field of the item type, by
- * its JSON name, ascending, or descending when desc; ties break by the
- * item's id in the same direction.
+ * One term of a sort order (D60, amended): a field of the item type, by
+ * its JSON name, ascending, or descending when desc.
+ */
+export interface SortTerm {
+  readonly field: string;
+  readonly desc: boolean;
+}
+
+/**
+ * The order a list is read in (D60, amended): one or more sort terms in
+ * priority order. field and desc hold the primary term; terms holds every
+ * term in order.
  */
 export interface PageSort {
   readonly field: string;
   readonly desc: boolean;
+  readonly terms: readonly SortTerm[];
 }
+
+/** A sort value accepted by sortText, bindCursor, and unbindCursor. */
+export type SortInput = PageSort | SortTerm | readonly SortTerm[];
 
 /**
  * The page a caller asks for: the cursor of the page before, absent for
@@ -76,8 +89,8 @@ export const REFUSED_CURSOR_REASON = 'not a cursor this operation returned';
 export const SORTED_CURSOR_DETAIL = 'cursor is not one this sort returned';
 export const SORTED_CURSOR_REASON = 'returned under another sort';
 
-/** A sort's text: a field's name, after a "-" descending. */
-const SORT_PATTERN = /^-?[A-Za-z_][A-Za-z0-9_]*$/;
+/** One sort term: a field's name, after a "-" descending. */
+const SORT_TERM_PATTERN = /^-?[A-Za-z_][A-Za-z0-9_]*$/;
 
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]+$/;
 /** How deep a cursor's key may not nest its arrays and objects: the Rust runtime's JSON reader refuses the 128th level. */
@@ -108,20 +121,85 @@ function refuse(parameter: string, reason: string, validator?: string): never {
   });
 }
 
-/** The sort as a query writes it: "placedAt", "-placedAt". */
-export function sortText(sort: PageSort): string {
-  return sort.desc ? `-${sort.field}` : sort.field;
+/** Normalizes a PageSort, single SortTerm, or term array into its ordered terms. */
+export function sortTerms(sort: SortInput): readonly SortTerm[] {
+  if (Array.isArray(sort)) return sort;
+  const s = sort as PageSort;
+  if (Array.isArray(s.terms) && s.terms.length > 0) return s.terms;
+  return [{ field: s.field, desc: s.desc }];
 }
 
-/** Reads a sort as a query writes it, "placedAt" or "-placedAt"; undefined for any other text. */
+/** The sort as a query writes it: "placedAt", "-placedAt", or "-placedAt,id". */
+export function sortText(sort: SortInput): string {
+  return sortTerms(sort)
+    .map(term => (term.desc ? `-${term.field}` : term.field))
+    .join(',');
+}
+
+/**
+ * Reads a sort as a query writes it, "placedAt", "-placedAt", or
+ * comma-separated terms "-placedAt,id"; undefined for empty text, empty
+ * segments, malformed field names, or duplicate field names.
+ */
 export function parseSort(text: string): PageSort | undefined {
-  if (!SORT_PATTERN.test(text)) return undefined;
-  return text.startsWith('-') ? { field: text.slice(1), desc: true } : { field: text, desc: false };
+  if (text === '') return undefined;
+  const parts = text.split(',');
+  const terms: SortTerm[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!SORT_TERM_PATTERN.test(part)) return undefined;
+    const desc = part.startsWith('-');
+    const field = desc ? part.slice(1) : part;
+    if (seen.has(field)) return undefined;
+    seen.add(field);
+    terms.push({ field, desc });
+  }
+  const first = terms[0]!;
+  return { field: first.field, desc: first.desc, terms };
 }
 
-/** The values a sort argument's parameter takes: each field, then the field after "-". */
+/** The single-term values a sort argument's parameter takes: each field, then the field after "-". */
 export function sortValues(spec: SortSpec): string[] {
   return spec.fields.flatMap(field => [field, `-${field}`]);
+}
+
+/**
+ * Reads a standalone sort query parameter (for an unpaged list with SortBy)
+ * according to spec: the first value of spec.param, an empty one as absent
+ * (returning spec.default when set, or undefined otherwise). Refuses unknown
+ * fields, empty segments, malformed terms, and duplicate fields with the
+ * router's 400 HttpProblem.
+ */
+export function readSort(query: PageQuery, spec: SortSpec): PageSort | undefined {
+  let fallback: PageSort | undefined;
+  if (spec.default !== undefined && spec.default !== '') {
+    fallback = parseSort(spec.default);
+    if (fallback === undefined) {
+      throw new TypeError(`readSort: the default sort ${JSON.stringify(spec.default)} is not a valid sort expression`);
+    }
+  }
+  const sent = firstValue(query, spec.param);
+  if (!sent) return fallback;
+  const parts = sent.split(',');
+  const terms: SortTerm[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!SORT_TERM_PATTERN.test(part)) {
+      refuse(spec.param, `expected one of ${sortValues(spec).join(', ')}`);
+    }
+    const desc = part.startsWith('-');
+    const field = desc ? part.slice(1) : part;
+    if (!spec.fields.includes(field)) {
+      refuse(spec.param, `expected one of ${sortValues(spec).join(', ')}`);
+    }
+    if (seen.has(field)) {
+      refuse(spec.param, `duplicate sort field ${field}`);
+    }
+    seen.add(field);
+    terms.push({ field, desc });
+  }
+  const first = terms[0]!;
+  return { field: first.field, desc: first.desc, terms };
 }
 
 /**
@@ -130,12 +208,12 @@ export function sortValues(spec: SortSpec): string[] {
  * as absent. A cursor is 1 to 1024 characters of the unpadded base64url
  * alphabet, the alphabet checked first, so a cursor outside ASCII is
  * refused for its pattern however long it is; a limit a whole number from
- * 1 to the spec's maxLimit, its defaultLimit when absent; a sort one of
- * the spec's values, its default when absent. Last, a sorted operation's
- * cursor is unbound from the sort it was returned under (unbindCursor), so
- * the request's cursor is the implementation's own. A refusal throws the
- * 400 HttpProblem at the parameter, in this order: the cursor's text, the
- * limit, the sort, then the cursor's sort.
+ * 1 to the spec's maxLimit, its defaultLimit when absent; a sort one or more
+ * comma-separated terms of the spec's fields, its default when absent. Last,
+ * a sorted operation's cursor is unbound from the sort it was returned under
+ * (unbindCursor), so the request's cursor is the implementation's own. A
+ * refusal throws the 400 HttpProblem at the parameter, in this order: the
+ * cursor's text, the limit, the sort, then the cursor's sort.
  */
 export function readPage(query: PageQuery, spec: PageSpec): PageRequest {
   const cursor = firstValue(query, 'cursor');
@@ -155,14 +233,10 @@ export function readPage(query: PageQuery, spec: PageSpec): PageRequest {
     if (limit > spec.maxLimit) refuse('limit', `must be at most ${spec.maxLimit}`, 'max');
   }
   if (spec.sort === undefined) return cursor ? { cursor, limit } : { limit };
-  let sort = parseSort(spec.sort.default);
-  if (sort === undefined) throw new TypeError(`readPage: the default sort ${JSON.stringify(spec.sort.default)} is not a field, or - and a field`);
-  const sent = firstValue(query, spec.sort.param);
-  if (sent) {
-    const values = sortValues(spec.sort);
-    if (!values.includes(sent)) refuse(spec.sort.param, `expected one of ${values.join(', ')}`);
-    sort = parseSort(sent)!;
+  if (spec.sort.default === undefined || parseSort(spec.sort.default) === undefined) {
+    throw new TypeError(`readPage: the default sort ${JSON.stringify(spec.sort.default)} is not a valid sort expression`);
   }
+  const sort = readSort(query, spec.sort)!;
   return cursor ? { cursor: unbindCursor(cursor, sort), limit, sort } : { limit, sort };
 }
 
@@ -335,14 +409,14 @@ function startsWith(bytes: Uint8Array, prefix: Uint8Array, at = 0): boolean {
  * that is no sort's text, and a bound cursor past 1024 characters throw a
  * RangeError, the implementation's error.
  */
-export function bindCursor(cursor: string, sort: PageSort): string {
+export function bindCursor(cursor: string, sort: SortInput): string {
   try {
     decodeCursor(cursor);
   } catch {
     throw new RangeError(`bindCursor: ${JSON.stringify(cursor)} is not a cursor encodeCursor writes`);
   }
   const text = sortText(sort);
-  if (!SORT_PATTERN.test(text)) throw new RangeError(`bindCursor: the sort ${JSON.stringify(text)} is not a field, or - and a field`);
+  if (parseSort(text) === undefined) throw new RangeError(`bindCursor: the sort ${JSON.stringify(text)} is not a valid sort expression`);
   // The key's bytes as the cursor holds them, which decodeCursor read.
   const key = decodeBase64url(cursor)!;
   const head = new TextEncoder().encode(`{"sort":"${text}","key":`);
@@ -361,14 +435,14 @@ export function bindCursor(cursor: string, sort: PageSort): string {
 
 /**
  * The implementation's cursor of one bound under sort (D60, amended): the
- * key's JSON of {"sort":"-placedAt","key":K}, read by its bytes, encoded
+ * key's JSON of {"sort":"-placedAt,id","key":K}, read by its bytes, encoded
  * again as encodeCursor would. A cursor bound under another sort throws
  * the 400 sortedCursor() at cursor; one that is not of the alphabet, not
  * canonical unpadded base64url, or not those bytes around a key, names no
  * sort and throws refusedCursor(). The key itself is the implementation's
  * decodeCursor's to read.
  */
-export function unbindCursor(cursor: string, sort: PageSort): string {
+export function unbindCursor(cursor: string, sort: SortInput): string {
   if (cursor.length === 0 || cursor.length > PAGE_CURSOR_MAX_LENGTH || !CURSOR_PATTERN.test(cursor)) throw refusedCursor();
   const bytes = decodeBase64url(cursor);
   if (bytes === null || !startsWith(bytes, BOUND_PREFIX)) throw refusedCursor();
@@ -376,7 +450,7 @@ export function unbindCursor(cursor: string, sort: PageSort): string {
   if (end < 0) throw refusedCursor();
   // Bytes past ASCII fail the pattern, whatever they spell.
   const text = String.fromCharCode(...bytes.subarray(BOUND_PREFIX.length, end));
-  if (!SORT_PATTERN.test(text)) throw refusedCursor();
+  if (parseSort(text) === undefined) throw refusedCursor();
   if (!startsWith(bytes, BOUND_KEY, end)) throw refusedCursor();
   const keyAt = end + BOUND_KEY.length;
   const keyEnd = bytes.length - BOUND_SUFFIX.length;

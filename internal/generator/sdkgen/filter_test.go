@@ -62,7 +62,7 @@ func TestFilteredEndpointsTakeATypedFilter(t *testing.T) {
 	want := map[string]struct{ filterType, param, queryType, queryExpr string }{
 		"listParts": {
 			"CatalogListPartsFilter", "filter",
-			"{ filter?: CatalogListPartsFilter; [name: string]: any }", "withFilter(params, 'filter')",
+			"{ filter?: CatalogListPartsFilter; sort?: CatalogListPartsSort; [name: string]: any }", "withFilter(withSort(params, 'sort'), 'filter')",
 		},
 		"findParts": {
 			"CatalogFindPartsFilter", "where",
@@ -76,8 +76,11 @@ func TestFilteredEndpointsTakeATypedFilter(t *testing.T) {
 	for _, ep := range ns.Endpoints {
 		w, ok := want[ep.Name]
 		if !ok {
-			if ep.Filter != nil || ep.FilterType != "" || ep.FilterMembers() != nil || ep.QueryType() != "any" || ep.QueryExpr("params") != "params" {
+			if ep.Filter != nil || ep.FilterType != "" || ep.FilterMembers() != nil {
 				t.Errorf("%s, which takes no filter, has %s (%s)", ep.Name, ep.FilterType, ep.QueryType())
+			}
+			if ep.Sort == nil && (ep.QueryType() != "any" || ep.QueryExpr("params") != "params") {
+				t.Errorf("%s, which takes no filter or sort, has %s / %s", ep.Name, ep.QueryType(), ep.QueryExpr("params"))
 			}
 			continue
 		}
@@ -215,11 +218,11 @@ func TestFiltersChangeNoOtherSDKFile(t *testing.T) {
 	writePagedSDK(t, apiOutput, parseable, pagedDir)
 	for name, markers := range map[string][]string{
 		"types.ts":              nil,
-		"client.ts":             {"export function filterParams(", "export function withFilter("},
-		"index.ts":              {"export type { CatalogListPartsFilter } from './namespaces/catalog';"},
-		"namespaces/catalog.ts": {"export interface CatalogListPartsFilter {", "params: withFilter(params, 'filter')"},
+		"client.ts":             {"export function filterParams(", "export function withFilter(", "export function withSort("},
+		"index.ts":              {"export type { CatalogListPartsFilter } from './namespaces/catalog';", "export type { CatalogListItemsSortTerm, CatalogListItemsSort } from './namespaces/catalog';"},
+		"namespaces/catalog.ts": {"export interface CatalogListPartsFilter {", "params: withFilter(withSort(params, 'sort'), 'filter')"},
 		"README.md":             {"### Filters", "sdk.catalog.listParts({"},
-		"tools/index.ts":        {"import type { FixturePagedApiSDK, CatalogListPartsFilter } from '../index';", "filter?: CatalogListPartsFilter;", "type?: string | string[];"},
+		"tools/index.ts":        {"import type { FixturePagedApiSDK, CatalogListPartsFilter, CatalogListItemsSort, CatalogListPartsSort } from '../index';", "filter?: CatalogListPartsFilter;", "type?: string | string[];"},
 	} {
 		source := string(readRendered(t, pagedDir, name))
 		for _, marker := range markers {

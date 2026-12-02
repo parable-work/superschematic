@@ -58,6 +58,9 @@ export * from './types';
 {{- range .FilteredEndpoints}}
 export type { {{.FilterType}} } from './namespaces/{{lower $ns.Name}}';
 {{- end}}
+{{- range .SortedEndpoints}}
+export type { {{.SortTermType}}, {{.SortType}} } from './namespaces/{{lower $ns.Name}}';
+{{- end}}
 {{- end}}
 export {
   // Re-export all types from the types package

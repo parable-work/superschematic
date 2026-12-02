@@ -173,20 +173,40 @@ func TestBindAndUnbind(t *testing.T) {
 	if got := spec.Sort.Values(); strings.Join(got, " ") != "placedAt -placedAt totalCents -totalCents" {
 		t.Fatalf("Values = %v", got)
 	}
-	for text, want := range map[string]Sort{"placedAt": {Field: "placedAt"}, "-totalCents": {Field: "totalCents", Desc: true}} {
-		if got, ok := ParseSort(text); !ok || got != want || got.String() != text {
+	for text, want := range map[string]Sort{
+		"placedAt":       SortOf(SortTerm{Field: "placedAt"}),
+		"-totalCents":    SortOf(SortTerm{Field: "totalCents", Desc: true}),
+		"-placedAt,id":   SortOf(SortTerm{Field: "placedAt", Desc: true}, SortTerm{Field: "id"}),
+		"name,-sku,code": SortOf(SortTerm{Field: "name"}, SortTerm{Field: "sku", Desc: true}, SortTerm{Field: "code"}),
+	} {
+		if got, ok := ParseSort(text); !ok || !got.Equal(want) || got.String() != text {
 			t.Errorf("ParseSort(%q) = %+v, %v", text, got, ok)
 		}
 	}
-	for _, text := range []string{"", "-", "--placedAt", "+placedAt", "placedAt,id", "2nd", "placed At"} {
+	for _, text := range []string{"", "-", "--placedAt", "+placedAt", "placedAt,", ",placedAt", "placedAt,,id", "placedAt,placedAt", "placedAt,-placedAt", "2nd", "placed At"} {
 		if got, ok := ParseSort(text); ok {
 			t.Errorf("ParseSort(%q) = %+v", text, got)
 		}
 	}
 
 	first, refusal := Parse(QueryValues("sort=-totalCents"), spec)
-	if refusal != nil || first != (Request{Limit: 2, Sort: Sort{Field: "totalCents", Desc: true}}) {
+	if refusal != nil || first.Limit != 2 || !first.Sort.Equal(Sort{Field: "totalCents", Desc: true}) {
 		t.Fatalf("first request = %+v, %v", first, refusal)
+	}
+	multi, refusal := Parse(QueryValues("sort=-placedAt,totalCents"), spec)
+	if refusal != nil || multi.Limit != 2 || multi.Sort.String() != "-placedAt,totalCents" || len(multi.Sort.Terms) != 2 {
+		t.Fatalf("multi request = %+v, %v", multi, refusal)
+	}
+	// Standalone unpaged sort (ReadSort / ParseSortSpec).
+	unpagedSpec := SortSpec{Param: "sort", Fields: []string{"placedAt", "totalCents"}}
+	if got, refusal := ParseSortSpec(QueryValues(""), unpagedSpec); refusal != nil || !got.IsZero() {
+		t.Fatalf("unpaged empty sort = %+v, %v", got, refusal)
+	}
+	if got, refusal := ParseSortSpec(QueryValues("sort=-placedAt,totalCents"), unpagedSpec); refusal != nil || got.String() != "-placedAt,totalCents" {
+		t.Fatalf("unpaged multi sort = %+v, %v", got, refusal)
+	}
+	if _, refusal := ParseSortSpec(QueryValues("sort=placedAt,-placedAt"), unpagedSpec); refusal == nil || !strings.Contains(refusal.Message, "duplicate sort field placedAt") {
+		t.Fatalf("unpaged duplicate sort = %v", refusal)
 	}
 	at := time.Date(2026, 10, 9, 14, 30, 0, 0, time.UTC)
 	rows := []order{{"a", at}, {"b", at.Add(time.Minute)}, {"c", at.Add(2 * time.Minute)}}
@@ -209,7 +229,7 @@ func TestBindAndUnbind(t *testing.T) {
 
 	// The next request reads the implementation's own cursor back.
 	second, refusal := Parse(QueryValues("sort=-totalCents&cursor="+*bound.Next), spec)
-	if refusal != nil || second.Cursor != keyCursor || second.Sort != first.Sort {
+	if refusal != nil || second.Cursor != keyCursor || !second.Sort.Equal(first.Sort) {
 		t.Fatalf("second request = %+v, %v", second, refusal)
 	}
 	var key orderKey

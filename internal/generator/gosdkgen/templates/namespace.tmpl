@@ -168,6 +168,55 @@ func (f *{{.FilterStructName}}) UnmarshalJSON(data []byte) error {
 }
 
 {{- end}}
+{{- if .Sort}}
+{{$sortTermType := .SortTermTypeName}}
+// {{.SortTermTypeName}} is one sort term of {{.MethodName}} (SortBy, D60 amended).
+type {{.SortTermTypeName}} string
+
+const (
+	{{- range .SortTerms}}
+	{{.ConstName}} {{$sortTermType}} = "{{.Value}}"
+	{{- end}}
+)
+
+// {{.SortTypeName}} is the sort order of {{.MethodName}} (SortBy, D60 amended):
+// one or more terms serialized comma-separated on the wire.
+type {{.SortTypeName}} []{{.SortTermTypeName}}
+
+// String joins the sort terms with "," as the wire query value.
+func (s {{.SortTypeName}}) String() string {
+	parts := make([]string, len(s))
+	for i, term := range s {
+		parts[i] = string(term)
+	}
+	return strings.Join(parts, ",")
+}
+
+// MarshalJSON writes the sort as its comma-separated wire string.
+func (s {{.SortTypeName}}) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.String())
+}
+
+// UnmarshalJSON reads a comma-separated wire sort string into terms.
+func (s *{{.SortTypeName}}) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == "" {
+		*s = nil
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	terms := make({{.SortTypeName}}, len(parts))
+	for i, part := range parts {
+		terms[i] = {{.SortTermTypeName}}(part)
+	}
+	*s = terms
+	return nil
+}
+
+{{- end}}
 {{- if .HasQueryParams}}
 type {{.QueryStructName}} struct {
 	{{- range .QueryParams}}
@@ -182,6 +231,10 @@ type {{.QueryStructName}} struct {
 	{{- else}}
 	{{.GoName}} {{.GoType}} `json:"{{.Name}}"`
 	{{- end}}
+	{{- end}}
+	{{- if .Sort}}
+	// {{.SortGoName}} orders the results (SortBy, D60 amended); empty uses the server default.
+	{{.SortGoName}} {{.SortTypeName}} `json:"{{.Sort.Param}},omitempty"`
 	{{- end}}
 	{{- if .Filter}}
 	// {{.FilterGoName}} keeps the rows its members find (D106); nil keeps every row.
@@ -418,6 +471,11 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 		{{- else}}
 		runtime.AddQueryParam(queryValues, "{{.Name}}", query.{{.GoName}})
 		{{- end}}
+		{{- end}}
+		{{- if .Sort}}
+		if len(query.{{.SortGoName}}) > 0 {
+			runtime.AddQueryParam(queryValues, "{{.Sort.Param}}", query.{{.SortGoName}}.String())
+		}
 		{{- end}}
 		{{- if .Filter}}
 		// The filter (D106) travels as the bracket form, filter[field]=value

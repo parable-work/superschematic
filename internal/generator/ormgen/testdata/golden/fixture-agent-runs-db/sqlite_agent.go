@@ -1078,13 +1078,47 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 	if limit == 0 {
 		limit = 100
 	}
-	field := opts.Sort.Field
-	if field == "" {
-		field = AgentSortById
+	var rawSorts []AgentSort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, AgentSort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, AgentSort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
 	}
-	column, ok := agentSortColumns[field]
-	if !ok {
-		return nil, fmt.Errorf("orm: Agent sorts by id, name, purpose, instructions, task, role, model, modelSlot, sandboxSlot, image and createdAt, not %q", string(field))
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[AgentSortField]bool, len(rawSorts))
+	keyIndex := -1
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = AgentSortById
+		}
+		column, ok := agentSortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: Agent sorts by id, name, purpose, instructions, task, role, model, modelSlot, sandboxSlot, image and createdAt, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: Agent sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == AgentSortById {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
+	}
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := agentSortColumns[AgentSortById]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
 	}
 	var after any
 	if opts.After != nil {
@@ -1099,7 +1133,53 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 	}
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
-	records, err := agentSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: column.sql, key: column.key, nulls: column.nulls}, field == AgentSortById, opts.Sort.Desc, after, limit, opts.IncludeDeleted)
+	var records []sqliteRecord
+	var err error
+	if len(terms) == 1 {
+		records, err = agentSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+	} else {
+		if agentSQLite.softDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, agentSQLite.st.liveCondition)
+		}
+		if after != nil {
+			args = append(args, after)
+			placeholder := fmt.Sprintf("?%d", len(args))
+			if firstIsKey {
+				cmp := ">"
+				if terms[0].desc {
+					cmp = "<"
+				}
+				conditions = append(conditions, fmt.Sprintf(agentSQLite.st.pageAfterKey, cmp, placeholder))
+			} else {
+				conditions = append(conditions, pageMultiAfter(agentSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+			}
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
+		}
+		order := pageMultiOrder(terms, hasKey, `agent.id`)
+		records, err = agentSQLite.query(ctx, r.q(), fmt.Sprintf(agentSQLite.st.page, agentSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
+			existsRows, existsErr := r.q().QueryContext(ctx, agentSQLite.st.pageKeyExists, after)
+			if existsErr != nil {
+				return nil, sqliteFailure(existsErr)
+			}
+			exists := false
+			if existsRows.Next() {
+				if scanErr := existsRows.Scan(&exists); scanErr != nil {
+					_ = existsRows.Close()
+					return nil, sqliteFailure(scanErr)
+				}
+			}
+			if closeErr := existsRows.Close(); closeErr != nil {
+				return nil, sqliteFailure(closeErr)
+			}
+			if !exists {
+				return nil, fmt.Errorf("%w: no Agent row has the key's id", ErrPageKey)
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

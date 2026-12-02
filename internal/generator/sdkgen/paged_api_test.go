@@ -200,10 +200,10 @@ func TestPagedToolsTakeCursorAndLimitAndReturnThePage(t *testing.T) {
 				t.Errorf("parameters hold a sort: %t, want %t", sorted, test.sorted)
 			}
 			if sorted {
-				if !sort.Sort || !reflect.DeepEqual(sort.Enum, []string{"name", "-name", "sku", "-sku"}) {
+				if !sort.Sort || sort.Pattern != "^-?(?:name|sku)(?:,-?(?:name|sku))*$" {
 					t.Errorf("sort = %+v", sort)
 				}
-				if got, want := tool.ParamTypes["sort"], "'name' | '-name' | 'sku' | '-sku'"; got != want {
+				if got, want := tool.ParamTypes["sort"], "CatalogListItemsSort"; got != want {
 					t.Errorf("sort is typed %s, want %s", got, want)
 				}
 			}
@@ -254,9 +254,9 @@ func TestPagedToolDocumentsRoundTripThroughIRWireTypes(t *testing.T) {
 	if !found || tool.Returns.Properties["next"].Type.Missing() || !reflect.DeepEqual(tool.Returns.Required, []string{"items", "next"}) {
 		t.Fatalf("catalog.listItems returns = %+v", tool.Returns)
 	}
-	// The sort (D60, amended) decodes with its mark and its values.
+	// The sort (D60, amended) decodes with its mark and its multi-field pattern.
 	if sort := tool.Parameters.Properties["sort"]; !sort.Sort || !sort.Type.Is("string") ||
-		!reflect.DeepEqual(sort.Enum, []any{"name", "-name", "sku", "-sku"}) {
+		sort.Pattern != "^-?(?:name|sku)(?:,-?(?:name|sku))*$" {
 		t.Errorf("catalog.listItems sort decoded as %+v", sort)
 	}
 	if tags, _ := manifestTool(manifest, "catalog.listTags"); len(tags.Parameters.Properties) != 2 {
@@ -404,7 +404,7 @@ func TestPagedSDKCompilesAndRuns(t *testing.T) {
 // field's kind does not take, a field FilterBy does not name and a value
 // of another type. tsc fails on a @ts-expect-error line it accepts.
 const filterUsage = `import { FixturePagedApiSDK } from './index';
-import type { CatalogFindPartsFilter, CatalogListPartsFilter } from './index';
+import type { CatalogFindPartsFilter, CatalogListItemsSort, CatalogListPartsFilter, CatalogListPartsSort } from './index';
 import { invokeTool } from './tools';
 import { PartKind } from '@schemas/fixture-paged-api-types';
 
@@ -421,15 +421,27 @@ export async function filterUsage(sdk: FixturePagedApiSDK): Promise<string[]> {
     retiredOn: { isNull: true },
     supplierId: { isNull: false, ne: '7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f' },
   };
-  const page = await sdk.catalog.listParts({ filter, sort: 'name', limit: 2 });
+  const partSort: CatalogListPartsSort = ['-name', 'quantity'];
+  const itemSort: CatalogListItemsSort = ['-sku', 'name'];
+  await sdk.catalog.listItems({ sort: itemSort, limit: 2 });
+  await sdk.catalog.listItems({ sort: '-name' });
+  const page = await sdk.catalog.listParts({ filter, sort: partSort, limit: 2 });
   const names = page.items.map((part) => part.name);
-  for await (const part of sdk.catalog.listPartsAll({ filter })) {
+  for await (const part of sdk.catalog.listPartsAll({ filter, sort: 'name' })) {
     names.push(part.name);
   }
   const where: CatalogFindPartsFilter = { kind: PartKind.Washer };
   names.push(...(await sdk.catalog.findParts({ where })).map((part) => part.name));
-  await invokeTool(sdk, 'catalog.listParts', { filter, limit: 1 });
+  await invokeTool(sdk, 'catalog.listItems', { sort: ['-name', 'sku'] });
+  await invokeTool(sdk, 'catalog.listParts', { filter, sort: 'quantity', limit: 1 });
   await invokeTool(sdk, 'catalog.findParts', { where });
+
+  // @ts-expect-error invalid sort field on listItems
+  await sdk.catalog.listItems({ sort: 'bogus' });
+  // @ts-expect-error invalid sort term in multi-field array
+  await sdk.catalog.listParts({ sort: ['-name', 'bogus'] });
+  // @ts-expect-error invalid sort term through invokeTool
+  await invokeTool(sdk, 'catalog.listItems', { sort: 'bogus' });
 
   // @ts-expect-error a number takes no contains
   await sdk.catalog.listParts({ filter: { quantity: { contains: '1' } } });

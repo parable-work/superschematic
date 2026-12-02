@@ -33,9 +33,9 @@ type CatalogImplementation interface {
 	// page.Limit+1 rows and build the page with paging.FromRows, and read the
 	// cursor back with paging.DecodeCursor, which refuses one it cannot read.
 	// page.Sort is the order to read them in (D60, amended), name when the
-	// request sends none: a field of name, sku, descending when page.Sort.Desc,
-	// ties broken by id in the same direction. The cursor is your own key's;
-	// the route binds it to the sort and back.
+	// request sends none: one or more fields of name, sku (page.Sort.All()),
+	// ties broken by id in the direction of the last term. The cursor is your
+	// own key's; the route binds it to the sort and back.
 	ListItems(ctx context.Context, ids []types.IdentityUUID, inStock *bool, page paging.Request) (paging.Page[types.ItemView], error)
 	// GetItem handles GET /api/items/{itemId}
 	//
@@ -59,9 +59,9 @@ type CatalogImplementation interface {
 	// page.Limit+1 rows and build the page with paging.FromRows, and read the
 	// cursor back with paging.DecodeCursor, which refuses one it cannot read.
 	// page.Sort is the order to read them in (D60, amended), name when the
-	// request sends none: a field of name, quantity, descending when page.Sort.Desc,
-	// ties broken by id in the same direction. The cursor is your own key's;
-	// the route binds it to the sort and back.
+	// request sends none: one or more fields of name, quantity (page.Sort.All()),
+	// ties broken by id in the direction of the last term. The cursor is your
+	// own key's; the route binds it to the sort and back.
 	ListParts(ctx context.Context, filter CatalogListPartsFilter, page paging.Request) (paging.Page[types.PartView], error)
 	// ListTags handles GET /api/tags
 	//
