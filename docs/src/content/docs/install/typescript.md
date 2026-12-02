@@ -289,8 +289,9 @@ lines of an enum's members' comments (`enum_text_constants`), and an
 SDK's `./permissions` entry, the permissions each operation's route
 requires (`sdk_operation_permissions`). Its `hono_version` names the Hono release
 the generated API package and server depend on, for a workspace that pins
-another than the core's. Every key defaults to the output this page
-describes.
+another than the core's, and its `yaml_package` names the package
+`parse<Type>Yaml` reads YAML with, `js-yaml` or `yaml`. Every key defaults
+to the output this page describes.
 
 ## Load environment variables
 

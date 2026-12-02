@@ -250,10 +250,13 @@ undeclared_input_keys = "refuse"
 # TypeScript SDK's permissions.ts, the permissions each operation's route
 # requires. hono_version is the Hono release the generated API package and
 # server name in package.json, for a workspace that pins another than the
-# core's; empty names the core's.
+# core's; empty names the core's. yaml_package is the npm package the
+# parse<Type>Yaml functions read YAML with: "js-yaml", or "yaml", which
+# writes validators/yaml.ts, a reader over yaml that gives js-yaml's values.
 [typescript]
 limit_constants = "off"
 union_validator_modules = "off"
 enum_text_constants = "off"
 sdk_operation_permissions = "off"
 hono_version = ""
+yaml_package = "js-yaml"

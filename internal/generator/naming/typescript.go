@@ -58,12 +58,26 @@ type TypeScriptConfig struct {
 	// one program do not share their types. It is a release version,
 	// three numbers joined by dots.
 	HonoVersion string `toml:"hono_version"`
+
+	// YAMLPackage is the npm package the parse<Type>Yaml functions of a
+	// generated types package read YAML with: "js-yaml" (default) or
+	// "yaml". With "js-yaml" each type's validator module imports js-yaml's
+	// load, and the package depends on js-yaml. With "yaml" the package
+	// writes validators/yaml.ts, a reader over the yaml package whose
+	// options give the values js-yaml 4's load gives, each validator
+	// module imports that reader, and the package depends on yaml in
+	// place of js-yaml and its types. A project whose programs already
+	// carry yaml names it, so they install and bundle one YAML library.
+	YAMLPackage string `toml:"yaml_package"`
 }
 
 // The values of the [typescript] keys.
 const (
 	TypeScriptOn  = "on"
 	TypeScriptOff = "off"
+
+	TypeScriptYAMLPackageJSYAML = "js-yaml"
+	TypeScriptYAMLPackageYAML   = "yaml"
 )
 
 func defaultTypeScriptConfig() TypeScriptConfig {
@@ -72,6 +86,7 @@ func defaultTypeScriptConfig() TypeScriptConfig {
 		UnionValidatorModules:   TypeScriptOff,
 		EnumTextConstants:       TypeScriptOff,
 		SDKOperationPermissions: TypeScriptOff,
+		YAMLPackage:             TypeScriptYAMLPackageJSYAML,
 	}
 }
 
@@ -81,6 +96,7 @@ func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def s
 	fill(&c.UnionValidatorModules, d.UnionValidatorModules)
 	fill(&c.EnumTextConstants, d.EnumTextConstants)
 	fill(&c.SDKOperationPermissions, d.SDKOperationPermissions)
+	fill(&c.YAMLPackage, d.YAMLPackage)
 }
 
 // check refuses a value the [typescript] table does not take.
@@ -97,6 +113,9 @@ func (c TypeScriptConfig) check() error {
 	}
 	if c.HonoVersion != "" && !honoVersionRE.MatchString(c.HonoVersion) {
 		return fmt.Errorf("typescript.hono_version is %q: use a release version, three numbers joined by dots such as 4.13.8, or leave it out", c.HonoVersion)
+	}
+	if c.YAMLPackage != "" && c.YAMLPackage != TypeScriptYAMLPackageJSYAML && c.YAMLPackage != TypeScriptYAMLPackageYAML {
+		return fmt.Errorf("typescript.yaml_package is %q: use %q or %q", c.YAMLPackage, TypeScriptYAMLPackageJSYAML, TypeScriptYAMLPackageYAML)
 	}
 	return nil
 }
@@ -126,4 +145,10 @@ func (c TypeScriptConfig) HonoVersionOr(pinned string) string {
 		return c.HonoVersion
 	}
 	return pinned
+}
+
+// WritesYAMLModule reports whether yaml_package is "yaml": the types
+// package then writes validators/yaml.ts and reads YAML through it.
+func (c TypeScriptConfig) WritesYAMLModule() bool {
+	return c.YAMLPackage == TypeScriptYAMLPackageYAML
 }

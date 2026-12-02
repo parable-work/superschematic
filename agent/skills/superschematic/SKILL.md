@@ -1202,8 +1202,8 @@ Also:
   under that address.
 - Code that must match another compiler's output (its DDL checks, Go
   shapes, Rust limit constants and `validate()`, Go router refusals,
-  TypeScript limit and enum text constants, union modules and an SDK's
-  permissions entry) sets the naming file's `[sql]`, `[go]`, `[rust]`,
+  TypeScript limit and enum text constants, union modules, an SDK's
+  permissions entry and the package that reads YAML) sets the naming file's `[sql]`, `[go]`, `[rust]`,
   `[go_api]` and `[typescript]` tables (`reference/naming/`), not edits to
   generated files.
 - A Rust API server that must read an input body as another compiler's

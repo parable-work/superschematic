@@ -1609,6 +1609,61 @@ The HTTP runtime the project names
 version as its peer. The value is a release version, three numbers joined
 by dots. A range, a tag or a prerelease fails the load.
 
+### `typescript.yaml_package`
+
+Default: `js-yaml`
+
+The npm package that the `parse<Type>Yaml` and `parse<Type>YamlNonStrict`
+functions of a generated types package read YAML with: `js-yaml` or
+`yaml`.
+
+With `js-yaml` each type's validator module imports js-yaml's `load`, and
+the package depends on `js-yaml` and `@types/js-yaml`.
+
+With `yaml` the package writes `validators/yaml.ts`, which exports
+`loadYaml`, a reader over the `yaml` package. Each type's validator module
+imports it, and the package depends on `yaml` in place of the other two. A
+project whose programs already carry `yaml` sets it, so they install and
+bundle one YAML library.
+
+```toml
+[typescript]
+yaml_package = "yaml"
+```
+
+The reader's options and its number rules give the values js-yaml 4's
+`load` gives:
+
+| Input | Value under either package |
+| --- | --- |
+| `yes`, `no`, `on`, `off`, `y`, `n` | a string (YAML 1.2 core scalars), also under a `%YAML 1.1` directive |
+| `~`, `null`, `Null`, `NULL`, no value | `null` |
+| `017`, `0o17`, `0x1F`, `0b11`, `1e3` | 17, 15, 31, 3, 1000 |
+| `1_000`, `1_0.5` | 1000, 10.5: a number takes `_` between its digits |
+| `1:20`, `-.5`, `1_` | a string |
+| The merge key `<<`, with one alias or a list | merged |
+| A plain timestamp: `2024-03-09`, `2024-03-09T10:11:12Z`, a space for the `T`, an offset, a fraction | a `Date`; a fraction is cut to milliseconds, and no zone is UTC |
+| `2024-3-9` | a string |
+| A duplicate key, an unknown tag, more than one document | an error |
+
+These read differently:
+
+- An empty document reads as `null`, where js-yaml gives `undefined`.
+  `parse<Type>Yaml` refuses both as not an object.
+- A value tagged `!!set`, `!!omap` or `!!pairs` has the `yaml` package's
+  form: a `Set`, a `Map` and a list of one-key objects.
+- `!!null` on text that is no null reads as `null`, where js-yaml refuses
+  it.
+- A key that is null or a collection has the `yaml` package's text: `""`
+  for a null key, where js-yaml gives `"null"`.
+
+`validators/yaml.ts` imports no types from `yaml`, so a consumer that
+resolves the package without its declarations can declare the module and
+the file still type-checks. Any other value of the key fails the load.
+
+The schema runtime's TypeScript package (`runtime/schema/typescript`)
+reads YAML with `js-yaml` under either value.
+
 ## `[tasks.sections.<name>]`
 
 Registers a task section as data (D203). A section is a part of a Tasks

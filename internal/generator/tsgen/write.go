@@ -266,6 +266,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		{Condition: hasUnions, Template: "validator_unions.tmpl", Filename: "unions.ts"},
 		{Condition: len(output.Types) > 0 || output.UnionModules, Template: "validators_types_index.tmpl", Filename: filepath.Join("types", "index.ts")},
 		{Condition: len(output.Types) > 0, Template: "validator_errors.tmpl", Filename: "errors.ts"},
+		{Condition: len(output.Types) > 0 && output.Naming.TypeScript.WritesYAMLModule(), Template: "validators_yaml.tmpl", Filename: "yaml.ts"},
 		{Condition: true, Template: "validators_index.tmpl", Filename: "index.ts"},
 	}
 	if err := codegen.WriteConditionalFilesParallel(validatorFiles, validatorsDir, func(templateName, outputPath string) error {

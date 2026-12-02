@@ -26,6 +26,7 @@ func customTemplateFuncs() template.FuncMap {
 		"ormPGPeerRange":           func() string { return ORMPGPeerRange },
 		"ormPGTypesVersion":        func() string { return ORMPGTypesVersion },
 		"typescriptVersion":        func() string { return tsutil.TypeScriptVersion },
+		"yamlVersion":              func() string { return YAMLVersion },
 		"tsDoc":                    tsDoc,
 		"enumHasText":              enumHasText,
 		"secretMaskValue":          secretMaskValue,

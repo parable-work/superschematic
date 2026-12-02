@@ -10,7 +10,7 @@ import type { ScalarValidationResult, ValidationResult } from '{{$.Naming.Scalar
 {{- if .PrimitiveHelpers}}
 import { {{join .PrimitiveHelpers ", "}} } from '../primitives';
 {{- end}}
-import { load as loadYaml } from 'js-yaml';
+{{if $.Naming.TypeScript.WritesYAMLModule}}import { loadYaml } from '../yaml';{{else}}import { load as loadYaml } from 'js-yaml';{{end}}
 import { ParseError } from '../errors';
 import type { {{.Type.Name}}{{if .ParserScalarsUsed}}, JSDate{{end}}{{range .ParserNestedTypes}}, {{.}}{{end}}{{range .ParserUnionTypes}}, {{.}}{{end}}{{range .EnumDefaultsUsed}}, {{.}}{{end}}{{range .ScalarDefaultCasts}}, {{.}}{{end}} } from '../../types';
 {{range .ScalarsUsed}}
