@@ -1771,6 +1771,29 @@ func sqliteConstraint(err error) *pgconn.PgError {
 			}
 		}
 	}
+	// A @stateMachine guard aborts with
+	// "<table>.<column> cannot make this move: its state machine does not list it"
+	// (D118, SQLITE_CONSTRAINT_TRIGGER = 1811); map it to Postgres
+	// check_violation (23514) with constraint <table>_<column>_transition_guard
+	// so server handlers answer HTTP 409 on both dialects.
+	const stateGuardSuffix = " cannot make this move: its state machine does not list it"
+	var sqliteCoded interface{ Code() int }
+	if before, _, ok := strings.Cut(text, stateGuardSuffix); ok && (!errors.As(err, &sqliteCoded) || sqliteCoded.Code() == 1811) {
+		target := before
+		if i := strings.LastIndexAny(target, " :\t\n"); i >= 0 {
+			target = target[i+1:]
+		}
+		if table, column, ok := strings.Cut(target, "."); ok && table != "" && column != "" {
+			return &pgconn.PgError{
+				Severity:       "ERROR",
+				Code:           "23514",
+				Message:        target + stateGuardSuffix,
+				TableName:      table,
+				ColumnName:     column,
+				ConstraintName: table + "_" + column + "_transition_guard",
+			}
+		}
+	}
 	for _, c := range sqliteConstraints {
 		at := strings.Index(text, c.words)
 		if at < 0 {

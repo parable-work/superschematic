@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "32da7a464e08848104367fe9a631b6aeb7a24dd96e4c6d7b2e9419c7e8d203b1",
-  "from": "e5e740e973d081c9f3cd5773c43eb6d5e979334f1588d72548c0e02afb2673a1",
-  "hash": "0b62e5d15de1001a0bceb0b25e28ab0cc0038dee510983493454c9336fd17a07",
+  "expanded": "e2b4e8a8df8e36386f7fadbb0bf59f462f81243d83f37bf67218369c28187b5a",
+  "from": "a7a5550cf9630b791a7ff4c5146d1398706221bcf9b653a311c715e93e2532d5",
+  "hash": "0118eff43a13e13c251569547c1c403da69de195d8cb36f44a864e1fae33d145",
   "service": "shop-db",
   "steps": [
     {
@@ -48,7 +48,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_stage_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.stage IS NOT DISTINCT FROM OLD.stage THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.stage IN ('shipped') THEN\n    RAISE EXCEPTION 'order.stage is terminal at %: it cannot move to %', OLD.stage, NEW.stage\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.stage IS NULL AND NEW.stage IN ('placed'))\n    OR (OLD.stage = 'placed' AND NEW.stage IN ('shipped'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.stage cannot move from % to %', OLD.stage, NEW.stage\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_stage_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.stage IS NOT DISTINCT FROM OLD.stage THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.stage IN ('shipped') THEN\n    RAISE EXCEPTION 'order.stage is terminal at %: it cannot move to %', OLD.stage, NEW.stage\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_stage_transition_guard';\n  END IF;\n  IF (OLD.stage IS NULL AND NEW.stage IN ('placed'))\n    OR (OLD.stage = 'placed' AND NEW.stage IN ('shipped'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.stage cannot move from % to %', OLD.stage, NEW.stage\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'order_stage_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/order_stage_transition_guard",
       "transactional": true
@@ -56,7 +56,7 @@
     {
       "index": 5,
       "op": "createTrigger",
-      "phase": "contract",
+      "phase": "expand",
       "statements": [
         "CREATE TRIGGER trg_order_stage_transition_guard\n  BEFORE UPDATE OF stage ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_stage_transition_guard()"
       ],
@@ -74,7 +74,7 @@
       "transactional": true
     }
   ],
-  "to": "9eac8b512cfc922954ea6a1d1beef9d93f8bcafcc00a8fb10354bc729ac6cc8e",
+  "to": "25b28cbbf194197542477f233a4efd89a1efda526795ad38362abdd04f8964a5",
   "toModel": null,
   "version": 1
 }

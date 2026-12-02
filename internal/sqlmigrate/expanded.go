@@ -60,7 +60,18 @@ func (d *differ) expandedModel() (*Model, error) {
 		}
 	}
 
-	m.Functions = append(m.Functions, d.to.Functions...)
+	contractFunctions := map[string]*Function{}
+	for _, c := range d.changes {
+		if c.phase == Contract && c.op == opReplaceFunction {
+			contractFunctions[c.function.Name] = c.oldFunc
+		}
+	}
+	for _, tf := range d.to.Functions {
+		if old := contractFunctions[tf.Name]; old != nil {
+			tf = old
+		}
+		m.Functions = append(m.Functions, tf)
+	}
 	for _, ff := range d.from.Functions {
 		if d.droppedFunctions[ff.Name] {
 			m.Functions = append(m.Functions, ff)
@@ -98,7 +109,9 @@ func (d *differ) expandedModel() (*Model, error) {
 		if created[t.Table+"/"+t.Name] {
 			continue
 		}
-		if old := contractTriggers[t.Table+"/"+t.Name]; old != nil {
+		if expanded := d.expandedTriggers[t.Table+"/"+t.Name]; expanded != nil {
+			t = expanded
+		} else if old := contractTriggers[t.Table+"/"+t.Name]; old != nil {
 			t = old
 		}
 		m.Triggers = append(m.Triggers, t)

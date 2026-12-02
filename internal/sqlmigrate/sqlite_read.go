@@ -857,28 +857,30 @@ func (r *databaseReader) foreignKey(t *InspectedTable, peer *Table, fk Inspected
 }
 
 // trigger reads a trigger of the file that is the schema's: the schema's
-// model has a trigger of its name on its table, or, on a table --rename
-// names, the trigger named after the table's new name (trg_<table>_...).
-// It returns nil for any other trigger, which the model has no form of.
-// The definition is the statement sqlite_schema keeps, and it says whether
-// the trigger refuses a write (sqliteTriggerRefuses).
+// model has a trigger of its name on its table, or, on a table or column
+// --rename names, the trigger named after the renamed table and/or column
+// (trg_<table>_<column>_...). It returns nil for any other trigger, which
+// the model has no form of. The definition is the statement sqlite_schema
+// keeps, and it says whether the trigger refuses a write
+// (sqliteTriggerRefuses).
 func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 	peerTable := r.peerName(t.Table)
 	for _, st := range r.schema.Triggers {
 		if st.Table != peerTable {
 			continue
 		}
-		renamed := "trg_" + t.Table + "_" + strings.TrimPrefix(st.Name, "trg_"+peerTable+"_")
-		if st.Name != t.Name && (peerTable == t.Table || !strings.HasPrefix(st.Name, "trg_"+peerTable+"_") || renamed != t.Name) {
+		if !r.matchesTriggerName(t.Table, peerTable, t.Name, st.Name) {
 			continue
 		}
 		definition := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(t.SQL), ";"))
 		when := ""
 		backfillOnWhenChange := ""
+		var stateGuard *StateGuard
 		if sameSQL(definition, st.Definition) {
 			definition = st.Definition
 			when = st.When
 			backfillOnWhenChange = st.BackfillOnWhenChange
+			stateGuard = st.StateGuard
 		} else if st.When != "" || st.BackfillOnWhenChange != "" {
 			gotWhen, wantWhen := sqliteTriggerWhen(definition), sqliteTriggerWhen(st.Definition)
 			if sameSQL(gotWhen, wantWhen) {
@@ -898,9 +900,40 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			When:                 when,
 			BackfillNote:         st.BackfillNote,
 			Refuses:              sqliteTriggerRefuses(definition),
+			StateGuard:           stateGuard,
 		}
 	}
 	return nil
+}
+
+// matchesTriggerName reports whether fileTrigger on fileTable is the
+// pre-rename name of schemaTrigger on peerTable, following table renames
+// (trg_<oldTable>_<rest>) and column renames (trg_<table|oldTable>_<oldCol>_<rest>),
+// mirroring differ.prevColumnNames (D118, D119).
+func (r *databaseReader) matchesTriggerName(fileTable, peerTable, fileTrigger, schemaTrigger string) bool {
+	if schemaTrigger == fileTrigger {
+		return true
+	}
+	candidates := []string{schemaTrigger}
+	if prefix := "trg_" + peerTable + "_"; peerTable != fileTable && strings.HasPrefix(schemaTrigger, prefix) {
+		renamed := "trg_" + fileTable + "_" + strings.TrimPrefix(schemaTrigger, prefix)
+		if renamed == fileTrigger {
+			return true
+		}
+		candidates = append(candidates, renamed)
+	}
+	for oldCol, newCol := range r.columnTo[fileTable] {
+		for _, name := range candidates {
+			for _, named := range []string{peerTable, fileTable} {
+				if rest, ok := strings.CutPrefix(name, "trg_"+named+"_"+newCol+"_"); ok {
+					if "trg_"+named+"_"+oldCol+"_"+rest == fileTrigger {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // sqliteTriggerWhen extracts the user when-conditions portion of a SQLite

@@ -1,22 +1,12 @@
 {
   "dialect": "postgres",
-  "expanded": "c8978703594e9e633030dd97fad1d68e69f3e2df2e53ce9e4f22ef849882ea80",
-  "from": "e5e740e973d081c9f3cd5773c43eb6d5e979334f1588d72548c0e02afb2673a1",
-  "hash": "5fc9c7c727a868584a613967447389c013d0ef5e9fa311cf203cb64a946ffe8a",
+  "expanded": "f5be4cfb7de845420cbe55517c10466a61e3dbe264452f41ea2f167d57727af1",
+  "from": "a7a5550cf9630b791a7ff4c5146d1398706221bcf9b653a311c715e93e2532d5",
+  "hash": "3a076fab5ed4fd4e320f7df4a360022c2e5f040b8f3f59e8e94e7d7bd0d33cb1",
   "service": "shop-db",
   "steps": [
     {
       "index": 1,
-      "op": "dropTrigger",
-      "phase": "expand",
-      "statements": [
-        "DROP TRIGGER trg_order_status_transition_guard ON \"order\""
-      ],
-      "subject": "trigger/order/trg_order_status_transition_guard",
-      "transactional": true
-    },
-    {
-      "index": 2,
       "op": "replaceCheck",
       "phase": "expand",
       "statements": [
@@ -27,7 +17,7 @@
       "transactional": true
     },
     {
-      "index": 3,
+      "index": 2,
       "op": "validateCheck",
       "phase": "expand",
       "statements": [
@@ -37,27 +27,27 @@
       "transactional": true
     },
     {
-      "index": 4,
+      "index": 3,
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped', 'cancelled') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/order_status_transition_guard",
       "transactional": true
     },
     {
-      "index": 5,
-      "op": "createTrigger",
+      "index": 4,
+      "op": "replaceFunction",
       "phase": "contract",
       "statements": [
-        "CREATE TRIGGER trg_order_status_transition_guard\n  BEFORE UPDATE OF status ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_status_transition_guard()"
+        "CREATE OR REPLACE FUNCTION order_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Order.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('shipped', 'cancelled') THEN\n    RAISE EXCEPTION 'order.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\n  END IF;\n  IF (OLD.status IS NULL AND NEW.status IN ('placed'))\n    OR (OLD.status = 'placed' AND NEW.status IN ('shipped', 'cancelled'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'order.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'order_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
-      "subject": "trigger/order/trg_order_status_transition_guard",
+      "subject": "function/order_status_transition_guard",
       "transactional": true
     }
   ],
-  "to": "ef5ba50489ad3e31d712239e601371d7467d9f9e0c5ddc981524bbe092354e9e",
+  "to": "56577ba7e1312f295a30df2dbc427ec195298622791c92d759627a24a57aabb6",
   "toModel": null,
   "version": 1
 }

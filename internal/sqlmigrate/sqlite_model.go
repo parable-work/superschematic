@@ -151,7 +151,14 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	// refuses a move the machine does not list.
 	for _, g := range out.StateGuards {
 		t := g.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: g.Origin, Refuses: t.Refuses})
+		m.Triggers = append(m.Triggers, &Trigger{
+			Name:       t.Name,
+			Table:      t.Table,
+			Definition: t.Definition,
+			Origin:     g.Origin,
+			Refuses:    t.Refuses,
+			StateGuard: modelStateGuard(g),
+		})
 	}
 	// A @fenced counter (D119): one trigger, which holds the rule and
 	// refuses an update that does not advance the fence.

@@ -55,6 +55,59 @@ pub enum Kind {
     Delete,
 }
 
+/// The moves one state of a `@stateMachine` allows (D118).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateMoves {
+    /// The states this state may move to.
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// Whether this state may return to null (only on a nullable field).
+    #[serde(default)]
+    pub to_null: bool,
+}
+
+/// One `@stateMachine` guard as a generated router's `TableOperation` carries
+/// it (D118), checked before an update writes so both Postgres and SQLite
+/// refuse an unlisted move with 409 naming both states.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateMachineRule {
+    /// Terminal states that no move leaves.
+    #[serde(default)]
+    pub terminal: Vec<String>,
+    /// States a null field may move to (only on a nullable field).
+    #[serde(default)]
+    pub from_null: Vec<String>,
+    /// Allowed moves keyed by the source state's wire value.
+    #[serde(default)]
+    pub moves: BTreeMap<String, StateMoves>,
+}
+
+impl StateMachineRule {
+    /// Reports whether the machine allows moving from `from` to `to`, where
+    /// `None` is null. An unchanged value is no move and passes.
+    #[must_use]
+    pub fn allows(&self, from: Option<&str>, to: Option<&str>) -> bool {
+        if from == to {
+            return true;
+        }
+        let Some(source) = from else {
+            return to.is_some_and(|target| self.from_null.iter().any(|state| state == target));
+        };
+        if self.terminal.iter().any(|state| state == source) {
+            return false;
+        }
+        let Some(allowed) = self.moves.get(source) else {
+            return false;
+        };
+        match to {
+            None => allowed.to_null,
+            Some(target) => allowed.to.iter().any(|state| state == target),
+        }
+    }
+}
+
 /// A table operation as a generated router carries it (D106): what the
 /// loader filled of the operation's `@tableOperation`, and the members of
 /// its views, with the members of the TypeScript `TableOperation`.
@@ -114,6 +167,11 @@ pub struct TableOperation {
     /// `create_one_with` instead of row columns.
     #[serde(default)]
     pub behaviors: bool,
+    /// The `@stateMachine` transition rules for members of an update's body
+    /// (D118), by member: checked against the row's current value before
+    /// the update writes.
+    #[serde(default)]
+    pub transitions: BTreeMap<String, StateMachineRule>,
 }
 
 impl TableOperation {
@@ -346,9 +404,20 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
                     _ => ApiError::internal(message),
                 },
                 ConstraintKind::Check => {
-                    // A @fenced trigger refuses a write that did not advance
-                    // its counter by one (D119), naming <table>_<column>_fence.
                     if let Some(name) = constraint.as_deref() {
+                        // A @stateMachine guard refuses a transition not
+                        // listed on the field's machine (D118), naming
+                        // <table>_<column>_transition_guard.
+                        if name.ends_with("_transition_guard") {
+                            let detail = if message.is_empty() {
+                                format!("{} cannot make that state transition", operation.table)
+                            } else {
+                                message
+                            };
+                            return ApiError::conflict(detail);
+                        }
+                        // A @fenced trigger refuses a write that did not advance
+                        // its counter by one (D119), naming <table>_<column>_fence.
                         let table_name = table.table.trim_matches('"');
                         if let Some(fence) = table.fences.iter().find(|fence| {
                             let expected = if fence.constraint.is_empty() {
@@ -1081,6 +1150,21 @@ impl<C: Client> Routes<'_, C> {
         if update.is_empty() {
             return self.view(&row).await;
         }
+        for (member, rule) in &operation.transitions {
+            let Some(target) = update.get(member) else {
+                continue;
+            };
+            let current = row.get(member).and_then(Value::as_str);
+            let next = target.as_str();
+            if !rule.allows(current, next) {
+                return Err(ApiError::conflict(format!(
+                    "{}.{member} cannot move from {} to {}",
+                    operation.table,
+                    current.unwrap_or("null"),
+                    next.unwrap_or("null")
+                )));
+            }
+        }
         let key = row.get(&table.key).cloned().unwrap_or(Value::Null);
         let updated = match self
             .runner
@@ -1440,5 +1524,37 @@ mod tests {
         let err = routes.serve(&req).await.unwrap_err();
         assert_eq!(err.status, http::StatusCode::FORBIDDEN);
         assert_eq!(err.code, "forbidden");
+    }
+
+    #[test]
+    fn state_machine_rule_checks_transitions_and_parses() {
+        let op = TableOperation::parse(
+            r#"{
+                "kind":"update",
+                "type":"Ticket",
+                "key":"id",
+                "view":["id","state","review"],
+                "body":["state","review"],
+                "transitions":{
+                    "state":{"terminal":["closed"],"moves":{"open":{"to":["in_progress","closed"]},"in_progress":{"to":["closed"]}}},
+                    "review":{"terminal":["approved"],"fromNull":["retry"],"moves":{"retry":{"to":["approved"],"toNull":true}}}
+                }
+            }"#,
+        )
+        .unwrap();
+        let state = &op.transitions["state"];
+        assert!(state.allows(Some("open"), Some("open")));
+        assert!(state.allows(Some("open"), Some("in_progress")));
+        assert!(!state.allows(Some("in_progress"), Some("open")));
+        assert!(!state.allows(Some("closed"), Some("open")));
+        assert!(state.allows(Some("closed"), Some("closed")));
+
+        let review = &op.transitions["review"];
+        assert!(review.allows(None, None));
+        assert!(review.allows(None, Some("retry")));
+        assert!(!review.allows(None, Some("approved")));
+        assert!(review.allows(Some("retry"), None));
+        assert!(review.allows(Some("retry"), Some("approved")));
+        assert!(!review.allows(Some("approved"), None));
     }
 }

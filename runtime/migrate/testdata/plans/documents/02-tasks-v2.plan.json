@@ -1,6 +1,6 @@
 {
   "dialect": "postgres",
-  "expanded": "116092a29f1f95a3006c99b9b160c65a23a54f926bb3feb520e5f1866711bf1a",
+  "expanded": "649865545c51c3eab1efad8ba62a74a2a3ed88f6366ffb36d2b347c876a11748",
   "expandedModel": {
     "dialect": "postgres",
     "extensions": [
@@ -8,7 +8,7 @@
     ],
     "functions": [
       {
-        "definition": "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql",
+        "definition": "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql",
         "name": "project_status_transition_guard",
         "origin": "Project"
       }
@@ -243,7 +243,7 @@
     "version": 1
   },
   "from": "9e62cbc6996346c88fa48883e277d23832d036c01feb3312e3913c9d512848cb",
-  "hash": "18c475df956c9f367366ffd10392f2da65621f8c81c55f6c51395b728a0ad999",
+  "hash": "5fe9496f72d117b668205358eb3674fcecc932592360657c40488dfc83dee6ab",
   "renames": [
     "task.title=task.summary"
   ],
@@ -378,7 +378,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/project_status_transition_guard",
       "transactional": true
@@ -432,7 +432,7 @@
       "transactional": true
     }
   ],
-  "to": "6ae3316ace120b782476028f7e9f7debd6f39134d30c5e895cde18d8a6aa76c8",
+  "to": "a825e357228e71f2555cccb5b16d72a03cb0d4305ed7934a8de46e1a67696042",
   "toModel": {
     "dialect": "postgres",
     "extensions": [
@@ -440,7 +440,7 @@
     ],
     "functions": [
       {
-        "definition": "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql",
+        "definition": "CREATE OR REPLACE FUNCTION project_status_transition_guard() RETURNS trigger AS $$\nBEGIN\n  -- The @stateMachine of Project.status (D118): an update that leaves the\n  -- column's value is no move, and any other must be one the machine lists.\n  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN\n    RETURN NEW;\n  END IF;\n  IF OLD.status IN ('archived') THEN\n    RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\n  END IF;\n  IF (OLD.status = 'active' AND NEW.status IN ('archived'))\n  THEN\n    RETURN NEW;\n  END IF;\n  RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';\nEND;\n$$ LANGUAGE plpgsql",
         "name": "project_status_transition_guard",
         "origin": "Project"
       }
@@ -672,6 +672,21 @@
         "name": "trg_project_status_transition_guard",
         "origin": "Project",
         "refuses": true,
+        "stateGuard": {
+          "column": "status",
+          "field": "status",
+          "moves": [
+            {
+              "from": "active",
+              "to": [
+                "archived"
+              ]
+            }
+          ],
+          "terminal": [
+            "archived"
+          ]
+        },
         "table": "project"
       }
     ],

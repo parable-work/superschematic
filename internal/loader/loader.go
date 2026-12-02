@@ -417,6 +417,31 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 	if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 		return nil, nil, err
 	}
+	if err := o.profile.Measure("loader.external-enums", func() error {
+		resolved, err := o.externalEnumsFor(servicePath, schema, vin.Dependencies, reg)
+		if err != nil {
+			return err
+		}
+		if len(resolved) == 0 {
+			return nil
+		}
+		if vin.ExternalEnums == nil {
+			vin.ExternalEnums = resolved
+			return nil
+		}
+		for name, enum := range resolved {
+			if existing, exists := vin.ExternalEnums[name]; exists {
+				if existing.Owner != enum.Owner {
+					return fmt.Errorf("%s: external enum %q is declared by both %s and %s; dependency enum names must be unique", schema.Name, name, existing.Owner, enum.Owner)
+				}
+				continue
+			}
+			vin.ExternalEnums[name] = enum
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
 	if err := o.profile.Measure("loader.composite-defaults", func() error {
 		return loadCompositeDefaults(servicePath, schema, vin.ExternalEnums)
 	}); err != nil {
@@ -619,6 +644,187 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		return nil, fmt.Errorf("%s: reading the database %s, %s: %w", schema.Name, db, why, err)
 	}
 	return database, nil
+}
+
+// externalEnumsFor resolves enums imported from declared dependencies for
+// data-format (JSON/YAML) schemas, mirroring the TypeScript reader's
+// ExternalEnums map so @stateMachine, defaults, and seed rows can use
+// imported enums in JSON and YAML schemas alike (D118). Unlike
+// referenceDependenciesFor, it runs for any kind that may reference another
+// service's types (including DB and General), skipping kinds whose imports
+// are sibling sentinels (Stack, Tasks). When no WithDependencyLoader is set
+// and a sibling directory does not exist on disk, that dependency is skipped
+// cleanly so standalone single-directory data-format loads continue to work.
+func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, dependencies map[string]ir.SchemaKind, reg *registry.Registry) (map[string]*ir.EnumDef, error) {
+	if len(schema.Imports) == 0 || len(dependencies) == 0 {
+		return nil, nil
+	}
+	kind, ok := reg.Kind(string(schema.Kind))
+	if !ok || kind.ImportsSiblingSentinels {
+		return nil, nil
+	}
+
+	// Only load dependencies whose imported symbols are actually referenced in
+	// positions where an enum can appear (type/input fields, operation
+	// arguments, or memory-store declarations). That avoids loading
+	// reference-only API dependencies prematurely before referenceDependenciesFor.
+	referenced := map[string]bool{}
+	collectFields := func(types map[string]*ir.TypeDef) {
+		for _, td := range types {
+			if td == nil {
+				continue
+			}
+			for _, f := range td.Fields {
+				if f != nil && f.TypeRef.Name != "" {
+					referenced[f.TypeRef.Name] = true
+				}
+			}
+		}
+	}
+	collectFields(schema.Types)
+	collectFields(schema.Inputs)
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, op := range set.Operations {
+			if op == nil {
+				continue
+			}
+			for _, arg := range op.Arguments {
+				if arg != nil && arg.TypeRef.Name != "" {
+					referenced[arg.TypeRef.Name] = true
+				}
+			}
+		}
+	}
+	for _, decl := range schema.MemoryStoreDeclarations {
+		if decl == nil {
+			continue
+		}
+		if decl.Payload != nil && decl.Payload.Name != "" {
+			referenced[decl.Payload.Name] = true
+		}
+		for _, part := range decl.Parts {
+			if part.Type.Name != "" {
+				referenced[part.Type.Name] = true
+			}
+		}
+	}
+
+	type depImport struct {
+		name    string
+		pkg     string
+		symbols []string
+	}
+	byName := map[string]*depImport{}
+	var names []string
+	for _, imp := range schema.Imports {
+		if len(imp.Types) == 0 {
+			continue
+		}
+		name := imp.Package
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			name = name[i+1:]
+		}
+		depKind, declared := dependencies[name]
+		if name == schema.Name || !declared || !kind.MayReference(string(depKind)) {
+			continue
+		}
+		for _, sym := range imp.Types {
+			if !referenced[sym] || schema.Enums[sym] != nil || schema.Types[sym] != nil || schema.Unions[sym] != nil || schema.Scalars[sym] != nil {
+				continue
+			}
+			entry := byName[name]
+			if entry == nil {
+				entry = &depImport{name: name, pkg: imp.Package}
+				byName[name] = entry
+				names = append(names, name)
+			}
+			if !slices.Contains(entry.symbols, sym) {
+				entry.symbols = append(entry.symbols, sym)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	sort.Strings(names)
+
+	reading := append(slices.Clone(o.reading), schema.Name)
+	var load func(name string) (*ir.Schema, bool, error)
+	if o.loadDependency != nil {
+		load = func(name string) (*ir.Schema, bool, error) {
+			dep, err := o.loadDependency(name)
+			if err != nil {
+				return nil, false, err
+			}
+			return dep, dep != nil, nil
+		}
+	} else {
+		load = func(name string) (*ir.Schema, bool, error) {
+			depDir := filepath.Join(servicePath, "..", name)
+			info, err := os.Stat(depDir)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil, false, nil
+				}
+				return nil, false, err
+			}
+			if !info.IsDir() {
+				return nil, false, nil
+			}
+			dep, err := LoadService(depDir,
+				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
+				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
+				func(nested *loadOptions) {
+					nested.authDBRead = true
+					nested.reading = reading
+				})
+			if err != nil {
+				return nil, false, err
+			}
+			return dep, dep != nil, nil
+		}
+	}
+
+	out := map[string]*ir.EnumDef{}
+	for _, name := range names {
+		if slices.Contains(reading, name) {
+			return nil, fmt.Errorf("%s: reading the dependency %s for imported enums: %s is already being read (%s), a cycle", schema.Name, name, name, strings.Join(append(reading, name), " -> "))
+		}
+		dep, ok, err := load(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s: reading the dependency %s for imported enums: %w", schema.Name, name, err)
+		}
+		if !ok {
+			continue
+		}
+		entry := byName[name]
+		for _, sym := range entry.symbols {
+			if schema.Enums[sym] != nil {
+				continue
+			}
+			enum := dep.Enums[sym]
+			if enum == nil {
+				continue
+			}
+			if existing, exists := out[sym]; exists {
+				if existing.Owner != entry.pkg {
+					return nil, fmt.Errorf("%s: external enum %q is declared by both %s and %s; dependency enum names must be unique", schema.Name, sym, existing.Owner, entry.pkg)
+				}
+				continue
+			}
+			copied := *enum
+			copied.Values = slices.Clone(enum.Values)
+			copied.Owner = entry.pkg
+			out[sym] = &copied
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // referenceDependenciesFor reads the dependencies whose types the API's

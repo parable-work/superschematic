@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -733,5 +734,109 @@ func TestParseDrop(t *testing.T) {
 		if _, err := ParseDrop(value); err == nil || !strings.Contains(err.Error(), "want <kind>:<name>, the kind one of trigger, view, index and virtual-table") {
 			t.Errorf("ParseDrop(%s): %v", value, err)
 		}
+	}
+}
+
+// TestReadDatabaseRenamedGuardedColumn verifies that ReadDatabase and
+// DiffDatabase match a @stateMachine trigger on a renamed column (both
+// column-only and table+column renames) rather than landing it in unmodeled
+// triggers (#686).
+func TestReadDatabaseRenamedGuardedColumn(t *testing.T) {
+	oldGuardSQL := `CREATE TRIGGER "trg_ticket_state_transition_guard" BEFORE UPDATE OF "state" ON "ticket" FOR EACH ROW
+WHEN NEW."state" IS NOT OLD."state" AND (
+  OLD."state" IN ('closed')
+  OR NOT COALESCE(
+    (OLD."state" IS 'open' AND NEW."state" IN ('closed')), 0))
+BEGIN
+  SELECT RAISE(ABORT, 'ticket.state cannot make this move: its state machine does not list it');
+END`
+	openDefault := "'open'"
+	in := &Inspection{
+		Tables: []InspectedTable{{
+			Name: "ticket",
+			Kind: inspectedOrdinary,
+			SQL:  `CREATE TABLE "ticket" ("id" TEXT PRIMARY KEY NOT NULL, "state" TEXT NOT NULL DEFAULT 'open' CHECK ("state" IN ('open', 'closed')))`,
+			Columns: []InspectedColumn{
+				{Name: "id", Type: "TEXT", NotNull: true, PrimaryKey: 1},
+				{Name: "state", Type: "TEXT", NotNull: true, Default: &openDefault},
+			},
+		}},
+		Triggers: []InspectedTrigger{{
+			Name:  "trg_ticket_state_transition_guard",
+			Table: "ticket",
+			SQL:   oldGuardSQL,
+		}},
+	}
+
+	// 1. Column-only rename: ticket.state -> ticket.status.
+	colSchema := &Model{
+		Version: ModelVersion, Dialect: SQLite, Service: "tickets-db",
+		Tables: []*Table{{
+			Name: "ticket", Kind: TableEntity, Origin: "Ticket",
+			Columns: []*Column{
+				{Name: "id", Origin: "Ticket.id", Type: "TEXT"},
+				{Name: "status", Origin: "Ticket.status", Type: "TEXT", Default: "'open'"},
+			},
+			PrimaryKey: &Constraint{Name: "ticket_pkey", Columns: []string{"id"}},
+			Checks:     []*Check{{Name: "ck_ticket_status", Column: "status", In: []string{"open", "closed"}}},
+		}},
+		Triggers: []*Trigger{{
+			Name: "trg_ticket_status_transition_guard", Table: "ticket", Origin: "Ticket", Refuses: true,
+			Definition: strings.ReplaceAll(strings.ReplaceAll(oldGuardSQL, "trg_ticket_state_transition_guard", "trg_ticket_status_transition_guard"), "state", "status"),
+		}},
+	}
+	colRenames := []Rename{{From: "ticket.state", To: "ticket.status"}}
+	readModel, err := ReadDatabase(in, colSchema, colRenames, nil)
+	if err != nil {
+		t.Fatalf("column-only rename ReadDatabase failed: %v", err)
+	}
+	if len(readModel.Model.Triggers) != 1 || readModel.Model.Triggers[0].Name != "trg_ticket_state_transition_guard" || !readModel.Model.Triggers[0].Refuses {
+		t.Fatalf("column-only rename triggers = %+v", readModel.Model.Triggers)
+	}
+	plan, err := DiffDatabase(readModel, colSchema, Options{Renames: colRenames})
+	if err != nil {
+		t.Fatalf("column-only rename DiffDatabase failed: %v", err)
+	}
+	if got := stepLines(plan); !slices.Contains(got, "expand renameColumn table/ticket/column/status") ||
+		!slices.Contains(got, "expand dropTrigger trigger/ticket/trg_ticket_state_transition_guard") {
+		t.Errorf("column-only rename plan steps = %v", got)
+	}
+
+	// 2. Table + column rename: ticket -> issue, ticket.state -> issue.status.
+	bothSchema := &Model{
+		Version: ModelVersion, Dialect: SQLite, Service: "tickets-db",
+		Tables: []*Table{{
+			Name: "issue", Kind: TableEntity, Origin: "Issue",
+			Columns: []*Column{
+				{Name: "id", Origin: "Issue.id", Type: "TEXT"},
+				{Name: "status", Origin: "Issue.status", Type: "TEXT", Default: "'open'"},
+			},
+			PrimaryKey: &Constraint{Name: "issue_pkey", Columns: []string{"id"}},
+			Checks:     []*Check{{Name: "ck_issue_status", Column: "status", In: []string{"open", "closed"}}},
+		}},
+		Triggers: []*Trigger{{
+			Name: "trg_issue_status_transition_guard", Table: "issue", Origin: "Issue", Refuses: true,
+			Definition: strings.ReplaceAll(strings.ReplaceAll(oldGuardSQL, "ticket", "issue"), "state", "status"),
+		}},
+	}
+	bothRenames := []Rename{
+		{From: "ticket", To: "issue"},
+		{From: "ticket.state", To: "issue.status"},
+	}
+	readBoth, err := ReadDatabase(in, bothSchema, bothRenames, nil)
+	if err != nil {
+		t.Fatalf("table+column rename ReadDatabase failed: %v", err)
+	}
+	if len(readBoth.Model.Triggers) != 1 || readBoth.Model.Triggers[0].Name != "trg_ticket_state_transition_guard" || !readBoth.Model.Triggers[0].Refuses {
+		t.Fatalf("table+column rename triggers = %+v", readBoth.Model.Triggers)
+	}
+	bothPlan, err := DiffDatabase(readBoth, bothSchema, Options{Renames: bothRenames})
+	if err != nil {
+		t.Fatalf("table+column rename DiffDatabase failed: %v", err)
+	}
+	if got := stepLines(bothPlan); !slices.Contains(got, "expand renameTable table/issue") ||
+		!slices.Contains(got, "expand renameColumn table/issue/column/status") ||
+		!slices.Contains(got, "expand dropTrigger trigger/issue/trg_ticket_state_transition_guard") {
+		t.Errorf("table+column rename plan steps = %v", got)
 	}
 }

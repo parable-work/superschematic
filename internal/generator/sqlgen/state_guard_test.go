@@ -91,13 +91,13 @@ func TestStateGuardRule(t *testing.T) {
 		"  IF NEW.review IS NOT DISTINCT FROM OLD.review THEN\n    RETURN NEW;\n  END IF;\n" +
 			"  IF OLD.review IN ('APPROVED') THEN\n" +
 			"    RAISE EXCEPTION 'ticket.review is terminal at %: it cannot move to %', OLD.review, NEW.review\n" +
-			"      USING ERRCODE = 'check_violation';\n  END IF;\n" +
+			"      USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_review_transition_guard';\n  END IF;\n" +
 			"  IF (OLD.review IS NULL AND NEW.review IN ('RETRY', 'APPROVED'))\n" +
 			"    OR (OLD.review = 'RETRY' AND (NEW.review IS NULL OR NEW.review IN ('APPROVED')))\n" +
 			"    OR (OLD.review = 'HELD' AND NEW.review IS NULL)\n" +
 			"  THEN\n    RETURN NEW;\n  END IF;\n" +
 			"  RAISE EXCEPTION 'ticket.review cannot move from % to %', OLD.review, NEW.review\n" +
-			"    USING ERRCODE = 'check_violation';\nEND;\n$$ LANGUAGE plpgsql",
+			"    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_review_transition_guard';\nEND;\n$$ LANGUAGE plpgsql",
 	} {
 		if !strings.Contains(pg, want) {
 			t.Errorf("the function lacks %q:\n%s", want, pg)
@@ -210,5 +210,78 @@ func TestStateGuardNeedsATable(t *testing.T) {
 	}
 	if len(out.StateGuards) != 1 || out.StateGuards[0].Origin != "Task" {
 		t.Errorf("StateGuards = %+v, want Task's alone", out.StateGuards)
+	}
+}
+
+// TestUnionStateGuards verifies the intermediate union guard builder (D118):
+// FromNull and Moves are unioned, Terminal is intersected, pure widenings match
+// to byte-for-byte, and UnionStateGuards(UnionStateGuards(from, to), to) is
+// idempotent in both dialects.
+func TestUnionStateGuards(t *testing.T) {
+	base := StateGuard{
+		Origin: "Ticket", Field: "review", Table: "ticket", QuotedTable: "ticket",
+		Column: "review", QuotedColumn: "review",
+		FunctionName: "ticket_review_transition_guard", TriggerName: "trg_ticket_review_transition_guard",
+	}
+	quote := func(s string) string { return `"` + s + `"` }
+
+	// Mixed widen + narrow: intersects Terminal, unions FromNull and ToNull/Moves.
+	from := base
+	from.Terminal = []string{"approved", "archived"}
+	from.FromNull = []string{"retry", "draft"}
+	from.Moves = []StateGuardMove{
+		{From: "draft", To: []string{"retry"}},
+		{From: "retry", To: []string{"approved"}, ToNull: true},
+	}
+	to := base
+	to.Terminal = []string{"approved", "rejected"}
+	to.FromNull = []string{"retry", "escalated"}
+	to.Moves = []StateGuardMove{
+		{From: "retry", To: []string{"approved", "rejected"}},
+		{From: "escalated", To: []string{"approved"}, ToNull: true},
+	}
+
+	u := UnionStateGuards(from, to)
+	if !slices.Equal(u.Terminal, []string{"approved"}) {
+		t.Errorf("Terminal = %v, want [approved]", u.Terminal)
+	}
+	if !slices.Equal(u.FromNull, []string{"retry", "escalated", "draft"}) {
+		t.Errorf("FromNull = %v, want [retry escalated draft]", u.FromNull)
+	}
+	if len(u.Moves) != 3 {
+		t.Fatalf("Moves = %+v, want 3 states", u.Moves)
+	}
+	if u.Moves[0].From != "retry" || !slices.Equal(u.Moves[0].To, []string{"approved", "rejected"}) || !u.Moves[0].ToNull {
+		t.Errorf("Moves[0] = %+v, want retry -> [approved rejected] + toNull", u.Moves[0])
+	}
+	if u.Moves[1].From != "escalated" || !slices.Equal(u.Moves[1].To, []string{"approved"}) || !u.Moves[1].ToNull {
+		t.Errorf("Moves[1] = %+v, want escalated -> [approved] + toNull", u.Moves[1])
+	}
+	if u.Moves[2].From != "draft" || !slices.Equal(u.Moves[2].To, []string{"retry"}) || u.Moves[2].ToNull {
+		t.Errorf("Moves[2] = %+v, want draft -> [retry]", u.Moves[2])
+	}
+
+	// Idempotency: Union(Union(from, to), to) renders identically to Union(from, to).
+	u2 := UnionStateGuards(u, to)
+	if u2.FunctionSQL() != u.FunctionSQL() {
+		t.Errorf("Postgres FunctionSQL not idempotent:\n%s\nvs\n%s", u2.FunctionSQL(), u.FunctionSQL())
+	}
+	if u2.SQLiteTrigger(quote).Definition != u.SQLiteTrigger(quote).Definition {
+		t.Errorf("SQLite trigger not idempotent:\n%s\nvs\n%s", u2.SQLiteTrigger(quote).Definition, u.SQLiteTrigger(quote).Definition)
+	}
+
+	// Pure widening: union equals to byte-for-byte in both dialects.
+	narrow := base
+	narrow.Terminal = []string{"closed"}
+	narrow.Moves = []StateGuardMove{{From: "open", To: []string{"in_progress"}}}
+	wide := base
+	wide.Terminal = []string{"closed"}
+	wide.Moves = []StateGuardMove{{From: "open", To: []string{"in_progress", "closed"}}}
+	widenUnion := UnionStateGuards(narrow, wide)
+	if widenUnion.FunctionSQL() != wide.FunctionSQL() {
+		t.Errorf("pure widening PG union differs from to:\n%s\nwant\n%s", widenUnion.FunctionSQL(), wide.FunctionSQL())
+	}
+	if widenUnion.SQLiteTrigger(quote).Definition != wide.SQLiteTrigger(quote).Definition {
+		t.Errorf("pure widening SQLite union differs from to:\n%s\nwant\n%s", widenUnion.SQLiteTrigger(quote).Definition, wide.SQLiteTrigger(quote).Definition)
 	}
 }

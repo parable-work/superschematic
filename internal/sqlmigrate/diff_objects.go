@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -28,7 +29,8 @@ func (d *differ) diffFunctions() {
 		prev := d.prevFunction(tf, from, to)
 		ff := from[prev]
 		if ff == nil {
-			d.add(&change{op: opCreateFunction, phase: Expand, subject: functionSubject(tf.Name), function: tf})
+			c := d.add(&change{op: opCreateFunction, phase: Expand, subject: functionSubject(tf.Name), function: tf})
+			d.createFunctionChange[tf.Name] = c
 			continue
 		}
 		matched[prev] = true
@@ -342,6 +344,10 @@ func (d *differ) placeRefusing(ft, tt *Trigger) {
 		d.add(create)
 		return
 	}
+	if ft.Refuses && tt.Refuses && ft.StateGuard != nil && tt.StateGuard != nil && d.existing(create) {
+		d.placeStateGuard(ft, tt)
+		return
+	}
 	replaced := false
 	if _, fn, ok := parseTrigger(tt); ok {
 		replaced = d.replacedFunctions[fn]
@@ -360,6 +366,151 @@ func (d *differ) placeRefusing(ft, tt *Trigger) {
 		table: tt.Table, oldTrigger: ft,
 	})
 	d.add(create)
+}
+
+// placeStateGuard places an existing @stateMachine guard whose structured rule
+// is present on both ft and tt (D118): instead of dropping the guard in expand
+// and leaving the column unguarded until contract, it installs the union of
+// both versions' guards in expand (accepting moves listed by either version
+// and still refusing unlisted moves) and tightens to tt's final guard in
+// contract when the union is strictly wider than tt.
+func (d *differ) placeStateGuard(ft, tt *Trigger) {
+	unionGuard := sqlgen.UnionStateGuards(ft.sqlgenStateGuard(d.to.Dialect), tt.sqlgenStateGuard(d.to.Dialect))
+	if d.to.Dialect == SQLite {
+		ut := unionGuard.SQLiteTrigger(qs)
+		unionTrigger := &Trigger{
+			Name:       ut.Name,
+			Table:      ut.Table,
+			Definition: ut.Definition,
+			Origin:     tt.Origin,
+			Refuses:    true,
+			StateGuard: modelStateGuard(unionGuard),
+		}
+		if ft.Name == tt.Name && ft.Table == tt.Table {
+			if unionTrigger.Definition != ft.Definition {
+				d.add(&change{
+					op: opReplaceTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+					table: tt.Table, trigger: unionTrigger, oldTrigger: ft,
+				})
+			}
+			if unionTrigger.Definition != tt.Definition {
+				d.add(&change{
+					op: opReplaceTrigger, phase: Contract, subject: triggerSubject(tt.Table, tt.Name),
+					table: tt.Table, trigger: tt, oldTrigger: unionTrigger,
+				})
+			}
+			return
+		}
+		// Table or column renamed: SQLite cannot rename a trigger, so drop the
+		// old one and install the union guard under the new name in expand,
+		// then tighten to the final guard in contract if needed.
+		d.add(&change{
+			op: opDropTrigger, phase: Expand, subject: triggerSubject(tt.Table, ft.Name),
+			table: tt.Table, oldTrigger: ft,
+		})
+		d.add(&change{
+			op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, trigger: unionTrigger,
+		})
+		if unionTrigger.Definition != tt.Definition {
+			d.add(&change{
+				op: opReplaceTrigger, phase: Contract, subject: triggerSubject(tt.Table, tt.Name),
+				table: tt.Table, trigger: tt, oldTrigger: unionTrigger,
+			})
+		}
+		return
+	}
+
+	// Postgres: the guard rule lives in its plpgsql function.
+	_, toFnName, ok := parseTrigger(tt)
+	if !ok {
+		return
+	}
+	var tf *Function
+	for _, fn := range d.to.Functions {
+		if fn.Name == toFnName {
+			tf = fn
+			break
+		}
+	}
+	if tf == nil {
+		return
+	}
+	unionFn := &Function{
+		Name:       tf.Name,
+		Arguments:  tf.Arguments,
+		Definition: unionGuard.FunctionSQL(),
+		Origin:     tf.Origin,
+	}
+	unionTrigger := &Trigger{
+		Name:       tt.Name,
+		Table:      tt.Table,
+		Definition: tt.Definition,
+		Origin:     tt.Origin,
+		Refuses:    true,
+		StateGuard: modelStateGuard(unionGuard),
+	}
+
+	if fc := d.replaceFunctionChange[toFnName]; fc != nil {
+		if ft.Name != tt.Name {
+			d.add(&change{
+				op: opRenameTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+				table: tt.Table, name: tt.Name, oldName: ft.Name,
+			})
+		}
+		switch {
+		case unionFn.Definition == fc.oldFunc.Definition:
+			// Pure narrowing: the previous function already allows the union.
+			// Keep it through expand and tighten in contract.
+			fc.phase = Contract
+			fc.oldFunc = unionFn
+			d.expandedTriggers[tt.Table+"/"+tt.Name] = unionTrigger
+		case unionFn.Definition != tf.Definition:
+			// Mixed widen + narrow: install the union function in expand and
+			// tighten to the final function in contract.
+			fc.function = unionFn
+			d.add(&change{
+				op: opReplaceFunction, phase: Contract, subject: functionSubject(tf.Name),
+				function: tf, oldFunc: unionFn,
+			})
+			d.expandedTriggers[tt.Table+"/"+tt.Name] = unionTrigger
+		}
+		// Otherwise unionFn == tf (pure widening or rename without narrowing):
+		// fc stays in expand with tf, and no contract step is needed.
+		return
+	}
+
+	if cf := d.createFunctionChange[toFnName]; cf != nil {
+		// Column renamed (with or without table rename): diffFunctions created
+		// a new function under the new column name and scheduled the old one
+		// to drop in contract. Swap to the new trigger with the union function
+		// in expand, and tighten in contract if needed.
+		if unionFn.Definition != tf.Definition {
+			cf.function = unionFn
+			d.add(&change{
+				op: opReplaceFunction, phase: Contract, subject: functionSubject(tf.Name),
+				function: tf, oldFunc: unionFn,
+			})
+			d.expandedTriggers[tt.Table+"/"+tt.Name] = unionTrigger
+		}
+		d.add(&change{
+			op: opDropTrigger, phase: Expand, subject: triggerSubject(tt.Table, ft.Name),
+			table: tt.Table, oldTrigger: ft,
+		})
+		d.add(&change{
+			op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, trigger: unionTrigger,
+		})
+		return
+	}
+
+	// Unchanged function (neither replaced nor newly created).
+	if ft.Name != tt.Name {
+		d.add(&change{
+			op: opRenameTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, name: tt.Name, oldName: ft.Name,
+		})
+	}
 }
 
 // triggerOrder puts a table's history triggers in create.sql's order.

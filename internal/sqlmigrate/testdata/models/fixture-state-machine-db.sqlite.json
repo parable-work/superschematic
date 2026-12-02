@@ -99,6 +99,29 @@
       "name": "trg_ticket_account_status_transition_guard",
       "origin": "Ticket",
       "refuses": true,
+      "stateGuard": {
+        "column": "account_status",
+        "field": "accountStatus",
+        "moves": [
+          {
+            "from": "active",
+            "to": [
+              "suspended",
+              "closed"
+            ]
+          },
+          {
+            "from": "suspended",
+            "to": [
+              "active",
+              "closed"
+            ]
+          }
+        ],
+        "terminal": [
+          "closed"
+        ]
+      },
       "table": "ticket"
     },
     {
@@ -106,6 +129,25 @@
       "name": "trg_ticket_escalation_transition_guard",
       "origin": "Ticket",
       "refuses": true,
+      "stateGuard": {
+        "column": "escalation",
+        "field": "escalation",
+        "fromNull": [
+          "raised"
+        ],
+        "moves": [
+          {
+            "from": "raised",
+            "to": [
+              "acknowledged"
+            ]
+          },
+          {
+            "from": "acknowledged",
+            "toNull": true
+          }
+        ]
+      },
       "table": "ticket"
     },
     {
@@ -113,6 +155,29 @@
       "name": "trg_ticket_review_transition_guard",
       "origin": "Ticket",
       "refuses": true,
+      "stateGuard": {
+        "column": "review",
+        "field": "review",
+        "fromNull": [
+          "RETRY",
+          "APPROVED",
+          "REJECTED"
+        ],
+        "moves": [
+          {
+            "from": "RETRY",
+            "to": [
+              "APPROVED",
+              "REJECTED"
+            ],
+            "toNull": true
+          }
+        ],
+        "terminal": [
+          "APPROVED",
+          "REJECTED"
+        ]
+      },
       "table": "ticket"
     },
     {
@@ -120,6 +185,38 @@
       "name": "trg_ticket_state_transition_guard",
       "origin": "Ticket",
       "refuses": true,
+      "stateGuard": {
+        "column": "state",
+        "field": "state",
+        "moves": [
+          {
+            "from": "open",
+            "to": [
+              "open",
+              "in_progress",
+              "resolved",
+              "closed"
+            ]
+          },
+          {
+            "from": "in_progress",
+            "to": [
+              "resolved",
+              "open"
+            ]
+          },
+          {
+            "from": "resolved",
+            "to": [
+              "open",
+              "closed"
+            ]
+          }
+        ],
+        "terminal": [
+          "closed"
+        ]
+      },
       "table": "ticket"
     }
   ],

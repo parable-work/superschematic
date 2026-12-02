@@ -254,8 +254,9 @@ func stepLines(plan *Plan) []string {
 // of a trigger that refuses a write (D118), in both dialects. A new guard
 // is created in contract, when no server of the previous version is left;
 // Postgres creates its function in expand, where nothing executes it. A
-// changed one is dropped in expand, before its function is replaced, and
-// created in contract. A removed one is dropped in contract.
+// changed guard installs the union of both versions' guards in expand and
+// tightens to the final guard in contract, keeping the column guarded
+// between phases. A removed guard is dropped in contract.
 func TestStateMachineGuardPhases(t *testing.T) {
 	const function, trigger = "function/order_status_transition_guard", "trigger/order/trg_order_status_transition_guard"
 	for _, tc := range []struct {
@@ -265,8 +266,8 @@ func TestStateMachineGuardPhases(t *testing.T) {
 	}{
 		{"add-state-machine", Postgres, []string{"expand createFunction " + function, "contract createTrigger " + trigger}},
 		{"add-state-machine", SQLite, []string{"contract createTrigger " + trigger}},
-		{"change-state-machine", Postgres, []string{"expand dropTrigger " + trigger, "expand replaceFunction " + function, "contract createTrigger " + trigger}},
-		{"change-state-machine", SQLite, []string{"expand dropTrigger " + trigger, "contract createTrigger " + trigger}},
+		{"change-state-machine", Postgres, []string{"expand replaceFunction " + function, "contract replaceFunction " + function}},
+		{"change-state-machine", SQLite, []string{"expand replaceTrigger " + trigger, "contract replaceTrigger " + trigger}},
 		{"drop-state-machine", Postgres, []string{"contract dropTrigger " + trigger, "contract dropFunction " + function}},
 		{"drop-state-machine", SQLite, []string{"contract dropTrigger " + trigger}},
 	} {
@@ -285,10 +286,11 @@ func TestStateMachineGuardPhases(t *testing.T) {
 }
 
 // TestSQLiteRebuildPlacesGuards: a rebuild creates the triggers its phase
-// leaves on the table (D80), and a guard is left by contract alone
-// (D118). Widening the enum rebuilds order in expand, without the guard,
-// which contract creates in a step of its own; narrowing it rebuilds order
-// in contract, with the new guard, which expand dropped.
+// leaves on the table (D80), installing the union guard in expand when a
+// @stateMachine changes so the column stays guarded between phases (D118).
+// Widening the enum rebuilds order in expand with the union guard and
+// tightens its terminal list in contract; narrowing it installs the union
+// guard in expand and rebuilds order in contract with the final guard.
 func TestSQLiteRebuildPlacesGuards(t *testing.T) {
 	const guard = `CREATE TRIGGER "trg_order_status_transition_guard" `
 	guards := func(step *Step) int {
@@ -297,96 +299,258 @@ func TestSQLiteRebuildPlacesGuards(t *testing.T) {
 	const trigger = "trigger/order/trg_order_status_transition_guard"
 
 	widen := planCaseNamed(t, "widen-state-machine", SQLite).plan(t)
-	if got, want := stepLines(widen), []string{"expand copyTable table/order", "contract createTrigger " + trigger}; !slices.Equal(got, want) {
+	if got, want := stepLines(widen), []string{"expand copyTable table/order", "contract replaceTrigger " + trigger}; !slices.Equal(got, want) {
 		t.Fatalf("widening plans %v, want %v", got, want)
 	}
-	if guards(widen.Steps[0]) != 0 {
-		t.Errorf("the rebuild in expand creates the guard:\n%s", strings.Join(widen.Steps[0].Statements, ";\n"))
+	if guards(widen.Steps[0]) != 1 {
+		t.Errorf("the rebuild in expand does not install the union guard:\n%s", strings.Join(widen.Steps[0].Statements, ";\n"))
 	}
-	if !strings.Contains(widen.Steps[1].Statements[0], `NEW."status" IN ('shipped', 'cancelled')`) {
-		t.Errorf("contract creates the guard %s", widen.Steps[1].Statements[0])
+	expandGuard := widen.Steps[0].Statements[len(widen.Steps[0].Statements)-1]
+	if !strings.Contains(expandGuard, `NEW."status" IN ('shipped', 'cancelled')`) || !strings.Contains(expandGuard, `OLD."status" IN ('shipped')`) {
+		t.Errorf("expand installs unexpected union guard:\n%s", expandGuard)
+	}
+	contractGuard := widen.Steps[1].Statements[len(widen.Steps[1].Statements)-1]
+	if !strings.Contains(contractGuard, `OLD."status" IN ('shipped', 'cancelled')`) {
+		t.Errorf("contract does not tighten terminal list:\n%s", contractGuard)
 	}
 
 	narrow := planCaseNamed(t, "narrow-state-machine", SQLite).plan(t)
-	if got, want := stepLines(narrow), []string{"expand dropTrigger " + trigger, "contract copyTable table/order"}; !slices.Equal(got, want) {
+	if got, want := stepLines(narrow), []string{"expand replaceTrigger " + trigger, "contract copyTable table/order"}; !slices.Equal(got, want) {
 		t.Fatalf("narrowing plans %v, want %v", got, want)
+	}
+	narrowExpand := narrow.Steps[0].Statements[len(narrow.Steps[0].Statements)-1]
+	if !strings.Contains(narrowExpand, `NEW."status" IN ('shipped', 'cancelled')`) || !strings.Contains(narrowExpand, `OLD."status" IN ('shipped')`) {
+		t.Errorf("narrow expand does not install union guard:\n%s", narrowExpand)
 	}
 	rebuild := narrow.Steps[1]
 	if guards(rebuild) != 1 || !strings.HasPrefix(rebuild.Statements[len(rebuild.Statements)-1], guard) {
 		t.Errorf("the rebuild in contract does not end by creating the guard:\n%s", strings.Join(rebuild.Statements, ";\n"))
 	}
+	if !strings.Contains(rebuild.Statements[len(rebuild.Statements)-1], `NEW."status" IN ('shipped')`) {
+		t.Errorf("contract rebuild does not install narrowed guard:\n%s", rebuild.Statements[len(rebuild.Statements)-1])
+	}
 }
 
 // TestStateMachineGuardFollowsRenames: a guard is named after its table
-// and its column, and its rule names the column. A rename of either
-// changes it: the plan drops the guard under its old name, once the rename
-// has run and before a function is created or replaced, and creates the
-// new one in contract. Postgres's function of a renamed column is another
-// function, the old one dropped in contract; of a renamed table it is
-// renamed, then replaced once the guard is dropped.
+// and its column, and its rule names the column. With structured StateGuard
+// metadata, a rename without narrowing keeps the column guarded in expand:
+// a column rename drops the old trigger, creates the new function (Postgres)
+// and creates the new trigger in expand (dropping the old function in
+// contract on Postgres); a table rename renames function and trigger in
+// place on Postgres (and swaps triggers in expand on SQLite).
 func TestStateMachineGuardFollowsRenames(t *testing.T) {
 	for _, tc := range []struct {
-		plan    string
-		dialect Dialect
-		// renames are the steps the guard's drop follows, and functions the
-		// ones that follow it.
-		renames   []string
-		drop      string
-		functions []string
-		create    string
+		plan     string
+		dialect  Dialect
+		required []string
+		// forbidden steps that must not appear (e.g. contract createTrigger or dropping trigger on PG table rename).
+		forbidden []string
 	}{
 		{plan: "rename-state-machine-column", dialect: Postgres,
-			renames: []string{"expand renameColumn table/order/column/stage"},
-			drop:    "expand dropTrigger trigger/order/trg_order_status_transition_guard",
-			functions: []string{"expand createFunction function/order_stage_transition_guard",
-				"contract dropFunction function/order_status_transition_guard"},
-			create: "contract createTrigger trigger/order/trg_order_stage_transition_guard"},
+			required: []string{
+				"expand renameColumn table/order/column/stage",
+				"expand dropTrigger trigger/order/trg_order_status_transition_guard",
+				"expand createFunction function/order_stage_transition_guard",
+				"expand createTrigger trigger/order/trg_order_stage_transition_guard",
+				"contract dropFunction function/order_status_transition_guard",
+			},
+			forbidden: []string{"contract createTrigger trigger/order/trg_order_stage_transition_guard"}},
 		{plan: "rename-state-machine-column", dialect: SQLite,
-			renames: []string{"expand renameColumn table/order/column/stage"},
-			drop:    "expand dropTrigger trigger/order/trg_order_status_transition_guard",
-			create:  "contract createTrigger trigger/order/trg_order_stage_transition_guard"},
-		// @table names the table purchaseOrder as written, so its guard's
-		// names are quoted.
+			required: []string{
+				"expand renameColumn table/order/column/stage",
+				"expand dropTrigger trigger/order/trg_order_status_transition_guard",
+				"expand createTrigger trigger/order/trg_order_stage_transition_guard",
+			},
+			forbidden: []string{"contract createTrigger trigger/order/trg_order_stage_transition_guard"}},
 		{plan: "rename-state-machine-table", dialect: Postgres,
-			renames: []string{"expand renameTable table/purchaseOrder",
-				"expand renameFunction function/purchaseOrder_status_transition_guard"},
-			drop:      "expand dropTrigger trigger/purchaseOrder/trg_order_status_transition_guard",
-			functions: []string{"expand replaceFunction function/purchaseOrder_status_transition_guard"},
-			create:    "contract createTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard"},
+			required: []string{
+				"expand renameTable table/purchaseOrder",
+				"expand renameFunction function/purchaseOrder_status_transition_guard",
+				"expand renameTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard",
+				"expand replaceFunction function/purchaseOrder_status_transition_guard",
+			},
+			forbidden: []string{
+				"expand dropTrigger trigger/purchaseOrder/trg_order_status_transition_guard",
+				"contract createTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard",
+			}},
 		{plan: "rename-state-machine-table", dialect: SQLite,
-			renames: []string{"expand renameTable table/purchaseOrder"},
-			drop:    "expand dropTrigger trigger/purchaseOrder/trg_order_status_transition_guard",
-			create:  "contract createTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard"},
+			required: []string{
+				"expand renameTable table/purchaseOrder",
+				"expand dropTrigger trigger/purchaseOrder/trg_order_status_transition_guard",
+				"expand createTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard",
+			},
+			forbidden: []string{"contract createTrigger trigger/purchaseOrder/trg_purchaseOrder_status_transition_guard"}},
 	} {
 		t.Run(tc.plan+"/"+string(tc.dialect), func(t *testing.T) {
 			lines := stepLines(planCaseNamed(t, tc.plan, tc.dialect).plan(t))
-			at := func(line string) int {
-				i := slices.Index(lines, line)
+			prev := -1
+			for _, step := range tc.required {
+				i := slices.Index(lines, step)
 				if i < 0 {
-					t.Fatalf("the plan has no step %q:\n  %s", line, strings.Join(lines, "\n  "))
+					t.Fatalf("the plan has no step %q:\n  %s", step, strings.Join(lines, "\n  "))
 				}
-				return i
-			}
-			drop := at(tc.drop)
-			for _, rename := range tc.renames {
-				if i := at(rename); i > drop {
-					t.Errorf("%q is step %d, after the guard is dropped in step %d", rename, i+1, drop+1)
+				if i <= prev {
+					t.Errorf("step %q at %d is not after previous required step at %d:\n  %s", step, i+1, prev+1, strings.Join(lines, "\n  "))
 				}
+				prev = i
 			}
-			for _, function := range tc.functions {
-				if i := at(function); i < drop {
-					t.Errorf("%q is step %d, before the guard is dropped in step %d", function, i+1, drop+1)
+			for _, bad := range tc.forbidden {
+				if slices.Contains(lines, bad) {
+					t.Errorf("the plan should not contain %q:\n  %s", bad, strings.Join(lines, "\n  "))
 				}
 			}
-			at(tc.create)
-			guards := 0
-			for _, line := range lines {
-				if strings.Contains(line, "Trigger trigger/") && strings.HasSuffix(line, "_transition_guard") {
-					guards++
+		})
+	}
+}
+
+// TestStateMachineUnionGuardBetweenPhases verifies pure widening (expand-only),
+// pure narrowing (contract-only), mixed widen+narrow (union in expand + tighten
+// in contract with ExpandedModel convergence), and backward-compatible fallback
+// when an older manifest omits Trigger.StateGuard (D118).
+func TestStateMachineUnionGuardBetweenPhases(t *testing.T) {
+	build := func(t *testing.T, dialect Dialect, machine *ir.StateMachine) *Model {
+		t.Helper()
+		pc := planCase{before: func(s *ir.Schema) {
+			addOrderStatus(s, statusRef, "placed", "in_progress", "shipped", "cancelled")
+			typeNamed(s, "Order").StateMachines = []*ir.StateMachine{machine}
+		}}
+		if dialect == SQLite {
+			pc = forSQLite(pc)
+		}
+		s := pc.load(t, pc.before)
+		m, err := BuildModel(s, sqlgen.Options{SchemaName: "shop-db"}, dialect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	mBase := &ir.StateMachine{
+		Field:    "status",
+		Terminal: []string{"cancelled"},
+		FromNull: []string{"placed"},
+		Transitions: []*ir.StateTransition{
+			{From: "placed", To: []string{"in_progress"}},
+			{From: "in_progress", To: []string{"shipped"}},
+		},
+	}
+	// Pure widening: adds in_progress -> cancelled without changing Terminal.
+	mWide := &ir.StateMachine{
+		Field:    "status",
+		Terminal: []string{"cancelled"},
+		FromNull: []string{"placed"},
+		Transitions: []*ir.StateTransition{
+			{From: "placed", To: []string{"in_progress"}},
+			{From: "in_progress", To: []string{"shipped", "cancelled"}},
+		},
+	}
+	// Mixed: widens placed -> [in_progress, cancelled], narrows in_progress (drops shipped, adds placed),
+	// and changes terminal from [cancelled] to [cancelled, shipped].
+	mMixed := &ir.StateMachine{
+		Field:    "status",
+		Terminal: []string{"cancelled", "shipped"},
+		FromNull: []string{"placed", "in_progress"},
+		Transitions: []*ir.StateTransition{
+			{From: "placed", To: []string{"in_progress", "cancelled"}},
+			{From: "in_progress", To: []string{"placed"}},
+		},
+	}
+
+	const fn, trg = "function/order_status_transition_guard", "trigger/order/trg_order_status_transition_guard"
+
+	for _, dialect := range []Dialect{Postgres, SQLite} {
+		t.Run("pure-widening/"+string(dialect), func(t *testing.T) {
+			plan, err := Diff(build(t, dialect, mBase), build(t, dialect, mWide), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"expand replaceFunction " + fn}
+			if dialect == SQLite {
+				want = []string{"expand replaceTrigger " + trg}
+			}
+			if got := stepLines(plan); !slices.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+
+		t.Run("pure-narrowing/"+string(dialect), func(t *testing.T) {
+			plan, err := Diff(build(t, dialect, mWide), build(t, dialect, mBase), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"contract replaceFunction " + fn}
+			if dialect == SQLite {
+				want = []string{"contract replaceTrigger " + trg}
+			}
+			if got := stepLines(plan); !slices.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+			// Re-diffing from ExpandedModel to target must have zero expand steps and identical contract steps.
+			expanded := decodeModel(t, plan.ExpandedModel)
+			tail, err := Diff(expanded, build(t, dialect, mBase), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stepLines(tail); !slices.Equal(got, want) {
+				t.Errorf("Diff(expanded, to) = %v, want %v", got, want)
+			}
+		})
+
+		t.Run("mixed-widen-and-narrow/"+string(dialect), func(t *testing.T) {
+			fromModel, toModel := build(t, dialect, mBase), build(t, dialect, mMixed)
+			plan, err := Diff(fromModel, toModel, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"expand replaceFunction " + fn, "contract replaceFunction " + fn}
+			if dialect == SQLite {
+				want = []string{"expand replaceTrigger " + trg, "contract replaceTrigger " + trg}
+			}
+			if got := stepLines(plan); !slices.Equal(got, want) {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+			// Expand installs union: allows both placed -> cancelled (new) and in_progress -> shipped (old),
+			// and intersects terminal to [cancelled] (so shipped is not terminal yet during rollout).
+			expandSQL := strings.Join(plan.Steps[0].Statements, "\n")
+			for _, piece := range []string{"'cancelled'", "'shipped'", "'placed'", "'in_progress'"} {
+				if !strings.Contains(expandSQL, piece) {
+					t.Errorf("expand union SQL lacks %s:\n%s", piece, expandSQL)
 				}
 			}
-			if guards != 2 {
-				t.Errorf("the plan has %d steps of the guard's trigger, want its drop and its creation:\n  %s", guards, strings.Join(lines, "\n  "))
+			if strings.Contains(expandSQL, "IN ('cancelled', 'shipped')") {
+				t.Errorf("expand union SQL prematurely treats shipped as terminal:\n%s", expandSQL)
+			}
+			// Contract tightens to mMixed's final rule (both cancelled and shipped terminal).
+			contractSQL := strings.Join(plan.Steps[1].Statements, "\n")
+			if !strings.Contains(contractSQL, "IN ('cancelled', 'shipped')") {
+				t.Errorf("contract SQL does not tighten terminal list:\n%s", contractSQL)
+			}
+			// ExpandedModel converges cleanly: Diff(expanded, to) has 0 expand steps and identical contract step.
+			expanded := decodeModel(t, plan.ExpandedModel)
+			tail, err := Diff(expanded, toModel, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stepLines(tail); !slices.Equal(got, want[1:]) {
+				t.Errorf("Diff(expanded, to) = %v, want %v", got, want[1:])
+			}
+		})
+
+		t.Run("fallback-without-state-guard-metadata/"+string(dialect), func(t *testing.T) {
+			fromModel, toModel := build(t, dialect, mBase), build(t, dialect, mMixed)
+			for _, tr := range fromModel.Triggers {
+				tr.StateGuard = nil
+			}
+			plan, err := Diff(fromModel, toModel, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"expand dropTrigger " + trg, "expand replaceFunction " + fn, "contract createTrigger " + trg}
+			if dialect == SQLite {
+				want = []string{"expand dropTrigger " + trg, "contract createTrigger " + trg}
+			}
+			if got := stepLines(plan); !slices.Equal(got, want) {
+				t.Errorf("fallback without StateGuard = %v, want %v", got, want)
 			}
 		})
 	}

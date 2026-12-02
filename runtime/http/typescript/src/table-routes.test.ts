@@ -884,6 +884,175 @@ describe('an error of the transaction', () => {
     const otherCheck = Object.assign(new Error('new row violates check constraint "delivery_weight_positive"'), { code: '23514', constraint: 'delivery_weight_positive' });
     await expect(tableUpdate(ormFor(otherCheck), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St' }))).rejects.toBe(otherCheck);
   });
+
+  test('state-guard trigger refusals answer 409 conflict on Postgres and SQLite (D118)', async () => {
+    const updateTicket: TableOperation = {
+      kind: 'update',
+      type: 'Ticket',
+      repository: 'ticket',
+      key: 'id',
+      view: ['id', 'state'],
+      body: ['state'],
+    };
+    const ticketDef = {
+      name: 'Ticket',
+      table: 'ticket',
+      key: 'id',
+      columns: [
+        { name: 'id', column: 'id', key: true, required: true },
+        { name: 'state', column: 'state', required: true },
+      ],
+    };
+    const ormFor = (updateErr: unknown) => {
+      const repo = {
+        def: ticketDef,
+        findOne: () => Promise.resolve({ id: 't1', state: 'closed' }),
+        updateOne: () => Promise.reject(updateErr),
+      };
+      const tx = { ticket: repo, asSystem: () => ({ ticket: repo }) };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+
+    // Postgres 23514 naming <table>_<column>_transition_guard maps to 409 preserving the guard message.
+    const pgGuard = Object.assign(new Error('ticket.state is terminal at closed: it cannot move to open'), {
+      code: '23514',
+      constraint: 'ticket_state_transition_guard',
+    });
+    const pgProblem = await problemOf(tableUpdate(ormFor(pgGuard), updateTicket, ctx, request({ id: 't1' }, { state: 'open' })));
+    expect(pgProblem).toMatchObject({
+      status: 409,
+      code: 'conflict',
+      detail: 'ticket.state is terminal at closed: it cannot move to open',
+    });
+
+    // SQLite / D1 state-guard trigger abort maps to 409 conflict.
+    for (const msg of [
+      'ticket.state cannot make this move: its state machine does not list it',
+      'D1_ERROR: ticket.state cannot make this move: its state machine does not list it: SQLITE_CONSTRAINT',
+    ]) {
+      const sqliteProblem = await problemOf(tableUpdate(ormFor(new Error(msg)), updateTicket, ctx, request({ id: 't1' }, { state: 'open' })));
+      expect(sqliteProblem).toMatchObject({
+        status: 409,
+        code: 'conflict',
+        detail: 'ticket.state cannot make this move: its state machine does not list it',
+      });
+    }
+
+    // Column CHECK constraints stay unmapped.
+    const ck = Object.assign(new Error('new row violates check constraint "ck_ticket_state_values"'), {
+      code: '23514',
+      constraint: 'ck_ticket_state_values',
+    });
+    await expect(tableUpdate(ormFor(ck), updateTicket, ctx, request({ id: 't1' }, { state: 'open' }))).rejects.toBe(ck);
+  });
+
+  test('pre-write transition checks refuse invalid moves with 409 naming both states before writing (D118)', async () => {
+    type TicketState = 'open' | 'in_progress' | 'closed';
+    const ticketCanTransitionState = (from: TicketState, to: TicketState): boolean => {
+      if (from === to) return true;
+      if (from === 'open') return to === 'in_progress' || to === 'closed';
+      if (from === 'in_progress') return to === 'closed';
+      return false;
+    };
+    type ReviewState = 'retry' | 'approved';
+    const ticketCanTransitionReview = (from: ReviewState | null, to: ReviewState | null): boolean => {
+      if (from === to) return true;
+      if (from === null) return to === 'retry';
+      if (from === 'retry') return to === 'approved' || to === null;
+      return false;
+    };
+
+    const updateTicket: TableOperation = {
+      kind: 'update',
+      type: 'Ticket',
+      repository: 'ticket',
+      key: 'id',
+      view: ['id', 'state', 'review'],
+      body: ['state', 'review'],
+      transitions: {
+        state: ticketCanTransitionState,
+        review: ticketCanTransitionReview,
+      },
+    };
+    const cols = [
+      { name: 'id', column: 'id', key: true, required: true },
+      { name: 'state', column: 'state', required: true },
+      { name: 'review', column: 'review' },
+    ];
+
+    // Illegal transition from terminal state is refused before updateOne runs.
+    {
+      let wrote = false;
+      const { orm } = fake('ticket', cols, {
+        findOne: () => ({ id: 't1', state: 'closed', review: null }),
+        updateOne: (_key, patch) => {
+          wrote = true;
+          return { id: 't1', state: 'closed', review: null, ...patch };
+        },
+      });
+      const problem = await problemOf(tableUpdate(orm, updateTicket, ctx, request({ id: 't1' }, { state: 'open' })));
+      expect(problem).toMatchObject({ status: 409, code: 'conflict', detail: 'Ticket.state cannot move from closed to open' });
+      expect(wrote).toBe(false);
+    }
+
+    // Nullable field: null -> unlisted state and state -> null (when disallowed) name null in 409.
+    {
+      let wrote = false;
+      const { orm } = fake('ticket', cols, {
+        findOne: () => ({ id: 't1', state: 'open', review: null }),
+        updateOne: (_key, patch) => {
+          wrote = true;
+          return { id: 't1', state: 'open', review: null, ...patch };
+        },
+      });
+      const problem = await problemOf(tableUpdate(orm, updateTicket, ctx, request({ id: 't1' }, { review: 'approved' })));
+      expect(problem).toMatchObject({ status: 409, code: 'conflict', detail: 'Ticket.review cannot move from null to approved' });
+      expect(wrote).toBe(false);
+    }
+    {
+      let wrote = false;
+      const { orm } = fake('ticket', cols, {
+        findOne: () => ({ id: 't1', state: 'open', review: 'approved' }),
+        updateOne: (_key, patch) => {
+          wrote = true;
+          return { id: 't1', state: 'open', review: 'approved', ...patch };
+        },
+      });
+      const problem = await problemOf(tableUpdate(orm, updateTicket, ctx, request({ id: 't1' }, { review: null })));
+      expect(problem).toMatchObject({ status: 409, code: 'conflict', detail: 'Ticket.review cannot move from approved to null' });
+      expect(wrote).toBe(false);
+    }
+
+    // Allowed transition and same-state no-op both reach updateOne.
+    {
+      const { orm, calls } = fake('ticket', cols, {
+        findOne: () => ({ id: 't1', state: 'open', review: 'retry' }),
+        updateOne: (_key, patch) => ({ id: 't1', state: 'open', review: 'retry', ...patch }),
+      });
+      const moved = await tableUpdate(orm, updateTicket, ctx, request({ id: 't1' }, { state: 'in_progress', review: null }));
+      expect(moved).toEqual({ id: 't1', state: 'in_progress', review: null });
+      expect(calls.filter(c => c[0] === 'updateOne')).toHaveLength(1);
+    }
+    {
+      const { orm, calls } = fake('ticket', cols, {
+        findOne: () => ({ id: 't1', state: 'closed', review: 'approved' }),
+        updateOne: (_key, patch) => ({ id: 't1', state: 'closed', review: 'approved', ...patch }),
+      });
+      const same = await tableUpdate(orm, updateTicket, ctx, request({ id: 't1' }, { state: 'closed' }));
+      expect(same).toEqual({ id: 't1', state: 'closed', review: 'approved' });
+      expect(calls.filter(c => c[0] === 'updateOne')).toHaveLength(1);
+    }
+  });
 });
 
 describe('agent principal row-rule ownership resolution', () => {

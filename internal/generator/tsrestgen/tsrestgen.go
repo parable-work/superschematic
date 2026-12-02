@@ -281,6 +281,10 @@ type TableRoute struct {
 	// behaviors member (#729): the handler reads body.behaviors and passes
 	// it to repository.createOne in its options instead of row columns.
 	Behaviors bool
+	// Transitions are the @stateMachine transition guards for members of an
+	// update's body (D118), by member, each its imported helper name from
+	// <db-types>/state-machines, in the body's order.
+	Transitions [][2]string
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
@@ -335,6 +339,13 @@ func (r *TableRoute) Literal() string {
 	}
 	if r.Behaviors {
 		fields = append(fields, "behaviors: true")
+	}
+	if len(r.Transitions) > 0 {
+		entries := make([]string, len(r.Transitions))
+		for i, transition := range r.Transitions {
+			entries[i] = transition[0] + ": " + transition[1]
+		}
+		fields = append(fields, "transitions: { "+strings.Join(entries, ", ")+" }")
 	}
 	if len(r.By) > 0 {
 		fields = append(fields, "by: "+tsStringList(r.By))
@@ -802,6 +813,7 @@ type APIOutput struct {
 	TypeImports         []PackageImport
 	RouterTypeImports   []PackageImport
 	ValidatorImports    []PackageImport
+	StateMachineImports []PackageImport
 	ScalarImports       []string
 	RouterScalarImports []string
 	// PeerPackages lists every generated types package the generated
@@ -1462,6 +1474,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	output.TypeImports = b.packageImports(b.typeImports)
 	output.RouterTypeImports = b.packageImports(b.routerTypeImports)
 	output.ValidatorImports = b.packageImports(b.validatorImports)
+	output.StateMachineImports = b.packageImports(b.stateMachineImports)
 	for symbol := range b.scalarImports {
 		b.routerScalarImports[symbol] = struct{}{}
 	}
@@ -1476,6 +1489,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		peers[pkg] = struct{}{}
 	}
 	for pkg := range b.validatorImports {
+		peers[pkg] = struct{}{}
+	}
+	for pkg := range b.stateMachineImports {
 		peers[pkg] = struct{}{}
 	}
 	peers[output.TypesPackage] = struct{}{}
@@ -1497,10 +1513,11 @@ type builder struct {
 	opts     Options
 	depNames []string
 
-	typeImports       map[string]map[string]struct{}
-	routerTypeImports map[string]map[string]struct{}
-	validatorImports  map[string]map[string]struct{}
-	scalarImports     map[string]struct{}
+	typeImports         map[string]map[string]struct{}
+	routerTypeImports   map[string]map[string]struct{}
+	validatorImports    map[string]map[string]struct{}
+	stateMachineImports map[string]map[string]struct{}
+	scalarImports       map[string]struct{}
 	// routerScalarImports are the scalars router.ts imports beside
 	// scalarImports: the behavior operations' keys (D103).
 	routerScalarImports map[string]struct{}
@@ -1523,6 +1540,7 @@ func newBuilder(schema *ir.Schema, opts Options) *builder {
 		typeImports:         map[string]map[string]struct{}{},
 		routerTypeImports:   map[string]map[string]struct{}{},
 		validatorImports:    map[string]map[string]struct{}{},
+		stateMachineImports: map[string]map[string]struct{}{},
 		scalarImports:       map[string]struct{}{},
 		routerScalarImports: map[string]struct{}{},
 		filterScalarImports: map[string]struct{}{},
@@ -1821,6 +1839,20 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	case endpoint.HasInput || len(endpoint.BodyParams) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
 	}
+	if op.Kind == ir.TableOperationUpdate && len(route.Body) > 0 {
+		if db := b.databaseSchema(op.Database); db != nil {
+			if td := db.Types[op.Type]; td != nil {
+				pkg := b.opts.Naming.NpmTypesPackage(op.Database)
+				for _, member := range route.Body {
+					if machine := td.StateMachineOf(member); machine != nil {
+						helper := lowerFirst(td.Name) + "CanTransition" + codegen.ToPascalCase(machine.Field)
+						route.Transitions = append(route.Transitions, [2]string{member, helper})
+						b.addImport(b.stateMachineImports, pkg, helper)
+					}
+				}
+			}
+		}
+	}
 
 	if op.Kind == ir.TableOperationList {
 		if endpoint.Page == nil {
@@ -1846,6 +1878,20 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		}
 	}
 	return endpoint, nil
+}
+
+// databaseSchema resolves a DB service's schema from opts.Dependencies or opts.AuthDB.
+func (b *builder) databaseSchema(name string) *ir.Schema {
+	if name == "" {
+		return nil
+	}
+	if dep := b.opts.Dependencies[name]; dep != nil {
+		return dep
+	}
+	if b.opts.AuthDB != nil && b.opts.AuthDB.Name == name {
+		return b.opts.AuthDB
+	}
+	return nil
 }
 
 // viewType finds a view a table operation names: one of the API's own

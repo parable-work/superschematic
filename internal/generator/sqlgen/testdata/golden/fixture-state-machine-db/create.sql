@@ -47,7 +47,7 @@ BEGIN
   END IF;
   IF OLD.account_status IN ('closed') THEN
     RAISE EXCEPTION 'ticket.account_status is terminal at %: it cannot move to %', OLD.account_status, NEW.account_status
-      USING ERRCODE = 'check_violation';
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_account_status_transition_guard';
   END IF;
   IF (OLD.account_status = 'active' AND NEW.account_status IN ('suspended', 'closed'))
     OR (OLD.account_status = 'suspended' AND NEW.account_status IN ('active', 'closed'))
@@ -55,7 +55,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ticket.account_status cannot move from % to %', OLD.account_status, NEW.account_status
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_account_status_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 
@@ -77,7 +77,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ticket.escalation cannot move from % to %', OLD.escalation, NEW.escalation
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_escalation_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 
@@ -94,7 +94,7 @@ BEGIN
   END IF;
   IF OLD.review IN ('APPROVED', 'REJECTED') THEN
     RAISE EXCEPTION 'ticket.review is terminal at %: it cannot move to %', OLD.review, NEW.review
-      USING ERRCODE = 'check_violation';
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_review_transition_guard';
   END IF;
   IF (OLD.review IS NULL AND NEW.review IN ('RETRY', 'APPROVED', 'REJECTED'))
     OR (OLD.review = 'RETRY' AND (NEW.review IS NULL OR NEW.review IN ('APPROVED', 'REJECTED')))
@@ -102,7 +102,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ticket.review cannot move from % to %', OLD.review, NEW.review
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_review_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 
@@ -119,7 +119,7 @@ BEGIN
   END IF;
   IF OLD.state IN ('closed') THEN
     RAISE EXCEPTION 'ticket.state is terminal at %: it cannot move to %', OLD.state, NEW.state
-      USING ERRCODE = 'check_violation';
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_state_transition_guard';
   END IF;
   IF (OLD.state = 'open' AND NEW.state IN ('open', 'in_progress', 'resolved', 'closed'))
     OR (OLD.state = 'in_progress' AND NEW.state IN ('resolved', 'open'))
@@ -128,7 +128,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ticket.state cannot move from % to %', OLD.state, NEW.state
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_state_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 
