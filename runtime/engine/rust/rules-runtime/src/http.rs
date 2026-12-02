@@ -214,9 +214,17 @@ impl Runtime {
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
-        let handler = Handler::new(&core, &declarations)
-            .with_policy(&policy)
-            .with_reading(Reading::Queries);
+        let handler = {
+            let h = Handler::new(&core, &declarations)
+                .with_policy(&policy)
+                .with_reading(Reading::Queries);
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let h = match &self.jit {
+                Some(jit) => h.with_jit_cache(jit.clone()),
+                None => h,
+            };
+            h
+        };
         let published = serve_publishing(&handler, &mut self.store, request, &context)?;
         self.publish_signals(&published.signals);
         if self.drain == crate::Drain::AfterEachRequest {

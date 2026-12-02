@@ -12,6 +12,8 @@
 //! change queue holds.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -235,6 +237,8 @@ pub struct Handler<'a> {
     declarations: &'a Declarations,
     policy: &'a Policy,
     reading: Reading,
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Option<Arc<crate::jit::JitCache>>,
 }
 
 /// The reads a run has and the ones it still needs.
@@ -525,7 +529,32 @@ impl<'a> Handler<'a> {
             declarations,
             policy: &ALLOW_ALL,
             reading: Reading::default(),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: None,
         }
+    }
+
+    /// Enables Cranelift JIT acceleration with a fresh per-handler cache.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn with_jit(mut self) -> Self {
+        self.jit = Some(Arc::new(crate::jit::JitCache::new()));
+        self
+    }
+
+    /// Enables Cranelift JIT acceleration sharing a caller-managed cache
+    /// across requests.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn with_jit_cache(mut self, cache: Arc<crate::jit::JitCache>) -> Self {
+        self.jit = Some(cache);
+        self
+    }
+
+    /// The JIT cache attached to this handler, if any.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn jit_cache(&self) -> Option<&Arc<crate::jit::JitCache>> {
+        self.jit.as_ref()
     }
 
     /// The handler with the access policy it asks.
@@ -554,6 +583,52 @@ impl<'a> Handler<'a> {
     /// The access policy the handler asks.
     pub fn policy(&self) -> &Policy {
         self.policy
+    }
+
+    fn validate_own_fields(
+        &self,
+        model: &Model,
+        data: &Map<String, Value>,
+        mode: Mode,
+    ) -> (Map<String, Value>, Vec<ValidationIssue>) {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = &self.jit {
+            return jit.own_fields(model, data, mode);
+        }
+        validate::own_fields(model, data, mode)
+    }
+
+    fn validate_patched_fields(
+        &self,
+        model: &Model,
+        before: &Map<String, Value>,
+        patch: &Map<String, Value>,
+    ) -> Result<validate::Patched, Vec<ValidationIssue>> {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = &self.jit {
+            return jit.patched(model, before, patch);
+        }
+        validate::patched(model, before, patch)
+    }
+
+    fn filter_kept<'r>(
+        &self,
+        model: &Model,
+        conds: &[filter::Cond],
+        rows: &'r [StoredRow],
+        reach: &BTreeMap<String, &[StoredRow]>,
+    ) -> Vec<&'r StoredRow> {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = &self.jit {
+            if let Some(kernel) = jit.compile_filter(model, conds) {
+                return kernel.filter_rows(rows);
+            }
+        }
+        #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+        let _ = model;
+        rows.iter()
+            .filter(|row| filter::keeps(conds, row, reach))
+            .collect()
     }
 
     /// Runs a request over the store's answers so far: the reads it needs,
@@ -940,7 +1015,7 @@ impl<'a> Handler<'a> {
                 }
             }
         }
-        let (own, mut issues) = validate::own_fields(model, &own_data, Mode::Create);
+        let (own, mut issues) = self.validate_own_fields(model, &own_data, Mode::Create);
         let id = match key {
             Ok(id) => id,
             Err(issue) => {
@@ -1007,7 +1082,8 @@ impl<'a> Handler<'a> {
         let validate::Patched {
             patch,
             fields: merged,
-        } = validate::patched(model, &row.data, patch)
+        } = self
+            .validate_patched_fields(model, &row.data, patch)
             .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
         let relation = Self::relation_issues(model, &patch, reads);
         let touches_unique = model.uniques.iter().any(|unique| {
@@ -1253,10 +1329,7 @@ impl<'a> Handler<'a> {
                         )
                     })
                     .collect();
-                let mut kept: Vec<&StoredRow> = rows
-                    .iter()
-                    .filter(|row| filter::keeps(&conds, row, &reach))
-                    .collect();
+                let mut kept: Vec<&StoredRow> = self.filter_kept(model, &conds, rows, &reach);
                 order.sort(&mut kept);
                 if let Some(cursor) = cursor {
                     kept = order.after(kept, cursor, type_name)?;
@@ -1655,26 +1728,28 @@ impl<'a> Handler<'a> {
         // an operation's write of its row's own fields (Cx::update, D103's
         // step 4) among them: the access policy, columns and checks a table
         // would hold them to.
-        let own =
-            |type_name: &str, before: Option<&Map<String, Value>>, fields: &Map<String, Value>| {
-                if before.is_none() {
-                    self.ask(&context.caller, AccessAction::Write, type_name, None)?;
-                }
-                let model = live.model(type_name)?;
-                match before {
-                    Some(before) => validate::patched(model, before, fields)
-                        .map(|patched| patched.fields)
-                        .map_err(|issues| Refusal::invalid_instance(type_name, issues)),
-                    None => {
-                        let (stored, issues) = validate::own_fields(model, fields, Mode::Create);
-                        if issues.is_empty() {
-                            Ok(stored)
-                        } else {
-                            Err(Refusal::invalid_instance(type_name, issues))
-                        }
+        let own = |type_name: &str,
+                   before: Option<&Map<String, Value>>,
+                   fields: &Map<String, Value>| {
+            if before.is_none() {
+                self.ask(&context.caller, AccessAction::Write, type_name, None)?;
+            }
+            let model = live.model(type_name)?;
+            match before {
+                Some(before) => self
+                    .validate_patched_fields(model, before, fields)
+                    .map(|patched| patched.fields)
+                    .map_err(|issues| Refusal::invalid_instance(type_name, issues)),
+                None => {
+                    let (stored, issues) = self.validate_own_fields(model, fields, Mode::Create);
+                    if issues.is_empty() {
+                        Ok(stored)
+                    } else {
+                        Err(Refusal::invalid_instance(type_name, issues))
                     }
                 }
-            };
+            }
+        };
         let readable = |schema: &str| self.allows(&context.caller, AccessAction::Read, schema);
         let bridge = Bridge {
             core: self.core,

@@ -106,4 +106,92 @@ func TestAnEntrypointOpensTheORMWithItsFieldKeys(t *testing.T) {
 			}
 		})
 	}
+
+	// SQLite-first database with Encrypted<T> fields: Bun entrypoints and
+	// Cloudflare Workers (D1) entrypoints both pass the key secret directly to
+	// createOrm (which parses it via WebCrypto in fieldcrypt-web.ts), with no
+	// node:crypto import and NodeCompat() == false on Workers (D85, D182, #611).
+	sqliteAPI := tsAPI
+	sqliteOutput := *tsAPI.Output
+	sqliteOutput.Deps.Dialect = "sqlite"
+	sqliteOutput.Workers = []tsrestgen.WorkerInfo{{Name: "SyncQueue", Method: "syncQueue", Queue: "VaultEvents", Concurrency: 1}}
+	sqliteOutput.Derivers = []tsrestgen.DeriverInfo{{Name: "FillVault", Member: "fillVault", Schemas: []string{"Vault"}, Repositories: []string{"vault"}, Permissions: []string{"vault.derive"}}}
+	sqliteAPI.Output = &sqliteOutput
+	for _, tc := range []struct {
+		name    string
+		in      func(in *servergen.TypeScriptInput)
+		file    string
+		want    string
+		workers bool
+	}{
+		{
+			name: "bun-server",
+			in:   func(*servergen.TypeScriptInput) {},
+			file: servergen.TypeScriptMainFile,
+			want: "orm: createVaultDbOrm(vaultDbDatabase, { fieldKeys: vaultApiConfig.VAULT_DB_FIELD_KEYS }),",
+		},
+		{
+			name:    "workers-d1-server",
+			in:      func(in *servergen.TypeScriptInput) { in.Workers = true },
+			file:    servergen.TypeScriptFetchFile,
+			want:    "orm: createVaultDbOrm(vaultDbDatabase, { fieldKeys: vaultApiConfig.VAULT_DB_FIELD_KEYS }),",
+			workers: true,
+		},
+		{
+			name: "workers-d1-job",
+			in: func(in *servergen.TypeScriptInput) {
+				in.Workers = true
+				in.Job = &servergen.JobInput{Name: "SyncItems"}
+			},
+			file:    servergen.TypeScriptScheduledFile,
+			want:    "orm: createVaultDbOrm(vaultDbDatabase, { fieldKeys: vaultApiConfig.VAULT_DB_FIELD_KEYS }),",
+			workers: true,
+		},
+		{
+			name: "workers-d1-worker",
+			in: func(in *servergen.TypeScriptInput) {
+				in.Workers = true
+				in.Worker = &servergen.WorkerInput{Name: "SyncQueue"}
+			},
+			file:    servergen.TypeScriptDrainFile,
+			want:    "orm: createVaultDbOrm(vaultDbDatabase, { fieldKeys: vaultApiConfig.VAULT_DB_FIELD_KEYS }),",
+			workers: true,
+		},
+		{
+			name: "bun-table-deriver",
+			in:   func(in *servergen.TypeScriptInput) { in.Deriver = &servergen.DeriverInput{Name: "FillVault"} },
+			file: servergen.TypeScriptMainFile,
+			want: "const deriving = createVaultDbOrm(vaultDbDatabase, { fieldKeys: vaultApiConfig.VAULT_DB_FIELD_KEYS }).withBehaviorCaller({",
+		},
+	} {
+		t.Run("typescript-sqlite/"+tc.name, func(t *testing.T) {
+			in := servergen.TypeScriptInput{Stack: "vault-stack", Server: "vault-api", Dir: t.TempDir(), APIs: []servergen.TypeScriptAPIInput{sqliteAPI}}
+			tc.in(&in)
+			s, err := servergen.PlanTypeScript(in)
+			if err != nil {
+				t.Fatalf("PlanTypeScript(%s): %v", tc.name, err)
+			}
+			if tc.workers && s.NodeCompat() {
+				t.Errorf("%s: NodeCompat() = true, want false (WebCrypto needs no node:crypto)", tc.name)
+			}
+			if err := servergen.WriteTypeScript(s, in.Dir); err != nil {
+				t.Fatal(err)
+			}
+			code, err := os.ReadFile(filepath.Join(in.Dir, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(code), tc.want) {
+				t.Errorf("%s does not hold %q:\n%s", tc.file, tc.want, code)
+			}
+			if strings.Contains(string(code), "parseFieldKeys") {
+				t.Errorf("%s unexpectedly wraps fieldKeys in parseFieldKeys:\n%s", tc.file, code)
+			}
+			if tc.workers {
+				if !strings.Contains(string(code), "'VAULT_DB_FIELD_KEYS'") {
+					t.Errorf("%s does not await VAULT_DB_FIELD_KEYS secret binding:\n%s", tc.file, code)
+				}
+			}
+		})
+	}
 }

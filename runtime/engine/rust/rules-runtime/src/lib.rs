@@ -93,6 +93,8 @@ pub use crate::runner::{
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
 pub use superschematic_rules_handler::access::Policy as AccessPolicy;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub use superschematic_rules_handler::JitCache;
 
 /// The hazard classes a publish refuses unless it allows each hazard by
 /// its id (D117): what deletes data and what fails on the rows a table
@@ -226,6 +228,8 @@ pub struct Runtime {
     drain: Drain,
     policy: Policy,
     hub: hub::SharedHub,
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Option<Arc<JitCache>>,
 }
 
 /// The system's time in epoch milliseconds.
@@ -267,6 +271,8 @@ impl Runtime {
             drain: Drain::default(),
             policy: Policy::default(),
             hub: hub::SharedHub::default(),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: None,
         })
     }
 
@@ -361,6 +367,33 @@ impl Runtime {
             });
     }
 
+    /// Enables Cranelift JIT acceleration for dynamic schema validation and
+    /// filter evaluation, pre-compiling live models on each publish.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn with_jit(mut self) -> Self {
+        let cache = Arc::new(JitCache::new());
+        for model in self.store.live_models() {
+            let _ = cache.compile_model(model);
+        }
+        self.jit = Some(cache);
+        self
+    }
+
+    /// The shared Cranelift JIT cache attached to this runtime host, if any.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn jit_cache(&self) -> Option<&Arc<JitCache>> {
+        self.jit.as_ref()
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    fn warm_jit(&self) {
+        if let Some(jit) = &self.jit {
+            for model in self.store.live_models() {
+                let _ = jit.compile_model(model);
+            }
+        }
+    }
+
     pub fn store(&mut self) -> &mut RuntimeStore {
         &mut self.store
     }
@@ -404,9 +437,17 @@ impl Runtime {
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
-        let handler = Handler::new(&core, &declarations)
-            .with_policy(&policy)
-            .with_reading(Reading::Queries);
+        let handler = {
+            let h = Handler::new(&core, &declarations)
+                .with_policy(&policy)
+                .with_reading(Reading::Queries);
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let h = match &self.jit {
+                Some(jit) => h.with_jit_cache(jit.clone()),
+                None => h,
+            };
+            h
+        };
         let mut fresh = || {
             (
                 uuid::Uuid::new_v4().to_string(),
@@ -749,6 +790,8 @@ impl Runtime {
             }
         }
         self.store.serve_record(&record)?;
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        self.warm_jit();
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));
@@ -968,5 +1011,16 @@ mod tests {
                 "idempotentHint": false,
             })
         );
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    #[test]
+    fn runtime_with_jit_attaches_shared_cache() {
+        let rt = Runtime::open(":memory:")
+            .expect("open in-memory sqlite")
+            .with_jit();
+        let cache = rt.jit_cache().expect("JIT cache attached");
+        assert_eq!(cache.compiled_models(), 0);
+        assert_eq!(cache.compiled_filters(), 0);
     }
 }

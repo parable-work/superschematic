@@ -5,13 +5,132 @@ use crate::scalars::*;
 
 /// An agreement with an end date, which a filing's relative recurrence
 /// counts back from. Its end is on the calendar.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Contract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
-    #[serde(rename = "endsOn")]
     pub ends_on: TemporalDate,
+}
+
+impl Serialize for Contract {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Contract", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("endsOn", &self.ends_on)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Contract {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "endsOn"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "endsOn" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Contract;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Contract")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<TemporalDate> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endsOn"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("endsOn"))?;
+                Ok(Contract {
+                    id: f_0,
+                    title: f_1,
+                    ends_on: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Contract", FIELDS, StructVisitor)
+    }
 }
 
 /// Something that must be done again and again (D152): on a calendar rule,
@@ -20,146 +139,1201 @@ pub struct Contract {
 /// and is missed a day after. A filing's due dates move to the next business
 /// day of its holiday calendar. Each occurrence is on the calendar, for a
 /// caller who may work filings (#601).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Filing {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
-    #[serde(default, rename = "holidayCalendar", skip_serializing_if = "Option::is_none")]
     pub holiday_calendar: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<Contract>,
     /// The row's recurrence as setRecurrence set it: its anchor, its rule and start, its every and offset, its time zone and adjustment, when it was set and its revision; absent until it is set.
-    #[serde(default, rename = "recurrenceRecurrence", skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub recurrence_recurrence: Option<GenericJSON>,
     /// When the row's earliest occurrence that is upcoming or open falls due, in epoch milliseconds; absent when it has none.
-    #[serde(default, rename = "recurrenceNextDueAt", skip_serializing_if = "Option::is_none")]
     pub recurrence_next_due_at: Option<TemporalDateTime>,
     /// When the row's latest occurrence was completed, in epoch milliseconds; absent before the first.
-    #[serde(default, rename = "recurrenceLastDoneAt", skip_serializing_if = "Option::is_none")]
     pub recurrence_last_done_at: Option<TemporalDateTime>,
-    #[serde(default, rename = "_version")]
     pub version: i64,
 }
 
+impl Serialize for Filing {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.holiday_calendar.is_some() {
+            len += 1;
+        }
+        if self.contract.is_some() {
+            len += 1;
+        }
+        if self.recurrence_recurrence.is_some() {
+            len += 1;
+        }
+        if self.recurrence_next_due_at.is_some() {
+            len += 1;
+        }
+        if self.recurrence_last_done_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Filing", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        if let Some(ref value) = self.holiday_calendar {
+            state.serialize_field("holidayCalendar", value)?;
+        }
+        if let Some(ref value) = self.contract {
+            state.serialize_field("contract", value)?;
+        }
+        if let Some(ref value) = self.recurrence_recurrence {
+            state.serialize_field("recurrenceRecurrence", value)?;
+        }
+        if let Some(ref value) = self.recurrence_next_due_at {
+            state.serialize_field("recurrenceNextDueAt", value)?;
+        }
+        if let Some(ref value) = self.recurrence_last_done_at {
+            state.serialize_field("recurrenceLastDoneAt", value)?;
+        }
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Filing {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "holidayCalendar", "contract", "recurrenceRecurrence", "recurrenceNextDueAt", "recurrenceLastDoneAt", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "holidayCalendar" => Ok(Field::F2),
+                    "contract" => Ok(Field::F3),
+                    "recurrenceRecurrence" => Ok(Field::F4),
+                    "recurrenceNextDueAt" => Ok(Field::F5),
+                    "recurrenceLastDoneAt" => Ok(Field::F6),
+                    "_version" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Filing;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Filing")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<String>> = None;
+                let mut f_3: Option<Option<Contract>> = None;
+                let mut f_4: Option<Option<GenericJSON>> = None;
+                let mut f_5: Option<Option<TemporalDateTime>> = None;
+                let mut f_6: Option<Option<TemporalDateTime>> = None;
+                let mut f_7: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("holidayCalendar"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("contract"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recurrenceRecurrence"));
+                            }
+                            struct Seed4;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed4 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_4 = Some(map.next_value_seed(Seed4)?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recurrenceNextDueAt"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recurrenceLastDoneAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                Ok(Filing {
+                    id: f_0,
+                    title: f_1,
+                    holiday_calendar: f_2,
+                    contract: f_3,
+                    recurrence_recurrence: f_4,
+                    recurrence_next_due_at: f_5,
+                    recurrence_last_done_at: f_6,
+                    version: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Filing", FIELDS, StructVisitor)
+    }
+}
+
 /// The writes of Filing's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilingChange {
     /// The key of the Filing row written.
-    #[serde(rename = "rowKey")]
     pub row_key: IdentityUUID,
     /// What the write did: insert, update or delete.
     pub write: String,
     /// When the write was made, in epoch milliseconds, by the database's clock.
     pub at: GenericInt64,
     /// The row's columns before the write, by column, as JSON; null for an insert.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub before: Option<GenericJSON>,
     /// The row's columns after the write, by column, as JSON; null for a delete.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub after: Option<GenericJSON>,
 }
 
+impl Serialize for FilingChange {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.before.is_some() {
+            len += 1;
+        }
+        if self.after.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("FilingChange", len)?;
+        state.serialize_field("rowKey", &self.row_key)?;
+        state.serialize_field("write", &self.write)?;
+        state.serialize_field("at", &self.at)?;
+        if let Some(ref value) = self.before {
+            state.serialize_field("before", value)?;
+        }
+        if let Some(ref value) = self.after {
+            state.serialize_field("after", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FilingChange {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["rowKey", "write", "at", "before", "after"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "rowKey" => Ok(Field::F0),
+                    "write" => Ok(Field::F1),
+                    "at" => Ok(Field::F2),
+                    "before" => Ok(Field::F3),
+                    "after" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FilingChange;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FilingChange")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<GenericInt64> = None;
+                let mut f_3: Option<Option<GenericJSON>> = None;
+                let mut f_4: Option<Option<GenericJSON>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rowKey"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("write"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("before"));
+                            }
+                            struct Seed3;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed3 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_3 = Some(map.next_value_seed(Seed3)?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("after"));
+                            }
+                            struct Seed4;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed4 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_4 = Some(map.next_value_seed(Seed4)?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("rowKey"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("write"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                Ok(FilingChange {
+                    row_key: f_0,
+                    write: f_1,
+                    at: f_2,
+                    before: f_3,
+                    after: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FilingChange", FIELDS, StructVisitor)
+    }
+}
+
 /// The deadlines Filing's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilingDeadline {
     /// The key of the Filing row the deadline is armed on.
-    #[serde(rename = "rowKey")]
     pub row_key: IdentityUUID,
     /// The id of the use that armed it: its anchor field, or the behavior's name for a use the table implements.
-    #[serde(rename = "useId")]
     pub use_id: String,
     /// The deadline's name, the use's own.
     pub name: String,
     /// When it was armed to fall due, in epoch milliseconds.
     pub at: GenericInt64,
     /// What the use armed it with, which its deadline hook reads.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub payload: Option<GenericJSON>,
 }
 
+impl Serialize for FilingDeadline {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.payload.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("FilingDeadline", len)?;
+        state.serialize_field("rowKey", &self.row_key)?;
+        state.serialize_field("useId", &self.use_id)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("at", &self.at)?;
+        if let Some(ref value) = self.payload {
+            state.serialize_field("payload", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FilingDeadline {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["rowKey", "useId", "name", "at", "payload"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "rowKey" => Ok(Field::F0),
+                    "useId" => Ok(Field::F1),
+                    "name" => Ok(Field::F2),
+                    "at" => Ok(Field::F3),
+                    "payload" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FilingDeadline;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FilingDeadline")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<GenericInt64> = None;
+                let mut f_4: Option<Option<GenericJSON>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rowKey"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("useId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("payload"));
+                            }
+                            struct Seed4;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed4 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_4 = Some(map.next_value_seed(Seed4)?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("rowKey"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("useId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_4 = f_4.unwrap_or_default();
+                Ok(FilingDeadline {
+                    row_key: f_0,
+                    use_id: f_1,
+                    name: f_2,
+                    at: f_3,
+                    payload: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FilingDeadline", FIELDS, StructVisitor)
+    }
+}
+
 /// The events Filing's behaviors emit about its rows, one message per event, written in the command's transaction, which a behavior worker hands to the project's handler (D104).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilingEvent {
     /// The key of the Filing row the event is about.
-    #[serde(rename = "rowKey")]
     pub row_key: IdentityUUID,
     /// The id of the use that emitted it: its anchor field, or the behavior's name for a use the table implements.
-    #[serde(rename = "useId")]
     pub use_id: String,
     /// The event's kind, as its behavior declares it.
     pub kind: String,
     /// The time of the command that emitted it, in epoch milliseconds.
     pub at: GenericInt64,
     /// What the event says, as its kind's payloadSchema types it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub payload: Option<GenericJSON>,
 }
 
+impl Serialize for FilingEvent {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.payload.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("FilingEvent", len)?;
+        state.serialize_field("rowKey", &self.row_key)?;
+        state.serialize_field("useId", &self.use_id)?;
+        state.serialize_field("kind", &self.kind)?;
+        state.serialize_field("at", &self.at)?;
+        if let Some(ref value) = self.payload {
+            state.serialize_field("payload", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FilingEvent {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["rowKey", "useId", "kind", "at", "payload"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "rowKey" => Ok(Field::F0),
+                    "useId" => Ok(Field::F1),
+                    "kind" => Ok(Field::F2),
+                    "at" => Ok(Field::F3),
+                    "payload" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FilingEvent;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FilingEvent")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<GenericInt64> = None;
+                let mut f_4: Option<Option<GenericJSON>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rowKey"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("useId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("payload"));
+                            }
+                            struct Seed4;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed4 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_4 = Some(map.next_value_seed(Seed4)?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("rowKey"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("useId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_4 = f_4.unwrap_or_default();
+                Ok(FilingEvent {
+                    row_key: f_0,
+                    use_id: f_1,
+                    kind: f_2,
+                    at: f_3,
+                    payload: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FilingEvent", FIELDS, StructVisitor)
+    }
+}
+
 /// One row per occurrence of the row's recurrence, keyed by its nominal wall date-time before any adjustment: its due and open times, its reminder and overdue times, its state, the revision of the recurrence that planned it, and what and who completed it. Upcoming ones up to horizonDays ahead; finished ones until historyDays after their due.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FilingRecurrenceOccurrences {
     /// The Filing row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filing: Option<Filing>,
     /// Its nominal wall date-time, before the adjustment (2026-10-31T09:00): its key on the row.
     pub key: String,
     /// The wall date-time it falls due at, after the adjustment, in the recurrence's zone: its canonical text, the seconds always (2026-10-31T09:00:00).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<TemporalLocalDateTime>,
     /// When it falls due, in epoch milliseconds.
-    #[serde(default, rename = "dueAt", skip_serializing_if = "Option::is_none")]
     pub due_at: Option<TemporalDateTime>,
     /// When it opens, in epoch milliseconds.
-    #[serde(default, rename = "opensAt", skip_serializing_if = "Option::is_none")]
     pub opens_at: Option<TemporalDateTime>,
     /// When it reminds, in epoch milliseconds; absent without remindBefore.
-    #[serde(default, rename = "remindAt", skip_serializing_if = "Option::is_none")]
     pub remind_at: Option<TemporalDateTime>,
     /// When it is missed unless done, in epoch milliseconds.
-    #[serde(default, rename = "overdueAt", skip_serializing_if = "Option::is_none")]
     pub overdue_at: Option<TemporalDateTime>,
     /// upcoming, open, done, missed or skipped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// The revision of the row's recurrence that planned it or moved it last.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<GenericInt64>,
     /// Why its due moved off its nominal date: weekend or holiday; absent when it did not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shifted: Option<String>,
     /// True once moveOne moved it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<bool>,
     /// When its state last changed, in epoch milliseconds.
-    #[serde(default, rename = "changedAt", skip_serializing_if = "Option::is_none")]
     pub changed_at: Option<TemporalDateTime>,
     /// When its remind deadline fired, in epoch milliseconds; absent before.
-    #[serde(default, rename = "remindedAt", skip_serializing_if = "Option::is_none")]
     pub reminded_at: Option<TemporalDateTime>,
     /// When its due deadline fired while it was neither done nor skipped, in epoch milliseconds; absent before (#601).
-    #[serde(default, rename = "fellDueAt", skip_serializing_if = "Option::is_none")]
     pub fell_due_at: Option<TemporalDateTime>,
     /// When it was completed, in epoch milliseconds; absent unless done.
-    #[serde(default, rename = "completedAt", skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<TemporalDateTime>,
     /// The table of the row that completed it (a payment, a proof document), as references name a target; absent when none was named.
-    #[serde(default, rename = "completedByTable", skip_serializing_if = "Option::is_none")]
     pub completed_by_table: Option<String>,
     /// That row's key, as text.
-    #[serde(default, rename = "completedByKey", skip_serializing_if = "Option::is_none")]
     pub completed_by_key: Option<String>,
     /// The subject of the principal that completed or skipped it.
-    #[serde(default, rename = "completedByPrincipal", skip_serializing_if = "Option::is_none")]
     pub completed_by_principal: Option<String>,
     /// What complete or skip said of it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+impl Serialize for FilingRecurrenceOccurrences {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.filing.is_some() {
+            len += 1;
+        }
+        if self.due.is_some() {
+            len += 1;
+        }
+        if self.due_at.is_some() {
+            len += 1;
+        }
+        if self.opens_at.is_some() {
+            len += 1;
+        }
+        if self.remind_at.is_some() {
+            len += 1;
+        }
+        if self.overdue_at.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.revision.is_some() {
+            len += 1;
+        }
+        if self.shifted.is_some() {
+            len += 1;
+        }
+        if self.moved.is_some() {
+            len += 1;
+        }
+        if self.changed_at.is_some() {
+            len += 1;
+        }
+        if self.reminded_at.is_some() {
+            len += 1;
+        }
+        if self.fell_due_at.is_some() {
+            len += 1;
+        }
+        if self.completed_at.is_some() {
+            len += 1;
+        }
+        if self.completed_by_table.is_some() {
+            len += 1;
+        }
+        if self.completed_by_key.is_some() {
+            len += 1;
+        }
+        if self.completed_by_principal.is_some() {
+            len += 1;
+        }
+        if self.note.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("FilingRecurrenceOccurrences", len)?;
+        if let Some(ref value) = self.filing {
+            state.serialize_field("filing", value)?;
+        }
+        state.serialize_field("key", &self.key)?;
+        if let Some(ref value) = self.due {
+            state.serialize_field("due", value)?;
+        }
+        if let Some(ref value) = self.due_at {
+            state.serialize_field("dueAt", value)?;
+        }
+        if let Some(ref value) = self.opens_at {
+            state.serialize_field("opensAt", value)?;
+        }
+        if let Some(ref value) = self.remind_at {
+            state.serialize_field("remindAt", value)?;
+        }
+        if let Some(ref value) = self.overdue_at {
+            state.serialize_field("overdueAt", value)?;
+        }
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.revision {
+            state.serialize_field("revision", value)?;
+        }
+        if let Some(ref value) = self.shifted {
+            state.serialize_field("shifted", value)?;
+        }
+        if let Some(ref value) = self.moved {
+            state.serialize_field("moved", value)?;
+        }
+        if let Some(ref value) = self.changed_at {
+            state.serialize_field("changedAt", value)?;
+        }
+        if let Some(ref value) = self.reminded_at {
+            state.serialize_field("remindedAt", value)?;
+        }
+        if let Some(ref value) = self.fell_due_at {
+            state.serialize_field("fellDueAt", value)?;
+        }
+        if let Some(ref value) = self.completed_at {
+            state.serialize_field("completedAt", value)?;
+        }
+        if let Some(ref value) = self.completed_by_table {
+            state.serialize_field("completedByTable", value)?;
+        }
+        if let Some(ref value) = self.completed_by_key {
+            state.serialize_field("completedByKey", value)?;
+        }
+        if let Some(ref value) = self.completed_by_principal {
+            state.serialize_field("completedByPrincipal", value)?;
+        }
+        if let Some(ref value) = self.note {
+            state.serialize_field("note", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FilingRecurrenceOccurrences {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["filing", "key", "due", "dueAt", "opensAt", "remindAt", "overdueAt", "state", "revision", "shifted", "moved", "changedAt", "remindedAt", "fellDueAt", "completedAt", "completedByTable", "completedByKey", "completedByPrincipal", "note"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            F14,
+            F15,
+            F16,
+            F17,
+            F18,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "filing" => Ok(Field::F0),
+                    "key" => Ok(Field::F1),
+                    "due" => Ok(Field::F2),
+                    "dueAt" => Ok(Field::F3),
+                    "opensAt" => Ok(Field::F4),
+                    "remindAt" => Ok(Field::F5),
+                    "overdueAt" => Ok(Field::F6),
+                    "state" => Ok(Field::F7),
+                    "revision" => Ok(Field::F8),
+                    "shifted" => Ok(Field::F9),
+                    "moved" => Ok(Field::F10),
+                    "changedAt" => Ok(Field::F11),
+                    "remindedAt" => Ok(Field::F12),
+                    "fellDueAt" => Ok(Field::F13),
+                    "completedAt" => Ok(Field::F14),
+                    "completedByTable" => Ok(Field::F15),
+                    "completedByKey" => Ok(Field::F16),
+                    "completedByPrincipal" => Ok(Field::F17),
+                    "note" => Ok(Field::F18),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FilingRecurrenceOccurrences;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FilingRecurrenceOccurrences")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Filing>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<TemporalLocalDateTime>> = None;
+                let mut f_3: Option<Option<TemporalDateTime>> = None;
+                let mut f_4: Option<Option<TemporalDateTime>> = None;
+                let mut f_5: Option<Option<TemporalDateTime>> = None;
+                let mut f_6: Option<Option<TemporalDateTime>> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<Option<GenericInt64>> = None;
+                let mut f_9: Option<Option<String>> = None;
+                let mut f_10: Option<Option<bool>> = None;
+                let mut f_11: Option<Option<TemporalDateTime>> = None;
+                let mut f_12: Option<Option<TemporalDateTime>> = None;
+                let mut f_13: Option<Option<TemporalDateTime>> = None;
+                let mut f_14: Option<Option<TemporalDateTime>> = None;
+                let mut f_15: Option<Option<String>> = None;
+                let mut f_16: Option<Option<String>> = None;
+                let mut f_17: Option<Option<String>> = None;
+                let mut f_18: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("filing"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("key"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("due"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dueAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("opensAt"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("remindAt"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("overdueAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("revision"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("shifted"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("moved"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("changedAt"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("remindedAt"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fellDueAt"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::F14 => {
+                            if f_14.is_some() {
+                                return Err(serde::de::Error::duplicate_field("completedAt"));
+                            }
+                            f_14 = Some(map.next_value()?);
+                        }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("completedByTable"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
+                        Field::F16 => {
+                            if f_16.is_some() {
+                                return Err(serde::de::Error::duplicate_field("completedByKey"));
+                            }
+                            f_16 = Some(map.next_value()?);
+                        }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("completedByPrincipal"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("note"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("key"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.unwrap_or_default();
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_default();
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_default();
+                let f_16 = f_16.unwrap_or_default();
+                let f_17 = f_17.unwrap_or_default();
+                let f_18 = f_18.unwrap_or_default();
+                Ok(FilingRecurrenceOccurrences {
+                    filing: f_0,
+                    key: f_1,
+                    due: f_2,
+                    due_at: f_3,
+                    opens_at: f_4,
+                    remind_at: f_5,
+                    overdue_at: f_6,
+                    state: f_7,
+                    revision: f_8,
+                    shifted: f_9,
+                    moved: f_10,
+                    changed_at: f_11,
+                    reminded_at: f_12,
+                    fell_due_at: f_13,
+                    completed_at: f_14,
+                    completed_by_table: f_15,
+                    completed_by_key: f_16,
+                    completed_by_principal: f_17,
+                    note: f_18,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FilingRecurrenceOccurrences", FIELDS, StructVisitor)
+    }
 }
 
 /// A day a holiday calendar closes (D152). The app fills these rows; core
@@ -167,16 +1341,168 @@ pub struct FilingRecurrenceOccurrences {
 /// its holidayCalendar names. A row with a weekday and no date closes that
 /// day every week, and a calendar with such rows takes them as its weekend
 /// in place of Saturday and Sunday (#729).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Holiday {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub calendar: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<TemporalDate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekday: Option<String>,
     pub name: String,
+}
+
+impl Serialize for Holiday {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.date.is_some() {
+            len += 1;
+        }
+        if self.weekday.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Holiday", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("calendar", &self.calendar)?;
+        if let Some(ref value) = self.date {
+            state.serialize_field("date", value)?;
+        }
+        if let Some(ref value) = self.weekday {
+            state.serialize_field("weekday", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Holiday {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "calendar", "date", "weekday", "name"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "calendar" => Ok(Field::F1),
+                    "date" => Ok(Field::F2),
+                    "weekday" => Ok(Field::F3),
+                    "name" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Holiday;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Holiday")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<TemporalDate>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("calendar"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("date"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("weekday"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("calendar"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                Ok(Holiday {
+                    id: f_0,
+                    calendar: f_1,
+                    date: f_2,
+                    weekday: f_3,
+                    name: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Holiday", FIELDS, StructVisitor)
+    }
 }
 
 /// Reads a present optional Generic.JSON field through the lossless adapter.

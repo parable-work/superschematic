@@ -33,13 +33,36 @@ var commentsInboxCases = []string{
 	"a message posted for a sender over a channel records its via and its for",
 }
 
+// commentsInboxSQLiteCheck is what tsc checks fixture-comments-inbox-db's
+// package against on SQLite (D189, #713): the notifier of the ./d1 entry
+// over the ./orm-sqlite entry's repositories, markRead, follow and view,
+// and the queue of the events its Comments emits.
+const commentsInboxSQLiteCheck = `import { createNotifier, type Notifier, type SqlDatabase, type WorkerQueue } from '@superschematic/http-runtime/d1';
+import { createOrm } from './orm-sqlite';
+import { noticeWorkQueue, ticketEventQueue } from './queues';
+import type * as T from './types';
+
+export function notifier(db: SqlDatabase): [Notifier, WorkerQueue] {
+  const notifier = createNotifier({ orm: createOrm(db), dispatch: noticeWorkQueue });
+  return [notifier, notifier.workerQueue(db)];
+}
+export async function unread(db: SqlDatabase, key: T.IdentityUUID): Promise<unknown> {
+  const orm = createOrm(db);
+  await orm.ticket.comments.markRead(key, { upTo: 1 });
+  await orm.ticket.comments.follow(key, { thread: 1, on: false });
+  return (await orm.ticket.comments.view(key)).unread;
+}
+export const events: string = ticketEventQueue.name;
+`
+
 // commentsInboxRun is the end-to-end test of a table's Comments through
-// the notifier on Postgres.
+// the notifier on either dialect.
 var commentsInboxRun = featureRun{
-	fixture: "fixture-comments-inbox-db",
-	test:    "comments_inbox.test.ts",
-	check:   map[string]string{"comments_inbox.check.ts": commentsInboxCheck},
-	cases:   commentsInboxCases,
+	fixture:     "fixture-comments-inbox-db",
+	test:        "comments_inbox.test.ts",
+	check:       map[string]string{"comments_inbox.check.ts": commentsInboxCheck},
+	sqliteCheck: map[string]string{"comments_inbox.check.ts": commentsInboxSQLiteCheck},
+	cases:       commentsInboxCases,
 }
 
 // TestCommentsInboxEndToEnd generates fixture-comments-inbox-db's
@@ -55,4 +78,12 @@ var commentsInboxRun = featureRun{
 // without the database.
 func TestCommentsInboxEndToEnd(t *testing.T) {
 	runFeature(t, commentsInboxRun, false)
+}
+
+// TestCommentsInboxEndToEndOnSQLite runs the same cases on SQLite (D189,
+// #713): the notifier and Comments repositories over ./orm-sqlite on a
+// SQLite file the database's SQLite create.sql made. It needs no database
+// server.
+func TestCommentsInboxEndToEndOnSQLite(t *testing.T) {
+	runFeature(t, commentsInboxRun, true)
 }

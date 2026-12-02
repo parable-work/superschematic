@@ -929,7 +929,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -1122,7 +1122,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -1554,7 +1554,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -1739,7 +1739,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -2120,7 +2120,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -2305,7 +2305,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -2540,7 +2540,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -2733,7 +2733,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -2918,7 +2918,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -3103,7 +3103,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -3288,7 +3288,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -3473,7 +3473,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -3685,7 +3685,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -3996,7 +3996,7 @@
                   "type": "integer"
                 },
                 "via": {
-                  "description": "The deployable of the service whose call posted or began it (D37).",
+                  "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
                   "type": "string"
                 }
               },
@@ -4167,7 +4167,7 @@
                 "type": "integer"
               },
               "via": {
-                "description": "The deployable of the service whose call posted or began it (D37).",
+                "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
                 "type": "string"
               }
             },
@@ -4358,7 +4358,7 @@
             "type": "integer"
           },
           "via": {
-            "description": "The deployable of the service whose call posted or began it (D37).",
+            "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
             "type": "string"
           }
         },
@@ -4735,7 +4735,7 @@
                   "type": "integer"
                 },
                 "via": {
-                  "description": "The deployable of the service whose call posted or began it (D37).",
+                  "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
                   "type": "string"
                 }
               },
@@ -5003,7 +5003,7 @@
                   "type": "integer"
                 },
                 "via": {
-                  "description": "The deployable of the service whose call posted or began the message (D37).",
+                  "description": "The channel kind the message's author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began the message (D37).",
                   "type": "string"
                 }
               },
@@ -5158,7 +5158,7 @@
                   "type": "boolean"
                 },
                 "via": {
-                  "description": "The deployable of the service whose call posted or began the message (D37).",
+                  "description": "The channel kind the message's author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began the message (D37).",
                   "type": "string"
                 }
               },

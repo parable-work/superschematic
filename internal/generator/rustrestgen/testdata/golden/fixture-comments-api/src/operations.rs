@@ -281,6 +281,22 @@ pub const TICKET_COMMENTS_COMMENTS_UNREACT: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// ticket-comments.commentsView (`GET /api/ticket/{id}/comments/view`), which the behaviors'
+/// core runs: Ticket's Comments view, a Comments (D103).
+pub const TICKET_COMMENTS_COMMENTS_VIEW: OperationInfo = OperationInfo {
+    namespace: "ticket-comments",
+    name: "commentsView",
+    method: "GET",
+    path: "/api/ticket/{id}/comments/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// Every operation, mounted and manual.
 pub const ALL: &[OperationInfo] = &[
     TICKET_COMMENTS_COMMENTS_DELETE_MESSAGE,
@@ -300,4 +316,5 @@ pub const ALL: &[OperationInfo] = &[
     TICKET_COMMENTS_COMMENTS_RESOLVE,
     TICKET_COMMENTS_COMMENTS_UNPIN,
     TICKET_COMMENTS_COMMENTS_UNREACT,
+    TICKET_COMMENTS_COMMENTS_VIEW,
 ];

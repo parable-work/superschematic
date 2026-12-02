@@ -54,7 +54,7 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 	if d == nil {
 		return "", fmt.Errorf("cloudflare: deployable %s is not in environment %s", req.Deployable, env.Environment)
 	}
-	if d.Platform != Container && d.Platform != ContainerWorker {
+	if d.Platform != Container && d.Platform != ContainerWorker && d.Platform != ContainerApp {
 		return "", fmt.Errorf("cloudflare: deployable %s runs on %s, not a container platform", d.Name, d.Platform)
 	}
 	log := req.Log
@@ -84,7 +84,7 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 	tag := "context-" + hexDigest
 	fullRef := repo + ":" + tag
 	baseRef := fullRef
-	if d.Platform == Container || d.Platform == ContainerWorker {
+	if d.Platform == Container || d.Platform == ContainerWorker || d.Platform == ContainerApp {
 		if inContainerAttachment(d) != nil {
 			baseRef = repo + ":base-" + hexDigest
 		}

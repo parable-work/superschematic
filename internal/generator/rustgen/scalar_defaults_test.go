@@ -86,8 +86,11 @@ func TestScalarDefaultsRenderInRust(t *testing.T) {
 	types := string(written)
 	for _, wantText := range []string{
 		"fn default_settings_retries() -> TestCount {\n    2_i64\n}\n",
-		"    #[serde(default = \"default_settings_lookback\")]\n    pub lookback: TestSpan,\n",
-		"    #[serde(default = \"default_settings_max_delay\", rename = \"maxDelay\", skip_serializing_if = \"Option::is_none\")]\n    pub max_delay: Option<TestCount>,\n",
+		"    pub lookback: TestSpan,\n",
+		"    pub max_delay: Option<TestCount>,\n",
+		"unwrap_or_else(default_settings_lookback);\n",
+		"unwrap_or_else(default_settings_max_delay);\n",
+		"if let Some(ref value) = self.max_delay {\n            state.serialize_field(\"maxDelay\", value)?;\n        }\n",
 		"impl Default for Settings {\n",
 	} {
 		if !strings.Contains(types, wantText) {

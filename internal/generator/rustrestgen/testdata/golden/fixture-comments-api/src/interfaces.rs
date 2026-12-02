@@ -195,6 +195,15 @@ pub struct TicketCommentsCommentsUnreactArgs {
     pub input: types::TicketCommentsUnreactInput,
 }
 
+/// The arguments of ticket-comments.commentsView (`GET /api/ticket/{id}/comments/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct TicketCommentsCommentsViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+}
+
 #[derive(Clone)]
 pub struct Implementations {
     /// Establishes the caller of each route that needs one (@auth,

@@ -46,6 +46,11 @@ const binDir = "bin"
 // Dockerfile's ignore file leaves out every `target` directory.
 const RustTargetDir = "target"
 
+// RustCraneliftTargetDir is the separate Cargo target directory used when
+// local Rust builds opt into rustc_codegen_cranelift (--rust-codegen=cranelift),
+// so dev-profile Cranelift builds never invalidate cached LLVM release builds.
+const RustCraneliftTargetDir = "target-cranelift"
+
 // Program is what the local provisioner runs for one environment: the
 // environment's resource graph read into the containers, databases,
 // buckets and processes it starts, in deploy order. Render writes it as

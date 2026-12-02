@@ -837,6 +837,30 @@ directory that holds a `Cargo.toml`. It names the crate
 `<rust_crate_prefix><service>-implementation`, a name you may change, and
 depends on the API crate and the HTTP runtime by path.
 
+### `implementation_paths.go_app`
+
+Default: `apps/{app}`
+
+The Go package of an app of a Go API (D78, #654), the program a stack runs for
+an `@app` class: `{app}` is the class's name in kebab case, and `{service}`,
+when the template holds it, the API's name. The template must hold `{app}`,
+since each app has a package of its own. The package declares
+`func Serve(ctx context.Context, parts api.<App>Parts) error`. A stack's build
+scaffolds it once when it is missing (with a `go.mod` when no enclosing module
+holds it), and refuses a package that declares no `Serve`.
+
+### `implementation_paths.typescript_app`
+
+Default: `apps/{app}`
+
+The TypeScript package of an app of a TypeScript API (D78, #654), the program
+a stack runs for an `@app` class: `{app}` is the class's name in kebab case,
+and `{service}`, when the template holds it, the API's name. The template must
+hold `{app}`, since each app has a package of its own. The package exports
+`export async function serve(parts: <App>Parts): Promise<void>`. A stack's
+build scaffolds it once when it is missing, naming it
+`<npm_scope>/<api>-<app>-app`, and refuses a package that exports no `serve`.
+
 ### `implementation_paths.rust_app`
 
 Default: `apps/{app}`

@@ -42,8 +42,10 @@
 //     delayed message, a reply acknowledges as its sender, and a released
 //     claim is due again.
 import { DurableObject } from 'cloudflare:workers';
+import { SecretValue } from '../../../../dist/index.js';
 import {
   NotFoundError,
+  WebFieldKeyring,
   createNotifier,
   indexSearch,
   readCalendar,
@@ -63,7 +65,7 @@ import { createOrm } from './records-orm.ts';
 import { createSQL } from './records-sql.ts';
 import { createOrm as createFilings } from './filings-orm.ts';
 import { createSQL as filingsSQL } from './filings-sql.ts';
-import { createOrm as createSearch } from './search-orm.ts';
+import { contractTable, createOrm as createSearch } from './search-orm.ts';
 import { createSQL as searchSQL } from './search-sql.ts';
 import { createOrm as createNotices } from './notices-orm.ts';
 import { createSQL as noticesSQL } from './notices-sql.ts';
@@ -447,4 +449,28 @@ async function search(db: SqlDatabase, rules: ReturnType<typeof initSync>): Prom
   check(!hidden.includes(`Folder:${sharedFolder}`) && !hidden.includes(`Document:${sharedDoc}`), `a folder made private hides it and its documents at once: ${JSON.stringify(hidden)}`);
   await system.note.deleteOne(noteP2 as never);
   check(!(await found(BOB, 'walnut')).includes(`Note:${noteP2}`), 'a soft delete takes the index row at once');
+
+  // Encrypted<T> on D1 inside workerd (D85, D182, #611): WebCrypto seals on
+  // write, opens on read/update/raw-decode, and reencrypt rotates keys with
+  // zero node:crypto imports.
+  const key1 = 'AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
+  const key2 = 'ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=';
+  const encOrm = createSearch(db, { user: ALICE, rules, fieldKeys: new SecretValue(key1) }).asSystem();
+  const sealedContract = (await encOrm.contract.createOne({ name: 'Sealed timber', summary: 'Encrypted terms.', terms: 'confidential-d1-terms-v1' } as never)) as { id: string; terms: { reveal(): string } | null };
+  check(sealedContract.terms?.reveal() === 'confidential-d1-terms-v1', `createOne opens Encrypted<T> on D1: ${String(sealedContract.terms?.reveal())}`);
+  const rawEnvelope = (await encOrm.query<{ terms: string }>('SELECT terms FROM contract WHERE id = ?1', [uuidToDb(sealedContract.id)])).rows[0]!.terms;
+  const ring1 = WebFieldKeyring.parse(key1);
+  check(rawEnvelope.startsWith(`v1:${ring1.currentId}:`) && !rawEnvelope.includes('confidential-d1-terms-v1'), `D1 stores ciphertext envelope: ${rawEnvelope}`);
+  const readBack = (await encOrm.contract.getOne(sealedContract.id as never)) as { terms: { reveal(): string } | null };
+  check(readBack.terms?.reveal() === 'confidential-d1-terms-v1', 'getOne decrypts Encrypted<T> on D1');
+  const updated = (await encOrm.contract.updateOne(sealedContract.id as never, { terms: 'confidential-d1-terms-v2' } as never)) as { terms: { reveal(): string } | null };
+  check(updated.terms?.reveal() === 'confidential-d1-terms-v2', 'updateOne reseals and opens Encrypted<T> on D1');
+  const decodedQuery = await encOrm.query<{ terms: { reveal(): string } | null }>('SELECT * FROM contract WHERE id = ?1', [uuidToDb(sealedContract.id)], { decode: contractTable });
+  check(decodedQuery.rows[0]!.terms?.reveal() === 'confidential-d1-terms-v2', 'query({ decode }) decrypts Encrypted<T> on D1');
+  const rotatedOrm = createSearch(db, { user: ALICE, rules, fieldKeys: `${key2},${key1}` }).asSystem();
+  const resealed = await rotatedOrm.contract.reencrypt();
+  check(resealed === 1, `reencrypt on D1 reseals stale row: ${resealed}`);
+  const key2Only = createSearch(db, { user: ALICE, rules, fieldKeys: key2 }).asSystem();
+  const afterRotate = (await key2Only.contract.getOne(sealedContract.id as never)) as { terms: { reveal(): string } | null };
+  check(afterRotate.terms?.reveal() === 'confidential-d1-terms-v2', 'key2 alone opens resealed Encrypted<T> row on D1');
 }

@@ -225,6 +225,24 @@ func Serves(op registry.BehaviorOperation) bool {
 	return op.Scope != registry.OperationScopeNamespace
 }
 
+// ViewOperation is the operation name the expansion adds for a use whose
+// behavior declares any per-reader field (registry.BehaviorField.PerReader:
+// Comments' unread), reading those fields through the core's read action as
+// the caller (#713).
+const ViewOperation = "view"
+
+// HasView reports whether declaration declares any per-reader field, so a
+// @behaviorOperations set serves a read-only view operation for the use
+// (matching behaviorlayout.Use.View, #713).
+func HasView(declaration registry.Behavior) bool {
+	for _, field := range declaration.Fields {
+		if field.PerReader {
+			return true
+		}
+	}
+	return false
+}
+
 // RunsOnTheTable reports whether op runs on the table as a whole (D104):
 // its declaration gives the scope schema (Pool's pick, Lease's
 // expireHolder), so its route names no row and the core runs it as a
@@ -307,6 +325,10 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 			}
 			b.use, b.operation = use, op.Name
 			p.Operations = append(p.Operations, b.operationOf(set, db, td, key, ref, op, narrowed, checks, policy))
+		}
+		if HasView(declaration) {
+			b.use, b.operation = use, ViewOperation
+			p.Operations = append(p.Operations, b.viewOperationOf(set, db, td, key, ref, declaration, narrowed, policy))
 		}
 	}
 	return p, nil
@@ -404,6 +426,97 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	}
 	resultRef, nullable := b.typeOf(result, name, ir.RoleEmbeddedStruct)
 	out.TypeRef, out.Required = resultRef, !nullable
+	return out
+}
+
+// viewOperationOf is the read-only GET operation the expansion adds for a
+// use whose behavior declares per-reader fields (HasView, #713): routed at
+// GET <type>/{<key>}/<use>/view, taking the row's key alone and returning
+// <Table><Use>ViewResult with each per-reader field narrowed by
+// behaviortypes.Narrow.
+func (b *builder) viewOperationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDef, key *ir.FieldDef, ref ir.BehaviorRef, declaration registry.Behavior, narrowed behaviortypes.Narrowing, policy registry.ToolInvocationPolicy) *ir.FieldDef {
+	use := behaviorlayout.UseMember(ref)
+	description := fmt.Sprintf("Reads the caller's per-reader %s view on %s.", use, td.Name)
+	out := &ir.FieldDef{
+		Name:       OperationName(use, ViewOperation),
+		Comment:    description,
+		Required:   true,
+		HTTPMethod: "GET",
+		RestPath:   RestPath(td.Name, key.Name, use, ViewOperation),
+		Arguments: []*ir.ArgumentDef{{
+			Name:     key.Name,
+			Comment:  "The key of the " + td.Name + " row to read the caller's view of.",
+			TypeRef:  ir.TypeRef{Name: key.TypeRef.Name},
+			Required: true,
+		}},
+		Auth:        set.Auth,
+		Permissions: slices.Clone(set.Permissions),
+		Public:      set.Public,
+		Docs: &ir.OperationDocs{
+			Title:         Title(td.Name, use, ViewOperation),
+			Description:   description,
+			Capability:    Capability(td.Name, use, ViewOperation),
+			Lifecycle:     ir.DocsLifecycleActive,
+			Visibility:    ir.DocsVisibilityPublic,
+			MappingStatus: ir.DocsMappingStatusMapped,
+			ReplayMode:    ir.DocsReplayModeReadOnly,
+		},
+		MCP: &ir.OperationMCP{
+			Handle:     Handle(td.Name, use, ViewOperation),
+			Invocation: ir.MCPInvocation{Key: policy.Key, Value: policy.Default},
+		},
+		Origin: ir.OriginBehavior,
+		BehaviorOperation: &ir.BehaviorOperation{
+			Database:  db.Name,
+			Type:      td.Name,
+			Key:       key.Name,
+			Use:       ref.UseID(),
+			Behavior:  ref.Name,
+			Operation: ViewOperation,
+			Writes:    false,
+			View:      true,
+		},
+	}
+	applyBehaviorOperationsMCP(set, out, use, registry.BehaviorOperation{Name: ViewOperation, Writes: false}, policy)
+	if callers := ir.EffectiveServiceCallers(set, out); callers != nil && callers.Mode == ir.ServiceCallersRequire {
+		out.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: RequireServiceToolReason(set.Name)}
+	}
+	properties := map[string]any{}
+	var required []any
+	for _, field := range declaration.Fields {
+		if !field.PerReader {
+			continue
+		}
+		shape, ok := narrowed.Fields[field.Name]
+		if !ok {
+			continue
+		}
+		prop := shape.Schema
+		if m, ok := prop.(map[string]any); ok {
+			if _, hasDesc := m["description"]; !hasDesc && field.Description != "" {
+				cloned := make(map[string]any, len(m)+1)
+				for k, v := range m {
+					cloned[k] = v
+				}
+				cloned["description"] = field.Description
+				prop = cloned
+			}
+		}
+		properties[field.Name] = prop
+		if shape.Present {
+			required = append(required, field.Name)
+		}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": properties,
+	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	name := ResultType(td.Name, use, ViewOperation)
+	b.object(schema, properties, name, fmt.Sprintf("What %s's %s %s returns.", td.Name, use, ViewOperation), ir.RoleEmbeddedStruct)
+	out.TypeRef = ir.TypeRef{Name: name}
 	return out
 }
 

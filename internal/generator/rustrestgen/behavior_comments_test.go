@@ -39,7 +39,9 @@ func TestWriteRustAPIGoldenComments(t *testing.T) {
 		}
 	}
 	slices.Sort(behaviors)
-	var want []string
+	want := []string{
+		"GET /api/ticket/{id}/comments/view Ticket.Comments.view",
+	}
 	for _, route := range []string{
 		"delete-message deleteMessage", "edit edit", "follow follow", "get-message getMessage", "list-edits listEdits",
 		"list-messages listMessages", "list-pinned listPinned", "list-reactions listReactions", "mark-read markRead", "pin pin",
@@ -58,11 +60,13 @@ func TestWriteRustAPIGoldenComments(t *testing.T) {
 	for file, want := range map[string][]string{
 		"src/router.rs": {
 			"behaviors::run_operation(\n        &state.implementations.behaviors,\n        &ctx,\n        \"Ticket\",\n        &args.id,\n        \"Comments\",\n        \"post\",",
+			"behaviors::run_view(\n        &state.implementations.behaviors,\n        &ctx,\n        \"Ticket\",\n        &args.id,\n        \"Comments\",",
 		},
 		"src/behaviors.rs": {
 			`pub const RULES_LAYOUT: &str = r#"{`,
 			`"ticket_comments_messages"`,
 			`"ticket_comments_conversations"`,
+			"pub(crate) async fn run_view<K, R>(",
 		},
 	} {
 		for _, text := range want {

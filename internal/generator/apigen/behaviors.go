@@ -105,18 +105,34 @@ func (o *APIOutput) HasBehaviorPreconditions() bool {
 }
 
 // BehaviorRunner is the function a behavior endpoint's handler runs its
-// operation with: runTableBehaviorOperation for an operation of the table
-// as a whole (D104), whose route and ORM method take no key;
+// operation with: runBehaviorView for a use's per-reader view (#713),
+// whose route and ORM method take the row's key alone;
+// runTableBehaviorOperation for an operation of the table as a whole
+// (D104), whose route and ORM method take no key;
 // runBehaviorOperationWithPreconditions for one whose input carries the
 // caller's preconditions; runBehaviorOperation otherwise.
 func (e EndpointInfo) BehaviorRunner() string {
-	if bo := e.BehaviorOperation(); bo != nil && bo.Table {
-		return "runTableBehaviorOperation"
+	if bo := e.BehaviorOperation(); bo != nil {
+		if bo.View {
+			return "runBehaviorView"
+		}
+		if bo.Table {
+			return "runTableBehaviorOperation"
+		}
 	}
 	if e.BehaviorPreconditions {
 		return "runBehaviorOperationWithPreconditions"
 	}
 	return "runBehaviorOperation"
+}
+
+// HasViewBehaviorEndpoints reports whether the API serves a behavior's
+// per-reader view (#713): behaviors.go then holds runBehaviorView.
+func (o *APIOutput) HasViewBehaviorEndpoints() bool {
+	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool {
+		bo := ep.BehaviorOperation()
+		return bo != nil && bo.View
+	})
 }
 
 // HasTableBehaviorEndpoints reports whether the API serves an operation of

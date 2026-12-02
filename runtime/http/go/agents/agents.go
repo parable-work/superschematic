@@ -195,6 +195,9 @@ type Request struct {
 	Message any `json:"message,omitempty"`
 	// Grant is the party's active grant, whose target is the run's scope.
 	Grant string `json:"grant,omitempty"`
+	// Channel is the channel kind an inbound message came on (sms, email),
+	// carried onto the run's input and behavior caller (via) when tools run.
+	Channel string `json:"channel,omitempty"`
 	// Run is the run a watch, a retry, a follow-up or an approved start is
 	// of.
 	Run string       `json:"run,omitempty"`
@@ -1210,6 +1213,9 @@ func (a *Agents) runFields(request Request, definition orchestration.Row, target
 	}
 	if request.Message != nil {
 		input["message"] = request.Message
+	}
+	if request.Channel != "" {
+		input["channel"] = request.Channel
 	}
 	fields := map[string]any{
 		"agent":             definition.Str("id"),

@@ -2,8 +2,6 @@ package generator
 
 import (
 	_ "embed"
-	"os"
-	"strings"
 	"testing"
 )
 
@@ -24,27 +22,22 @@ var commentsInboxGoCases = []string{
 // TestGoCommentsInboxEndToEnd generates fixture-comments-inbox-db's Go
 // types and ORM (#713), writes testdata/comments_inbox_go.go into the
 // ORM's module, which requires the HTTP runtime for its notify package,
-// and runs it, after go vet, on the Postgres behaviorServerDatabaseEnv
-// names, in a schema of its own with the database's create.sql applied:
-// a ticket's Comments emits its mentions and replies, the table's event
-// queue hands each to the notifier, whose routes reach the subjects the
-// events name who may read the ticket; markRead, follow and View run on
-// the table; and a message posted as an agent for a party over SMS
-// records its for and its via. Every case of commentsInboxGoCases must
-// pass. It skips without the database and in -short mode.
+// and runs it, after go vet, on a SQLite file with the build's SQLite DDL
+// applied and, when behaviorServerDatabaseEnv is set, on Postgres in a
+// schema of its own with create.sql applied: a ticket's Comments emits its
+// mentions and replies, the table's event queue hands each to the notifier,
+// whose routes reach the subjects the events name who may read the ticket;
+// markRead, follow and View run on the table; and a message posted as an
+// agent for a party over SMS records its for and its via. Every case of
+// commentsInboxGoCases must pass on SQLite, and on Postgres too with both
+// answering alike. It skips in -short mode.
 func TestGoCommentsInboxEndToEnd(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping a table's conversation in the Go notifier in -short mode")
-	}
-	dsn := os.Getenv(behaviorServerDatabaseEnv)
-	if dsn == "" {
-		t.Skip("set " + behaviorServerDatabaseEnv + " to run a table's conversation in the Go notifier against Postgres")
-	}
-	out := goRuntimeModule(t, "fixture-comments-inbox-db", "comments_inbox", commentsInboxGoTest, "TestCommentsInbox", nil, "COMMENTS_TEST_DATABASE_URL="+dsn)
-	t.Logf("generated ORM tests:\n%s", out)
-	for _, name := range commentsInboxGoCases {
-		if want := "--- PASS: TestCommentsInbox/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(out, want) {
-			t.Errorf("the generated module's test did not pass %q", name)
-		}
-	}
+	runOnSQLite(t, sqliteGoRun{
+		db:     "fixture-comments-inbox-db",
+		name:   "comments_inbox",
+		source: commentsInboxGoTest,
+		test:   "TestCommentsInbox",
+		env:    "COMMENTS_TEST_DATABASE_URL",
+		cases:  commentsInboxGoCases,
+	})
 }

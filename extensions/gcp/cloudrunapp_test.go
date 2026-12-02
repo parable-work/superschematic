@@ -142,3 +142,27 @@ func TestAppTurnedOff(t *testing.T) {
 func hasRecord(env *ir.ResolvedEnvironment, deployable string) bool {
 	return env.DNS != nil && slices.ContainsFunc(env.DNS.Records, func(r *ir.DNSRecord) bool { return r.Deployable == deployable })
 }
+
+// TestAppPlatformLanguages verifies that gcp.CloudRunApp places and lowers
+// Go and TypeScript apps identically to Rust apps (#654).
+func TestAppPlatformLanguages(t *testing.T) {
+	reg := assemble(t)
+	for _, lang := range []string{registry.APILanguageGo, registry.APILanguageTypeScript} {
+		t.Run(lang, func(t *testing.T) {
+			services := appServices()
+			for i := range services {
+				if services[i].Name == stacktest.ShopOrders.Name {
+					services[i].Language = lang
+				}
+			}
+			env := resolve(t, reg, shop(), services, "Staging")
+			d := env.Deployable(backofficeApp)
+			if d == nil || d.Kind != ir.DeployableApp || d.Platform != gcp.CloudRunApp || d.Language != lang || d.Artifact != ir.ArtifactImage {
+				t.Fatalf("app = %+v, want %s on %s", d, lang, gcp.CloudRunApp)
+			}
+			if svc := node(t, env, backofficeApp+".service"); svc.Type != gcp.TypeService {
+				t.Errorf("service type = %q, want %q", svc.Type, gcp.TypeService)
+			}
+		})
+	}
+}

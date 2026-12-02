@@ -28,6 +28,81 @@ pub mod scalars {
 {{- end}}
 {{- end}}
 {{- range .Validators.Scalars}}
+{{- if .HasStrCheck}}
+
+    /// Validates a `{{.Canonical}}` string directly without a DOM value.
+    pub fn {{.Fn}}_str({{if or .HasRules .CoreValidate}}text{{else}}_text{{end}}: &str) -> rt::ScalarResult {
+{{- if .HasRules}}
+        let mut errors = Vec::new();
+{{- if or .MinLength .MaxLength}}
+        let length = rt::code_points(text);
+{{- end}}
+{{- if .MinLength}}
+        if length < {{.MinLength}} {
+            errors.push(ValidationError::new("minLength", "must be at least {{.MinLength}} characters"));
+        }
+{{- end}}
+{{- if .MaxLength}}
+        if length > {{.MaxLength}} {
+            errors.push(ValidationError::new("maxLength", "must be at most {{.MaxLength}} characters"));
+        }
+{{- end}}
+{{- if .PatternStatic}}
+        if !{{.PatternStatic}}.is_match(text) {
+            errors.push(ValidationError::new("pattern", "invalid format"));
+        }
+{{- end}}
+{{- if .ReservedWords}}
+        let candidate = {{if .ReservedWordsCaseInsensitive}}text.to_lowercase(){{else}}text.to_owned(){{end}};
+        let reserved: &[&str] = &[{{rustStrings .ReservedWords}}];
+        if reserved.iter().any(|word| {{if .ReservedWordsMatchPartial}}candidate.contains(word){{else}}candidate == *word{{end}}) {
+            errors.push(ValidationError::new("reservedWord", "contains reserved word"));
+        }
+{{- end}}
+{{- if .CoreValidate}}
+        // The scalar core checks the rules above again, so it runs only when
+        // they pass: one failing value, one error.
+        if errors.is_empty() {
+            return core_check({{rustString .Canonical}}, &Value::String(text.to_owned()));
+        }
+{{- end}}
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+{{- else if .CoreValidate}}
+        core_check({{rustString .Canonical}}, &Value::String(text.to_owned()))
+{{- else}}
+        Ok(())
+{{- end}}
+    }
+{{- else if .HasNumCheck}}
+
+    /// Validates a `{{.Canonical}}` number directly without a DOM value.
+    pub fn {{.Fn}}_num({{if .HasRules}}number{{else}}_number{{end}}: f64) -> rt::ScalarResult {
+{{- if .HasRules}}
+        let mut errors = Vec::new();
+{{- if .Minimum}}
+        if number < {{.MinimumF64}} {
+            errors.push(ValidationError::new("min", "must be at least {{.Minimum}}"));
+        }
+{{- end}}
+{{- if .Maximum}}
+        if number > {{.MaximumF64}} {
+            errors.push(ValidationError::new("max", "must be at most {{.Maximum}}"));
+        }
+{{- end}}
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+{{- else}}
+        Ok(())
+{{- end}}
+    }
+{{- end}}
 
     /// Validates a `{{.Canonical}}` value.
     pub fn {{.Fn}}(value: Option<&Value>) -> rt::ScalarResult {
@@ -44,6 +119,16 @@ pub mod scalars {
             return Err(vec![ValidationError::new("type", "expected a JSON {{.Structured}}")]);
         }
         core_check({{rustString .Canonical}}, value)
+{{- else if .HasStrCheck}}
+        let Some(text) = value.as_str() else {
+            return Err(vec![ValidationError::new("type", {{rustString .TypeMessage}})]);
+        };
+        {{.Fn}}_str(text)
+{{- else if .HasNumCheck}}
+        let Some(number) = value.as_number().and_then(rt::{{if .IsInteger}}integer_value{{else}}finite_number{{end}}) else {
+            return Err(vec![ValidationError::new("type", {{rustString .TypeMessage}})]);
+        };
+        {{.Fn}}_num(number)
 {{- else}}
 {{- if eq .Kind "string"}}
 {{- if .HasRules}}
@@ -295,6 +380,8 @@ pub fn {{.ParseFn}}(value: Value, unknown_fields: rt::UnknownFields) -> Result<{
     let value = {{.PrepareFn}}(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
+
+{{emitParseBytes .}}
 {{- end}}
 {{- if .Validators.Unions}}
 
@@ -358,6 +445,12 @@ pub fn {{.PrepareFn}}(value: Value, _unknown_fields: rt::UnknownFields) -> Resul
 pub fn {{.ParseFn}}(value: Value, unknown_fields: rt::UnknownFields) -> Result<{{.RustPath}}, rt::ParseError> {
     let value = {{.PrepareFn}}(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `{{.Name}}`.
+pub fn {{.ParseFn}}_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<{{.RustPath}}, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    {{.ParseFn}}(value, unknown_fields)
 }
 {{- if .By}}
 

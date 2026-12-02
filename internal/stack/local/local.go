@@ -303,8 +303,8 @@ func Register(r *registry.Registry) error {
 		{
 			Name: AppPlatform,
 			Kind: ir.DeployableApp,
-			// An app runs on a Rust API (D78).
-			Languages: []string{registry.APILanguageRust},
+			// An app runs in its API's language: Go, TypeScript or Rust (D78, #654).
+			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
 			// A port, as a server's.
 			Settings: json.RawMessage(serverSettings),
 			// The app serves its API's pages over plain HTTP, as the API's

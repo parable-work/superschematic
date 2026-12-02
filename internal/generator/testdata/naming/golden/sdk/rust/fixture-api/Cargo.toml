@@ -19,8 +19,8 @@ regex = "1.12"
 thiserror = "2.0"
 base64 = "0.22"
 aes-gcm = "0.10"
-rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10.9"
+rand = "0.8"
 percent-encoding = "2.3"
 acme-fixture-api-types = { path = "../../../types/rust/fixture-api" }

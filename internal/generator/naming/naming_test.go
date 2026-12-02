@@ -815,3 +815,54 @@ func TestRustAppPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestGoAndTypeScriptAppPaths verifies go_app and typescript_app templates,
+// their default dirs, glob expansion, npm package names, and validation (#654).
+func TestGoAndTypeScriptAppPaths(t *testing.T) {
+	d := Default()
+	if got, want := d.GoAppDir("/repo", "shop-stock", "StockBackoffice"), filepath.Join("/repo", "apps", "stock-backoffice"); got != want {
+		t.Fatalf("GoAppDir = %q, want %q", got, want)
+	}
+	if got, want := (Naming{}).GoAppDir("/repo", "shop-stock", "Backoffice"), filepath.Join("/repo", "apps", "backoffice"); got != want {
+		t.Fatalf("empty naming GoAppDir = %q, want %q", got, want)
+	}
+	if got, want := d.TypeScriptAppDir("/repo", "shop-stock", "StockBackoffice"), filepath.Join("/repo", "apps", "stock-backoffice"); got != want {
+		t.Fatalf("TypeScriptAppDir = %q, want %q", got, want)
+	}
+	if got, want := (Naming{}).TypeScriptAppDir("/repo", "shop-stock", "Backoffice"), filepath.Join("/repo", "apps", "backoffice"); got != want {
+		t.Fatalf("empty naming TypeScriptAppDir = %q, want %q", got, want)
+	}
+	if got, want := d.TypeScriptAppGlob(), "apps/*"; got != want {
+		t.Fatalf("TypeScriptAppGlob = %q, want %q", got, want)
+	}
+	if got, want := d.NpmAppImplementationPackage("shop-stock", "Backoffice"), "@schemas/shop-stock-backoffice-app"; got != want {
+		t.Fatalf("NpmAppImplementationPackage = %q, want %q", got, want)
+	}
+	if got, want := d.NpmAppPackage("shop-stack", "shop-stock-backoffice"), "@schemas/shop-stack-shop-stock-backoffice-app"; got != want {
+		t.Fatalf("NpmAppPackage = %q, want %q", got, want)
+	}
+	n, err := Parse([]byte("[implementation_paths]\ngo_app = \"go-apps/{service}-{app}\"\ntypescript_app = \"ts-apps/{service}/{app}\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := n.GoAppDir("/repo", "shop-stock", "Backoffice"), filepath.Join("/repo", "go-apps", "shop-stock-backoffice"); got != want {
+		t.Fatalf("GoAppDir = %q, want %q", got, want)
+	}
+	if got, want := n.TypeScriptAppDir("/repo", "shop-stock", "Backoffice"), filepath.Join("/repo", "ts-apps", "shop-stock", "backoffice"); got != want {
+		t.Fatalf("TypeScriptAppDir = %q, want %q", got, want)
+	}
+	if got, want := n.TypeScriptAppGlob(), "ts-apps/*/*"; got != want {
+		t.Fatalf("TypeScriptAppGlob = %q, want %q", got, want)
+	}
+	for _, tc := range []struct{ key, value, want string }{
+		{"go_app", "/abs/{app}", "implementation_paths.go_app \"/abs/{app}\" is an absolute path"},
+		{"go_app", "apps/{service}", "implementation_paths.go_app \"apps/{service}\" does not contain {app}"},
+		{"typescript_app", "/abs/{app}", "implementation_paths.typescript_app \"/abs/{app}\" is an absolute path"},
+		{"typescript_app", "apps/{service}", "implementation_paths.typescript_app \"apps/{service}\" does not contain {app}"},
+	} {
+		_, err := Parse([]byte("[implementation_paths]\n"+tc.key+" = \""+tc.value+"\"\n"), "test")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("implementation_paths.%s = %q: err = %v, want it to contain %q", tc.key, tc.value, err, tc.want)
+		}
+	}
+}

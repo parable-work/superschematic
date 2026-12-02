@@ -246,7 +246,7 @@
         },
         {
           "name": "via",
-          "comment": "The deployable of the service whose call posted or began it (D37).",
+          "comment": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).",
           "typeRef": {
             "name": "string"
           },
@@ -1159,6 +1159,24 @@
           },
           "required": true,
           "validateMin": 1,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "TicketCommentsViewResult": {
+      "name": "TicketCommentsViewResult",
+      "owner": "fixture-comments-api",
+      "comment": "What Ticket's comments view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "unread",
+          "comment": "The caller's: how many posted and interrupted top-level messages of others came to stand after the caller's read marker on the conversation. 0 until the caller first reads the conversation with markRead or posts in it top-level, so a conversation nobody opened is unread for nobody. Replies are read thread by thread, in the inbox, and not counted here.",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
           "origin": "behavior"
         }
       ],
@@ -2112,6 +2130,51 @@
           },
           "httpMethod": "POST",
           "restPath": "ticket/{id}/comments/list-pinned",
+          "origin": "behavior"
+        },
+        {
+          "name": "commentsView",
+          "comment": "Reads the caller's per-reader comments view on Ticket.",
+          "docs": {
+            "title": "Ticket comments: view",
+            "description": "Reads the caller's per-reader comments view on Ticket.",
+            "capability": "ticket.comments.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "ticket_comments_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "TicketCommentsViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Ticket row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-comments-db",
+            "type": "Ticket",
+            "key": "id",
+            "use": "Comments",
+            "behavior": "Comments",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "ticket/{id}/comments/view",
           "origin": "behavior"
         }
       ],

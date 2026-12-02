@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 )
 
 // mergeAccessFixture is the DB service whose tables keep to per-record
@@ -120,5 +122,80 @@ func TestMergeAccessEndToEnd(t *testing.T) {
 	}
 	if !postgres {
 		t.Logf("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL is not set: the cases were skipped")
+	}
+}
+
+const mergeAccessSQLiteCheck = `import { labelTable, brandTable } from './orm-sqlite';
+
+export const labelReach: readonly (string | undefined)[] = labelTable.merge!.steps.map(step => step.reach?.type);
+export const brandSteps: readonly string[] = brandTable.merge!.steps.map(step => step.source + '.' + step.field);
+`
+
+// TestMergeAccessOnSQLite holds the generated SQLite repositories' mergeInto
+// and Aliased merge steps to per-record access on bun:sqlite (D147, D156, D182, #611).
+func TestMergeAccessOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated SQLite repositories' merge under per-record access in -short mode")
+	}
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, mergeAccessFixture), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", mergeAccessFixture, err)
+	}
+	model, err := sqlmigrate.BuildModel(schema, sqlgen.Options{SchemaName: mergeAccessFixture}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatalf("build %s's SQLite model: %v", mergeAccessFixture, err)
+	}
+	sqliteDDL, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatalf("write %s's SQLite create.sql: %v", mergeAccessFixture, err)
+	}
+	files := map[string]string{"create.sqlite.sql": sqliteDDL}
+	for _, name := range []string{"harness.ts", "merge_access_sqlite.test.ts"} {
+		source, err := ormTests.ReadFile("testdata/orm/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(source)
+	}
+	typesRoot, bunPath := buildTSPackages(t, []tsPackageCase{{
+		name:     mergeAccessFixture,
+		schema:   schema,
+		registry: reg,
+		sqlite:   true,
+		extra:    map[string]string{"merge_access_sqlite.check.ts": mergeAccessSQLiteCheck},
+	}})
+	dir := filepath.Join(typesRoot, mergeAccessFixture)
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := filepath.Join(dir, "merge_access_sqlite.junit.xml")
+	run := exec.Command(bunPath, "test", "./merge_access_sqlite.test.ts", "--timeout=120000", "--reporter=junit", "--reporter-outfile="+report)
+	run.Dir = dir
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the SQLite merge access end-to-end test failed: %v\n%s", err, out)
+	}
+	junit, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("read bun's report: %v\n%s", err, out)
+	}
+	cases, err := junitTestcases(junit)
+	if err != nil {
+		t.Fatalf("parse bun's report: %v\n%s", err, junit)
+	}
+	for _, name := range mergeAccessCases {
+		tc, ok := cases[name]
+		switch {
+		case !ok:
+			t.Fatalf("bun did not run %q:\n%s", name, junit)
+		case tc.Failure != nil || tc.Skipped != nil:
+			t.Fatalf("%q did not pass:\n%s", name, junit)
+		}
+	}
+	if len(cases) != len(mergeAccessCases) {
+		t.Fatalf("bun ran %d cases of merge_access_sqlite.test.ts, and the test names %d:\n%s", len(cases), len(mergeAccessCases), junit)
 	}
 }

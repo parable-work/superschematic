@@ -3,153 +3,1534 @@
 use serde::{Deserialize, Serialize};
 
 /// BatchBehaviors holds the fields of a Batch's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchBehaviors {
     /// The fields of Blueprint.
-    #[serde(rename = "Blueprint")]
     pub blueprint: BatchBlueprint,
     /// The fields of Rollups.
-    #[serde(rename = "Rollups")]
     pub rollups: BatchRollups,
 }
 
+impl Serialize for BatchBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("BatchBehaviors", 2)?;
+        state.serialize_field("Blueprint", &self.blueprint)?;
+        state.serialize_field("Rollups", &self.rollups)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["Blueprint", "Rollups"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Blueprint" => Ok(Field::F0),
+                    "Rollups" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BatchBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BatchBehaviors")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<BatchBlueprint> = None;
+                let mut f_1: Option<BatchRollups> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Blueprint"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Rollups"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("Blueprint"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("Rollups"))?;
+                Ok(BatchBehaviors {
+                    blueprint: f_0,
+                    rollups: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BatchBehaviors", FIELDS, StructVisitor)
+    }
+}
+
 /// BatchBlueprint holds the fields a Batch's Blueprint adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchBlueprint {
     /// What was stamped: each step's key and its child's id, in the order they were created; absent until the instance is stamped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<BatchBlueprintChildrenItem>>,
 }
 
+impl Serialize for BatchBlueprint {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.children.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("BatchBlueprint", len)?;
+        if let Some(ref value) = self.children {
+            state.serialize_field("children", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchBlueprint {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["children"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "children" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BatchBlueprint;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BatchBlueprint")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Vec<BatchBlueprintChildrenItem>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("children"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                Ok(BatchBlueprint {
+                    children: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BatchBlueprint", FIELDS, StructVisitor)
+    }
+}
+
 /// BatchBlueprintChildrenItem types an item of BatchBlueprint.children.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchBlueprintChildrenItem {
     pub id: String,
     pub key: String,
 }
 
+impl Serialize for BatchBlueprintChildrenItem {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("BatchBlueprintChildrenItem", 2)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("key", &self.key)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchBlueprintChildrenItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "key"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "key" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BatchBlueprintChildrenItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BatchBlueprintChildrenItem")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("key"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("key"))?;
+                Ok(BatchBlueprintChildrenItem {
+                    id: f_0,
+                    key: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BatchBlueprintChildrenItem", FIELDS, StructVisitor)
+    }
+}
+
 /// BatchRollups holds the fields a Batch's Rollups adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchRollups {
     /// Each rollup's value, by name, computed when the instance is read: a count, counts by value, a number, a field's value, or a boolean. A rollup whose link holds more than 500 instances is {"over": true} instead; a min or max with no value to compare, and a latest whose instance holds none, is absent.
     pub values: BatchRollupsValues,
 }
 
+impl Serialize for BatchRollups {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("BatchRollups", 1)?;
+        state.serialize_field("values", &self.values)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchRollups {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["values"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "values" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BatchRollups;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BatchRollups")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<BatchRollupsValues> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("values"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("values"))?;
+                Ok(BatchRollups {
+                    values: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BatchRollups", FIELDS, StructVisitor)
+    }
+}
+
 /// BatchRollupsValues types BatchRollups.values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatchRollupsValues {
     /// count over the jobs instances whose batch points here.
     pub jobs: serde_json::Value,
     /// countBy over the jobs instances whose batch points here.
-    #[serde(rename = "jobsByStatus")]
     pub jobs_by_status: serde_json::Value,
 }
 
+impl Serialize for BatchRollupsValues {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("BatchRollupsValues", 2)?;
+        state.serialize_field("jobs", &self.jobs)?;
+        state.serialize_field("jobsByStatus", &self.jobs_by_status)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchRollupsValues {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["jobs", "jobsByStatus"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "jobs" => Ok(Field::F0),
+                    "jobsByStatus" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BatchRollupsValues;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BatchRollupsValues")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<serde_json::Value> = None;
+                let mut f_1: Option<serde_json::Value> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("jobs"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("jobsByStatus"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("jobs"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("jobsByStatus"))?;
+                Ok(BatchRollupsValues {
+                    jobs: f_0,
+                    jobs_by_status: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BatchRollupsValues", FIELDS, StructVisitor)
+    }
+}
+
 /// JobState is a state of a Job's Workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JobState {
-    #[serde(rename = "queued")]
     Queued,
-    #[serde(rename = "running")]
     Running,
-    #[serde(rename = "done")]
     Done,
-    #[serde(rename = "failed")]
     Failed,
 }
 
+impl Serialize for JobState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        };
+        serializer.serialize_str(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for JobState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["queued", "running", "done", "failed"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = JobState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for JobState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "queued" => Ok(JobState::Queued),
+                    "running" => Ok(JobState::Running),
+                    "done" => Ok(JobState::Done),
+                    "failed" => Ok(JobState::Failed),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 /// JobBehaviors holds the fields of a Job's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobBehaviors {
     /// The fields of Workflow.
-    #[serde(rename = "Workflow")]
     pub workflow: JobWorkflow,
     /// The fields of Lease.
-    #[serde(rename = "Lease")]
     pub lease: JobLease,
     /// The fields of Assignment.
-    #[serde(rename = "Assignment")]
     pub assignment: JobAssignment,
     /// The fields of Budget.
-    #[serde(rename = "Budget")]
     pub budget: JobBudget,
     /// The fields of Retries.
-    #[serde(rename = "Retries")]
     pub retries: JobRetries,
 }
 
+impl Serialize for JobBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobBehaviors", 5)?;
+        state.serialize_field("Workflow", &self.workflow)?;
+        state.serialize_field("Lease", &self.lease)?;
+        state.serialize_field("Assignment", &self.assignment)?;
+        state.serialize_field("Budget", &self.budget)?;
+        state.serialize_field("Retries", &self.retries)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["Workflow", "Lease", "Assignment", "Budget", "Retries"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Workflow" => Ok(Field::F0),
+                    "Lease" => Ok(Field::F1),
+                    "Assignment" => Ok(Field::F2),
+                    "Budget" => Ok(Field::F3),
+                    "Retries" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobBehaviors")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<JobWorkflow> = None;
+                let mut f_1: Option<JobLease> = None;
+                let mut f_2: Option<JobAssignment> = None;
+                let mut f_3: Option<JobBudget> = None;
+                let mut f_4: Option<JobRetries> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Workflow"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Lease"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Assignment"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Budget"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Retries"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("Workflow"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("Lease"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("Assignment"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("Budget"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("Retries"))?;
+                Ok(JobBehaviors {
+                    workflow: f_0,
+                    lease: f_1,
+                    assignment: f_2,
+                    budget: f_3,
+                    retries: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobBehaviors", FIELDS, StructVisitor)
+    }
+}
+
 /// JobWorkflow holds the fields a Job's Workflow adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobWorkflow {
     /// The state the instance is in.
     pub status: JobState,
     /// When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition.
-    #[serde(default, rename = "enteredAt", skip_serializing_if = "Option::is_none")]
     pub entered_at: Option<i64>,
 }
 
+impl Serialize for JobWorkflow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.entered_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("JobWorkflow", len)?;
+        state.serialize_field("status", &self.status)?;
+        if let Some(ref value) = self.entered_at {
+            state.serialize_field("enteredAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobWorkflow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["status", "enteredAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "status" => Ok(Field::F0),
+                    "enteredAt" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobWorkflow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobWorkflow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<JobState> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("enteredAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(JobWorkflow {
+                    status: f_0,
+                    entered_at: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobWorkflow", FIELDS, StructVisitor)
+    }
+}
+
 /// JobLease holds the fields a Job's Lease adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobLease {
     /// The subject of the principal that holds the lease; absent when the instance is free.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<String>,
     /// The fencing token. It advances at every acquire, release and expiry, and a write under the lease presents it.
     pub token: i64,
     /// When the lease was acquired, in epoch milliseconds; absent when the instance is free.
-    #[serde(default, rename = "acquiredAt", skip_serializing_if = "Option::is_none")]
     pub acquired_at: Option<i64>,
     /// Its acquire or its last heartbeat, in epoch milliseconds; absent when the instance is free.
-    #[serde(default, rename = "renewedAt", skip_serializing_if = "Option::is_none")]
     pub renewed_at: Option<i64>,
     /// When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
-    #[serde(default, rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     /// The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
-    #[serde(default, rename = "ttlMs", skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<i64>,
     /// Whether a lease is held and has not expired.
     pub active: bool,
     /// How many leases have expired or been abandoned since the last resetExpiries.
     pub expiries: i64,
     /// How and when the last lease ended (reason and at); absent while one is held.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<JobLeaseEnded>,
 }
 
+impl Serialize for JobLease {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.holder.is_some() {
+            len += 1;
+        }
+        if self.acquired_at.is_some() {
+            len += 1;
+        }
+        if self.renewed_at.is_some() {
+            len += 1;
+        }
+        if self.expires_at.is_some() {
+            len += 1;
+        }
+        if self.ttl_ms.is_some() {
+            len += 1;
+        }
+        if self.ended.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("JobLease", len)?;
+        if let Some(ref value) = self.holder {
+            state.serialize_field("holder", value)?;
+        }
+        state.serialize_field("token", &self.token)?;
+        if let Some(ref value) = self.acquired_at {
+            state.serialize_field("acquiredAt", value)?;
+        }
+        if let Some(ref value) = self.renewed_at {
+            state.serialize_field("renewedAt", value)?;
+        }
+        if let Some(ref value) = self.expires_at {
+            state.serialize_field("expiresAt", value)?;
+        }
+        if let Some(ref value) = self.ttl_ms {
+            state.serialize_field("ttlMs", value)?;
+        }
+        state.serialize_field("active", &self.active)?;
+        state.serialize_field("expiries", &self.expiries)?;
+        if let Some(ref value) = self.ended {
+            state.serialize_field("ended", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobLease {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["holder", "token", "acquiredAt", "renewedAt", "expiresAt", "ttlMs", "active", "expiries", "ended"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "holder" => Ok(Field::F0),
+                    "token" => Ok(Field::F1),
+                    "acquiredAt" => Ok(Field::F2),
+                    "renewedAt" => Ok(Field::F3),
+                    "expiresAt" => Ok(Field::F4),
+                    "ttlMs" => Ok(Field::F5),
+                    "active" => Ok(Field::F6),
+                    "expiries" => Ok(Field::F7),
+                    "ended" => Ok(Field::F8),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobLease;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobLease")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<String>> = None;
+                let mut f_1: Option<i64> = None;
+                let mut f_2: Option<Option<i64>> = None;
+                let mut f_3: Option<Option<i64>> = None;
+                let mut f_4: Option<Option<i64>> = None;
+                let mut f_5: Option<Option<i64>> = None;
+                let mut f_6: Option<bool> = None;
+                let mut f_7: Option<i64> = None;
+                let mut f_8: Option<Option<JobLeaseEnded>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("holder"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("token"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("acquiredAt"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("renewedAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("expiresAt"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ttlMs"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("active"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("expiries"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ended"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("token"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("active"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("expiries"))?;
+                let f_8 = f_8.unwrap_or_default();
+                Ok(JobLease {
+                    holder: f_0,
+                    token: f_1,
+                    acquired_at: f_2,
+                    renewed_at: f_3,
+                    expires_at: f_4,
+                    ttl_ms: f_5,
+                    active: f_6,
+                    expiries: f_7,
+                    ended: f_8,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobLease", FIELDS, StructVisitor)
+    }
+}
+
 /// JobLeaseEnded types JobLease.ended.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobLeaseEnded {
     pub at: i64,
     /// One of "release", "abandon", "ttl", "maxHold", "holder".
     pub reason: String,
 }
 
+impl Serialize for JobLeaseEnded {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobLeaseEnded", 2)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobLeaseEnded {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "reason"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "reason" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobLeaseEnded;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobLeaseEnded")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reason"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("reason"))?;
+                Ok(JobLeaseEnded {
+                    at: f_0,
+                    reason: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobLeaseEnded", FIELDS, StructVisitor)
+    }
+}
+
 /// JobAssignment holds the fields a Job's Assignment adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobAssignment {
     /// The principal the instance is assigned to; absent when it is unassigned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
 }
 
+impl Serialize for JobAssignment {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.assignee.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("JobAssignment", len)?;
+        if let Some(ref value) = self.assignee {
+            state.serialize_field("assignee", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobAssignment {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["assignee"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "assignee" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobAssignment;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobAssignment")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("assignee"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                Ok(JobAssignment {
+                    assignee: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobAssignment", FIELDS, StructVisitor)
+    }
+}
+
 /// JobBudget holds the fields a Job's Budget adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobBudget {
     /// Each meter, by name: used, reserved (this instance's own reservation and what it holds for the instances inside it), limit and remaining (limit minus used and reserved), limit and remaining null when the meter has no limit. A daily meter whose day has passed shows used 0.
     pub meters: JobBudgetMeters,
 }
 
+impl Serialize for JobBudget {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobBudget", 1)?;
+        state.serialize_field("meters", &self.meters)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobBudget {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["meters"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "meters" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobBudget;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobBudget")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<JobBudgetMeters> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("meters"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("meters"))?;
+                Ok(JobBudget {
+                    meters: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobBudget", FIELDS, StructVisitor)
+    }
+}
+
 /// JobBudgetMeters types JobBudget.meters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobBudgetMeters {
     pub calls: JobBudgetMetersCalls,
-    #[serde(rename = "cpuSeconds")]
     pub cpu_seconds: JobBudgetMetersCpuSeconds,
 }
 
+impl Serialize for JobBudgetMeters {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobBudgetMeters", 2)?;
+        state.serialize_field("calls", &self.calls)?;
+        state.serialize_field("cpuSeconds", &self.cpu_seconds)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobBudgetMeters {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["calls", "cpuSeconds"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "calls" => Ok(Field::F0),
+                    "cpuSeconds" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobBudgetMeters;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobBudgetMeters")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<JobBudgetMetersCalls> = None;
+                let mut f_1: Option<JobBudgetMetersCpuSeconds> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("calls"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("cpuSeconds"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("calls"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("cpuSeconds"))?;
+                Ok(JobBudgetMeters {
+                    calls: f_0,
+                    cpu_seconds: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobBudgetMeters", FIELDS, StructVisitor)
+    }
+}
+
 /// JobBudgetMetersCalls types JobBudgetMeters.calls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobBudgetMetersCalls {
     pub limit: Option<i64>,
     pub remaining: Option<i64>,
@@ -157,8 +1538,135 @@ pub struct JobBudgetMetersCalls {
     pub used: i64,
 }
 
+impl Serialize for JobBudgetMetersCalls {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobBudgetMetersCalls", 4)?;
+        state.serialize_field("limit", &self.limit)?;
+        state.serialize_field("remaining", &self.remaining)?;
+        state.serialize_field("reserved", &self.reserved)?;
+        state.serialize_field("used", &self.used)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobBudgetMetersCalls {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["limit", "remaining", "reserved", "used"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "limit" => Ok(Field::F0),
+                    "remaining" => Ok(Field::F1),
+                    "reserved" => Ok(Field::F2),
+                    "used" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobBudgetMetersCalls;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobBudgetMetersCalls")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                let mut f_2: Option<i64> = None;
+                let mut f_3: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("limit"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("remaining"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reserved"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("used"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("reserved"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("used"))?;
+                Ok(JobBudgetMetersCalls {
+                    limit: f_0,
+                    remaining: f_1,
+                    reserved: f_2,
+                    used: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobBudgetMetersCalls", FIELDS, StructVisitor)
+    }
+}
+
 /// JobBudgetMetersCpuSeconds types JobBudgetMeters.cpuSeconds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobBudgetMetersCpuSeconds {
     pub limit: Option<i64>,
     pub remaining: Option<i64>,
@@ -166,335 +1674,3572 @@ pub struct JobBudgetMetersCpuSeconds {
     pub used: i64,
 }
 
+impl Serialize for JobBudgetMetersCpuSeconds {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobBudgetMetersCpuSeconds", 4)?;
+        state.serialize_field("limit", &self.limit)?;
+        state.serialize_field("remaining", &self.remaining)?;
+        state.serialize_field("reserved", &self.reserved)?;
+        state.serialize_field("used", &self.used)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobBudgetMetersCpuSeconds {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["limit", "remaining", "reserved", "used"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "limit" => Ok(Field::F0),
+                    "remaining" => Ok(Field::F1),
+                    "reserved" => Ok(Field::F2),
+                    "used" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobBudgetMetersCpuSeconds;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobBudgetMetersCpuSeconds")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                let mut f_2: Option<i64> = None;
+                let mut f_3: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("limit"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("remaining"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reserved"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("used"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("reserved"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("used"))?;
+                Ok(JobBudgetMetersCpuSeconds {
+                    limit: f_0,
+                    remaining: f_1,
+                    reserved: f_2,
+                    used: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobBudgetMetersCpuSeconds", FIELDS, StructVisitor)
+    }
+}
+
 /// JobRetries holds the fields a Job's Retries adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobRetries {
     /// Failures counted.
     pub total: i64,
     /// Failures counted, by failure class.
-    #[serde(rename = "classAttempts")]
     pub class_attempts: JobRetriesClassAttempts,
     /// The score of the kept result; absent when no scored result is kept.
-    #[serde(default, rename = "bestScore", skip_serializing_if = "Option::is_none")]
     pub best_score: Option<f64>,
     /// Whether the instance has run out of attempts.
     pub exhausted: bool,
     /// Whether the instance failed with the same signature stuckAfter times in a row.
     pub stuck: bool,
     /// When the row may run again after its last failure, in epoch milliseconds, as its class's backoff gives it; absent when it may run at once. A table's alone: an engine type keeps none.
-    #[serde(default, rename = "retryAt", skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<i64>,
     /// When the first failure since the row's last success was recorded, in epoch milliseconds, which giveUpAfterMs counts from; absent after a success, and without giveUpAfterMs. A table's alone: an engine type keeps none.
-    #[serde(default, rename = "failingSince", skip_serializing_if = "Option::is_none")]
     pub failing_since: Option<i64>,
     /// The value of keyField the counts were made under, as text; absent without keyField. A table's alone: an engine type keeps none.
-    #[serde(default, rename = "keyedBy", skip_serializing_if = "Option::is_none")]
     pub keyed_by: Option<String>,
 }
 
+impl Serialize for JobRetries {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.best_score.is_some() {
+            len += 1;
+        }
+        if self.retry_at.is_some() {
+            len += 1;
+        }
+        if self.failing_since.is_some() {
+            len += 1;
+        }
+        if self.keyed_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("JobRetries", len)?;
+        state.serialize_field("total", &self.total)?;
+        state.serialize_field("classAttempts", &self.class_attempts)?;
+        if let Some(ref value) = self.best_score {
+            state.serialize_field("bestScore", value)?;
+        }
+        state.serialize_field("exhausted", &self.exhausted)?;
+        state.serialize_field("stuck", &self.stuck)?;
+        if let Some(ref value) = self.retry_at {
+            state.serialize_field("retryAt", value)?;
+        }
+        if let Some(ref value) = self.failing_since {
+            state.serialize_field("failingSince", value)?;
+        }
+        if let Some(ref value) = self.keyed_by {
+            state.serialize_field("keyedBy", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobRetries {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["total", "classAttempts", "bestScore", "exhausted", "stuck", "retryAt", "failingSince", "keyedBy"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "total" => Ok(Field::F0),
+                    "classAttempts" => Ok(Field::F1),
+                    "bestScore" => Ok(Field::F2),
+                    "exhausted" => Ok(Field::F3),
+                    "stuck" => Ok(Field::F4),
+                    "retryAt" => Ok(Field::F5),
+                    "failingSince" => Ok(Field::F6),
+                    "keyedBy" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobRetries;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobRetries")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<JobRetriesClassAttempts> = None;
+                let mut f_2: Option<Option<f64>> = None;
+                let mut f_3: Option<bool> = None;
+                let mut f_4: Option<bool> = None;
+                let mut f_5: Option<Option<i64>> = None;
+                let mut f_6: Option<Option<i64>> = None;
+                let mut f_7: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("total"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("classAttempts"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("bestScore"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("exhausted"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("stuck"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("retryAt"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("failingSince"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("keyedBy"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("total"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("classAttempts"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("exhausted"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("stuck"))?;
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                Ok(JobRetries {
+                    total: f_0,
+                    class_attempts: f_1,
+                    best_score: f_2,
+                    exhausted: f_3,
+                    stuck: f_4,
+                    retry_at: f_5,
+                    failing_since: f_6,
+                    keyed_by: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobRetries", FIELDS, StructVisitor)
+    }
+}
+
 /// JobRetriesClassAttempts types JobRetries.classAttempts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JobRetriesClassAttempts {
-    #[serde(rename = "invalidOutput")]
     pub invalid_output: i64,
     pub rejected: i64,
     pub timeout: i64,
 }
 
+impl Serialize for JobRetriesClassAttempts {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("JobRetriesClassAttempts", 3)?;
+        state.serialize_field("invalidOutput", &self.invalid_output)?;
+        state.serialize_field("rejected", &self.rejected)?;
+        state.serialize_field("timeout", &self.timeout)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for JobRetriesClassAttempts {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["invalidOutput", "rejected", "timeout"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "invalidOutput" => Ok(Field::F0),
+                    "rejected" => Ok(Field::F1),
+                    "timeout" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = JobRetriesClassAttempts;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct JobRetriesClassAttempts")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<i64> = None;
+                let mut f_2: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("invalidOutput"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rejected"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("timeout"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("invalidOutput"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("rejected"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("timeout"))?;
+                Ok(JobRetriesClassAttempts {
+                    invalid_output: f_0,
+                    rejected: f_1,
+                    timeout: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("JobRetriesClassAttempts", FIELDS, StructVisitor)
+    }
+}
+
 /// NoteBehaviors holds the fields of a Note's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoteBehaviors {
 }
 
+impl Serialize for NoteBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        serializer.serialize_struct("NoteBehaviors", 0)?.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = NoteBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct NoteBehaviors")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(NoteBehaviors {})
+            }
+        }
+        deserializer.deserialize_struct("NoteBehaviors", &[], StructVisitor)
+    }
+}
+
 /// RequestState is a state of a Request's Workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RequestState {
-    #[serde(rename = "new")]
     New,
-    #[serde(rename = "triage")]
     Triage,
-    #[serde(rename = "assigned")]
     Assigned,
 }
 
+impl Serialize for RequestState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            Self::New => "new",
+            Self::Triage => "triage",
+            Self::Assigned => "assigned",
+        };
+        serializer.serialize_str(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["new", "triage", "assigned"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = RequestState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for RequestState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "new" => Ok(RequestState::New),
+                    "triage" => Ok(RequestState::Triage),
+                    "assigned" => Ok(RequestState::Assigned),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 /// RequestBehaviors holds the fields of a Request's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestBehaviors {
     /// The fields of Workflow.
-    #[serde(rename = "Workflow")]
     pub workflow: RequestWorkflow,
     /// The fields of Derived.
-    #[serde(rename = "Derived")]
     pub derived: RequestDerived,
     /// The fields of Provenance.
-    #[serde(rename = "Provenance")]
     pub provenance: RequestProvenance,
 }
 
+impl Serialize for RequestBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RequestBehaviors", 3)?;
+        state.serialize_field("Workflow", &self.workflow)?;
+        state.serialize_field("Derived", &self.derived)?;
+        state.serialize_field("Provenance", &self.provenance)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["Workflow", "Derived", "Provenance"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Workflow" => Ok(Field::F0),
+                    "Derived" => Ok(Field::F1),
+                    "Provenance" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestBehaviors")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<RequestWorkflow> = None;
+                let mut f_1: Option<RequestDerived> = None;
+                let mut f_2: Option<RequestProvenance> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Workflow"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Derived"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Provenance"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("Workflow"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("Derived"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("Provenance"))?;
+                Ok(RequestBehaviors {
+                    workflow: f_0,
+                    derived: f_1,
+                    provenance: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestBehaviors", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestWorkflow holds the fields a Request's Workflow adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestWorkflow {
     /// The state the instance is in.
     pub status: RequestState,
     /// When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition.
-    #[serde(default, rename = "enteredAt", skip_serializing_if = "Option::is_none")]
     pub entered_at: Option<i64>,
 }
 
+impl Serialize for RequestWorkflow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.entered_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestWorkflow", len)?;
+        state.serialize_field("status", &self.status)?;
+        if let Some(ref value) = self.entered_at {
+            state.serialize_field("enteredAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestWorkflow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["status", "enteredAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "status" => Ok(Field::F0),
+                    "enteredAt" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestWorkflow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestWorkflow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<RequestState> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("enteredAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(RequestWorkflow {
+                    status: f_0,
+                    entered_at: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestWorkflow", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerived holds the fields a Request's Derived adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerived {
     /// The last value settled for each derived field, by field: { sourceHash, model, settledAt, settledBy, confidence? }, and overridden: { by, at } once a caller or another behavior's operation wrote it. A field with neither is absent.
     pub fields: RequestDerivedFields,
     /// The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order. One of "category", "summary".
     pub stale: Vec<String>,
     /// Whether any derived field is stale with attempts left. staleDerivations reads it by index.
-    #[serde(rename = "hasStale")]
     pub has_stale: bool,
     /// Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.
-    #[serde(rename = "hasFailed")]
     pub has_failed: bool,
 }
 
+impl Serialize for RequestDerived {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RequestDerived", 4)?;
+        state.serialize_field("fields", &self.fields)?;
+        state.serialize_field("stale", &self.stale)?;
+        state.serialize_field("hasStale", &self.has_stale)?;
+        state.serialize_field("hasFailed", &self.has_failed)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerived {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["fields", "stale", "hasStale", "hasFailed"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "fields" => Ok(Field::F0),
+                    "stale" => Ok(Field::F1),
+                    "hasStale" => Ok(Field::F2),
+                    "hasFailed" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerived;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerived")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<RequestDerivedFields> = None;
+                let mut f_1: Option<Vec<String>> = None;
+                let mut f_2: Option<bool> = None;
+                let mut f_3: Option<bool> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fields"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("stale"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("hasStale"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("hasFailed"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("fields"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("stale"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("hasStale"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("hasFailed"))?;
+                Ok(RequestDerived {
+                    fields: f_0,
+                    stale: f_1,
+                    has_stale: f_2,
+                    has_failed: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerived", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerivedFields types RequestDerived.fields.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerivedFields {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<RequestDerivedFieldsCategory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<RequestDerivedFieldsSummary>,
 }
 
+impl Serialize for RequestDerivedFields {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.category.is_some() {
+            len += 1;
+        }
+        if self.summary.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestDerivedFields", len)?;
+        if let Some(ref value) = self.category {
+            state.serialize_field("category", value)?;
+        }
+        if let Some(ref value) = self.summary {
+            state.serialize_field("summary", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerivedFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["category", "summary"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "category" => Ok(Field::F0),
+                    "summary" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerivedFields;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerivedFields")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<RequestDerivedFieldsCategory>> = None;
+                let mut f_1: Option<Option<RequestDerivedFieldsSummary>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("category"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("summary"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                Ok(RequestDerivedFields {
+                    category: f_0,
+                    summary: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerivedFields", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerivedFieldsCategory types RequestDerivedFields.category.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerivedFieldsCategory {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overridden: Option<RequestDerivedFieldsCategoryOverridden>,
-    #[serde(default, rename = "settledAt", skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<i64>,
-    #[serde(default, rename = "settledBy", skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
-    #[serde(default, rename = "sourceHash", skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
 }
 
+impl Serialize for RequestDerivedFieldsCategory {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.model.is_some() {
+            len += 1;
+        }
+        if self.overridden.is_some() {
+            len += 1;
+        }
+        if self.settled_at.is_some() {
+            len += 1;
+        }
+        if self.settled_by.is_some() {
+            len += 1;
+        }
+        if self.source_hash.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestDerivedFieldsCategory", len)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.model {
+            state.serialize_field("model", value)?;
+        }
+        if let Some(ref value) = self.overridden {
+            state.serialize_field("overridden", value)?;
+        }
+        if let Some(ref value) = self.settled_at {
+            state.serialize_field("settledAt", value)?;
+        }
+        if let Some(ref value) = self.settled_by {
+            state.serialize_field("settledBy", value)?;
+        }
+        if let Some(ref value) = self.source_hash {
+            state.serialize_field("sourceHash", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerivedFieldsCategory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["confidence", "model", "overridden", "settledAt", "settledBy", "sourceHash"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "confidence" => Ok(Field::F0),
+                    "model" => Ok(Field::F1),
+                    "overridden" => Ok(Field::F2),
+                    "settledAt" => Ok(Field::F3),
+                    "settledBy" => Ok(Field::F4),
+                    "sourceHash" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerivedFieldsCategory;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerivedFieldsCategory")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<f64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<Option<RequestDerivedFieldsCategoryOverridden>> = None;
+                let mut f_3: Option<Option<i64>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("model"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("overridden"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("settledAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("settledBy"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sourceHash"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                Ok(RequestDerivedFieldsCategory {
+                    confidence: f_0,
+                    model: f_1,
+                    overridden: f_2,
+                    settled_at: f_3,
+                    settled_by: f_4,
+                    source_hash: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerivedFieldsCategory", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerivedFieldsCategoryOverridden types RequestDerivedFieldsCategory.overridden.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerivedFieldsCategoryOverridden {
     pub at: i64,
     pub by: String,
 }
 
+impl Serialize for RequestDerivedFieldsCategoryOverridden {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RequestDerivedFieldsCategoryOverridden", 2)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerivedFieldsCategoryOverridden {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerivedFieldsCategoryOverridden;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerivedFieldsCategoryOverridden")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                Ok(RequestDerivedFieldsCategoryOverridden {
+                    at: f_0,
+                    by: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerivedFieldsCategoryOverridden", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerivedFieldsSummary types RequestDerivedFields.summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerivedFieldsSummary {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overridden: Option<RequestDerivedFieldsSummaryOverridden>,
-    #[serde(default, rename = "settledAt", skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<i64>,
-    #[serde(default, rename = "settledBy", skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
-    #[serde(default, rename = "sourceHash", skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
 }
 
+impl Serialize for RequestDerivedFieldsSummary {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.model.is_some() {
+            len += 1;
+        }
+        if self.overridden.is_some() {
+            len += 1;
+        }
+        if self.settled_at.is_some() {
+            len += 1;
+        }
+        if self.settled_by.is_some() {
+            len += 1;
+        }
+        if self.source_hash.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestDerivedFieldsSummary", len)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.model {
+            state.serialize_field("model", value)?;
+        }
+        if let Some(ref value) = self.overridden {
+            state.serialize_field("overridden", value)?;
+        }
+        if let Some(ref value) = self.settled_at {
+            state.serialize_field("settledAt", value)?;
+        }
+        if let Some(ref value) = self.settled_by {
+            state.serialize_field("settledBy", value)?;
+        }
+        if let Some(ref value) = self.source_hash {
+            state.serialize_field("sourceHash", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerivedFieldsSummary {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["confidence", "model", "overridden", "settledAt", "settledBy", "sourceHash"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "confidence" => Ok(Field::F0),
+                    "model" => Ok(Field::F1),
+                    "overridden" => Ok(Field::F2),
+                    "settledAt" => Ok(Field::F3),
+                    "settledBy" => Ok(Field::F4),
+                    "sourceHash" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerivedFieldsSummary;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerivedFieldsSummary")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<f64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<Option<RequestDerivedFieldsSummaryOverridden>> = None;
+                let mut f_3: Option<Option<i64>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("model"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("overridden"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("settledAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("settledBy"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sourceHash"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                Ok(RequestDerivedFieldsSummary {
+                    confidence: f_0,
+                    model: f_1,
+                    overridden: f_2,
+                    settled_at: f_3,
+                    settled_by: f_4,
+                    source_hash: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerivedFieldsSummary", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestDerivedFieldsSummaryOverridden types RequestDerivedFieldsSummary.overridden.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestDerivedFieldsSummaryOverridden {
     pub at: i64,
     pub by: String,
 }
 
+impl Serialize for RequestDerivedFieldsSummaryOverridden {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RequestDerivedFieldsSummaryOverridden", 2)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestDerivedFieldsSummaryOverridden {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestDerivedFieldsSummaryOverridden;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestDerivedFieldsSummaryOverridden")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                Ok(RequestDerivedFieldsSummaryOverridden {
+                    at: f_0,
+                    by: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestDerivedFieldsSummaryOverridden", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenance holds the fields a Request's Provenance adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenance {
     /// By recorded field written since Provenance was added: { source, by, for?, at, confidence?, review? }. source is caller for a caller's create or update, else the name of the behavior whose operation wrote it; by is the principal's subject; for is the subject it acted for, when it acted for one (D77); review is { state, by?, at? }, state proposed, accepted, rejected or edited.
     pub fields: RequestProvenanceFields,
     /// Whether any recorded field is proposed. A list filters on it.
-    #[serde(rename = "inReview")]
     pub in_review: bool,
 }
 
+impl Serialize for RequestProvenance {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RequestProvenance", 2)?;
+        state.serialize_field("fields", &self.fields)?;
+        state.serialize_field("inReview", &self.in_review)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenance {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["fields", "inReview"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "fields" => Ok(Field::F0),
+                    "inReview" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenance;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenance")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<RequestProvenanceFields> = None;
+                let mut f_1: Option<bool> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fields"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inReview"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("fields"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("inReview"))?;
+                Ok(RequestProvenance {
+                    fields: f_0,
+                    in_review: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenance", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFields types RequestProvenance.fields.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFields {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<RequestProvenanceFieldsBody>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<RequestProvenanceFieldsCategory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<RequestProvenanceFieldsSubject>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<RequestProvenanceFieldsSummary>,
 }
 
+impl Serialize for RequestProvenanceFields {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.body.is_some() {
+            len += 1;
+        }
+        if self.category.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.summary.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFields", len)?;
+        if let Some(ref value) = self.body {
+            state.serialize_field("body", value)?;
+        }
+        if let Some(ref value) = self.category {
+            state.serialize_field("category", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.summary {
+            state.serialize_field("summary", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["body", "category", "subject", "summary"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "body" => Ok(Field::F0),
+                    "category" => Ok(Field::F1),
+                    "subject" => Ok(Field::F2),
+                    "summary" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFields;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFields")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<RequestProvenanceFieldsBody>> = None;
+                let mut f_1: Option<Option<RequestProvenanceFieldsCategory>> = None;
+                let mut f_2: Option<Option<RequestProvenanceFieldsSubject>> = None;
+                let mut f_3: Option<Option<RequestProvenanceFieldsSummary>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("category"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("summary"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                Ok(RequestProvenanceFields {
+                    body: f_0,
+                    category: f_1,
+                    subject: f_2,
+                    summary: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFields", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsBody types RequestProvenanceFields.body.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsBody {
     pub at: i64,
     pub by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<RequestProvenanceFieldsBodyReview>,
     pub source: String,
 }
 
+impl Serialize for RequestProvenanceFieldsBody {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.r#for.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsBody", len)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.r#for {
+            state.serialize_field("for", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        state.serialize_field("source", &self.source)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsBody {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "confidence", "for", "review", "source"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "confidence" => Ok(Field::F2),
+                    "for" => Ok(Field::F3),
+                    "review" => Ok(Field::F4),
+                    "source" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsBody;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsBody")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<f64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<RequestProvenanceFieldsBodyReview>> = None;
+                let mut f_5: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("for"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("review"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("source"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("source"))?;
+                Ok(RequestProvenanceFieldsBody {
+                    at: f_0,
+                    by: f_1,
+                    confidence: f_2,
+                    r#for: f_3,
+                    review: f_4,
+                    source: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsBody", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsBodyReview types RequestProvenanceFieldsBody.review.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsBodyReview {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// One of "proposed", "accepted", "rejected", "edited".
     pub state: String,
 }
 
+impl Serialize for RequestProvenanceFieldsBodyReview {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.at.is_some() {
+            len += 1;
+        }
+        if self.by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsBodyReview", len)?;
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        if let Some(ref value) = self.by {
+            state.serialize_field("by", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsBodyReview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "state"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "state" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsBodyReview;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsBodyReview")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("state"))?;
+                Ok(RequestProvenanceFieldsBodyReview {
+                    at: f_0,
+                    by: f_1,
+                    state: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsBodyReview", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsCategory types RequestProvenanceFields.category.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsCategory {
     pub at: i64,
     pub by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<RequestProvenanceFieldsCategoryReview>,
     pub source: String,
 }
 
+impl Serialize for RequestProvenanceFieldsCategory {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.r#for.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsCategory", len)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.r#for {
+            state.serialize_field("for", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        state.serialize_field("source", &self.source)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsCategory {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "confidence", "for", "review", "source"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "confidence" => Ok(Field::F2),
+                    "for" => Ok(Field::F3),
+                    "review" => Ok(Field::F4),
+                    "source" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsCategory;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsCategory")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<f64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<RequestProvenanceFieldsCategoryReview>> = None;
+                let mut f_5: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("for"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("review"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("source"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("source"))?;
+                Ok(RequestProvenanceFieldsCategory {
+                    at: f_0,
+                    by: f_1,
+                    confidence: f_2,
+                    r#for: f_3,
+                    review: f_4,
+                    source: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsCategory", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsCategoryReview types RequestProvenanceFieldsCategory.review.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsCategoryReview {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// One of "proposed", "accepted", "rejected", "edited".
     pub state: String,
 }
 
+impl Serialize for RequestProvenanceFieldsCategoryReview {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.at.is_some() {
+            len += 1;
+        }
+        if self.by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsCategoryReview", len)?;
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        if let Some(ref value) = self.by {
+            state.serialize_field("by", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsCategoryReview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "state"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "state" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsCategoryReview;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsCategoryReview")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("state"))?;
+                Ok(RequestProvenanceFieldsCategoryReview {
+                    at: f_0,
+                    by: f_1,
+                    state: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsCategoryReview", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsSubject types RequestProvenanceFields.subject.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsSubject {
     pub at: i64,
     pub by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<RequestProvenanceFieldsSubjectReview>,
     pub source: String,
 }
 
+impl Serialize for RequestProvenanceFieldsSubject {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.r#for.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsSubject", len)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.r#for {
+            state.serialize_field("for", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        state.serialize_field("source", &self.source)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsSubject {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "confidence", "for", "review", "source"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "confidence" => Ok(Field::F2),
+                    "for" => Ok(Field::F3),
+                    "review" => Ok(Field::F4),
+                    "source" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsSubject;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsSubject")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<f64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<RequestProvenanceFieldsSubjectReview>> = None;
+                let mut f_5: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("for"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("review"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("source"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("source"))?;
+                Ok(RequestProvenanceFieldsSubject {
+                    at: f_0,
+                    by: f_1,
+                    confidence: f_2,
+                    r#for: f_3,
+                    review: f_4,
+                    source: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsSubject", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsSubjectReview types RequestProvenanceFieldsSubject.review.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsSubjectReview {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// One of "proposed", "accepted", "rejected", "edited".
     pub state: String,
 }
 
+impl Serialize for RequestProvenanceFieldsSubjectReview {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.at.is_some() {
+            len += 1;
+        }
+        if self.by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsSubjectReview", len)?;
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        if let Some(ref value) = self.by {
+            state.serialize_field("by", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsSubjectReview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "state"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "state" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsSubjectReview;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsSubjectReview")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("state"))?;
+                Ok(RequestProvenanceFieldsSubjectReview {
+                    at: f_0,
+                    by: f_1,
+                    state: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsSubjectReview", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsSummary types RequestProvenanceFields.summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsSummary {
     pub at: i64,
     pub by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<RequestProvenanceFieldsSummaryReview>,
     pub source: String,
 }
 
+impl Serialize for RequestProvenanceFieldsSummary {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.confidence.is_some() {
+            len += 1;
+        }
+        if self.r#for.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsSummary", len)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("by", &self.by)?;
+        if let Some(ref value) = self.confidence {
+            state.serialize_field("confidence", value)?;
+        }
+        if let Some(ref value) = self.r#for {
+            state.serialize_field("for", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        state.serialize_field("source", &self.source)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsSummary {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "confidence", "for", "review", "source"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "confidence" => Ok(Field::F2),
+                    "for" => Ok(Field::F3),
+                    "review" => Ok(Field::F4),
+                    "source" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsSummary;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsSummary")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<f64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<RequestProvenanceFieldsSummaryReview>> = None;
+                let mut f_5: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confidence"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("for"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("review"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("source"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("at"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("by"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("source"))?;
+                Ok(RequestProvenanceFieldsSummary {
+                    at: f_0,
+                    by: f_1,
+                    confidence: f_2,
+                    r#for: f_3,
+                    review: f_4,
+                    source: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsSummary", FIELDS, StructVisitor)
+    }
+}
+
 /// RequestProvenanceFieldsSummaryReview types RequestProvenanceFieldsSummary.review.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RequestProvenanceFieldsSummaryReview {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// One of "proposed", "accepted", "rejected", "edited".
     pub state: String,
 }
 
+impl Serialize for RequestProvenanceFieldsSummaryReview {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.at.is_some() {
+            len += 1;
+        }
+        if self.by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RequestProvenanceFieldsSummaryReview", len)?;
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        if let Some(ref value) = self.by {
+            state.serialize_field("by", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestProvenanceFieldsSummaryReview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["at", "by", "state"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "at" => Ok(Field::F0),
+                    "by" => Ok(Field::F1),
+                    "state" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RequestProvenanceFieldsSummaryReview;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RequestProvenanceFieldsSummaryReview")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                let mut f_2: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("state"))?;
+                Ok(RequestProvenanceFieldsSummaryReview {
+                    at: f_0,
+                    by: f_1,
+                    state: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RequestProvenanceFieldsSummaryReview", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketState is a state of a Ticket's Workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TicketState {
-    #[serde(rename = "open")]
     Open,
-    #[serde(rename = "in-progress")]
     InProgress,
-    #[serde(rename = "done")]
     Done,
-    #[serde(rename = "dropped")]
     Dropped,
 }
 
+impl Serialize for TicketState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            Self::Open => "open",
+            Self::InProgress => "in-progress",
+            Self::Done => "done",
+            Self::Dropped => "dropped",
+        };
+        serializer.serialize_str(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["open", "in-progress", "done", "dropped"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = TicketState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for TicketState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "open" => Ok(TicketState::Open),
+                    "in-progress" => Ok(TicketState::InProgress),
+                    "done" => Ok(TicketState::Done),
+                    "dropped" => Ok(TicketState::Dropped),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 /// TicketBehaviors holds the fields of a Ticket's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketBehaviors {
     /// The fields of Workflow.
-    #[serde(rename = "Workflow")]
     pub workflow: TicketWorkflow,
     /// The fields of Comments.
-    #[serde(rename = "Comments")]
     pub comments: TicketComments,
     /// The fields of Revisions.
-    #[serde(rename = "Revisions")]
     pub revisions: TicketRevisions,
     /// The fields of Dependencies.
-    #[serde(rename = "Dependencies")]
     pub dependencies: TicketDependencies,
     /// The fields of Timers.
-    #[serde(rename = "Timers")]
     pub timers: TicketTimers,
     /// The fields of Approvals.
-    #[serde(rename = "Approvals")]
     pub approvals: TicketApprovals,
     /// The fields of Numbering.
-    #[serde(rename = "Numbering")]
     pub numbering: TicketNumbering,
     /// The fields of acme.Rating.
-    #[serde(rename = "acme.Rating")]
     pub acme_rating: TicketAcmeRating,
 }
 
+impl Serialize for TicketBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketBehaviors", 8)?;
+        state.serialize_field("Workflow", &self.workflow)?;
+        state.serialize_field("Comments", &self.comments)?;
+        state.serialize_field("Revisions", &self.revisions)?;
+        state.serialize_field("Dependencies", &self.dependencies)?;
+        state.serialize_field("Timers", &self.timers)?;
+        state.serialize_field("Approvals", &self.approvals)?;
+        state.serialize_field("Numbering", &self.numbering)?;
+        state.serialize_field("acme.Rating", &self.acme_rating)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["Workflow", "Comments", "Revisions", "Dependencies", "Timers", "Approvals", "Numbering", "acme.Rating"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Workflow" => Ok(Field::F0),
+                    "Comments" => Ok(Field::F1),
+                    "Revisions" => Ok(Field::F2),
+                    "Dependencies" => Ok(Field::F3),
+                    "Timers" => Ok(Field::F4),
+                    "Approvals" => Ok(Field::F5),
+                    "Numbering" => Ok(Field::F6),
+                    "acme.Rating" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketBehaviors")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TicketWorkflow> = None;
+                let mut f_1: Option<TicketComments> = None;
+                let mut f_2: Option<TicketRevisions> = None;
+                let mut f_3: Option<TicketDependencies> = None;
+                let mut f_4: Option<TicketTimers> = None;
+                let mut f_5: Option<TicketApprovals> = None;
+                let mut f_6: Option<TicketNumbering> = None;
+                let mut f_7: Option<TicketAcmeRating> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Workflow"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Comments"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Revisions"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Dependencies"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Timers"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Approvals"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Numbering"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("acme.Rating"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("Workflow"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("Comments"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("Revisions"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("Dependencies"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("Timers"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("Approvals"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("Numbering"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("acme.Rating"))?;
+                Ok(TicketBehaviors {
+                    workflow: f_0,
+                    comments: f_1,
+                    revisions: f_2,
+                    dependencies: f_3,
+                    timers: f_4,
+                    approvals: f_5,
+                    numbering: f_6,
+                    acme_rating: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketBehaviors", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketWorkflow holds the fields a Ticket's Workflow adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketWorkflow {
     /// The state the instance is in.
     pub status: TicketState,
     /// When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition.
-    #[serde(default, rename = "enteredAt", skip_serializing_if = "Option::is_none")]
     pub entered_at: Option<i64>,
 }
 
+impl Serialize for TicketWorkflow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.entered_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketWorkflow", len)?;
+        state.serialize_field("status", &self.status)?;
+        if let Some(ref value) = self.entered_at {
+            state.serialize_field("enteredAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketWorkflow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["status", "enteredAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "status" => Ok(Field::F0),
+                    "enteredAt" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketWorkflow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketWorkflow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TicketState> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("enteredAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(TicketWorkflow {
+                    status: f_0,
+                    entered_at: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketWorkflow", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketComments holds the fields a Ticket's Comments adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketComments {
     /// How many posted and interrupted messages the conversation has, top-level and replies; composing, deleted and purged ones are not counted.
     pub messages: i64,
     /// The greatest postedAt of a posted or interrupted message, in epoch milliseconds; absent while there is none.
-    #[serde(default, rename = "lastMessageAt", skip_serializing_if = "Option::is_none")]
     pub last_message_at: Option<i64>,
     /// The posted and interrupted top-level messages, each a thread, whether resolved or not: { open, resolved }.
     pub threads: TicketCommentsThreads,
@@ -504,160 +5249,1975 @@ pub struct TicketComments {
     pub unread: i64,
 }
 
+impl Serialize for TicketComments {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.last_message_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketComments", len)?;
+        state.serialize_field("messages", &self.messages)?;
+        if let Some(ref value) = self.last_message_at {
+            state.serialize_field("lastMessageAt", value)?;
+        }
+        state.serialize_field("threads", &self.threads)?;
+        state.serialize_field("composing", &self.composing)?;
+        state.serialize_field("unread", &self.unread)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketComments {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["messages", "lastMessageAt", "threads", "composing", "unread"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "messages" => Ok(Field::F0),
+                    "lastMessageAt" => Ok(Field::F1),
+                    "threads" => Ok(Field::F2),
+                    "composing" => Ok(Field::F3),
+                    "unread" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketComments;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketComments")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                let mut f_2: Option<TicketCommentsThreads> = None;
+                let mut f_3: Option<Vec<String>> = None;
+                let mut f_4: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("messages"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastMessageAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("threads"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("composing"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("unread"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("messages"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("threads"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("composing"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("unread"))?;
+                Ok(TicketComments {
+                    messages: f_0,
+                    last_message_at: f_1,
+                    threads: f_2,
+                    composing: f_3,
+                    unread: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketComments", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketCommentsThreads types TicketComments.threads.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsThreads {
     pub open: i64,
     pub resolved: i64,
 }
 
+impl Serialize for TicketCommentsThreads {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketCommentsThreads", 2)?;
+        state.serialize_field("open", &self.open)?;
+        state.serialize_field("resolved", &self.resolved)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsThreads {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["open", "resolved"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "open" => Ok(Field::F0),
+                    "resolved" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsThreads;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsThreads")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("open"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("resolved"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("open"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("resolved"))?;
+                Ok(TicketCommentsThreads {
+                    open: f_0,
+                    resolved: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsThreads", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketRevisions holds the fields a Ticket's Revisions adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketRevisions {
     /// The number of the instance's latest revision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<i64>,
     /// With review in the config, how many of the instance's proposals are pending; absent without review.
-    #[serde(default, rename = "pendingProposals", skip_serializing_if = "Option::is_none")]
     pub pending_proposals: Option<serde_json::Value>,
 }
 
+impl Serialize for TicketRevisions {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.revision.is_some() {
+            len += 1;
+        }
+        if self.pending_proposals.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketRevisions", len)?;
+        if let Some(ref value) = self.revision {
+            state.serialize_field("revision", value)?;
+        }
+        if let Some(ref value) = self.pending_proposals {
+            state.serialize_field("pendingProposals", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketRevisions {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["revision", "pendingProposals"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "revision" => Ok(Field::F0),
+                    "pendingProposals" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketRevisions;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketRevisions")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<serde_json::Value>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("revision"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("pendingProposals"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                Ok(TicketRevisions {
+                    revision: f_0,
+                    pending_proposals: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketRevisions", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketDependencies holds the fields a Ticket's Dependencies adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketDependencies {
     /// Whether a blocker is not finished: its status is not a terminal state of its schema's Workflow whose outcome the config accepts.
     pub blocked: bool,
 }
 
+impl Serialize for TicketDependencies {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketDependencies", 1)?;
+        state.serialize_field("blocked", &self.blocked)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketDependencies {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["blocked"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "blocked" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketDependencies;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketDependencies")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<bool> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("blocked"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("blocked"))?;
+                Ok(TicketDependencies {
+                    blocked: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketDependencies", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketTimers holds the fields a Ticket's Timers adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketTimers {
     /// Each started deadline, by name: { dueAt, fired, firedAt?, outcome? }, when it is due, in epoch milliseconds, whether it has fired and when, and what its then met: moved, skipped (the status was not one it moves from), vetoed or forbidden. A deadline not started, or cancelled, is absent. Nothing in it follows the clock: a deadline is overdue while it has not fired and its dueAt has passed.
     pub deadlines: TicketTimersDeadlines,
 }
 
+impl Serialize for TicketTimers {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketTimers", 1)?;
+        state.serialize_field("deadlines", &self.deadlines)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketTimers {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["deadlines"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "deadlines" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketTimers;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketTimers")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TicketTimersDeadlines> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deadlines"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("deadlines"))?;
+                Ok(TicketTimers {
+                    deadlines: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketTimers", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketTimersDeadlines types TicketTimers.deadlines.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketTimersDeadlines {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<TicketTimersDeadlinesClose>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respond: Option<TicketTimersDeadlinesRespond>,
 }
 
+impl Serialize for TicketTimersDeadlines {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.close.is_some() {
+            len += 1;
+        }
+        if self.respond.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketTimersDeadlines", len)?;
+        if let Some(ref value) = self.close {
+            state.serialize_field("close", value)?;
+        }
+        if let Some(ref value) = self.respond {
+            state.serialize_field("respond", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketTimersDeadlines {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["close", "respond"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "close" => Ok(Field::F0),
+                    "respond" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketTimersDeadlines;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketTimersDeadlines")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<TicketTimersDeadlinesClose>> = None;
+                let mut f_1: Option<Option<TicketTimersDeadlinesRespond>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("close"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("respond"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                Ok(TicketTimersDeadlines {
+                    close: f_0,
+                    respond: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketTimersDeadlines", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketTimersDeadlinesClose types TicketTimersDeadlines.close.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketTimersDeadlinesClose {
-    #[serde(rename = "dueAt")]
     pub due_at: i64,
     pub fired: bool,
-    #[serde(default, rename = "firedAt", skip_serializing_if = "Option::is_none")]
     pub fired_at: Option<i64>,
     /// One of "moved", "skipped", "vetoed", "forbidden".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+}
+
+impl Serialize for TicketTimersDeadlinesClose {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.fired_at.is_some() {
+            len += 1;
+        }
+        if self.outcome.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketTimersDeadlinesClose", len)?;
+        state.serialize_field("dueAt", &self.due_at)?;
+        state.serialize_field("fired", &self.fired)?;
+        if let Some(ref value) = self.fired_at {
+            state.serialize_field("firedAt", value)?;
+        }
+        if let Some(ref value) = self.outcome {
+            state.serialize_field("outcome", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketTimersDeadlinesClose {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["dueAt", "fired", "firedAt", "outcome"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "dueAt" => Ok(Field::F0),
+                    "fired" => Ok(Field::F1),
+                    "firedAt" => Ok(Field::F2),
+                    "outcome" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketTimersDeadlinesClose;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketTimersDeadlinesClose")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<bool> = None;
+                let mut f_2: Option<Option<i64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dueAt"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fired"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("firedAt"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("outcome"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("dueAt"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("fired"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                Ok(TicketTimersDeadlinesClose {
+                    due_at: f_0,
+                    fired: f_1,
+                    fired_at: f_2,
+                    outcome: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketTimersDeadlinesClose", FIELDS, StructVisitor)
+    }
 }
 
 /// TicketTimersDeadlinesRespond types TicketTimersDeadlines.respond.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketTimersDeadlinesRespond {
-    #[serde(rename = "dueAt")]
     pub due_at: i64,
     pub fired: bool,
-    #[serde(default, rename = "firedAt", skip_serializing_if = "Option::is_none")]
     pub fired_at: Option<i64>,
     /// One of "moved", "skipped", "vetoed", "forbidden".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
 }
 
+impl Serialize for TicketTimersDeadlinesRespond {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.fired_at.is_some() {
+            len += 1;
+        }
+        if self.outcome.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketTimersDeadlinesRespond", len)?;
+        state.serialize_field("dueAt", &self.due_at)?;
+        state.serialize_field("fired", &self.fired)?;
+        if let Some(ref value) = self.fired_at {
+            state.serialize_field("firedAt", value)?;
+        }
+        if let Some(ref value) = self.outcome {
+            state.serialize_field("outcome", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketTimersDeadlinesRespond {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["dueAt", "fired", "firedAt", "outcome"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "dueAt" => Ok(Field::F0),
+                    "fired" => Ok(Field::F1),
+                    "firedAt" => Ok(Field::F2),
+                    "outcome" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketTimersDeadlinesRespond;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketTimersDeadlinesRespond")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<i64> = None;
+                let mut f_1: Option<bool> = None;
+                let mut f_2: Option<Option<i64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dueAt"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fired"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("firedAt"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("outcome"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("dueAt"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("fired"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                Ok(TicketTimersDeadlinesRespond {
+                    due_at: f_0,
+                    fired: f_1,
+                    fired_at: f_2,
+                    outcome: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketTimersDeadlinesRespond", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketApprovals holds the fields a Ticket's Approvals adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketApprovals {
     /// The sign-offs not yet consumed, by gated state: { <state>: { signedBy } }, each subject that signed, in the order they signed; a gate with none is absent.
     pub gates: TicketApprovalsGates,
 }
 
+impl Serialize for TicketApprovals {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketApprovals", 1)?;
+        state.serialize_field("gates", &self.gates)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketApprovals {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["gates"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "gates" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketApprovals;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketApprovals")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TicketApprovalsGates> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("gates"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("gates"))?;
+                Ok(TicketApprovals {
+                    gates: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketApprovals", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketApprovalsGates types TicketApprovals.gates.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketApprovalsGates {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<TicketApprovalsGatesDone>,
 }
 
+impl Serialize for TicketApprovalsGates {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.done.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketApprovalsGates", len)?;
+        if let Some(ref value) = self.done {
+            state.serialize_field("done", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketApprovalsGates {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["done"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "done" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketApprovalsGates;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketApprovalsGates")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<TicketApprovalsGatesDone>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("done"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                Ok(TicketApprovalsGates {
+                    done: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketApprovalsGates", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketApprovalsGatesDone types TicketApprovalsGates.done.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketApprovalsGatesDone {
-    #[serde(rename = "signedBy")]
     pub signed_by: Vec<String>,
 }
 
+impl Serialize for TicketApprovalsGatesDone {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketApprovalsGatesDone", 1)?;
+        state.serialize_field("signedBy", &self.signed_by)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketApprovalsGatesDone {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["signedBy"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "signedBy" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketApprovalsGatesDone;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketApprovalsGatesDone")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Vec<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("signedBy"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("signedBy"))?;
+                Ok(TicketApprovalsGatesDone {
+                    signed_by: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketApprovalsGatesDone", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketNumbering holds the fields a Ticket's Numbering adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketNumbering {
     /// The instance's number in its count, from 1; absent until it is numbered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<i64>,
     /// The number as the format prints it, unique within its scope; absent until it is numbered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
 
+impl Serialize for TicketNumbering {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.seq.is_some() {
+            len += 1;
+        }
+        if self.label.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketNumbering", len)?;
+        if let Some(ref value) = self.seq {
+            state.serialize_field("seq", value)?;
+        }
+        if let Some(ref value) = self.label {
+            state.serialize_field("label", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketNumbering {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["seq", "label"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "seq" => Ok(Field::F0),
+                    "label" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketNumbering;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketNumbering")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seq"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("label"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                Ok(TicketNumbering {
+                    seq: f_0,
+                    label: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketNumbering", FIELDS, StructVisitor)
+    }
+}
+
 /// TicketAcmeRating holds the fields a Ticket's acme.Rating adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketAcmeRating {
     /// How many ratings the item has.
-    #[serde(default, rename = "ratingCount", skip_serializing_if = "Option::is_none")]
     pub rating_count: Option<serde_json::Value>,
     /// The mean rating; 0 before the first.
-    #[serde(default, rename = "ratingAverage", skip_serializing_if = "Option::is_none")]
     pub rating_average: Option<serde_json::Value>,
 }
 
+impl Serialize for TicketAcmeRating {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.rating_count.is_some() {
+            len += 1;
+        }
+        if self.rating_average.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketAcmeRating", len)?;
+        if let Some(ref value) = self.rating_count {
+            state.serialize_field("ratingCount", value)?;
+        }
+        if let Some(ref value) = self.rating_average {
+            state.serialize_field("ratingAverage", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketAcmeRating {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ratingCount", "ratingAverage"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ratingCount" => Ok(Field::F0),
+                    "ratingAverage" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketAcmeRating;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketAcmeRating")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<serde_json::Value>> = None;
+                let mut f_1: Option<Option<serde_json::Value>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ratingCount"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ratingAverage"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                Ok(TicketAcmeRating {
+                    rating_count: f_0,
+                    rating_average: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketAcmeRating", FIELDS, StructVisitor)
+    }
+}
+
 /// WorkerState is a state of a Worker's Workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerState {
-    #[serde(rename = "idle")]
     Idle,
-    #[serde(rename = "busy")]
     Busy,
-    #[serde(rename = "missing")]
     Missing,
 }
 
+impl Serialize for WorkerState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            Self::Idle => "idle",
+            Self::Busy => "busy",
+            Self::Missing => "missing",
+        };
+        serializer.serialize_str(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkerState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["idle", "busy", "missing"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = WorkerState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for WorkerState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "idle" => Ok(WorkerState::Idle),
+                    "busy" => Ok(WorkerState::Busy),
+                    "missing" => Ok(WorkerState::Missing),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 /// WorkerBehaviors holds the fields of a Worker's behaviors as a read returns them, under behaviors: one member per behavior that declares a field, under the behavior's name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerBehaviors {
     /// The fields of Workflow.
-    #[serde(rename = "Workflow")]
     pub workflow: WorkerWorkflow,
     /// The fields of Presence.
-    #[serde(rename = "Presence")]
     pub presence: WorkerPresence,
 }
 
+impl Serialize for WorkerBehaviors {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("WorkerBehaviors", 2)?;
+        state.serialize_field("Workflow", &self.workflow)?;
+        state.serialize_field("Presence", &self.presence)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkerBehaviors {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["Workflow", "Presence"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Workflow" => Ok(Field::F0),
+                    "Presence" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = WorkerBehaviors;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct WorkerBehaviors")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<WorkerWorkflow> = None;
+                let mut f_1: Option<WorkerPresence> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Workflow"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("Presence"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("Workflow"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("Presence"))?;
+                Ok(WorkerBehaviors {
+                    workflow: f_0,
+                    presence: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("WorkerBehaviors", FIELDS, StructVisitor)
+    }
+}
+
 /// WorkerWorkflow holds the fields a Worker's Workflow adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerWorkflow {
     /// The state the instance is in.
     pub status: WorkerState,
     /// When the status last changed, in epoch milliseconds: the create's time, then each transition's. Absent on an instance created before Workflow kept it, until its next transition.
-    #[serde(default, rename = "enteredAt", skip_serializing_if = "Option::is_none")]
     pub entered_at: Option<i64>,
 }
 
+impl Serialize for WorkerWorkflow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.entered_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("WorkerWorkflow", len)?;
+        state.serialize_field("status", &self.status)?;
+        if let Some(ref value) = self.entered_at {
+            state.serialize_field("enteredAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkerWorkflow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["status", "enteredAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "status" => Ok(Field::F0),
+                    "enteredAt" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = WorkerWorkflow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct WorkerWorkflow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<WorkerState> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("enteredAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(WorkerWorkflow {
+                    status: f_0,
+                    entered_at: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("WorkerWorkflow", FIELDS, StructVisitor)
+    }
+}
+
 /// WorkerPresence holds the fields a Worker's Presence adds, as a read returns them: a field with no value is absent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerPresence {
     /// When the instance is missed unless it is beaten, in epoch milliseconds: ttlMs after its create or its last beat; absent on an instance made before the schema composed Presence, until its first beat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<i64>,
     /// When the instance was last beaten, in epoch milliseconds; absent before the first beat.
-    #[serde(default, rename = "lastBeatAt", skip_serializing_if = "Option::is_none")]
     pub last_beat_at: Option<i64>,
     /// Whether the instance missed its deadline and has not been beaten since.
     pub missed: bool,
     /// The instances whose lease the last miss expired, by schema; absent before a miss.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<std::collections::HashMap<String, Vec<String>>>,
+}
+
+impl Serialize for WorkerPresence {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.deadline.is_some() {
+            len += 1;
+        }
+        if self.last_beat_at.is_some() {
+            len += 1;
+        }
+        if self.released.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("WorkerPresence", len)?;
+        if let Some(ref value) = self.deadline {
+            state.serialize_field("deadline", value)?;
+        }
+        if let Some(ref value) = self.last_beat_at {
+            state.serialize_field("lastBeatAt", value)?;
+        }
+        state.serialize_field("missed", &self.missed)?;
+        if let Some(ref value) = self.released {
+            state.serialize_field("released", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkerPresence {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["deadline", "lastBeatAt", "missed", "released"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "deadline" => Ok(Field::F0),
+                    "lastBeatAt" => Ok(Field::F1),
+                    "missed" => Ok(Field::F2),
+                    "released" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = WorkerPresence;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct WorkerPresence")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<i64>> = None;
+                let mut f_1: Option<Option<i64>> = None;
+                let mut f_2: Option<bool> = None;
+                let mut f_3: Option<Option<std::collections::HashMap<String, Vec<String>>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deadline"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastBeatAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("missed"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("released"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("missed"))?;
+                let f_3 = f_3.unwrap_or_default();
+                Ok(WorkerPresence {
+                    deadline: f_0,
+                    last_beat_at: f_1,
+                    missed: f_2,
+                    released: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("WorkerPresence", FIELDS, StructVisitor)
+    }
 }

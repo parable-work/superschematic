@@ -595,6 +595,11 @@ type APIOutput struct {
 	// worker's queue with the API's Deps (D53). SetDeps types each message.
 	Workers []WorkerInfo `json:"-"`
 
+	// Apps are the API's apps, sorted by name: a Parts struct each in
+	// apps.go, which the app's entrypoint fills and hands to the app
+	// package's Serve (D78, #654).
+	Apps []AppInfo `json:"-"`
+
 	// Naming supplies the module root and runtime module paths the templates
 	// import; the SDK generators derive their package names from it.
 	Naming naming.Naming
@@ -1059,6 +1064,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	}
 	output.Jobs = jobsOf(schema)
 	output.Workers = workersOf(schema, opts.Dependencies)
+	output.Apps = appsOf(schema)
 	output.Registration = IdentityRegistration(schema)
 	output.RoleReview = IdentityRoleReview(schema)
 	output.IndirectModules = goutil.UniqueModules([]string{output.TypesModule}, []string{upstreamTypesModule})

@@ -2,12 +2,13 @@ import { afterAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
+import { WebFieldKeyring, type SqlDatabase, type SqlPreparedStatement, type SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
 import { NotFoundError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS } from './row-rule.js';
 import { RulesRefusal, withRulesCore, type RulesCore, type RulesLayout } from './rules.js';
+import { SecretValue } from './secret.js';
 import { openSqlite } from './sqlite.js';
 
 /*
@@ -1071,5 +1072,173 @@ describe('expression-key upserts, batched sealing, and behavior upserts on SQLit
     } finally {
       db.close();
     }
+  });
+});
+
+describe('Encrypted<T> fields and mergeInto on D1 (WebCrypto, #611)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orm-d1-crypt-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const key1 = 'AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
+  const key2 = 'ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=';
+
+  test('seals, opens, updates, decodes raw queries, and reencrypts via WebCrypto on a D1-like SqlDatabase', async () => {
+    const file = openSqlite(join(dir, 'd1-vault.sqlite'));
+    try {
+      await file.exec(`CREATE TABLE secret_note (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, extra TEXT)`);
+      // Strip beginsTransactions to simulate a Cloudflare D1 binding.
+      const d1: SqlDatabase = {
+        prepare: sql => file.prepare(sql),
+        batch: stmts => file.batch(stmts),
+        exec: sql => file.exec(sql),
+      };
+      const cols = '"id", "title", "body", "extra"';
+      const secretNoteDef = {
+        name: 'SecretNote',
+        table: 'secret_note',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'secret_note.id', uuid: true, key: true, auto: true, required: true, sortable: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'secret_note.title', required: true, sortable: true, filter: ['eq'] },
+          { name: 'body', column: 'body', field: 'body', qualified: 'secret_note.body', required: true, encrypted: true },
+          { name: 'extra', column: 'extra', field: 'extra', qualified: 'secret_note.extra', encrypted: true },
+        ],
+        statements: {
+          columns: cols,
+          qualifiedColumns: 'secret_note.id, secret_note.title, secret_note.body, secret_note.extra',
+          selectColumn: '%s',
+          getOne: `SELECT ${cols} FROM secret_note WHERE id = ?1`,
+          getOneFields: 'SELECT %s FROM secret_note WHERE id = ?1',
+          getMany: `SELECT ${cols} FROM secret_note WHERE id IN (%s)`,
+          live: '',
+          liveWhere: '',
+          liveCondition: '',
+          findOne: 'SELECT %s FROM secret_note%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM secret_note%s%s%s',
+          count: 'SELECT count(*) AS n FROM secret_note%s',
+          page: 'SELECT %s FROM secret_note%s%s LIMIT %d',
+          pageAfterKey: 'secret_note.id %s %s',
+          pageAfter: '%s %s (SELECT %s FROM secret_note AS page_key WHERE page_key.id = %s)',
+          pageOrder: ' ORDER BY %s %s',
+          pageTiebreak: ', secret_note.id %s',
+          pageKeyExists: 'SELECT 1 FROM secret_note WHERE id = ?1',
+          insert: 'INSERT INTO secret_note (%s) VALUES (%s) RETURNING %s',
+          insertMany: 'INSERT INTO secret_note (%s) VALUES %s RETURNING %s',
+          update: 'UPDATE secret_note SET %s WHERE id = ?%d',
+          returning: ` RETURNING ${cols}`,
+          updateMany: 'UPDATE secret_note SET %s%s',
+          updatedAt: '',
+          updatedBy: '',
+          upsert: '',
+          softDelete: '',
+          softDeleteMany: '',
+          delete: 'DELETE FROM secret_note WHERE id = ?1',
+          deleteMany: 'DELETE FROM secret_note%s',
+          stale: 'SELECT id, body, extra FROM secret_note WHERE body NOT LIKE ?1 OR (extra IS NOT NULL AND extra NOT LIKE ?1) ORDER BY id LIMIT ?2',
+          reseal: 'UPDATE secret_note SET body = ?1, extra = ?2 WHERE id = ?3 AND body IS NOT DISTINCT FROM ?4 AND extra IS NOT DISTINCT FROM ?5',
+        } as TableStatements,
+        uniqueKeys: {},
+      };
+      const def: OrmDefinition = {
+        ...clockDefinition,
+        tables: { secretNote: secretNoteDef },
+      };
+      interface SecretNoteRow {
+        id: string;
+        title: string;
+        body: SecretValue<string>;
+        extra: SecretValue<string> | null;
+      }
+      interface SecretNoteRepos {
+        readonly secretNote: {
+          createOne(input: { title: string; body: string | SecretValue<string>; extra?: string | null }): Promise<SecretNoteRow>;
+          createMany(inputs: readonly { title: string; body: string; extra?: string | null }[]): Promise<SecretNoteRow[]>;
+          getOne(id: string): Promise<SecretNoteRow>;
+          getManyByIds(ids: readonly string[]): Promise<Map<string, SecretNoteRow>>;
+          findOne(filter: Record<string, unknown>): Promise<SecretNoteRow | null>;
+          findMany(filter: Record<string, unknown> | null): Promise<{ rows: SecretNoteRow[] }>;
+          findPage(filter: Record<string, unknown> | null, opts?: { limit?: number }): Promise<{ rows: SecretNoteRow[] }>;
+          updateOne(id: string, update: { title?: string; body?: string; extra?: string | null }): Promise<SecretNoteRow>;
+          reencrypt(opts?: { batch?: number }): Promise<number>;
+        };
+      }
+
+      // Open directly with a SecretValue (auto-parsed via WebCrypto, zero node:crypto).
+      const orm1 = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: new SecretValue(key1) }) as Orm<SecretNoteRepos>;
+      const first = await orm1.secretNote.createOne({ title: 'one', body: 'alpha-secret', extra: 'bonus-1' });
+      expect(first.body).toBeInstanceOf(SecretValue);
+      expect(first.body.reveal()).toBe('alpha-secret');
+      expect(first.extra?.reveal()).toBe('bonus-1');
+
+      const batch = await orm1.secretNote.createMany([
+        { title: 'two', body: 'beta-secret', extra: null },
+        { title: 'three', body: 'gamma-secret', extra: 'bonus-3' },
+      ]);
+      expect(batch.map(r => [r.title, r.body.reveal(), r.extra?.reveal() ?? null])).toEqual([
+        ['two', 'beta-secret', null],
+        ['three', 'gamma-secret', 'bonus-3'],
+      ]);
+
+      // Stored values in SQLite are v1 envelopes under key1, readable by node:crypto FieldKeyring too.
+      const rawRow = await file.prepare('SELECT id, body, extra FROM secret_note WHERE title = ?1').bind('one').first<{ id: string; body: string; extra: string }>();
+      const nodeRing1 = FieldKeyring.parse(key1);
+      expect(rawRow!.body.startsWith(`v1:${nodeRing1.currentId}:`)).toBe(true);
+      expect(rawRow!.body).not.toContain('alpha-secret');
+      expect(nodeRing1.open({ table: 'SecretNote', field: 'body', row: rawRow!.id }, rawRow!.body)).toBe('alpha-secret');
+
+      // getOne, getManyByIds, findOne, findMany, findPage, query({ decode }) all open asynchronously.
+      expect((await orm1.secretNote.getOne(first.id)).body.reveal()).toBe('alpha-secret');
+      const byIds = await orm1.secretNote.getManyByIds([first.id, batch[0]!.id]);
+      expect(byIds.get(first.id)!.body.reveal()).toBe('alpha-secret');
+      expect(byIds.get(batch[0]!.id)!.body.reveal()).toBe('beta-secret');
+      expect((await orm1.secretNote.findOne({ title: { eq: 'two' } }))!.body.reveal()).toBe('beta-secret');
+      expect((await orm1.secretNote.findMany(null)).rows.length).toBe(3);
+      expect((await orm1.secretNote.findPage(null, { limit: 2 })).rows.every(r => r.body instanceof SecretValue)).toBe(true);
+      const rawDecoded = await orm1.query<SecretNoteRow>('SELECT id, title, body, extra FROM secret_note WHERE title = ?1', ['one'], { decode: secretNoteDef });
+      expect(rawDecoded.rows[0]!.body.reveal()).toBe('alpha-secret');
+
+      // updateOne reseals under the row's key.
+      const updated = await orm1.secretNote.updateOne(first.id, { body: 'alpha-updated' });
+      expect(updated.body.reveal()).toBe('alpha-updated');
+
+      // Key rotation with WebFieldKeyring: reencrypt reseals all 3 rows under key2.
+      const rotatedRing = WebFieldKeyring.parse(`${key2},${key1}`);
+      const orm2 = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: rotatedRing }) as Orm<SecretNoteRepos>;
+      expect((await orm2.secretNote.getOne(first.id)).body.reveal()).toBe('alpha-updated');
+      expect(await orm2.secretNote.reencrypt({ batch: 2 })).toBe(3);
+      expect(await orm2.secretNote.reencrypt({ batch: 2 })).toBe(0);
+
+      // Verify raw rows now carry key2's prefix and decrypt with key2 alone.
+      const ormKey2Only = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: key2 }) as Orm<SecretNoteRepos>;
+      const allAfter = await ormKey2Only.secretNote.findMany(null);
+      expect(allAfter.rows.map(r => [r.title, r.body.reveal()]).sort()).toEqual([
+        ['one', 'alpha-updated'],
+        ['three', 'gamma-secret'],
+        ['two', 'beta-secret'],
+      ]);
+      const rawAfter = await file.prepare('SELECT body FROM secret_note').all<{ body: string }>();
+      expect(rawAfter.results.every(r => r.body.startsWith(`v1:${rotatedRing.currentId}:`))).toBe(true);
+    } finally {
+      file.close();
+    }
+  });
+
+  test('refuses mergeInto on D1 (no interactive transactions) before running any statement', async () => {
+    const { db: d1, ran } = recording();
+    const mergeDef: OrmDefinition = {
+      ...clockDefinition,
+      tables: {
+        note: {
+          ...clockDefinition.tables.note!,
+          merge: {
+            lock: 'SELECT ("id" = ?1) FROM "note" WHERE "id" IN (?1, ?2) ORDER BY "id"',
+            steps: [],
+          },
+        },
+      },
+    };
+    const orm = sqliteOrm<{ readonly note: { mergeInto(input: { from: string; into: string }): Promise<unknown> } }>(d1, mergeDef);
+    await expect(orm.note.mergeInto({ from: 'a', into: 'b' })).rejects.toThrow(/D1 runs no interactive transaction/);
+    expect(ran.length).toBe(0);
   });
 });

@@ -22,11 +22,18 @@ import (
 // a TypeScript server links, and providersFrom refuses a slot that names it
 // at start. Nil for an API whose config names no slot.
 func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
+	apps := tsrestgen.AppsOf(r.Schema)
 	slots, err := r.Schema.ProviderSlotsOf()
-	if err != nil || len(slots) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	out := &tsrestgen.DepsProviders{}
+	if len(slots) == 0 {
+		if len(apps) == 0 {
+			return nil, nil
+		}
+		return &tsrestgen.DepsProviders{Apps: apps}, nil
+	}
+	out := &tsrestgen.DepsProviders{Apps: apps}
 	for _, slot := range slices.Sorted(maps.Keys(slots)) {
 		out.Slots = append(out.Slots, tsrestgen.DepsProviderSlot{Slot: slot, Interface: slots[slot]})
 	}

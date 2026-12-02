@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -14,14 +13,12 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// TestATypeScriptMergeOnASQLiteFirstDatabaseIsRefused: a merge (D147) a
+// TestATypeScriptMergeOnASQLiteFirstDatabaseIsAllowed: a merge (D147) a
 // TypeScript server serves over a database whose first dialect is sqlite
-// is refused at the load, since the server opens that database on SQLite,
-// where the TypeScript repositories refuse mergeInto (D182). A database
-// that lists postgres first, a server in Go or Rust, which serves no merge
-// route, a database whose dialects the loader did not read, and any other
-// table operation on SQLite are not refused here.
-func TestATypeScriptMergeOnASQLiteFirstDatabaseIsRefused(t *testing.T) {
+// is allowed at load time now that the TypeScript repositories run
+// mergeInto on SQLite files (D182, #611); Cloudflare Workers/D1 deployments
+// refuse it when planning the Workers entrypoint in servergen.
+func TestATypeScriptMergeOnASQLiteFirstDatabaseIsAllowed(t *testing.T) {
 	loaded, tracker := loadTracker(t)
 	check := func(merge, typeScript bool, dialects []string) []string {
 		db := copyOf(t, tracker)
@@ -40,13 +37,9 @@ func TestATypeScriptMergeOnASQLiteFirstDatabaseIsRefused(t *testing.T) {
 		return got
 	}
 	sqliteFirst := []string{"sqlite", "postgres"}
-	for _, dialects := range [][]string{sqliteFirst, {"sqlite"}} {
-		errs := check(true, true, dialects)
-		if len(errs) != 1 || !strings.Contains(errs[0], "whose first dialect is sqlite") || !strings.Contains(errs[0], "refuse mergeInto so far (D182)") {
-			t.Errorf("a TypeScript merge over %v: %q", dialects, errs)
-		}
-	}
 	for name, errs := range map[string][]string{
+		"sqlite first":            check(true, true, sqliteFirst),
+		"sqlite alone":            check(true, true, []string{"sqlite"}),
 		"postgres first":          check(true, true, []string{"postgres", "sqlite"}),
 		"a Go or a Rust server":   check(true, false, sqliteFirst),
 		"dialects not read":       check(true, true, nil),

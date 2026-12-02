@@ -12,39 +12,404 @@ fn default_fixture_config_environment() -> FixtureEnvironment {
     FixtureEnvironment::Development
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FixtureConfig {
-    #[serde(rename = "DATABASE_URL")]
     pub database_url: NetworkUrl,
-    #[serde(rename = "JWT_SECRET")]
     pub jwt_secret: String,
-    #[serde(default = "default_fixture_config_port", rename = "PORT")]
     pub port: f64,
-    #[serde(default = "default_fixture_config_environment", rename = "ENVIRONMENT")]
     pub environment: FixtureEnvironment,
+}
+
+impl Serialize for FixtureConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("FixtureConfig", 4)?;
+        state.serialize_field("DATABASE_URL", &self.database_url)?;
+        state.serialize_field("JWT_SECRET", &self.jwt_secret)?;
+        state.serialize_field("PORT", &self.port)?;
+        state.serialize_field("ENVIRONMENT", &self.environment)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FixtureConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["DATABASE_URL", "JWT_SECRET", "PORT", "ENVIRONMENT"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "DATABASE_URL" => Ok(Field::F0),
+                    "JWT_SECRET" => Ok(Field::F1),
+                    "PORT" => Ok(Field::F2),
+                    "ENVIRONMENT" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FixtureConfig;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FixtureConfig")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<NetworkUrl> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<f64> = None;
+                let mut f_3: Option<FixtureEnvironment> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("DATABASE_URL"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("JWT_SECRET"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("PORT"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ENVIRONMENT"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("DATABASE_URL"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("JWT_SECRET"))?;
+                let f_2 = f_2.unwrap_or_else(default_fixture_config_port);
+                let f_3 = f_3.unwrap_or_else(default_fixture_config_environment);
+                Ok(FixtureConfig {
+                    database_url: f_0,
+                    jwt_secret: f_1,
+                    port: f_2,
+                    environment: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FixtureConfig", FIELDS, StructVisitor)
+    }
 }
 
 /// JSON-persisted filter: exercises optional-list constraint gating.
 /// Absent/null must skip listMin; an explicit [] must fail it (decode must
 /// not normalize an absent optional list into an empty non-nil slice).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FixtureFilter {
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
     /// Scalars with rules of their own, checked after the scalar's.
-    #[serde(rename = "minCents")]
     pub min_cents: GenericInt64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<IdentityName>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl Serialize for FixtureFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.values.is_some() {
+            len += 1;
+        }
+        if self.labels.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("FixtureFilter", len)?;
+        state.serialize_field("kind", &self.kind)?;
+        if let Some(ref value) = self.values {
+            state.serialize_field("values", value)?;
+        }
+        state.serialize_field("minCents", &self.min_cents)?;
+        if let Some(ref value) = self.labels {
+            state.serialize_field("labels", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FixtureFilter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["kind", "values", "minCents", "labels"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "kind" => Ok(Field::F0),
+                    "values" => Ok(Field::F1),
+                    "minCents" => Ok(Field::F2),
+                    "labels" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FixtureFilter;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FixtureFilter")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<Option<Vec<String>>> = None;
+                let mut f_2: Option<GenericInt64> = None;
+                let mut f_3: Option<Option<Vec<IdentityName>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("values"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("minCents"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("labels"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("minCents"))?;
+                let f_3 = f_3.unwrap_or_default();
+                Ok(FixtureFilter {
+                    kind: f_0,
+                    values: f_1,
+                    min_cents: f_2,
+                    labels: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FixtureFilter", FIELDS, StructVisitor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RetryPolicy {
-    #[serde(rename = "maxAttempts")]
     pub max_attempts: f64,
-    #[serde(default, rename = "backoffSeconds", skip_serializing_if = "Option::is_none")]
     pub backoff_seconds: Option<f64>,
+}
+
+impl Serialize for RetryPolicy {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.backoff_seconds.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RetryPolicy", len)?;
+        state.serialize_field("maxAttempts", &self.max_attempts)?;
+        if let Some(ref value) = self.backoff_seconds {
+            state.serialize_field("backoffSeconds", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RetryPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["maxAttempts", "backoffSeconds"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "maxAttempts" => Ok(Field::F0),
+                    "backoffSeconds" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RetryPolicy;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RetryPolicy")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<f64> = None;
+                let mut f_1: Option<Option<f64>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("maxAttempts"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("backoffSeconds"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("maxAttempts"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(RetryPolicy {
+                    max_attempts: f_0,
+                    backoff_seconds: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RetryPolicy", FIELDS, StructVisitor)
+    }
 }
 
 /// Returns a fresh [`FixtureConfig`] platform default.

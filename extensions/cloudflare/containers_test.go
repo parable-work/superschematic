@@ -485,3 +485,332 @@ func TestContainerBuilderWrapsNetworkAndPushes(t *testing.T) {
 		t.Fatalf("ContainerApplication not synced in fakeCloud: %+v", app)
 	}
 }
+
+func containerAppTestServices(appLang string) []stack.Service {
+	services := containerServices()
+	// Add a Postgres-backed API in appLang declaring app Backoffice that calls
+	// both a Workers server (shop-pricing) and a Container server (device-bridge),
+	// and lists an R2 bucket (shop-media).
+	appDB := ir.ServiceRef{Name: "app-db", Kind: ir.SchemaKindDB}
+	bridgeRef := ir.ServiceRef{Name: "device-bridge", Kind: ir.SchemaKindAPI}
+	services = append(services,
+		stack.Service{
+			Name:     "app-db",
+			Kind:     ir.SchemaKindDB,
+			Dialects: []string{registry.SQLDialectPostgres},
+		},
+		stack.Service{
+			Name:         "backoffice-api",
+			Kind:         ir.SchemaKindAPI,
+			Language:     appLang,
+			Dependencies: []ir.ServiceRef{appDB},
+			Calls:        []ir.ServiceRef{shopPricing, bridgeRef},
+			Buckets:      []ir.ServiceRef{stacktest.ShopMedia},
+			Apps:         []ir.App{{Name: "Backoffice"}},
+			Operations:   []stack.Operation{{Name: "Backoffice.ping"}},
+		},
+	)
+	return services
+}
+
+func containerAppStack(exposed, withDomain bool, enabled *bool) *ir.Stack {
+	appAPI := ir.ServiceRef{Name: "backoffice-api", Kind: ir.SchemaKindAPI}
+	appDB := ir.ServiceRef{Name: "app-db", Kind: ir.SchemaKindDB}
+	bridgeRef := ir.ServiceRef{Name: "device-bridge", Kind: ir.SchemaKindAPI}
+	bridgeDB := ir.ServiceRef{Name: "bridge-db", Kind: ir.SchemaKindDB}
+	appRef := stacktest.AppOf(appAPI, "Backoffice")
+	envValues := map[string]any{"accountId": accountID, "workersSubdomain": "acme", "secretsStoreId": storeID}
+	settings := []*ir.DeployableSettings{
+		{Of: stacktest.Of(bridgeDB), Values: map[string]any{"hyperdrive": testHyperdriveID}},
+		{Of: stacktest.Of(appDB), Values: map[string]any{"hyperdrive": testHyperdriveID}},
+		{
+			Of:       stacktest.Of(bridgeRef),
+			Platform: cloudflare.Container,
+			Env:      map[string]ir.EnvValue{"IMESSAGE_URL": {Value: "http://127.0.0.1:8090"}},
+		},
+		{Of: stacktest.WorkerOf(bridgeRef, "SyncWorker"), Platform: cloudflare.ContainerWorker},
+		{Of: stacktest.Of(appAPI), Platform: cloudflare.Container},
+	}
+	if enabled != nil {
+		settings = append(settings, &ir.DeployableSettings{Of: appRef, Enabled: enabled})
+	}
+	env := &ir.Environment{
+		Name:     "Staging",
+		Target:   cloudflare.Target,
+		Values:   envValues,
+		Settings: settings,
+	}
+	if withDomain {
+		env.Domain = "staging.acme.dev"
+		env.DNS = &ir.DNSPlacement{Platform: cloudflare.DNS, Values: map[string]any{"zone": "acme.dev", "zoneId": zoneID}}
+	}
+	var expose []ir.DeployableRef
+	if exposed {
+		expose = append(expose, appRef)
+	}
+	return &ir.Stack{
+		Name:         "app-stack",
+		Deploy:       []ir.ServiceRef{appAPI, shopPricing, bridgeRef},
+		Expose:       expose,
+		Environments: []*ir.Environment{env},
+	}
+}
+
+func TestCloudflareContainerApp(t *testing.T) {
+	_, reg := newContainerFixture(t, nil)
+	const appDeployable = "backoffice-api-backoffice"
+
+	t.Run("enabled internal with connectors", func(t *testing.T) {
+		s := containerAppStack(false, false, nil)
+		env, err := stack.Resolve(reg, stack.Input{Stack: s, Environment: "Staging", Services: containerAppTestServices(registry.APILanguageRust)})
+		if err != nil {
+			t.Fatalf("resolve failed: %v", err)
+		}
+		d := env.Deployable(appDeployable)
+		if d == nil || d.Kind != ir.DeployableApp || d.Platform != cloudflare.ContainerApp || d.Artifact != ir.ArtifactImage || !d.HasImage() {
+			t.Fatalf("unexpected app deployable: %+v", d)
+		}
+		if d.Exposed || d.PublicAddress != nil {
+			t.Fatalf("internal app should not be exposed: exposed=%t public=%v", d.Exposed, d.PublicAddress)
+		}
+		if d.Address == nil {
+			t.Fatal("enabled app has no internal address")
+		}
+		wantConnectors := map[string]string{
+			"http:" + appDeployable + "->device-bridge": cloudflare.ContainerAppHTTPConnector,
+			"http:" + appDeployable + "->shop-pricing":  cloudflare.ContainerAppToWorkersConnector,
+			"bucket:" + appDeployable + "->shop-media":  cloudflare.ContainerAppR2Connector,
+			"sql:" + appDeployable + "->app-db":         cloudflare.ContainerAppHyperdriveConnector,
+		}
+		seen := map[string]string{}
+		for _, e := range env.Edges {
+			if e.From == appDeployable {
+				seen[e.ID] = e.Connector
+			}
+		}
+		for id, want := range wantConnectors {
+			if seen[id] != want {
+				t.Errorf("edge %s connector = %q, want %q (all: %v)", id, seen[id], want, seen)
+			}
+		}
+		wk := env.Resources.Resource(appDeployable + ".worker")
+		if wk == nil {
+			t.Fatal("missing app worker node")
+		}
+		sub := wk.Properties["subdomain"].(map[string]any)
+		if sub["enabled"] != false || sub["previewsEnabled"] != false {
+			t.Fatalf("internal app worker must not be public: %+v", sub)
+		}
+		ver := env.Resources.Resource(appDeployable + ".version")
+		if ver == nil {
+			t.Fatal("missing app version node")
+		}
+		bindings := map[string]map[string]any{}
+		for _, b := range ver.Properties["bindings"].([]any) {
+			m := b.(map[string]any)
+			bindings[m["name"].(string)] = m
+		}
+		if bindings[cloudflare.ContainerModeBinding]["text"] != "app" {
+			t.Fatalf("CONTAINER_MODE = %+v, want app", bindings[cloudflare.ContainerModeBinding])
+		}
+		wantRepo := cloudflare.ContainerImageRepo(accountID, "app-stack", appDeployable)
+		digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		pinned, err := stack.PinImages(env, map[string]string{appDeployable: wantRepo + "@" + digest})
+		if err != nil {
+			t.Fatalf("PinImages: %v", err)
+		}
+		var gotPinned string
+		for _, b := range pinned.Resources.Resource(appDeployable + ".version").Properties["bindings"].([]any) {
+			m := b.(map[string]any)
+			if m["name"] == cloudflare.ContainerImageBinding {
+				gotPinned = m["text"].(string)
+			}
+		}
+		if gotPinned != wantRepo+"@"+digest {
+			t.Fatalf("pinned CONTAINER_IMAGE = %q, want %q", gotPinned, wantRepo+"@"+digest)
+		}
+	})
+
+	t.Run("exposed with custom domain and workers.dev", func(t *testing.T) {
+		sDomain := containerAppStack(true, true, nil)
+		envDomain, err := stack.Resolve(reg, stack.Input{Stack: sDomain, Environment: "Staging", Services: containerAppTestServices(registry.APILanguageRust)})
+		if err != nil {
+			t.Fatalf("resolve with domain failed: %v", err)
+		}
+		dDomain := envDomain.Deployable(appDeployable)
+		if !dDomain.Exposed || dDomain.PublicAddress != "https://"+appDeployable+".staging.acme.dev" {
+			t.Fatalf("exposed app public address = %v", dDomain.PublicAddress)
+		}
+		if envDomain.Resources.Resource(appDeployable+".domain") == nil {
+			t.Fatal("missing custom domain resource for exposed app")
+		}
+
+		sDev := containerAppStack(true, false, nil)
+		envDev, err := stack.Resolve(reg, stack.Input{Stack: sDev, Environment: "Staging", Services: containerAppTestServices(registry.APILanguageRust)})
+		if err != nil {
+			t.Fatalf("resolve with workers.dev failed: %v", err)
+		}
+		dDev := envDev.Deployable(appDeployable)
+		if !dDev.Exposed || dDev.PublicAddress != "https://app-stack-staging-"+appDeployable+".acme.workers.dev" {
+			t.Fatalf("workers.dev app public address = %v", dDev.PublicAddress)
+		}
+		sub := envDev.Resources.Resource(appDeployable + ".worker").Properties["subdomain"].(map[string]any)
+		if sub["enabled"] != true || sub["previewsEnabled"] != false {
+			t.Fatalf("workers.dev exposed app subdomain = %+v", sub)
+		}
+	})
+
+	t.Run("disabled lowers to no container", func(t *testing.T) {
+		off := false
+		s := containerAppStack(true, true, &off)
+		env, err := stack.Resolve(reg, stack.Input{Stack: s, Environment: "Staging", Services: containerAppTestServices(registry.APILanguageRust)})
+		if err != nil {
+			t.Fatalf("resolve disabled app failed: %v", err)
+		}
+		d := env.Deployable(appDeployable)
+		if d == nil || d.App == nil || d.App.Enabled {
+			t.Fatalf("disabled app = %+v, want present and disabled", d)
+		}
+		if d.Address != nil || d.PublicAddress != nil {
+			t.Fatalf("disabled app has address %v / public %v, want nil", d.Address, d.PublicAddress)
+		}
+		for _, suffix := range []string{".worker", ".version", ".deployment", ".domain"} {
+			if res := env.Resources.Resource(appDeployable + suffix); res != nil {
+				t.Errorf("disabled app lowered to unexpected resource %s", res.ID)
+			}
+		}
+	})
+
+	t.Run("bootstrap container permissions follow enabled apps", func(t *testing.T) {
+		appAPI := ir.ServiceRef{Name: "solo-app-api", Kind: ir.SchemaKindAPI}
+		appRef := stacktest.AppOf(appAPI, "Backoffice")
+		services := []stack.Service{{
+			Name:       "solo-app-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageRust,
+			Apps:       []ir.App{{Name: "Backoffice"}},
+			Operations: []stack.Operation{{Name: "Solo.ping"}},
+		}}
+		mkEnv := func(enabled bool) *ir.ResolvedEnvironment {
+			st := &ir.Stack{
+				Name:   "solo-app",
+				Deploy: []ir.ServiceRef{appAPI},
+				Environments: []*ir.Environment{{
+					Name:   "Staging",
+					Target: cloudflare.Target,
+					Values: map[string]any{"accountId": accountID, "workersSubdomain": "acme", "secretsStoreId": storeID},
+					Settings: []*ir.DeployableSettings{
+						{Of: stacktest.Of(appAPI), Platform: cloudflare.Container},
+						{Of: appRef, Enabled: &enabled},
+					},
+				}},
+			}
+			env, err := stack.Resolve(reg, stack.Input{Stack: st, Environment: "Staging", Services: services})
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			return env
+		}
+		// Only a disabled container app and no other container -> no Containers Write.
+		envDisabled := mkEnv(false)
+		envDisabled.Deployables = []*ir.ResolvedDeployable{envDisabled.Deployable("solo-app-api-backoffice")}
+		bootOff, err := cloudflare.BootstrapEnvironment(envDisabled, permissionGroups)
+		if err != nil {
+			t.Fatalf("BootstrapEnvironment disabled: %v", err)
+		}
+		offJSON, _ := json.Marshal(bootOff.Resources.Resource("deployer").Properties)
+		if strings.Contains(string(offJSON), permissionGroupID("Containers Write")) {
+			t.Fatalf("disabled container app alone should not add Containers Write permission")
+		}
+
+		// Enabled container app alone -> includes Containers Write.
+		envEnabled := mkEnv(true)
+		envEnabled.Deployables = []*ir.ResolvedDeployable{envEnabled.Deployable("solo-app-api-backoffice")}
+		bootOn, err := cloudflare.BootstrapEnvironment(envEnabled, permissionGroups)
+		if err != nil {
+			t.Fatalf("BootstrapEnvironment enabled: %v", err)
+		}
+		onJSON, _ := json.Marshal(bootOn.Resources.Resource("deployer").Properties)
+		if !strings.Contains(string(onJSON), permissionGroupID("Containers Write")) {
+			t.Fatalf("enabled container app should include Containers Write permission")
+		}
+	})
+
+	t.Run("builder builds container-app images", func(t *testing.T) {
+		tmp := t.TempDir()
+		ctxPath := filepath.Join(tmp, "ctx.tar.gz")
+		var tarBuf bytes.Buffer
+		gz := gzip.NewWriter(&tarBuf)
+		tw := tar.NewWriter(gz)
+		df := []byte("FROM scratch\nENTRYPOINT [\"/app\"]\n")
+		if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o644, Size: int64(len(df))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(df); err != nil {
+			t.Fatal(err)
+		}
+		_ = tw.Close()
+		_ = gz.Close()
+		if err := os.WriteFile(ctxPath, tarBuf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(tarBuf.Bytes())
+		ctxDigest := "sha256:" + hex.EncodeToString(sum[:])
+
+		wantDigest := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		f, _ := newContainerFixture(t, func(cmd *exec.Cmd) error {
+			if len(cmd.Args) >= 2 && cmd.Args[1] == "push" {
+				_, _ = fmt.Fprintf(cmd.Stdout, "pushed digest: %s\n", wantDigest)
+			}
+			return nil
+		})
+		env := &ir.ResolvedEnvironment{
+			Version:     ir.ResolvedEnvironmentVersion,
+			Stack:       "app-stack",
+			Environment: "Staging",
+			Target:      cloudflare.Target,
+			Values:      map[string]any{"accountId": accountID},
+			Deployables: []*ir.ResolvedDeployable{{
+				Name:         appDeployable,
+				Kind:         ir.DeployableApp,
+				Platform:     cloudflare.ContainerApp,
+				ResourceName: "app-stack-staging-" + appDeployable,
+				Artifact:     ir.ArtifactImage,
+				App:          &ir.ResolvedApp{API: "backoffice-api", Name: "Backoffice", Enabled: true},
+			}},
+		}
+		ref, err := f.target(t).Builder.Build(context.Background(), registry.BuildRequest{
+			Run:           registry.Run{Environment: env},
+			Deployable:    appDeployable,
+			Context:       ctxPath,
+			ContextDigest: ctxDigest,
+			Dockerfile:    "Dockerfile",
+		})
+		if err != nil {
+			t.Fatalf("Build failed for container-app: %v", err)
+		}
+		wantRef := cloudflare.ContainerImageRepo(accountID, "app-stack", appDeployable) + "@" + wantDigest
+		if ref != wantRef {
+			t.Fatalf("Build ref = %q, want %q", ref, wantRef)
+		}
+	})
+
+	t.Run("Go and TypeScript apps resolve on container-app", func(t *testing.T) {
+		for _, lang := range []string{registry.APILanguageGo, registry.APILanguageTypeScript} {
+			t.Run(lang, func(t *testing.T) {
+				s := containerAppStack(false, false, nil)
+				env, err := stack.Resolve(reg, stack.Input{Stack: s, Environment: "Staging", Services: containerAppTestServices(lang)})
+				if err != nil {
+					t.Fatalf("resolve %s app failed: %v", lang, err)
+				}
+				d := env.Deployable(appDeployable)
+				if d == nil || d.Kind != ir.DeployableApp || d.Platform != cloudflare.ContainerApp || d.Language != lang || d.Artifact != ir.ArtifactImage {
+					t.Fatalf("app = %+v, want %s on %s", d, lang, cloudflare.ContainerApp)
+				}
+				if env.Resources.Resource(appDeployable+".worker") == nil || env.Resources.Resource(appDeployable+".version") == nil {
+					t.Fatalf("missing container resources for %s app", lang)
+				}
+			})
+		}
+	})
+}

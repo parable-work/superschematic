@@ -127,6 +127,8 @@ let page = sdk.issues.list_issues(Some(&query), None).await?;
 ```
 {{- end}}
 
+{{- if .HasEncryptedEndpoints}}
+
 ## Encrypted Endpoints
 
 For encrypted endpoints, pass `EncryptedRequestOptions` with a `PublicEncryptionKey`.
@@ -146,6 +148,7 @@ let encrypted_options = EncryptedRequestOptions {
     }),
 };
 ```
+{{- end}}
 
 ## Multipart Uploads
 
@@ -260,7 +263,7 @@ path value with `runtime::path_segment`.
 - `src/lib.rs` - module exports
 - `src/client.rs` - HTTP client implementation
 - `src/errors.rs` - typed SDK errors
-- `src/runtime.rs` - multipart + encryption + validation helpers
+- `src/runtime.rs` - multipart{{if .HasEncryptedEndpoints}} + encryption{{end}} + validation helpers
 - `src/sdk.rs` - main SDK entrypoint
 - `src/namespaces/*.rs` - namespace endpoint clients
 - `tools/*.json` - tool-calling metadata (when enabled)

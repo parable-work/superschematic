@@ -71,6 +71,10 @@ var typeScriptDependencyTables = []string{"dependencies", "devDependencies", "op
 type TypeScriptMirror struct {
 	Service string
 
+	// App is set for the mirror of an app's package (D78, #654), whose
+	// directory is AppMirrorDir rather than MirrorDir.
+	App string
+
 	// Site is set for the mirror of a site's package, which the site's
 	// build writes and the site builds in, rather than of an
 	// implementation a server, job or worker builds against.
@@ -97,6 +101,12 @@ func planTypeScriptMirror(outputRoot, defaultRoot string, a TypeScriptAPIInput) 
 	return newTypeScriptMirror(&TypeScriptMirror{Service: a.Output.SchemaName, Package: a.Implementation.Package}, a.Implementation.Dir, outputRoot, defaultRoot)
 }
 
+// planTypeScriptAppMirror plans the mirror under outputRoot of the package of
+// app, an @app of API a, given defaultRoot (D78, #654).
+func planTypeScriptAppMirror(outputRoot, defaultRoot string, a TypeScriptAPIInput, app *TypeScriptAppInput) (*TypeScriptMirror, error) {
+	return newTypeScriptMirror(&TypeScriptMirror{Service: a.Output.SchemaName, App: app.Name, Package: app.Implementation.Package}, app.Implementation.Dir, outputRoot, defaultRoot)
+}
+
 // PlanSiteMirror plans the mirror under outputRoot of the package of the
 // site service, at dir, given defaultRoot, the default output root (D55;
 // D65, amended). The mirror is a TypeScript implementation's, in the same
@@ -113,6 +123,10 @@ func PlanSiteMirror(outputRoot, defaultRoot, site, dir string) (*TypeScriptMirro
 // on disk; a scaffold the build is about to write needs no checking. It
 // takes the package's name from its manifest when m names none.
 func newTypeScriptMirror(m *TypeScriptMirror, source, outputRoot, defaultRoot string) (*TypeScriptMirror, error) {
+	dir := MirrorDir(outputRoot, m.Service)
+	if m.App != "" {
+		dir = AppMirrorDir(outputRoot, m.Service, m.App)
+	}
 	var err error
 	for _, p := range []struct {
 		dst  *string
@@ -120,7 +134,7 @@ func newTypeScriptMirror(m *TypeScriptMirror, source, outputRoot, defaultRoot st
 	}{
 		{&m.Source, source},
 		{&m.OutputRoot, outputRoot},
-		{&m.Dir, MirrorDir(outputRoot, m.Service)},
+		{&m.Dir, dir},
 		{&m.DefaultRoot, defaultRoot},
 	} {
 		if p.from == "" {
@@ -132,8 +146,11 @@ func newTypeScriptMirror(m *TypeScriptMirror, source, outputRoot, defaultRoot st
 	}
 	if within(m.Dir, m.Source) || within(m.Source, m.Dir) {
 		template := "typescript"
-		if m.Site {
+		switch {
+		case m.Site:
 			template = "site"
+		case m.App != "":
+			template = "typescript_app"
 		}
 		return nil, m.errorf("lies in or around its mirror's directory, %s, which each build rewrites; move the package, with the naming file's [implementation_paths] %s", m.Dir, template)
 	}
@@ -160,6 +177,9 @@ func (m *TypeScriptMirror) errorf(format string, args ...any) error {
 	if m.Site {
 		return fmt.Errorf("the site %s, at %s, "+format, append([]any{m.Service, m.Source}, args...)...)
 	}
+	if m.App != "" {
+		return fmt.Errorf("app %s of %s, at %s, "+format, append([]any{m.App, m.Service, m.Source}, args...)...)
+	}
 	return fmt.Errorf("the implementation of %s, at %s, "+format, append([]any{m.Service, m.Source}, args...)...)
 }
 
@@ -178,6 +198,13 @@ func (m *TypeScriptMirror) notice() string {
 			" (D55; D65, amended; docs/stack-model.md, section 8.10). Each build of the site into this output root copies the package's files here" +
 			" and writes this file from its package.json, with each dependency on a path re-based for this directory." +
 			" The site builds here, against this output root's SDKs, and its Bun workspace lists the mirror in place of the package." +
+			" Edit the package, not the mirror."
+	}
+	if m.App != "" {
+		return typeScriptMirrorNotice + " The mirror of app " + m.App + " of " + m.Service + ", the package at " + source +
+			" (D78, #654). Each build of a stack into this output root copies the package's files here" +
+			" and writes this file from its package.json, with each dependency on a path re-based for this directory." +
+			" This output root's app entrypoint builds against the mirror, which its Bun workspace lists in place of the package." +
 			" Edit the package, not the mirror."
 	}
 	return typeScriptMirrorNotice + " The mirror of the implementation of " + m.Service + ", the package at " + source +
@@ -311,6 +338,9 @@ func WriteTypeScriptMirror(m *TypeScriptMirror) error {
 	fail := func(err error) error {
 		if m.Site {
 			return fmt.Errorf("servergen: the mirror of the site %s: %w", m.Service, err)
+		}
+		if m.App != "" {
+			return fmt.Errorf("servergen: the mirror of app %s of %s: %w", m.App, m.Service, err)
 		}
 		return fmt.Errorf("servergen: the mirror of %s's implementation: %w", m.Service, err)
 	}
