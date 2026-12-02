@@ -500,6 +500,14 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	if err := o.setWiring(&deps); err != nil {
 		return err
 	}
+	hasNotifier := deps.Wiring != nil && deps.Wiring.Notifier()
+	for i := range o.BehaviorWorkers {
+		if o.BehaviorWorkers[i].Behavior != nil {
+			b := *o.BehaviorWorkers[i].Behavior
+			b.HasNotifier = hasNotifier
+			o.BehaviorWorkers[i].Behavior = &b
+		}
+	}
 	if (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || len(o.RuntimeWorkers) > 0) && deps.DatabaseTypesCrate == "" {
 		return fmt.Errorf("rustrestgen: %s declares workers, whose messages are its database's Rust types, and its Deps names none", o.SchemaName)
 	}

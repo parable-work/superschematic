@@ -32,13 +32,11 @@ slot.
 */
 
 import type { Logger } from '@superschematic/http-runtime';
-import { claimsOver, type CoreCaller, type SqlDatabase } from '@superschematic/http-runtime/d1';
+import { claimsOver, type CoreCaller, type Notifier, type SqlDatabase } from '@superschematic/http-runtime/d1';
 import type { WorkerQueue } from '@superschematic/http-runtime/worker';
 import { dutyChangeQueue, dutyDeadlineQueue, dutyEventQueue } from '@schemas/tickets-db-types/queues';
 import type { TicketsDbOrm, TicketsDbTx } from '@schemas/tickets-db-types/orm';
 import type { DutyEvent } from '@schemas/tickets-db-types';
-import type { DutyRecurrenceDuePayload, DutyRecurrenceMissedPayload, DutyRecurrenceOpenedPayload, DutyRecurrenceRemindedPayload } from '@schemas/tickets-api-types/types';
-import type { Workers } from './deps';
 
 /** The caller DutyDeadlines' commands run as (D103). */
 const dutyDeadlinesCaller: CoreCaller = { subject: 'tickets-api/DutyDeadlines', permissions: ['tickets.work'] };
@@ -52,7 +50,7 @@ const dutyDeadlinesCaller: CoreCaller = { subject: 'tickets-api/DutyDeadlines', 
  * the transaction that spends its claim, as the worker. The worker's main
  * runs them with runWorkers.
  */
-export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers: Workers, logger?: Logger): WorkerQueue[] {
+export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, notifier: Notifier, logger?: Logger): WorkerQueue[] {
   const deadlines = claimsOver(db, dutyDeadlineQueue);
   const changes = claimsOver(db, dutyChangeQueue);
   const events = claimsOver(db, dutyEventQueue);
@@ -107,10 +105,10 @@ export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers:
           id: claim.id,
           token: claim.token,
           attempt: claim.attempt,
-          handle: async (signal: AbortSignal) => {
+          handle: async () => {
             const run = await orm
               .withBehaviorCaller(dutyDeadlinesCaller)
-              .transaction(tx => tx.duty.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => dutyDeadlinesEvent(workers, tx as TicketsDbTx, claim.message, signal)));
+              .transaction(tx => tx.duty.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => dutyDeadlinesEvent(notifier, tx as TicketsDbTx, claim.message)));
             if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
           },
         })),
@@ -132,18 +130,42 @@ export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers:
  * as the method's types say. An event no method takes rejects, failing its
  * message, which is dead after its retries, for an operator.
  */
-async function dutyDeadlinesEvent(workers: Workers, tx: TicketsDbTx, message: DutyEvent, signal: AbortSignal): Promise<void> {
+async function dutyDeadlinesEvent(notifier: Notifier, tx: TicketsDbTx, message: DutyEvent): Promise<void> {
   if (message.useId === 'Recurrence' && message.kind === 'opened') {
-    return workers.dutyDeadlinesRecurrenceOpened({ key: message.rowKey, at: Number(message.at), payload: message.payload as unknown as DutyRecurrenceOpenedPayload }, tx, signal);
+    await notifier.fromBehaviorEvent(tx, 'Duty', 'recurrence', {
+      kind: message.kind,
+      key: String(message.rowKey),
+      at: Number(message.at),
+      payload: message.payload,
+    });
+    return;
   }
   if (message.useId === 'Recurrence' && message.kind === 'reminded') {
-    return workers.dutyDeadlinesRecurrenceReminded({ key: message.rowKey, at: Number(message.at), payload: message.payload as unknown as DutyRecurrenceRemindedPayload }, tx, signal);
+    await notifier.fromBehaviorEvent(tx, 'Duty', 'recurrence', {
+      kind: message.kind,
+      key: String(message.rowKey),
+      at: Number(message.at),
+      payload: message.payload,
+    });
+    return;
   }
   if (message.useId === 'Recurrence' && message.kind === 'due') {
-    return workers.dutyDeadlinesRecurrenceDue({ key: message.rowKey, at: Number(message.at), payload: message.payload as unknown as DutyRecurrenceDuePayload }, tx, signal);
+    await notifier.fromBehaviorEvent(tx, 'Duty', 'recurrence', {
+      kind: message.kind,
+      key: String(message.rowKey),
+      at: Number(message.at),
+      payload: message.payload,
+    });
+    return;
   }
   if (message.useId === 'Recurrence' && message.kind === 'missed') {
-    return workers.dutyDeadlinesRecurrenceMissed({ key: message.rowKey, at: Number(message.at), payload: message.payload as unknown as DutyRecurrenceMissedPayload }, tx, signal);
+    await notifier.fromBehaviorEvent(tx, 'Duty', 'recurrence', {
+      kind: message.kind,
+      key: String(message.rowKey),
+      at: Number(message.at),
+      payload: message.payload,
+    });
+    return;
   }
   throw new Error(`behavior worker DutyDeadlines: no Workers method takes event ${message.kind} of ${message.useId} on Duty ${message.rowKey} (D104)`);
 }

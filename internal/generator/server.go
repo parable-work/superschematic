@@ -670,12 +670,45 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, services []stack.Service, scaffolding, tsScaffolding, rustScaffolding map[string]bool) error {
 	// implemented are the workers of each API whose implementation runs
 	// them: @worker classes, and behavior workers whose table's behaviors
-	// emit events, whose methods take them.
+	// emit events not forwarded directly to the database's notifier (#713).
 	implemented := map[string][]ir.Worker{}
 	for _, svc := range services {
+		hasNotifier := false
+		if r.Options.LoadDependency != nil {
+			var dbs []string
+			if svc.AuthDB != nil {
+				dbs = append(dbs, svc.AuthDB.Name)
+			}
+			for _, dep := range svc.Dependencies {
+				if dep.Kind == ir.SchemaKindDB {
+					dbs = append(dbs, dep.Name)
+				}
+			}
+			for _, dbName := range dbs {
+				if dbSchema, err := r.Options.LoadDependency(dbName); err == nil && dbSchema != nil {
+					if dbSchema.UsesNotifications() && dbSchema.NotifierTable(ir.NotifierDispatch) != nil {
+						hasNotifier = true
+						break
+					}
+				}
+			}
+		}
 		for _, worker := range svc.Workers {
-			if worker.BehaviorWorker == nil || len(worker.Events) > 0 {
+			if worker.BehaviorWorker == nil {
 				implemented[svc.Name] = append(implemented[svc.Name], worker)
+				continue
+			}
+			var events []ir.BehaviorWorkerEvent
+			for _, event := range worker.Events {
+				if hasNotifier && apigen.NotifierBehaviorEvent(event.Behavior) {
+					continue
+				}
+				events = append(events, event)
+			}
+			if len(events) > 0 {
+				w := worker
+				w.Events = events
+				implemented[svc.Name] = append(implemented[svc.Name], w)
 			}
 		}
 	}

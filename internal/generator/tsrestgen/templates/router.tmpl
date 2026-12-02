@@ -726,6 +726,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // whole (D104): the repository runs it through the behaviors' core as a
   // command without a row, as the request's caller, and a refusal of the
   // core's is the problem of its status, code and message.
+{{- else if .Behavior.View }}
+  // {{ .Behavior.Type }}'s {{ .Behavior.Use }} view, a {{ .Behavior.Behavior }} (#713): the
+  // repository reads the caller's per-reader fields through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
 {{- else }}
   // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D103): the
   // repository runs it through the behaviors' core as the request's
@@ -741,6 +746,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if not .Behavior.Table }}
           request.path[{{ tsString .Behavior.Key.Name }}] as {{ .Behavior.Key.TSType }},
 {{- end }}
+{{- if not .Behavior.View }}
 {{- if and .HasInput .Behavior.Preconditions }}
           // The repository's parameters: the wire values of {{ .InputType }},
           // each optional member that is null left out and its preconditions
@@ -755,6 +761,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           request.input as never,
 {{- else }}
           {},
+{{- end }}
 {{- end }}
 {{- if .Behavior.Preconditions }}
           // The caller's preconditions, by use id, which the core checks

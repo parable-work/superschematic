@@ -35,6 +35,7 @@ import type {
   TicketCommentsListReactionsResult,
   TicketCommentsMarkReadResult,
   TicketCommentsPurgeResult,
+  TicketCommentsViewResult,
 } from '@schemas/fixture-comments-api-types/types';
 import {
   parseTicketCommentsDeleteMessageInputFromJSON,
@@ -94,7 +95,8 @@ export type OperationName =
   | 'commentsReopen'
   | 'commentsResolve'
   | 'commentsUnpin'
-  | 'commentsUnreact';
+  | 'commentsUnreact'
+  | 'commentsView';
 
 /** The operation table: what the schema declares about each route. */
 export const operationSpecs = {
@@ -299,6 +301,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseTicketCommentsUnreactInputFromJSON(parseTicketCommentsUnreactInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  commentsView: {
+    name: 'commentsView',
+    namespace: 'ticket-comments',
+    method: 'GET',
+    path: '/api/ticket/{id}/comments/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -740,6 +753,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.commentsUnreact,
       rateLimitPerMinute: rateLimits.commentsUnreact,
       timeoutSeconds: timeouts.commentsUnreact,
+    }
+  );
+  // Ticket's Comments view, a Comments (#713): the
+  // repository reads the caller's per-reader fields through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.commentsView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        options.orm.ticket.comments.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<TicketCommentsViewResult>,
+    options,
+    {
+      bodyLimitBytes: bodyLimits.commentsView,
+      rateLimitPerMinute: rateLimits.commentsView,
+      timeoutSeconds: timeouts.commentsView,
     }
   );
   // The MCP endpoint (outputs.api.mcp, D81): the visible @mcp tools at

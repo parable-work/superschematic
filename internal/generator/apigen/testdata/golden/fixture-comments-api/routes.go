@@ -244,6 +244,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/ticket/{id}/comments/unreact",
 			Handler: createTicketCommentsCommentsUnreactHandler(cfg.DB),
 		},
+		// Reads the caller's per-reader comments view on Ticket.
+		{
+			Method:  "GET",
+			Path:    "/ticket/{id}/comments/view",
+			Handler: createTicketCommentsCommentsViewHandler(cfg.DB),
+		},
 	}
 }
 
@@ -1336,6 +1342,48 @@ func createTicketCommentsCommentsUnreactHandler(db orm.DatabaseInterface) gohttp
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result types.TicketCommentsCommentMessage
 		if err := runBehaviorOperation(r.Context(), db.GetTicketRepository().Comments().Unreact, Id, input, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createTicketCommentsCommentsViewHandler creates a handler for GET /api/ticket/{id}/comments/view
+//
+// Reads the caller's per-reader comments view on Ticket.
+//
+// It reads Ticket's Comments per-reader view, a Comments (#713),
+// through the ORM of fixture-comments-db, which runs it through the behaviors' core
+// as the caller: no implementation method serves it.
+func createTicketCommentsCommentsViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.TicketCommentsViewResult
+		if err := runBehaviorView(r.Context(), db.GetTicketRepository().Comments().View, Id, &result); err != nil {
 			respondBehaviorError(w, r, err)
 			return
 		}

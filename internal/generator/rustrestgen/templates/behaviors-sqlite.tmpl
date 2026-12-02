@@ -17,6 +17,10 @@
 //! An operation of a table as a whole (D104), routed with no key, calls
 //! `run_table_operation`, which the core runs as a command without a row.
 {{- end }}
+{{- if .HasViewBehaviorOperations }}
+//! A behavior's per-reader view (#713), routed with the row's key alone,
+//! calls `run_view`, which reads the caller's fields through the core's read.
+{{- end }}
 {{- end }}
 {{- range $i, $w := .BehaviorWorkers }}
 {{- if or $i $.HasBehaviorOperations }}
@@ -25,7 +29,7 @@
 {{ $w.SQLiteModuleDoc $.SchemaName $.BehaviorDatabase }}
 {{- end }}
 
-{{ if or .EmitsEvents .HasBehaviorOperations -}}
+{{ if or .HasUserEvents .HasBehaviorOperations -}}
 use std::sync::{Arc, OnceLock};
 {{- else -}}
 use std::sync::OnceLock;
@@ -36,11 +40,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 {{ if .HasBehaviorOperations }}
 use http::StatusCode;
 {{- end }}
-{{- if or .HasBehaviorOperations .EmitsEvents }}
+{{- if or .HasBehaviorOperations .HasUserEvents }}
 use serde::de::DeserializeOwned;
 {{- end }}
 use serde::Serialize;
-{{- if or .HasBehaviorPreconditions .EmitsEvents }}
+{{- if or .HasBehaviorPreconditions .HasUserEvents }}
 use serde_json::{Map, Value};
 {{- else }}
 use serde_json::Value;
@@ -193,6 +197,45 @@ where
         .await;
     answer(ran)
 }
+{{- if .HasViewBehaviorOperations }}
+
+/// Reads the caller's per-reader fields of the use `use_id` on the row of
+/// `type_name` whose key is `key` (#713), on a reading connection of the
+/// file, as the request's caller, through the core's read action. Its
+/// refusals and failures are answered as `run_operation`'s.
+pub(crate) async fn run_view<K, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+    let caller = caller(ctx);
+    let (type_name, use_id) = (type_name.to_owned(), use_id.to_owned());
+    let ran = behaviors
+        .db
+        .read_async(move |connection| {
+            let host = Host::new(core(), layout());
+            let mut read = sqlite::run_read(&host, connection, &type_name, &key, caller)
+                .map_err(Failure::Rules)?;
+            Ok::<Value, Failure>(
+                read.remove(&use_id)
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| Value::Object(Default::default())),
+            )
+        })
+        .await;
+    answer(ran)
+}
+{{- end }}
 {{- if .HasTableBehaviorOperations }}
 
 /// Runs `operation` of the use `use_id` on the table of `type_name` as a
@@ -373,7 +416,7 @@ fn host_at(now: SystemTime) -> Host<'static> {
     Host::new(core(), layout()).with_clock(move || at)
 }
 {{- end }}
-{{- if .EmitsEvents }}
+{{- if .HasUserEvents }}
 
 /// What an event handler of the API's Workers runs in (D104, D116): the
 /// transaction of {{ .BehaviorDatabase }}'s SQLite file its event's message is spent
@@ -451,12 +494,14 @@ fn unconverted(err: serde_json::Error) -> Error {
 {{- end }}
 
 {{- range $w := .BehaviorWorkers }}
+{{- if $w.NeedsCaller }}
 
 /// The caller {{ $w.Name }}'s commands run as (D103): the worker, not a user,
 /// holding the permissions its @behaviorWorker grants.
 fn {{ $w.CallerFunc }}() -> Caller {
 {{ $w.BehaviorWorkerCaller }}
 }
+{{- end }}
 
 {{ $w.SQLiteWorkerDoc $.BehaviorDatabase }}
 {{ $w.SQLiteWorkerSignature }}
@@ -467,7 +512,7 @@ fn {{ $w.CallerFunc }}() -> Caller {
 {{- range $q := $w.BehaviorQueues }}
 {{- if $q.Events }}
     let handle = move |unit: &Unit<'_>, claimed: Claimed<{{ $q.Queue }}>, now: SystemTime| {
-        {{ $q.Handler }}(unit, workers.as_ref(), claimed, now)
+        {{ $q.Handler }}(unit, {{ if $w.NeedsWorkers }}workers.as_ref(), {{ end }}{{ if $w.Notifies }}&notifier, {{ end }}claimed, now)
     };
     let worker = worker.queue_in_unit({{ $w.SQLiteQueueVar $q }}, handle)?;
 {{- else }}
@@ -479,6 +524,15 @@ fn {{ $w.CallerFunc }}() -> Caller {
 {{- range $q := $w.BehaviorQueues }}
 {{- if $q.Events }}
 
+{{ if $w.Notifies -}}
+/// Spends a claimed event of {{ $w.Behavior.Table }} in the unit its drain runs it in and
+/// hands it to {{ if $w.NeedsWorkers }}the Workers method or notifier{{ else }}the notifier{{ end }} of its use and kind (D104, #713):
+/// the handler's writes and the message's completion commit together or not
+/// at all. A claim lost runs nothing, which it logs; a handler error, an
+/// unhandled event and a failure of the database roll the unit back and fail
+/// the message, which the queue retries after its backoff until its retries
+/// are spent.
+{{- else -}}
 /// Spends a claimed event of {{ $w.Behavior.Table }} in the unit its drain runs it in and
 /// hands it to the Workers method of its use and kind, as the worker (D104):
 /// the method's writes and the message's completion commit together or not
@@ -487,7 +541,8 @@ fn {{ $w.CallerFunc }}() -> Caller {
 /// takes and a failure of the database roll the unit back and fail the
 /// message, which the queue retries after its backoff until its retries are
 /// spent.
-{{ $q.SQLiteHandlerSignature }}
+{{- end }}
+{{ $w.SQLiteHandlerSignature $q }}
     let claim = Claim {
         id: claimed.id.clone(),
         token: claimed.token.clone(),
@@ -502,25 +557,59 @@ fn {{ $w.CallerFunc }}() -> Caller {
         );
         return Ok(());
     }
+{{- if $w.NeedsWorkers }}
     let run = EventRun {
         unit: *unit,
         caller: {{ $w.CallerFunc }}(),
         now,
     };
-    block_on({{ $w.EventDispatchFunc }}(workers, &run, &claimed.message))
+{{ $w.SQLiteEventDispatchCall }}
+{{- else }}
+{{ $w.SQLiteEventDispatchCall }}
+{{- end }}
 }
 
+{{ if $w.Notifies -}}
+/// Hands an event of {{ $w.Behavior.Table }}'s event queue to {{ if $w.NeedsWorkers }}the Workers method or notifier{{ else }}the notifier{{ end }} of its use
+/// and kind (D104, #713). An unhandled event fails its message, which is dead
+/// after its retries, for an operator.
+{{- else -}}
 /// Hands an event of {{ $w.Behavior.Table }}'s event queue to the Workers method of its use
 /// and kind (D104), the event read as the method's type through serde_json.
 /// An event no method takes fails its message, which is dead after its
 /// retries, for an operator.
-async fn {{ $w.EventDispatchFunc }}(
+{{- end }}
+{{ if $w.NeedsWorkers }}async {{ end }}fn {{ $w.EventDispatchFunc }}(
+{{- if $w.NeedsWorkers }}
     workers: &dyn crate::Workers,
+{{- end }}
+{{- if $w.Notifies }}
+    notifier: &Notifier,
+{{- end }}
+{{- if $w.NeedsWorkers }}
     run: &EventRun<'_>,
+{{- else }}
+    unit: &Unit<'_>,
+{{- end }}
     message: &{{ $q.Queue }},
 ) -> Result<(), BoxError> {
     let event = event_of(message)?;
     match (event.use_id.as_str(), event.kind.as_str()) {
+{{- range $w.NotifierEventHandlers }}
+        ({{ rustString .Use }}, {{ rustString .Kind }}) => {
+            {{ if $w.NeedsWorkers }}run{{ else }}unit{{ end }}.with(|connection| {
+                notifier.from_behavior_event_sqlite(
+                    connection,
+                    {{ rustString .Table }},
+                    {{ rustString .Member }},
+                    event.kind.as_str(),
+                    event.key.as_str(),
+                    event.payload.as_ref(),
+                )
+            })?;
+            Ok(())
+        }
+{{- end }}
 {{- range $w.EventHandlers }}
         ({{ rustString .Use }}, {{ rustString .Kind }}) => {
             let typed = serde_json::from_value(event.event)?;
@@ -543,7 +632,7 @@ async fn {{ $w.EventDispatchFunc }}(
 /// lost runs nothing, which it logs; a refusal or a failure of the database
 /// rolls the unit back and fails the message, which the queue retries after
 /// its backoff.
-{{ $q.SQLiteHandlerSignature }}
+{{ $w.SQLiteHandlerSignature $q }}
     let change = change_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -570,7 +659,7 @@ async fn {{ $w.EventDispatchFunc }}(
 /// vetoes is released, due again in a minute, each of which it logs; a
 /// refusal or a failure of the database rolls the unit back and fails the
 /// message, which the queue retries after its backoff.
-{{ $q.SQLiteHandlerSignature }}
+{{ $w.SQLiteHandlerSignature $q }}
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -630,7 +719,12 @@ struct EventMessage {
     use_id: String,
     kind: String,
     key: String,
+{{- if .HasUserEvents }}
     event: Value,
+{{- end }}
+{{- if .HasNotifierEvents }}
+    payload: Option<Value>,
+{{- end }}
 }
 
 fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
@@ -649,14 +743,23 @@ fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
         .remove("rowKey")
         .filter(|key| !key.is_null())
         .ok_or("an event's message has no rowKey")?;
+{{- if .HasUserEvents }}
     let at = fields
         .remove("at")
         .filter(Value::is_number)
         .ok_or("an event's message has no at")?;
+{{- end }}
     let key = match &row_key {
         Value::String(key) => key.clone(),
         other => other.to_string(),
     };
+{{- if and .HasUserEvents .HasNotifierEvents }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+    let mut event = Map::new();
+    event.insert("key".to_owned(), row_key);
+    event.insert("at".to_owned(), at);
+    event.insert("payload".to_owned(), payload.clone().unwrap_or(Value::Null));
+{{- else if .HasUserEvents }}
     let mut event = Map::new();
     event.insert("key".to_owned(), row_key);
     event.insert("at".to_owned(), at);
@@ -664,11 +767,19 @@ fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
         "payload".to_owned(),
         fields.remove("payload").unwrap_or(Value::Null),
     );
+{{- else }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+{{- end }}
     Ok(EventMessage {
         use_id,
         kind,
         key,
+{{- if .HasUserEvents }}
         event: Value::Object(event),
+{{- end }}
+{{- if .HasNotifierEvents }}
+        payload,
+{{- end }}
     })
 }
 {{- end }}

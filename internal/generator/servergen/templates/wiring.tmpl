@@ -44,7 +44,7 @@ exactly as a server does.
 	"go.uber.org/zap"
 {{ range .APIs }}
 	{{ .Package }} "{{ .Module }}"
-{{- if or (not $.BehaviorWorker) $.EventWorker }}
+{{- if or (not $.BehaviorWorker) (and $.EventWorker (or $.Worker.Behavior.NeedsWorkers (and .Wiring .Wiring.Constructs))) }}
 	{{ .Impl }} "{{ .Import }}"
 {{- end }}
 {{- end }}

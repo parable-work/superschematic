@@ -64,6 +64,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/ticket/{id}/comments/resolve` | `ticket-comments.commentsResolve` (behavior: Ticket.Comments, a Comments) | authenticated |
 | `POST` | `/api/ticket/{id}/comments/unpin` | `ticket-comments.commentsUnpin` (behavior: Ticket.Comments, a Comments) | authenticated |
 | `POST` | `/api/ticket/{id}/comments/unreact` | `ticket-comments.commentsUnreact` (behavior: Ticket.Comments, a Comments) | authenticated |
+| `GET` | `/api/ticket/{id}/comments/view` | `ticket-comments.commentsView` (behavior: Ticket.Comments, a Comments) | authenticated |
 
 ## Usage
 

@@ -731,6 +731,13 @@ func checkBehaviorOperationsMCPTargets(set *ir.OperationSet, td *ir.TypeDef, reg
 			canonical[expanded] = dotted
 			canonicalList = append(canonicalList, dotted)
 		}
+		if behaviorops.HasView(decl) {
+			dotted := use + "." + behaviorops.ViewOperation
+			expanded := behaviorops.OperationName(use, behaviorops.ViewOperation)
+			canonical[dotted] = dotted
+			canonical[expanded] = dotted
+			canonicalList = append(canonicalList, dotted)
+		}
 	}
 	slices.Sort(useList)
 	slices.Sort(canonicalList)
