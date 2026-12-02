@@ -1325,7 +1325,7 @@ fn titled<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
         let title = metadata(cx).await?.title().map(|title| title.resolve(cx).into_owned());
         let mut response = next.run(cx, body).await?;
         if let Some(title) = title {
-            response.headers_mut().insert("x-title", HeaderValue::from_str(&title).unwrap());
+            response.headers_mut().insert("x-title", HeaderValue::from_bytes(title.as_bytes()).unwrap());
         }
         Ok(response)
     })

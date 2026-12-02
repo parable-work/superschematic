@@ -429,6 +429,20 @@ func TestOAuthParityVectors(t *testing.T) {
 				PublicBaseURL string `json:"publicBaseUrl"`
 			} `json:"want"`
 		} `json:"config"`
+		PublicBases []struct {
+			Configured string  `json:"configured"`
+			URL        string  `json:"url"`
+			Host       string  `json:"host"`
+			Prefix     *string `json:"prefix"`
+			Want       string  `json:"want"`
+		} `json:"publicBases"`
+		Metadata []struct {
+			Options struct {
+				Base string `json:"base"`
+			} `json:"options"`
+			Challenge             string `json:"challenge"`
+			InvalidTokenChallenge string `json:"invalidTokenChallenge"`
+		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("parse %s: %v", oauthParityPath, err)
@@ -481,6 +495,29 @@ func TestOAuthParityVectors(t *testing.T) {
 			}
 			if got := cfg.WithDefaults().OAuth.PublicBaseURL; got != c.Want.PublicBaseURL {
 				t.Errorf("%s: publicBaseUrl = %q, want %q", c.Name, got, c.Want.PublicBaseURL)
+			}
+		}
+	})
+
+	t.Run("publicBases", func(t *testing.T) {
+		for _, c := range file.PublicBases {
+			prefix := ""
+			if c.Prefix != nil {
+				prefix = *c.Prefix
+			}
+			if got := identity.PublicBaseOf(c.Configured, c.URL, c.Host, prefix); got != c.Want {
+				t.Errorf("PublicBaseOf(%q, %q, %q, %q) = %q, want %q", c.Configured, c.URL, c.Host, prefix, got, c.Want)
+			}
+		}
+	})
+
+	t.Run("challenges", func(t *testing.T) {
+		for _, c := range file.Metadata {
+			if got := identity.BearerChallenge(c.Options.Base, false); got != c.Challenge {
+				t.Errorf("BearerChallenge(%q, false) = %q, want %q", c.Options.Base, got, c.Challenge)
+			}
+			if got := identity.BearerChallenge(c.Options.Base, true); got != c.InvalidTokenChallenge {
+				t.Errorf("BearerChallenge(%q, true) = %q, want %q", c.Options.Base, got, c.InvalidTokenChallenge)
 			}
 		}
 	})

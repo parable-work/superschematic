@@ -15,7 +15,7 @@ repository = "https://github.com/parable-work/superschematic"
 
 [dependencies]
 async-trait = "0.1.89"
-axum = { version = "0.8.9", features = ["json"], optional = true }
+axum = { version = "0.8.9", features = ["json", "multipart"], optional = true }
 base64 = "0.22.1"
 # A bucket's chunks (D54), whole requests and responses of Api::handle (D116),
 # and with the postgres feature the buffer a queue's text parameter writes

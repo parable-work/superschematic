@@ -82,6 +82,17 @@ use {{ .RuntimeCrateIdent }}::Authenticator;
 {{- if .IdentityEndpoints }}
 use {{ .RuntimeCrateIdent }}::identity;
 {{- end }}
+{{- if .HasFileUploads }}
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::decode_uploads_server;
+use {{ .RuntimeCrateIdent }}::{
+    check_upload_input, decode_uploads_bytes, parse_upload_input, required_upload_input,
+    upload_body_limit_bytes, DecodedUpload, UploadFieldSpec, DEFAULT_BODY_LIMIT,
+};
+{{- end }}
+{{- if .HasFileDownloads }}
+use {{ .RuntimeCrateIdent }}::{download_bytes_response, FileSpec};
+{{- end }}
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -502,10 +513,17 @@ fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName
         {{ .Sort.Field }}: {{ .ArgsName }}::SORT.resolve({{ .ArgsName }}::SORT.query(query)?)?,
 {{- end }}
 {{- with .Input }}
+{{- if $endpoint.Uploads }}
+        input: {{ if .Required }}required_upload_input(decoded, {{ $endpoint.ArgsName }}::UPLOADS, {{ .PrepareOption }}, {{ .UnknownFieldsExpr }}){{ else }}parse_upload_input(decoded, false, {{ $endpoint.ArgsName }}::UPLOADS, {{ .PrepareOption }}, {{ .UnknownFieldsExpr }}){{ end }}?,
+{{- else }}
         input: {{ if .Required }}required_input{{ else }}input{{ end }}({{ if $endpoint.BodyArgs }}body.clone(){{ else }}body{{ end }}, {{ .Parse }})?,
 {{- end }}
+{{- end }}
+{{- if .Uploads }}
+        files: decoded.files.clone(),
+{{- end }}
 {{- range .BodyArgs }}
-        {{ .Field }}: {{ .Spec }}.{{ if .KeepNull }}body_keep_null{{ else }}body{{ end }}(body_fields(body.as_ref(), {{ $endpoint.BodyRequired }})?)?,
+        {{ .Field }}: {{ .Spec }}.{{ if .KeepNull }}body_keep_null{{ else }}body{{ end }}(body_fields({{ if $endpoint.Uploads }}decoded.body.as_ref(){{ else }}body.as_ref(){{ end }}, {{ $endpoint.BodyRequired }})?)?,
 {{- end }}
     })
 }
@@ -572,6 +590,14 @@ impl {{ .ArgsName }} {
     /// `{{ .Field }}` to it.
     pub const SORT: SortSpec = {{ .SpecExpr }};
 {{ end }}
+{{- if .Uploads }}
+    /// The route's multipart file upload fields (D81), in input field order.
+    pub const UPLOADS: &'static [UploadFieldSpec] = &[
+{{- range .Uploads }}
+        {{ .SpecExpr }},
+{{- end }}
+    ];
+{{ end }}
     /// Checks arguments a caller built, in-process rather than in a
     /// request, as the router checks a request's: each by its parameter's
 {{- if and .Filter .Page }}
@@ -603,7 +629,17 @@ impl {{ .ArgsName }} {
         Self::SORT.check(&self.{{ .Sort.Field }})?;
 {{- end }}
 {{- with .Input }}
-{{- if .Prepare }}
+{{- if $endpoint.Uploads }}
+{{- if .Required }}
+        check_upload_input(&self.input, Self::UPLOADS, &self.files, {{ .PrepareOption }})?;
+{{- else }}
+        if let Some(input) = &self.input {
+            check_upload_input(input, Self::UPLOADS, &self.files, {{ .PrepareOption }})?;
+        } else {
+            {{ $.RuntimeCrateIdent }}::upload::check_uploads(Self::UPLOADS, &self.files)?;
+        }
+{{- end }}
+{{- else if .Prepare }}
 {{- if .Required }}
         check_input(&self.input, {{ .Prepare }})?;
 {{- else }}
@@ -611,6 +647,10 @@ impl {{ .ArgsName }} {
             check_input(input, {{ .Prepare }})?;
         }
 {{- end }}
+{{- end }}
+{{- else }}
+{{- if .Uploads }}
+        {{ $.RuntimeCrateIdent }}::upload::check_uploads(Self::UPLOADS, &self.files)?;
 {{- end }}
 {{- end }}
 {{- range .BodyArgs }}
@@ -621,6 +661,11 @@ impl {{ .ArgsName }} {
 }
 {{- end }}
 
+{{- if .Download }}
+
+static {{ .DownloadConst }}: FileSpec = {{ .DownloadSpecExpr }};
+{{- end }}
+
 async fn run_{{ .SnakeName }}(
     state: &RouterState,
     ctx: RequestContext,
@@ -629,6 +674,10 @@ async fn run_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Table .Table.Input }}
     raw: Option<Value>,
+{{- end }}
+{{- if .Download }}
+    method: &Method,
+    request_headers: &HeaderMap,
 {{- end }}
     request_id: Option<&str>,
 ) -> http::Response<Bytes> {
@@ -711,12 +760,19 @@ async fn run_{{ .SnakeName }}(
         .await{{ if and .Page .Page.Sort }}
         .and_then(|listed| listed.bind(&page)){{ end }};
 {{- end }}
+{{- if .Download }}
+    download_bytes_response(result, &{{ .DownloadConst }}, method, request_headers, request_id)
+{{- else }}
     operation_bytes_response(result, request_id)
+{{- end }}
 }
 
 #[cfg(feature = "server")]
 async fn handle_{{ .SnakeName }}(
     State(state): State<Arc<RouterState>>,
+{{- if .Download }}
+    method: Method,
+{{- end }}
     headers: HeaderMap,
 {{- if .AllowsService }}
     principal: Option<Extension<Principal>>,
@@ -756,7 +812,12 @@ async fn handle_{{ .SnakeName }}(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-{{- if .ReadsBody }}
+{{- if .Uploads }}
+    let decoded = match decode_uploads_server(&headers, body, {{ .ArgsName }}::UPLOADS).await {
+        Ok(decoded) => decoded,
+        Err(err) => return error_response(err),
+    };
+{{- else if .ReadsBody }}
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
     // servers read it; an empty body is none.
     let body = match json_body(body) {
@@ -766,7 +827,7 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if and (or .AllowsService .RequiresAuth) .ReadsBody }}
     let gate_body = if state.route_gate.is_some() {
-        body.clone()
+        {{ if .Uploads }}decoded.body.clone(){{ else }}body.clone(){{ end }}
     } else {
         None
     };
@@ -826,6 +887,10 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Table .Table.Input }}
         raw,
+{{- end }}
+{{- if .Download }}
+        &method,
+        &headers,
 {{- end }}
         request_id.as_deref(),
     )
@@ -930,7 +995,12 @@ async fn dispatch_{{ .SnakeName }}(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-{{- if .ReadsBody }}
+{{- if .Uploads }}
+        let decoded = match decode_uploads_bytes(&parts.headers, &body, {{ .ArgsName }}::UPLOADS) {
+            Ok(decoded) => decoded,
+            Err(err) => return error_bytes_response(err),
+        };
+{{- else if .ReadsBody }}
         let body = match json_body_bytes(&body) {
             Ok(body) => body,
             Err(err) => return error_bytes_response(err),
@@ -940,7 +1010,7 @@ async fn dispatch_{{ .SnakeName }}(
 {{- end }}
 {{- if and (or .AllowsService .RequiresAuth) .ReadsBody }}
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            {{ if .Uploads }}decoded.body.clone(){{ else }}body.clone(){{ end }}
         } else {
             None
         };
@@ -995,6 +1065,10 @@ async fn dispatch_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Table .Table.Input }}
             raw,
+{{- end }}
+{{- if .Download }}
+            &parts.method,
+            &parts.headers,
 {{- end }}
             request_id.as_deref(),
         )

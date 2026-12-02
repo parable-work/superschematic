@@ -53,7 +53,7 @@ use axum::response::Response;
 {{- if .ChecksEndUsers }}
 use http::request::Parts;
 {{- end }}
-{{- if .HasPages }}
+{{- if or .HasPages .HasFileDownloads }}
 use {{ .CrateIdent }}::runtime;
 {{- end }}
 {{- with .EventRunUse }}

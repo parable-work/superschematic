@@ -48,6 +48,12 @@ type EndpointInfo struct {
 	// Input is the operation's input type, read from the body; nil without
 	// one.
 	Input *InputInfo
+	// Uploads are the operation's multipart file upload fields (D81), in
+	// input field order; empty when the operation takes no file parts.
+	Uploads []UploadFieldInfo
+	// Download is the operation's FileDownload<C> result spec (D81, D141),
+	// nil for JSON operations.
+	Download *ir.FileDownloadDef
 	// Page is the operation's @paginated (D60), nil for every other: its
 	// Args carry the page asked for, read from the cursor and limit query
 	// parameters, and it returns a page of the list it declares.
@@ -301,11 +307,81 @@ func (s SortInfo) SpecExpr() string {
 	return fmt.Sprintf("SortSpec::new(%s, &[%s], %s)", rustString(s.Param), strings.Join(fields, ", "), rustString(s.Default))
 }
 
+// UploadFieldInfo describes one multipart file field of an operation (D81).
+type UploadFieldInfo struct {
+	Name         string
+	Required     bool
+	MaxBytes     int64
+	ContentTypes []string
+	Extensions   []string
+}
+
+// SpecExpr renders this field as a Rust UploadFieldSpec literal.
+func (u UploadFieldInfo) SpecExpr() string {
+	types := make([]string, len(u.ContentTypes))
+	for i, ct := range u.ContentTypes {
+		types[i] = rustString(ct)
+	}
+	exts := make([]string, len(u.Extensions))
+	for i, ext := range u.Extensions {
+		exts[i] = rustString(ext)
+	}
+	return fmt.Sprintf(
+		"UploadFieldSpec { name: %s, required: %t, max_bytes: %d, content_types: &[%s], extensions: &[%s] }",
+		rustString(u.Name),
+		u.Required,
+		u.MaxBytes,
+		strings.Join(types, ", "),
+		strings.Join(exts, ", "),
+	)
+}
+
+// DownloadConst is the router static holding this operation's FileSpec.
+func (e EndpointInfo) DownloadConst() string {
+	return e.ConstName() + "_DOWNLOAD"
+}
+
+// DownloadSpecExpr renders this operation's FileDownload as a Rust FileSpec literal.
+func (e EndpointInfo) DownloadSpecExpr() string {
+	d := e.Download
+	if d == nil {
+		return ""
+	}
+	contentTypes := make([]string, len(d.ContentTypes))
+	for i, ct := range d.ContentTypes {
+		contentTypes[i] = rustString(ct)
+	}
+	optStr := func(s string) string {
+		if s == "" {
+			return "None"
+		}
+		return fmt.Sprintf("Some(%s)", rustString(s))
+	}
+	sandbox := d.Sandbox != nil
+	var allow []string
+	if d.Sandbox != nil {
+		allow = make([]string, len(d.Sandbox.Allow))
+		for i, tok := range d.Sandbox.Allow {
+			allow[i] = rustString(tok)
+		}
+	}
+	return fmt.Sprintf(
+		"FileSpec { content_type: %s, content_types: &[%s], filename: %s, disposition: %s, cache_control: %s, sandbox: %t, sandbox_allow: &[%s] }",
+		rustString(d.ContentType),
+		strings.Join(contentTypes, ", "),
+		optStr(d.Filename),
+		optStr(d.Disposition),
+		optStr(d.CacheControl),
+		sandbox,
+		strings.Join(allow, ", "),
+	)
+}
+
 // HasArgs reports whether the implementation method takes an Args struct:
 // a paged operation's holds its page, an unpaged sorted one's its sort,
 // and a filtered one's its filter, even without another argument.
 func (e EndpointInfo) HasArgs() bool {
-	return e.Input != nil || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
+	return e.Input != nil || len(e.Uploads) > 0 || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
 }
 
 // ReadsQuery reports whether the handler's decode function reads the query
@@ -331,9 +407,10 @@ func (e EndpointInfo) DecodeSteps() string {
 }
 
 // ReadsBody reports whether the handler reads the request body: for the
-// input, which the Go router reads on any method, or for scalar arguments.
+// input, which the Go router reads on any method, for file uploads, or for
+// scalar arguments.
 func (e EndpointInfo) ReadsBody() bool {
-	return e.Input != nil || len(e.BodyArgs) > 0
+	return e.Input != nil || len(e.Uploads) > 0 || len(e.BodyArgs) > 0
 }
 
 // DecodeParams are the parameters of the handler's decode function, one
@@ -346,7 +423,9 @@ func (e EndpointInfo) DecodeParams() []string {
 	if e.ReadsQuery() {
 		params = append(params, "query: &QueryValues")
 	}
-	if e.ReadsBody() {
+	if len(e.Uploads) > 0 {
+		params = append(params, "decoded: &DecodedUpload")
+	} else if e.ReadsBody() {
 		params = append(params, "body: Option<Value>")
 	}
 	return params
@@ -361,7 +440,9 @@ func (e EndpointInfo) DecodeCall() string {
 	if e.ReadsQuery() {
 		args = append(args, "&query")
 	}
-	if e.ReadsBody() {
+	if len(e.Uploads) > 0 {
+		args = append(args, "&decoded")
+	} else if e.ReadsBody() {
 		args = append(args, "body")
 	}
 	return strings.Join(args, ", ")
@@ -379,10 +460,10 @@ func (e EndpointInfo) HasPathCaptures() bool {
 }
 
 // HasControls reports whether the route has a traffic control, needs a
-// caller, runs the service step or keeps idempotency keys: build_router
-// applies RouteControls to it.
+// caller, runs the service step, uploads files, or keeps idempotency keys:
+// build_router applies RouteControls to it.
 func (e EndpointInfo) HasControls() bool {
-	return e.RequiresAuth || e.ServiceStep || e.RateLimit > 0 || e.BodyLimit > 0 || e.Timeout > 0 || e.Idempotent != nil
+	return e.RequiresAuth || e.ServiceStep || e.RateLimit > 0 || e.BodyLimit > 0 || len(e.Uploads) > 0 || e.Timeout > 0 || e.Idempotent != nil
 }
 
 // AutonomyClassExpr is the Rust Option<&'static str> expression for the
@@ -462,6 +543,8 @@ func (e EndpointInfo) controlCalls(limits, authenticator, serviceAuthenticator s
 	}
 	if e.BodyLimit > 0 {
 		calls = append(calls, fmt.Sprintf(".body_limit_megabytes(%d)", e.BodyLimit))
+	} else if len(e.Uploads) > 0 {
+		calls = append(calls, fmt.Sprintf(".body_limit_bytes(upload_body_limit_bytes(%s::UPLOADS, DEFAULT_BODY_LIMIT))", e.ArgsName))
 	}
 	if e.ServiceStep {
 		calls = append(calls, e.serviceCall(serviceAuthenticator))
@@ -755,6 +838,28 @@ func (o *APIOutput) HasFilters() bool {
 	return false
 }
 
+// HasFileUploads reports whether a mounted operation accepts multipart file
+// uploads (D81).
+func (o *APIOutput) HasFileUploads() bool {
+	for _, endpoint := range o.Endpoints {
+		if len(endpoint.Uploads) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// HasFileDownloads reports whether a mounted operation returns a FileDownload
+// (D81, D141).
+func (o *APIOutput) HasFileDownloads() bool {
+	for _, endpoint := range o.Endpoints {
+		if endpoint.Download != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // pages reports whether one of endpoints pages.
 func pages(endpoints []EndpointInfo) bool {
 	for _, endpoint := range endpoints {
@@ -863,6 +968,17 @@ func (n NamespaceOutput) UsesTypes() bool {
 // type names the runtime (D60).
 func (n NamespaceOutput) HasPages() bool {
 	return pages(n.Endpoints)
+}
+
+// HasDownloads reports whether a method of the namespace returns a
+// FileDownload, whose type names the runtime (D81).
+func (n NamespaceOutput) HasDownloads() bool {
+	for _, endpoint := range n.Endpoints {
+		if endpoint.Download != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // ArgsNames are the Args structs the namespace's methods take.
@@ -1113,23 +1229,13 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		if endpoint.Encrypted && !endpoint.ManualRouteRegistration {
 			return nil, fmt.Errorf("rustrestgen: operation %s.%s is encrypted (an Encrypted operation set, @encrypted, or an EncryptedField<T> result or argument); the Rust router has no decryption step, declare it @manualRouteRegistration and add its route in the service, which decrypts the payload", endpoint.Namespace, endpoint.Name)
 		}
-		// The Go and TypeScript routers read a file upload's multipart body
-		// and answer a FileDownload's file (D81). The Rust router's handlers
-		// take and answer JSON, so axum would answer every upload 415; the
-		// service mounts the route and reads the body or answers the file.
-		if endpoint.HasFileUpload && !endpoint.ManualRouteRegistration {
-			return nil, fmt.Errorf("rustrestgen: operation %s.%s uploads files; the Rust router has no multipart step yet (the Go and TypeScript routers read one, D81), declare it @manualRouteRegistration and add its route in the service, which reads the multipart body, or serve the API in Go or TypeScript; support follows", endpoint.Namespace, endpoint.Name)
-		}
-		if endpoint.FileDownload != nil && !endpoint.ManualRouteRegistration {
-			return nil, fmt.Errorf("rustrestgen: operation %s.%s answers a FileDownload; the Rust router answers JSON only yet (the Go and TypeScript routers answer the file, D81), declare it @manualRouteRegistration and answer the file in the service, or serve the API in Go or TypeScript; support follows", endpoint.Namespace, endpoint.Name)
-		}
 		info := endpointInfo(endpoint, output.HasServiceCallers)
 		if info.WebhookProvider != "" {
 			webhookProviders[info.WebhookProvider] = struct{}{}
 		}
 		output.HasAuth = output.HasAuth || info.RequiresAuth
-		output.HasControls = output.HasControls || info.HasControls()
 		if endpoint.ManualRouteRegistration {
+			output.HasControls = output.HasControls || info.HasControls()
 			output.ManualEndpoints = append(output.ManualEndpoints, info)
 			continue
 		}
@@ -1138,6 +1244,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		if err := b.params(endpoint, &info); err != nil {
 			return nil, err
 		}
+		output.HasControls = output.HasControls || info.HasControls()
 		// A behavior operation's handler runs it through the behaviors'
 		// core (D103): its namespace has no method for it, and a namespace
 		// of behavior operations alone no trait.

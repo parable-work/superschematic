@@ -679,6 +679,19 @@ func (r run) generateTypeScriptAPI() error {
 				return err
 			}
 		}
+		if subdir := r.Outputs.API.ScaffoldsOutputDir; subdir != "" {
+			scaffoldsDir := filepath.Join(r.Options.ServicePath, subdir)
+			var scaffolds *codegen.ScaffoldResult
+			if err := r.measure("output.api.write-scaffolds", func() error {
+				var err error
+				scaffolds, err = tsrestgen.WriteScaffolds(output, scaffoldsDir)
+				return err
+			}); err != nil {
+				return fmt.Errorf("generator: typescript api scaffolds for %s: %w", r.Config.Name, err)
+			}
+			r.Logf("  + api scaffolds: %d created, %d skipped (existing) in %s\n",
+				len(scaffolds.Generated), len(scaffolds.Skipped), scaffoldsDir)
+		}
 	}
 
 	if envOutput == nil || (envOutput.TypeName == "" && len(envOutput.Derived) == 0 && envOutput.ListedCallersField == "" && !envOutput.ClientVersions) {

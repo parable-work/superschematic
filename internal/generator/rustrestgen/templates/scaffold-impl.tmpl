@@ -1,7 +1,7 @@
 //! {{ .Endpoint.Namespace }}.{{ .Endpoint.Name }}: `{{ toUpper .Endpoint.Method }} {{ .Endpoint.Path }}`.
 //! NOTE: Generated once and never overwritten.
 
-{{- if .Endpoint.Page }}
+{{- if or .Endpoint.Page .Endpoint.Download }}
 use {{ .CrateIdent }}::runtime;
 {{- end }}
 {{- if .Endpoint.UsesTypes }}

@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use crate::errors::SDKError;
-use crate::runtime::{BinaryStream, MultipartBody, RequestInterceptor, RequestOptions};
+use crate::runtime::{BinaryStream, {{if .HasFileDownloads}}FileDownload, {{end}}MultipartBody, RequestInterceptor, RequestOptions};
 
 /// How long the client keeps an idle connection for reuse, until a server
 /// states a shorter time. reqwest keeps one for 90 seconds by default,
@@ -276,6 +276,28 @@ struct ResponseText {
     headers: HeaderMap,
     body: String,
 }
+{{- if .HasFileDownloads}}
+
+async fn decode_file_response(response: reqwest::Response) -> Result<FileDownload, SDKError> {
+    let headers = response.headers().clone();
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let filename = headers
+        .get("content-disposition")
+        .and_then(|value| value.to_str().ok())
+        .and_then(crate::runtime::filename_from_content_disposition);
+    let bytes = response.bytes().await?.to_vec();
+    Ok(FileDownload {
+        bytes,
+        filename,
+        content_type,
+        headers,
+    })
+}
+{{- end}}
 
 impl ResponseText {
     async fn read(response: reqwest::Response) -> Result<Self, SDKError> {
@@ -606,6 +628,83 @@ impl HttpClient {
             .await?;
         self.decode_response(response)
     }
+{{- if .HasFileDownloads}}
+
+    /// Sends a request whose success body is a file, a `FileDownload` result
+    /// (D81), not the JSON envelope: returns the bytes, the filename
+    /// `Content-Disposition` offered (`filename*` first), the `Content-Type`,
+    /// and the response headers. A refusal is the `SDKError::Api` that
+    /// `request_json` returns, after the same retries.
+    pub async fn request_file(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        request_options: Option<&RequestOptions>,
+    ) -> Result<FileDownload, SDKError> {
+        let mut retries = Retries::default();
+        loop {
+            let response = self
+                .send_json_once(
+                    method,
+                    path,
+                    query,
+                    body.clone(),
+                    request_options,
+                    retries.fresh_service_token,
+                    None,
+                )
+                .await?;
+            if response.status().is_success() {
+                return decode_file_response(response).await;
+            }
+            let response = ResponseText::read(response).await?;
+            if !self.retry(&response, &mut retries, request_options).await? {
+                return Err(SDKError::api(
+                    response.status.as_u16(),
+                    &response.headers,
+                    &response.body,
+                ));
+            }
+        }
+    }
+
+    /// Sends a multipart request whose success body is a `FileDownload` (D81).
+    pub async fn request_multipart_file(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: MultipartBody,
+        request_options: Option<&RequestOptions>,
+    ) -> Result<FileDownload, SDKError> {
+        let mut retries = Retries::default();
+        loop {
+            let response = self
+                .send_multipart_once(
+                    method,
+                    path,
+                    query,
+                    body.clone(),
+                    request_options,
+                    retries.fresh_service_token,
+                )
+                .await?;
+            if response.status().is_success() {
+                return decode_file_response(response).await;
+            }
+            let response = ResponseText::read(response).await?;
+            if !self.retry(&response, &mut retries, request_options).await? {
+                return Err(SDKError::api(
+                    response.status.as_u16(),
+                    &response.headers,
+                    &response.body,
+                ));
+            }
+        }
+    }
+{{- end}}
 
     async fn send_json_with_refresh(
         &self,

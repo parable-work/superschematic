@@ -1,0 +1,65 @@
+# TypeScript REST implementation scaffolds for `{{ .SchemaName }}`
+
+Starter per-route implementations of the generated `{{ .PackageName }}`
+package's namespace interfaces.
+
+## Directory Structure
+
+```
+{{- range .Namespaces }}
+{{ .Namespace.Name }}/
+|-- implementation.ts    # {{ .FactoryName }}(deps) wiring {{ .Namespace.InterfaceName }}
+{{- range .Endpoints }}
+|-- {{ .FileStem }}.ts    # {{ .Endpoint.Method }} {{ .Endpoint.Path }}
+{{- end }}
+{{- end }}
+```
+
+## Usage
+
+Import each namespace factory into your service's implementation package and
+pass the resulting `Implementations` object to `buildRouter`:
+
+```ts
+import type { Constructor } from '{{ .PackageName }}';
+{{- range .Namespaces }}
+import { {{ .FactoryName }} } from './{{ .Namespace.Name }}/implementation';
+{{- end }}
+
+export const create: Constructor = deps => ({
+{{- range .Namespaces }}
+  {{ .Namespace.Property }}: {{ .FactoryName }}(deps),
+{{- end }}
+});
+```
+
+## Notes
+
+- Existing files are never overwritten: edit each route file in place.
+- Each endpoint stub throws `notImplemented` from `{{ .RuntimePackage }}`
+  until you replace it with your business logic.
+- When a new operation is added to the schema, re-running the build creates its
+  new route file without touching existing files, and TypeScript points out the
+  missing method in `<namespace>/implementation.ts`.
+{{- if .HasManual }}
+- Operations declared `@manualRouteRegistration` have no route file here: wire
+  them through `RouterOptions.manualRoutes`.
+{{- end }}
+{{- if .HasIdentity }}
+- User model operations (`@userSessions`, `@userAdministration`) have no route
+  file here: the identity runtime serves them.
+{{- end }}
+{{- if .HasBehaviors }}
+- `@behaviorOperations` have no route file here: the router runs them through
+  `RouterOptions.orm`.
+{{- end }}
+{{- if .HasTables }}
+- `@tableOperation` routes have no route file here: the router serves them
+  through `RouterOptions.orm`.
+{{- end }}
+
+Regenerate safely:
+
+```bash
+superschematic build schemas/services/{{ .SchemaName }}
+```

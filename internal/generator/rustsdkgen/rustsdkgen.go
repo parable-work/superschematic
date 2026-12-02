@@ -59,6 +59,11 @@ type SDKOutput struct {
 	// src/runtime.rs then carries Page and Pager, and src/lib.rs exports
 	// them.
 	HasPagedEndpoints bool
+	// HasFileDownloads reports whether an operation answers a FileDownload
+	// (D81); src/runtime.rs then carries FileDownload and
+	// filename_from_content_disposition, src/client.rs carries request_file,
+	// and src/lib.rs exports FileDownload.
+	HasFileDownloads bool
 	// ChecksUnions reports whether an argument or an input field holds a
 	// union the types crate validates (ScalarArg.UnionValidator,
 	// EndpointInfo.InputUnionFields); src/runtime.rs then carries
@@ -194,6 +199,9 @@ type EndpointInfo struct {
 	// operation streams its success body as (D167), "" for every other:
 	// the method returns runtime::BinaryStream, not the declared result.
 	BinaryStreamContentType string
+	// FileDownload marks an operation whose result is FileDownload<C> (D81):
+	// the method returns runtime::FileDownload, not the JSON envelope.
+	FileDownload bool
 
 	// Filter is the operation's FilterBy (D106), nil for an operation
 	// without one. Its method takes the filter typed, FilterStructName
@@ -476,9 +484,6 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		if endpoint.IsWebhook {
 			continue
 		}
-		if endpoint.FileDownload != nil {
-			return nil, fmt.Errorf("rustsdkgen: operation %s.%s answers a FileDownload (D81), which the Rust SDK cannot read yet; the TypeScript, Go and Python SDKs return the file: generate those, or leave the Rust SDK out of the API's outputs.sdk; support follows", endpoint.Namespace, endpoint.Name)
-		}
 		nsName := endpoint.Namespace
 		if nsName == "" {
 			nsName = "root"
@@ -522,6 +527,9 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
+		}
+		if converted.FileDownload {
+			output.HasFileDownloads = true
 		}
 		if converted.Filter != nil {
 			output.HasFilteredEndpoints = true
@@ -934,6 +942,10 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		// The stream (D167), unread, not the declared result.
 		converted.BinaryStreamContentType = ep.BinaryStream.ContentType
 		converted.OutputRustType = "runtime::BinaryStream"
+	}
+	if ep.FileDownload != nil {
+		converted.FileDownload = true
+		converted.OutputRustType = "runtime::FileDownload"
 	}
 	if ep.Filter != nil {
 		converted.FilterStructName = methodPrefix + "Filter"

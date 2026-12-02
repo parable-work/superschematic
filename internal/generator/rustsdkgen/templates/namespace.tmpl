@@ -557,12 +557,12 @@ pub struct {{.FilesStructName}} {
         let body = Some(serde_json::to_value(encrypted)?);
 
         self.client
-            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", request_options){{else}}.request_json("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, request_options){{end}}
+            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", request_options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, request_options){{else}}.request_json("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, request_options){{end}}
             .await
 {{- else if .HasInput}}
         let body = Some(input_value);
         self.client
-            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
+            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- else if and .HasScalarArgs (eq .HTTPMethod "GET")}}
         // GET endpoint: scalar args go as query parameters, not request body.
@@ -593,16 +593,16 @@ pub struct {{.FilesStructName}} {
 {{- end}}
 {{- end}}
         self.client
-            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, "{{.BinaryStreamContentType}}", options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
+            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, "{{.BinaryStreamContentType}}", options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- else if .HasScalarArgs}}
         let body = Some(serde_json::to_value(input)?);
         self.client
-            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
+            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, "{{.BinaryStreamContentType}}", options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- else}}
         self.client
-            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, "{{.BinaryStreamContentType}}", options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
+            {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, "{{.BinaryStreamContentType}}", options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- end}}
 {{- end}}
@@ -771,7 +771,7 @@ pub struct {{.FilesStructName}} {
 {{- end}}
 
         self.client
-            .request_multipart("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options)
+            .{{if .FileDownload}}request_multipart_file{{else}}request_multipart{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options)
             .await
     }
 {{- end}}

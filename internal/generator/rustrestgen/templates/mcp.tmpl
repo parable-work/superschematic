@@ -313,7 +313,12 @@ async fn direct_check_{{ .SnakeName }}(
         Ok(query) => query,
         Err(err) => return error_bytes_response(err),
     };
-{{- if .ReadsBody }}
+{{- if .Uploads }}
+    let decoded = match decode_uploads_bytes(&parts.headers, &body, {{ .ArgsName }}::UPLOADS) {
+        Ok(decoded) => decoded,
+        Err(err) => return error_bytes_response(err),
+    };
+{{- else if .ReadsBody }}
     let body = match json_body_bytes(&body) {
         Ok(body) => body,
         Err(err) => return error_bytes_response(err),
@@ -468,6 +473,9 @@ async fn check_request(uri: Uri) -> Response {
 /// decodes it.
 #[cfg(feature = "server")]
 async fn check_{{ .SnakeName }}(
+{{- if .Uploads }}
+    headers: HeaderMap,
+{{- end }}
 {{- if .PathArgs }}
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
@@ -491,7 +499,12 @@ async fn check_{{ .SnakeName }}(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-{{- if .ReadsBody }}
+{{- if .Uploads }}
+    let decoded = match decode_uploads_server(&headers, body, {{ .ArgsName }}::UPLOADS).await {
+        Ok(decoded) => decoded,
+        Err(err) => return error_response(err),
+    };
+{{- else if .ReadsBody }}
     let body = match json_body(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),

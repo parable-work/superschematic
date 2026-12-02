@@ -2,7 +2,7 @@ import { describe, expect, jest, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
-import { jwtBodyHashVerifier, mountManualOperation, mountOperation, type JwtBodyHashVerifierOptions, type WebhookJwk, type WebhookVerifier } from './hono';
+import { jwtBodyHashVerifier, mountManualOperation, mountOperation, type JwtBodyHashVerifierOptions, type JwtWebhookAlgorithm, type WebhookJwk, type WebhookVerifier } from './hono';
 import type { OperationSpec } from './operation';
 import { MAX_KEY_SET_BYTES, base64urlEncode } from './serviceauth';
 
@@ -28,6 +28,8 @@ interface ParityToken {
 
 interface ParityVector {
   readonly name: string;
+  readonly alg?: JwtWebhookAlgorithm;
+  readonly keyAlg?: JwtWebhookAlgorithm;
   readonly now: number;
   readonly keys: readonly string[];
   readonly lookupFails: boolean;
@@ -40,7 +42,7 @@ interface ParityFile {
   readonly comment: string;
   readonly verifier: {
     readonly header: string;
-    readonly alg: 'ES256';
+    readonly alg: JwtWebhookAlgorithm;
     readonly maxAgeSeconds: number;
     readonly clockSkewSeconds: number;
     readonly bodyHashClaim: string;
@@ -51,7 +53,7 @@ interface ParityFile {
 
 const corpus = JSON.parse(readFileSync(CORPUS, 'utf8')) as ParityFile;
 
-/** A P-256 key generated for this run. */
+/** A key generated for this run. */
 interface TestKey {
   readonly jwk: (kid: string) => WebhookJwk;
   readonly sign: (input: string) => Promise<Uint8Array>;
@@ -67,15 +69,43 @@ async function newKey(): Promise<TestKey> {
   };
 }
 
+async function newRsaKey(modulusLength = 2048): Promise<TestKey> {
+  const pair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  return {
+    jwk: kid => ({ kty: 'RSA', kid, use: 'sig', alg: 'RS256', n: exported.n!, e: exported.e! }),
+    sign: async input => new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, pair.privateKey, new TextEncoder().encode(input))),
+  };
+}
+
+async function newEd25519Key(): Promise<TestKey> {
+  const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+  const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  return {
+    jwk: kid => ({ kty: 'OKP', crv: 'Ed25519', kid, use: 'sig', alg: 'EdDSA', x: exported.x! }),
+    sign: async input => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, new TextEncoder().encode(input))),
+  };
+}
+
 const trusted = await newKey();
 const stranger = await newKey();
+const keyPairs: Record<JwtWebhookAlgorithm, { readonly trusted: TestKey; readonly stranger: TestKey }> = {
+  ES256: { trusted, stranger },
+  RS256: { trusted: await newRsaKey(2048), stranger: await newRsaKey(2048) },
+  EdDSA: { trusted: await newEd25519Key(), stranger: await newEd25519Key() },
+};
 
-async function tokenOf(token: ParityToken): Promise<string> {
+async function tokenOf(token: ParityToken, alg: JwtWebhookAlgorithm): Promise<string> {
   if (token.raw !== undefined) return token.raw;
+  const pair = keyPairs[alg];
   const input = token.signed || token.signingInput!;
   let signature: Uint8Array = new Uint8Array(0);
-  if (token.signer === 'trusted') signature = await trusted.sign(input);
-  else if (token.signer === 'stranger') signature = await stranger.sign(input);
+  if (token.signer === 'trusted') signature = await pair.trusted.sign(input);
+  else if (token.signer === 'stranger') signature = await pair.stranger.sign(input);
   else if (token.signer !== 'none') throw new Error(`unknown signer ${token.signer}`);
   if (token.tamper === 'flip') signature[signature.length - 1] ^= 1;
   else if (token.tamper === 'truncate') signature = signature.slice(0, -1);
@@ -115,10 +145,13 @@ describe('webhook JWT parity vectors', () => {
   for (const vector of corpus.vectors) {
     test(vector.name, async () => {
       const { verifier } = corpus;
+      const alg = vector.alg ?? verifier.alg;
+      const keyAlg = vector.keyAlg ?? alg;
+      const lookupKey = keyPairs[keyAlg].trusted;
       const app = echoApp(
         jwtBodyHashVerifier({
           header: verifier.header,
-          alg: verifier.alg,
+          alg,
           maxAge: verifier.maxAgeSeconds,
           clockSkew: verifier.clockSkewSeconds,
           bodyHashClaim: verifier.bodyHashClaim,
@@ -126,11 +159,17 @@ describe('webhook JWT parity vectors', () => {
           now: () => vector.now * 1000,
           jwks: async kid => {
             if (vector.lookupFails) throw new Error('the key endpoint is down');
-            return vector.keys.includes(kid) ? trusted.jwk(kid) : undefined;
+            if (!vector.keys.includes(kid)) return undefined;
+            const jwk = lookupKey.jwk(kid);
+            if (keyAlg !== alg) {
+              const { alg: _omitted, ...rest } = jwk;
+              return rest;
+            }
+            return jwk;
           },
         })
       );
-      const headers: Record<string, string> = vector.token === null ? {} : { [verifier.header]: await tokenOf(vector.token) };
+      const headers: Record<string, string> = vector.token === null ? {} : { [verifier.header]: await tokenOf(vector.token, alg) };
       const response = await post(app, vector.body, headers);
       const text = await response.text();
       expect({ status: response.status, text: response.status === 200 ? text : undefined }).toEqual({
@@ -177,7 +216,7 @@ describe('jwtBodyHashVerifier', () => {
   test('a config it cannot run throws at startup', () => {
     const bad: Array<[Partial<JwtBodyHashVerifierOptions>, string]> = [
       [{ header: '' }, 'header is required'],
-      [{ alg: 'RS256' as 'ES256' }, 'alg "RS256" is not supported; use ES256'],
+      [{ alg: 'HS256' as 'ES256' }, 'alg "HS256" is not supported; use ES256, RS256 or EdDSA'],
       [{ alg: 'none' as 'ES256' }, 'alg "none" is not supported'],
       [{ bodyHashClaim: '' }, 'bodyHashClaim is required'],
       [{ maxAge: 0 }, 'maxAge must be positive'],
@@ -398,5 +437,66 @@ describe('jwtBodyHashVerifier', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('content-type')).toBe('application/problem+json');
     expect(await response.json()).toMatchObject({ status: 401, code: 'invalid_signature', detail: 'The webhook signature does not match' });
+  });
+
+  test('RS256 rejects 1024-bit keys, bad exponents, private d, and non-RSA keys', async () => {
+    const rsa2048 = keyPairs.RS256.trusted;
+    const rsa1024 = await newRsaKey(1024);
+    const signToken = async (key: TestKey, headerAlg = 'RS256', kid = 'k1') => {
+      const segment = (value: unknown) => base64urlEncode(new TextEncoder().encode(JSON.stringify(value)));
+      const input = `${segment({ alg: headerAlg, kid, typ: 'JWT' })}.${segment({ iat: Math.floor(NOW / 1000), request_body_sha256: await sha256Hex(PLAID_BODY) })}`;
+      return `${input}.${base64urlEncode(await key.sign(input))}`;
+    };
+    const { alg: _ecAlg, ...ecNoAlg } = trusted.jwk('k1');
+    const { alg: _edAlg, ...edNoAlg } = keyPairs.EdDSA.trusted.jwk('k1');
+    const badKeys: Array<[TestKey, WebhookJwk]> = [
+      [rsa1024, rsa1024.jwk('k1')],
+      [rsa2048, { ...rsa2048.jwk('k1'), e: base64urlEncode(new Uint8Array([2])) }],
+      [rsa2048, { ...rsa2048.jwk('k1'), d: 'AAAA' }],
+      [rsa2048, ecNoAlg],
+      [rsa2048, edNoAlg],
+    ];
+    for (const [signer, jwk] of badKeys) {
+      const app = echoApp(jwtBodyHashVerifier(plaidOptions({ alg: 'RS256', jwks: async () => jwk })));
+      expect(await status(app, await signToken(signer))).toBe(401);
+    }
+  });
+
+  test('EdDSA accepts Ed25519 header and JWK alg, rejects private d and other curves, and filters JWKS by alg', async () => {
+    const edKey = keyPairs.EdDSA.trusted;
+    const rsaKey = keyPairs.RS256.trusted;
+    const signToken = async (key: TestKey, headerAlg: string, kid = 'k1') => {
+      const segment = (value: unknown) => base64urlEncode(new TextEncoder().encode(JSON.stringify(value)));
+      const input = `${segment({ alg: headerAlg, kid, typ: 'JWT' })}.${segment({ iat: Math.floor(NOW / 1000), request_body_sha256: await sha256Hex(PLAID_BODY) })}`;
+      return `${input}.${base64urlEncode(await key.sign(input))}`;
+    };
+    const edApp = echoApp(
+      jwtBodyHashVerifier(plaidOptions({ alg: 'EdDSA', jwks: async kid => ({ ...edKey.jwk(kid), alg: 'Ed25519' }) }))
+    );
+    expect(await status(edApp, await signToken(edKey, 'EdDSA'))).toBe(200);
+    expect(await status(edApp, await signToken(edKey, 'Ed25519'))).toBe(200);
+
+    for (const change of [{ d: 'AAAA' }, { crv: 'X25519' }, { x: 'AAAA' }, { use: 'enc' }] as Array<Partial<WebhookJwk>>) {
+      const app = echoApp(jwtBodyHashVerifier(plaidOptions({ alg: 'EdDSA', jwks: async kid => ({ ...edKey.jwk(kid), ...change }) })));
+      expect(await status(app, await signToken(edKey, 'EdDSA'))).toBe(401);
+    }
+
+    const { alg: _a1, ...ecNoAlg } = trusted.jwk('ec');
+    const { alg: _a2, ...rsaNoAlg } = rsaKey.jwk('rsa');
+    const { alg: _a3, ...edNoAlg } = edKey.jwk('ed');
+    const mixedSet = { keys: [ecNoAlg, rsaNoAlg, edNoAlg] };
+    const rsJwksApp = echoApp(
+      jwtBodyHashVerifier(plaidOptions({ alg: 'RS256', jwks: 'https://keys.example/jwks.json', fetchKeys: async () => mixedSet }))
+    );
+    expect(await status(rsJwksApp, await signToken(rsaKey, 'RS256', 'rsa'))).toBe(200);
+    expect(await status(rsJwksApp, await signToken(rsaKey, 'RS256', 'ec'))).toBe(401);
+    expect(await status(rsJwksApp, await signToken(rsaKey, 'RS256', 'ed'))).toBe(401);
+
+    const edJwksApp = echoApp(
+      jwtBodyHashVerifier(plaidOptions({ alg: 'EdDSA', jwks: 'https://keys.example/jwks.json', fetchKeys: async () => mixedSet }))
+    );
+    expect(await status(edJwksApp, await signToken(edKey, 'EdDSA', 'ed'))).toBe(200);
+    expect(await status(edJwksApp, await signToken(edKey, 'EdDSA', 'ec'))).toBe(401);
+    expect(await status(edJwksApp, await signToken(edKey, 'EdDSA', 'rsa'))).toBe(401);
   });
 });

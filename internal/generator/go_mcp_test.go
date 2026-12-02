@@ -33,6 +33,7 @@ func goMCPFixture(t *testing.T, guard func(op *ir.FieldDef)) (*ir.Schema, *schem
 	if err != nil {
 		t.Fatalf("load fixture-mcp: %v", err)
 	}
+	delete(cfg.Outputs, "sdk")
 	cfg.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
 	cfg.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageGo, "mcp": true, "mcpConfirmationKey": "McpKeys.MCP_CONFIRMATION_KEY"}
 	schema.Types["McpKeys"] = &ir.TypeDef{Name: "McpKeys", Role: ir.RoleEmbeddedStruct, EnvVars: true, Fields: []*ir.FieldDef{
@@ -202,4 +203,361 @@ func TestGoMCPEmitsInstructionsFromOutputsAPI(t *testing.T) {
 			t.Errorf("mcp.go missing %q:\n%s", want, source)
 		}
 	}
+}
+
+// TestGoMCPControlsServiceClausesAndManualPreCheck verifies the four remaining
+// Go MCP endpoint capabilities from #660:
+//   - RateLimitPerMinute and Timeout wrapping /mcp in registerMCP
+//   - Challenge (WWW-Authenticate) on 401
+//   - Service clauses (@requireService / @allowService) attached in registerMCP
+//     and filtered in tools/list via ServicePermits
+//   - Pre-checks for confirmed @manualRouteRegistration tools via CheckHandlers
+//     running route middleware controls (body limit, service clause) without
+//     invoking the manual handler.
+func TestGoMCPControlsServiceClausesAndManualPreCheck(t *testing.T) {
+	outputRoot := buildGoMCPFixture(t, func(op *ir.FieldDef) {
+		switch op.Name {
+		case "openReturn":
+			op.Permissions = []string{"returns.open"}
+			op.ServiceCallers = &ir.ServiceCallers{Mode: ir.ServiceCallersAllow, From: []string{"billing"}}
+		case "updateOrder":
+			op.ManualRouteRegistration = true
+			limit := 1
+			op.Middleware = &ir.MiddlewareConfig{BodyLimit: &limit}
+		}
+	})
+	apiDir := APIDir(outputRoot, "fixture-mcp")
+	source, err := os.ReadFile(filepath.Join(apiDir, apigen.MCPFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`runtimemiddleware.RateLimit(`,
+		`runtimemiddleware.Timeout(cfg.MCP.Timeout, LoggerFromContext)`,
+		`runtimemcp.ChallengeMiddleware(challenge)`,
+		`serviceauth.Authenticate(cfg.ServiceAuthenticator)`,
+		`ServicePermits: map[string]func(gohttp.Handler) gohttp.Handler{`,
+		`"open_return": serviceauth.AllowOr([]string{"billing"},`,
+		`runtimesession.RequirePermissions("returns.open")`,
+		`CheckHandlers: map[string]gohttp.Handler{`,
+		`"update_order": func() gohttp.Handler {`,
+		`runtimemiddleware.BodyLimit(1, RespondError),`,
+	} {
+		if !strings.Contains(string(source), want) {
+			t.Errorf("mcp.go missing %q:\n%s", want, source)
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	const runtimeTest = `package fixturemcp_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"go.uber.org/zap"
+
+	api "example.com/schemas/api/fixture-mcp"
+	types "example.com/schemas/types/go/fixture-mcp"
+	"github.com/parable-work/superschematic/runtime/http/go/response"
+	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+)
+
+type svcAuth struct{}
+
+func (svcAuth) Authenticate(r *http.Request) (*serviceauth.Caller, error) {
+	svc := r.Header.Get("Service-Authorization")
+	if svc == "" {
+		return nil, nil
+	}
+	return &serviceauth.Caller{Deployable: svc, Serves: []string{svc}}, nil
+}
+
+type ordersImpl struct {
+	delay time.Duration
+}
+
+func (*ordersImpl) ListOrders(context.Context, []types.OrderStatus, *float64) ([]types.Order, error) {
+	return []types.Order{}, nil
+}
+func (*ordersImpl) ExportOrders(context.Context) (*string, error) { return nil, errors.New("unused") }
+func (*ordersImpl) DeleteOrder(context.Context, types.IdentityUUID) (*types.Order, error) {
+	return nil, errors.New("unused")
+}
+func (o *ordersImpl) GetOrder(ctx context.Context, id types.IdentityUUID) (*types.Order, error) {
+	if o.delay > 0 {
+		select {
+		case <-time.After(o.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &types.Order{Id: id, Status: types.OrderStatus_Open, Revision: 1, TotalCents: 100}, nil
+}
+func (*ordersImpl) UpdateOrder(context.Context, types.IdentityUUID, *types.OrderUpdate) (*types.Order, error) {
+	return nil, errors.New("manual route")
+}
+func (*ordersImpl) OpenReturn(_ context.Context, input *types.ReturnRequest) (*types.Order, error) {
+	return &types.Order{Id: input.OrderId, Status: types.OrderStatus_Shipped}, nil
+}
+
+func TestGoMCPControlsServiceAndManualPreCheck(t *testing.T) {
+	var manualRuns atomic.Int32
+	impl := &ordersImpl{}
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if user := r.Header.Get("X-User"); user != "" {
+				ctx := session.ContextWithPrincipalID(r.Context(), user)
+				if perm := r.Header.Get("X-Perm"); perm != "" {
+					ctx = session.ContextWithRoles(ctx, []session.Role{{Name: "role", Permissions: []string{perm}}})
+				}
+				r = r.WithContext(ctx)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	err := api.RegisterRoutes(r, api.Config{
+		Logger:               zap.NewNop(),
+		ServiceAuthenticator: svcAuth{},
+		ManualRoutes: &api.ManualRoutes{
+			OrderUpdateOrder: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				manualRuns.Add(1)
+				response.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"revision": 9}, "meta": map[string]any{}})
+			}),
+		},
+		MCP: api.MCPOptions{
+			ConfirmationKey:    []byte("kkkkkkkkkkkkkkkkeeeeeeeeeeeeeeeey"),
+			RateLimitPerMinute: 20,
+			Timeout:            200 * time.Millisecond,
+			Challenge: func(*http.Request) string {
+				return "Bearer resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/api/mcp\""
+			},
+		},
+		Implementations: api.Implementations{Order: impl},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(user, perm, svc, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.RemoteAddr = "127.0.0.1:12345"
+		if user != "" {
+			req.Header.Set("X-User", user)
+		}
+		if perm != "" {
+			req.Header.Set("X-Perm", perm)
+		}
+		if svc != "" {
+			req.Header.Set("Service-Authorization", svc)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	decode := func(w *httptest.ResponseRecorder) map[string]any {
+		text := strings.TrimSuffix(strings.TrimPrefix(w.Body.String(), "event: message\ndata: "), "\n\n")
+		var out map[string]any
+		_ = json.Unmarshal([]byte(text), &out)
+		return out
+	}
+
+	// Unauthenticated request gets 401 with WWW-Authenticate challenge.
+	wUnauth := post("", "", "", ` + "`" + `{"jsonrpc":"2.0","id":0,"method":"tools/list"}` + "`" + `)
+	if wUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", wUnauth.Code)
+	}
+	if got := wUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(got, "resource_metadata=") {
+		t.Errorf("401 WWW-Authenticate = %q, want resource_metadata challenge", got)
+	}
+
+	// tools/list for user without returns.open and without billing service hides open_return.
+	w := post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "`" + `)
+	if w.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d", w.Code)
+	}
+	var namesNoSvc []string
+	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
+		namesNoSvc = append(namesNoSvc, item.(map[string]any)["name"].(string))
+	}
+	if strings.Join(namesNoSvc, ",") != "list_orders,get_order,update_order" {
+		t.Errorf("tools/list without service/perm = %v, want list_orders,get_order,update_order", namesNoSvc)
+	}
+
+	// tools/list with billing service (@allowService) includes open_return even without returns.open perm.
+	w = post("ada", "", "billing", ` + "`" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "`" + `)
+	var namesBilling []string
+	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
+		namesBilling = append(namesBilling, item.(map[string]any)["name"].(string))
+	}
+	if strings.Join(namesBilling, ",") != "list_orders,get_order,update_order,open_return" {
+		t.Errorf("tools/list with billing = %v, want all four", namesBilling)
+	}
+
+	// tools/list for user WITH returns.open perm and no service also includes open_return.
+	w = post("ada", "returns.open", "", ` + "`" + `{"jsonrpc":"2.0","id":21,"method":"tools/list"}` + "`" + `)
+	var namesPerm []string
+	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
+		namesPerm = append(namesPerm, item.(map[string]any)["name"].(string))
+	}
+	if strings.Join(namesPerm, ",") != "list_orders,get_order,update_order,open_return" {
+		t.Errorf("tools/list with returns.open = %v, want all four", namesPerm)
+	}
+
+	// Confirmed manual tool update_order has @bodyLimit(1): oversized body is rejected 413 during pre-check without invoking manual handler.
+	bigNote := strings.Repeat("x", 1024*1024+128)
+	w = post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update_order","arguments":{"id":"4Fd8x2LqYV9jP0aK3mTn7c","revision":1,"note":"` + "`" + `+bigNote+` + "`" + `"}}}` + "`" + `)
+	res := decode(w)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if res["status"] != float64(413) || manualRuns.Load() != 0 {
+		t.Fatalf("oversized manual check = %v, runs = %d; want 413 and 0 runs", res, manualRuns.Load())
+	}
+
+	// Valid manual call passes pre-check, asks for confirmation (still 0 runs), then runs once when confirmed.
+	w = post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"update_order","arguments":{"id":"4Fd8x2LqYV9jP0aK3mTn7c","revision":1,"note":"ok"}}}` + "`" + `)
+	asked := decode(w)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	token, _ := asked["details"].(map[string]any)["confirmationToken"].(string)
+	if asked["code"] != "confirmation_required" || token == "" || manualRuns.Load() != 0 {
+		t.Fatalf("manual ask = %v, runs = %d", asked, manualRuns.Load())
+	}
+	w = post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"update_order","arguments":{"id":"4Fd8x2LqYV9jP0aK3mTn7c","revision":1,"note":"ok","confirmationToken":"` + "`" + `+token+` + "`" + `"}}}` + "`" + `)
+	ran := decode(w)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if ran["revision"] != float64(9) || manualRuns.Load() != 1 {
+		t.Fatalf("manual confirmed = %v, runs = %d", ran, manualRuns.Load())
+	}
+
+	// Timeout returns 504 Gateway Timeout on slow tool call.
+	impl.delay = 500 * time.Millisecond
+	w = post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_order","arguments":{"id":"4Fd8x2LqYV9jP0aK3mTn7c"}}}` + "`" + `)
+	if w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("slow call status = %d, want 504", w.Code)
+	}
+	impl.delay = 0
+
+	// RateLimitPerMinute returns 429 Too Many Requests once exhausted.
+	got429 := false
+	for i := 0; i < 25; i++ {
+		w = post("ada", "", "", ` + "`" + `{"jsonrpc":"2.0","id":7,"method":"ping"}` + "`" + `)
+		if w.Code == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("rate limit on /api/mcp never returned 429")
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "mcp_controls_test.go"), []byte(runtimeTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
+	goIn(t, apiDir, env, "mod", "tidy")
+	goIn(t, apiDir, env, "vet", ".")
+	cmd := exec.Command("go", "test", "-count=1", "-v", "-run", "TestGoMCPControlsServiceAndManualPreCheck", ".")
+	cmd.Dir = apiDir
+	cmd.Env = append(cmd.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go test in %s: %v\n%s", apiDir, err, out)
+	}
+	t.Logf("controls & manual pre-check test:\n%s", out)
+}
+
+// TestGoMCPIdentityOAuthChallengeAndIdentityToolPreCheck verifies that a Go
+// API with an authDb (Auth.Identity) wires identity.OAuthChallenge(cfg.Identity)
+// on both mcpEndpoint and registerMCP, and emits CheckHandlers pre-checks for
+// identity routes exposed as MCP tools.
+func TestGoMCPIdentityOAuthChallengeAndIdentityToolPreCheck(t *testing.T) {
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-user-routes-api"))
+	if err != nil {
+		t.Fatalf("load fixture-user-routes-api: %v", err)
+	}
+	authDB, authDBCfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-user-model-db"))
+	if err != nil {
+		t.Fatalf("load fixture-user-model-db: %v", err)
+	}
+	delete(authDBCfg.Outputs, "sdk")
+	authDBCfg.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
+	delete(cfg.Outputs, "sdk")
+	cfg.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
+	cfg.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageGo, "mcp": true, "mcpConfirmationKey": "McpKeys.MCP_CONFIRMATION_KEY"}
+	schema.Types["McpKeys"] = &ir.TypeDef{Name: "McpKeys", Role: ir.RoleEmbeddedStruct, EnvVars: true, Fields: []*ir.FieldDef{
+		{Name: "MCP_CONFIRMATION_KEY", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Secret: true},
+	}}
+	// Expose an identity administration route as a confirming MCP tool.
+	marked := false
+	for _, set := range schema.OperationSets {
+		for _, op := range set.Operations {
+			if op.IdentityOperation == ir.IdentityOpDisableUser {
+				op.MCP = &ir.OperationMCP{Handle: "disable_user", Invocation: ir.MCPInvocation{Key: "invocationPolicy", Value: "ask"}}
+				op.Docs = &ir.OperationDocs{
+					Title:         "Disable user",
+					Description:   "Disables a user account.",
+					Capability:    "identity.users.disable",
+					Lifecycle:     ir.DocsLifecycleActive,
+					Visibility:    ir.DocsVisibilityPublic,
+					Audience:      "admins",
+					MappingStatus: ir.DocsMappingStatusMapped,
+				}
+				marked = true
+			}
+		}
+	}
+	if !marked {
+		t.Fatal("fixture-user-routes-api has no disableUser identity operation")
+	}
+	outputRoot := testpaths.TempDir(t)
+	opts := Options{
+		OutputRoot: outputRoot,
+		Paths:      testpaths.Local(t),
+		Naming:     naming.Default(),
+		Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		LoadDependency: func(name string) (*ir.Schema, error) {
+			if name == authDB.Name {
+				return authDB, nil
+			}
+			return nil, os.ErrNotExist
+		},
+	}
+	if _, err := Run(authDB, authDBCfg, opts); err != nil {
+		t.Fatalf("run fixture-user-model-db: %v", err)
+	}
+	if _, err := Run(schema, cfg, opts); err != nil {
+		t.Fatalf("run fixture-user-routes-api: %v", err)
+	}
+	apiDir := APIDir(outputRoot, "fixture-user-routes-api")
+	source, err := os.ReadFile(filepath.Join(apiDir, apigen.MCPFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`identity.OAuthChallenge(cfg.Identity)`,
+		`runtimemcp.ChallengeMiddleware(challenge)`,
+		`CheckHandlers: map[string]gohttp.Handler{`,
+		`"disable_user": func() gohttp.Handler {`,
+		`cfg.Identity.RequirePermissions(`,
+	} {
+		if !strings.Contains(string(source), want) {
+			t.Errorf("mcp.go missing %q:\n%s", want, source)
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
+	goIn(t, apiDir, env, "mod", "tidy")
+	goIn(t, apiDir, env, "vet", ".")
 }

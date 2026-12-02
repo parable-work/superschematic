@@ -7,8 +7,11 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -45,9 +48,14 @@ const (
 )
 
 const (
-	// AlgES256 is the one algorithm a JWTBodyHashVerifier accepts: ECDSA
-	// over P-256 with SHA-256, whose JWS signature is r||s.
+	// AlgES256 is ECDSA over P-256 with SHA-256, whose JWS signature is r||s.
 	AlgES256 = "ES256"
+	// AlgRS256 is RSASSA-PKCS1-v1_5 with SHA-256 over an RSA key of at least
+	// 2048 bits.
+	AlgRS256 = "RS256"
+	// AlgEdDSA is Ed25519. A token header or JWK carrying RFC 9864's
+	// "Ed25519" is read as AlgEdDSA.
+	AlgEdDSA = "EdDSA"
 	// DefaultClockSkew is how far in the future an iat may be when
 	// ClockSkew is zero.
 	DefaultClockSkew = 60 * time.Second
@@ -57,6 +65,11 @@ const (
 )
 
 const (
+	// algEd25519 is RFC 9864's name for EdDSA over Ed25519.
+	algEd25519 = "Ed25519"
+	// minRSABits is the smallest RSA modulus accepted, as RFC 7518 requires
+	// for RS256.
+	minRSABits = 2048
 	// keyMaxAge is how long a held key serves before a request that needs
 	// it asks the provider again.
 	keyMaxAge = time.Hour
@@ -85,7 +98,8 @@ type JWTBodyHashOptions struct {
 	JWKSURL string
 	// Fetch fetches JWKSURL; serviceauth.HTTPFetcher by default.
 	Fetch serviceauth.Fetcher
-	// Alg is the algorithm the token header must name: AlgES256.
+	// Alg is the algorithm the token header must name: AlgES256, AlgRS256,
+	// or AlgEdDSA.
 	Alg string
 	// MaxAge is the oldest iat accepted.
 	MaxAge time.Duration
@@ -108,12 +122,14 @@ type JWTBodyHashOptions struct {
 // same answer from each:
 //
 //  1. Header holds a compact JWS: three base64url segments, the first two
-//     JSON objects. Its alg is Alg (never none) and its kid a non-empty
-//     string.
+//     JSON objects. Its alg is Alg (never none; Ed25519 reads as EdDSA)
+//     and its kid a non-empty string.
 //  2. The key with that kid, held or looked up (below). One that cannot be
 //     looked up, with none held: 503.
-//  3. The signature verifies with the key, a P-256 key whose use, when
-//     set, is sig and whose alg, when set, is Alg.
+//  3. The signature verifies with the key, matching Alg's key type (P-256
+//     for ES256, RSA >= 2048 bits for RS256, OKP Ed25519 for EdDSA), with
+//     no private member, whose use, when set, is sig and whose alg, when
+//     set, is Alg.
 //  4. iat is a number, at most MaxAge in the past and ClockSkew in the
 //     future.
 //  5. The body, read up to MaxBodyBytes (413 past it), has the SHA-256
@@ -167,8 +183,8 @@ func newVerifier(opts JWTBodyHashOptions) (*verifier, error) {
 	switch {
 	case strings.TrimSpace(opts.Header) == "":
 		return fail("Header is required (the header that carries the token, such as Plaid-Verification)")
-	case opts.Alg != AlgES256:
-		return fail("Alg %q is not supported; use %s", opts.Alg, AlgES256)
+	case !supportedAlg(opts.Alg):
+		return fail("Alg %q is not supported; use %s, %s or %s", opts.Alg, AlgES256, AlgRS256, AlgEdDSA)
 	case opts.MaxAge <= 0:
 		return fail("MaxAge must be positive")
 	case opts.BodyHashClaim == "":
@@ -273,7 +289,7 @@ func (v *verifier) verify(r *http.Request) ([]byte, error) {
 	if !okHeader || !okClaims || errSig != nil {
 		return nil, invalid("a segment of the token is not base64url JSON")
 	}
-	if alg, _ := header["alg"].(string); alg != v.alg {
+	if alg, _ := header["alg"].(string); normalizeAlg(alg) != v.alg {
 		return nil, invalid("the token's alg %v is not %s", header["alg"], v.alg)
 	}
 	kid, _ := header["kid"].(string)
@@ -284,7 +300,7 @@ func (v *verifier) verify(r *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !verifyES256(key, []byte(segments[0]+"."+segments[1]), signature) {
+	if !key.verify(v.alg, []byte(segments[0]+"."+segments[1]), signature) {
 		return nil, invalid("the signature does not verify with key %q", kid)
 	}
 	iat, ok := claims["iat"].(float64)
@@ -345,50 +361,154 @@ func jsonSegment(segment string) (map[string]any, bool) {
 	return object, true
 }
 
-// verifyES256 checks a JWS ES256 signature: r||s, 32 bytes each (RFC 7518
-// section 3.4), not the ASN.1 form ecdsa.VerifyASN1 reads.
-func verifyES256(key *ecdsa.PublicKey, input, signature []byte) bool {
-	if len(signature) != 64 {
-		return false
-	}
-	digest := sha256.Sum256(input)
-	r := new(big.Int).SetBytes(signature[:32])
-	s := new(big.Int).SetBytes(signature[32:])
-	return ecdsa.Verify(key, digest[:], r, s)
+func supportedAlg(alg string) bool {
+	return alg == AlgES256 || alg == AlgRS256 || alg == AlgEdDSA
 }
 
-// p256Key reads a public P-256 JWK the verifier can use: no private
-// member, a use of sig and an alg of alg when they are set.
-func p256Key(j serviceauth.JWK, alg string) (*ecdsa.PublicKey, error) {
+// normalizeAlg maps RFC 9864's Ed25519 to EdDSA, matching serviceauth.
+func normalizeAlg(alg string) string {
+	if alg == algEd25519 {
+		return AlgEdDSA
+	}
+	return alg
+}
+
+// publicKey is a parsed public JWK of one of the supported types.
+type publicKey struct {
+	rsa *rsa.PublicKey
+	ec  *ecdsa.PublicKey
+	ed  ed25519.PublicKey
+}
+
+func (k *publicKey) fits(alg string) bool {
+	if k == nil {
+		return false
+	}
+	switch alg {
+	case AlgRS256:
+		return k.rsa != nil
+	case AlgES256:
+		return k.ec != nil
+	case AlgEdDSA:
+		return k.ed != nil
+	}
+	return false
+}
+
+// verify checks signature over input under alg. The key's type has already
+// been matched to alg when cached, and fits is checked defensively.
+func (k *publicKey) verify(alg string, input, signature []byte) bool {
+	if !k.fits(alg) {
+		return false
+	}
+	switch alg {
+	case AlgRS256:
+		digest := sha256.Sum256(input)
+		return rsa.VerifyPKCS1v15(k.rsa, crypto.SHA256, digest[:], signature) == nil
+	case AlgES256:
+		// A JWS ES256 signature is r||s, 32 bytes each (RFC 7518 section
+		// 3.4), not the ASN.1 form ecdsa.VerifyASN1 reads.
+		if len(signature) != 64 {
+			return false
+		}
+		digest := sha256.Sum256(input)
+		r := new(big.Int).SetBytes(signature[:32])
+		s := new(big.Int).SetBytes(signature[32:])
+		return ecdsa.Verify(k.ec, digest[:], r, s)
+	case AlgEdDSA:
+		return len(signature) == ed25519.SignatureSize && ed25519.Verify(k.ed, input, signature)
+	}
+	return false
+}
+
+// parsePublicKey reads a public JWK the verifier can use for alg: no private
+// member, a use of sig and an alg matching alg when they are set, and a key
+// type matching alg (mirroring serviceauth's key rules).
+func parsePublicKey(j serviceauth.JWK, alg string) (*publicKey, error) {
 	switch {
 	case j.D != "":
 		return nil, errors.New("the key carries a private member (d)")
-	case j.Kty != "EC" || j.Crv != "P-256":
-		return nil, fmt.Errorf("the key is %s %s, not EC P-256", j.Kty, j.Crv)
 	case j.Use != "" && j.Use != "sig":
 		return nil, fmt.Errorf("the key's use is %q, not sig", j.Use)
-	case j.Alg != "" && j.Alg != alg:
+	case j.Alg != "" && normalizeAlg(j.Alg) != alg:
 		return nil, fmt.Errorf("the key's alg is %q, not %s", j.Alg, alg)
 	}
-	x, errX := base64.RawURLEncoding.DecodeString(strings.TrimRight(j.X, "="))
-	y, errY := base64.RawURLEncoding.DecodeString(strings.TrimRight(j.Y, "="))
-	if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
-		return nil, errors.New("the key's x and y are not 32 bytes of base64url each")
+	var key *publicKey
+	switch j.Kty {
+	case "RSA":
+		n, err := jwkBytes("n", j.N)
+		if err != nil {
+			return nil, err
+		}
+		e, err := jwkBytes("e", j.E)
+		if err != nil {
+			return nil, err
+		}
+		modulus := new(big.Int).SetBytes(n)
+		if modulus.BitLen() < minRSABits {
+			return nil, fmt.Errorf("RSA modulus has %d bits, fewer than %d", modulus.BitLen(), minRSABits)
+		}
+		exponent := new(big.Int).SetBytes(e)
+		if !exponent.IsInt64() || exponent.Int64() < 3 || exponent.Int64() > 1<<31-1 || exponent.Bit(0) == 0 {
+			return nil, errors.New("RSA exponent is not an odd integer from 3 to 2^31-1")
+		}
+		key = &publicKey{rsa: &rsa.PublicKey{N: modulus, E: int(exponent.Int64())}}
+	case "EC":
+		if j.Crv != "P-256" {
+			return nil, fmt.Errorf("the key is EC %s, not EC P-256", j.Crv)
+		}
+		x, errX := jwkBytes("x", j.X)
+		y, errY := jwkBytes("y", j.Y)
+		if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
+			return nil, errors.New("the key's x and y are not 32 bytes of base64url each")
+		}
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+		if err != nil {
+			return nil, err
+		}
+		key = &publicKey{ec: pub}
+	case "OKP":
+		if j.Crv != "Ed25519" {
+			return nil, fmt.Errorf("the key is OKP %s, not OKP Ed25519", j.Crv)
+		}
+		x, err := jwkBytes("x", j.X)
+		if err != nil || len(x) != ed25519.PublicKeySize {
+			return nil, errors.New("the Ed25519 key is not 32 bytes")
+		}
+		key = &publicKey{ed: ed25519.PublicKey(x)}
+	default:
+		return nil, fmt.Errorf("the key type %q is not supported", j.Kty)
 	}
-	return ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+	if !key.fits(alg) {
+		return nil, fmt.Errorf("the key type %s does not fit %s", j.Kty, alg)
+	}
+	return key, nil
+}
+
+// jwkBytes decodes a base64url JWK member. Padding, which RFC 7518 leaves
+// out, is tolerated in a key.
+func jwkBytes(name, value string) ([]byte, error) {
+	if value == "" {
+		return nil, fmt.Errorf("the key has no %s", name)
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(value, "="))
+	if err != nil {
+		return nil, fmt.Errorf("the key's %s is not base64url: %w", name, err)
+	}
+	return b, nil
 }
 
 // lookupOne asks a KeyLookup for one kid. A key the verifier cannot use is
 // no key.
-func lookupOne(lookup KeyLookup, alg string) func(context.Context, string) (map[string]*ecdsa.PublicKey, error) {
-	return func(ctx context.Context, kid string) (map[string]*ecdsa.PublicKey, error) {
+func lookupOne(lookup KeyLookup, alg string) func(context.Context, string) (map[string]*publicKey, error) {
+	return func(ctx context.Context, kid string) (map[string]*publicKey, error) {
 		j, err := lookup(ctx, kid)
 		if err != nil {
 			return nil, fmt.Errorf("look up key %q: %w", kid, err)
 		}
-		keys := map[string]*ecdsa.PublicKey{}
+		keys := map[string]*publicKey{}
 		if j != nil {
-			if key, err := p256Key(*j, alg); err == nil {
+			if key, err := parsePublicKey(*j, alg); err == nil {
 				keys[kid] = key
 			}
 		}
@@ -398,8 +518,8 @@ func lookupOne(lookup KeyLookup, alg string) func(context.Context, string) (map[
 
 // lookupSet fetches a key set. Keys the verifier cannot use, or without a
 // kid, are left out; of two keys with one kid, the first is kept.
-func lookupSet(fetch serviceauth.Fetcher, url, alg string) func(context.Context, string) (map[string]*ecdsa.PublicKey, error) {
-	return func(ctx context.Context, _ string) (map[string]*ecdsa.PublicKey, error) {
+func lookupSet(fetch serviceauth.Fetcher, url, alg string) func(context.Context, string) (map[string]*publicKey, error) {
+	return func(ctx context.Context, _ string) (map[string]*publicKey, error) {
 		data, err := fetch(ctx, url, "")
 		if err != nil {
 			return nil, fmt.Errorf("fetch %s: %w", url, err)
@@ -413,12 +533,12 @@ func lookupSet(fetch serviceauth.Fetcher, url, alg string) func(context.Context,
 		if set.Keys == nil {
 			return nil, fmt.Errorf("key set from %s has no keys member", url)
 		}
-		keys := map[string]*ecdsa.PublicKey{}
+		keys := map[string]*publicKey{}
 		for _, j := range *set.Keys {
 			if _, dup := keys[j.Kid]; j.Kid == "" || dup {
 				continue
 			}
-			if key, err := p256Key(j, alg); err == nil {
+			if key, err := parsePublicKey(j, alg); err == nil {
 				keys[j.Kid] = key
 			}
 		}
@@ -427,7 +547,7 @@ func lookupSet(fetch serviceauth.Fetcher, url, alg string) func(context.Context,
 }
 
 type heldKey struct {
-	key       *ecdsa.PublicKey
+	key       *publicKey
 	fetchedAt time.Time
 }
 
@@ -436,7 +556,7 @@ type heldKey struct {
 // kid's, or none, which drops a held one; for a key set every key, which
 // replaces those held.
 type keyCache struct {
-	lookup   func(ctx context.Context, kid string) (map[string]*ecdsa.PublicKey, error)
+	lookup   func(ctx context.Context, kid string) (map[string]*publicKey, error)
 	replaces bool
 	now      func() time.Time
 
@@ -446,7 +566,7 @@ type keyCache struct {
 	inflight  chan struct{} // closed when the running lookup ends
 }
 
-func (c *keyCache) key(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
+func (c *keyCache) key(ctx context.Context, kid string) (*publicKey, error) {
 	for {
 		c.mu.Lock()
 		now := c.now()

@@ -1,0 +1,19 @@
+// The {{ .Namespace.Name }} operations of {{ .SchemaName }}.
+//
+// Generated once and never overwritten: this directory is yours. Each method
+// delegates to its own file beside this one. When an operation is added to
+// the schema later, TypeScript points out the missing method here.
+
+import type { Deps, {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
+{{- range .Endpoints }}
+import { {{ .FunctionName }} } from './{{ .FileStem }}';
+{{- end }}
+
+/** Builds the {{ .Namespace.Name }} implementation of {{ .SchemaName }} from its dependencies. */
+export function {{ .FactoryName }}(deps: Deps): {{ .Namespace.InterfaceName }} {
+  return {
+{{- range .Endpoints }}
+    {{ .Endpoint.Name }}: (args, ctx) => {{ .FunctionName }}(deps, args, ctx),
+{{- end }}
+  };
+}

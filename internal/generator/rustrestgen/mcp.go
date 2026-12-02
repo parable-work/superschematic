@@ -114,7 +114,7 @@ func (e EndpointInfo) IdentityCheckControlCalls(authenticator, serviceAuthentica
 // HasCheckControls reports whether the route's check has a control: any of
 // the route's but its rate limit.
 func (e EndpointInfo) HasCheckControls() bool {
-	return e.RequiresAuth || e.ServiceStep || e.BodyLimit > 0 || e.Idempotent != nil || e.Timeout > 0
+	return e.RequiresAuth || e.ServiceStep || e.BodyLimit > 0 || len(e.Uploads) > 0 || e.Idempotent != nil || e.Timeout > 0
 }
 
 // mcpInfo builds the MCP endpoint of output from the tool documents the

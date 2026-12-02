@@ -70,7 +70,7 @@ func TestJWTBodyHashVerifierRefusesABadConfig(t *testing.T) {
 		want   string
 	}{
 		"no header":            {func(o *webhook.JWTBodyHashOptions) { o.Header = "" }, "Header is required"},
-		"another alg":          {func(o *webhook.JWTBodyHashOptions) { o.Alg = "RS256" }, `Alg "RS256" is not supported; use ES256`},
+		"another alg":          {func(o *webhook.JWTBodyHashOptions) { o.Alg = "HS256" }, `Alg "HS256" is not supported; use ES256, RS256 or EdDSA`},
 		"alg none":             {func(o *webhook.JWTBodyHashOptions) { o.Alg = "none" }, `Alg "none" is not supported`},
 		"no max age":           {func(o *webhook.JWTBodyHashOptions) { o.MaxAge = 0 }, "MaxAge must be positive"},
 		"no claim":             {func(o *webhook.JWTBodyHashOptions) { o.BodyHashClaim = "" }, "BodyHashClaim is required"},
@@ -433,4 +433,157 @@ func TestJWTBodyHashVerifierRefusesALargeKeySet(t *testing.T) {
 	if rec := post(t, verify(echo(t)), plaidToken(t, key, "k1", c.Now())); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503", rec.Code)
 	}
+}
+
+func tokenForAlg(t testing.TB, key testKey, headerAlg, kid string, now time.Time) string {
+	t.Helper()
+	header := compact(t, object{{"alg", headerAlg}, {"kid", kid}, {"typ", "JWT"}})
+	claims := compact(t, object{{"iat", now.Unix()}, {"request_body_sha256", hexSHA256(plaidBody)}})
+	input := b64(header) + "." + b64(claims)
+	return input + "." + b64(key.sign(t, input))
+}
+
+func TestJWTBodyHashVerifierRS256AndEdDSAKeyRules(t *testing.T) {
+	now := time.Unix(parityNow, 0)
+	nowFn := func() time.Time { return now }
+
+	t.Run("RS256 rejects 1024-bit key, bad exponent, private d, and non-RSA keys", func(t *testing.T) {
+		rsa2048 := newTestRSAKey(t, 2048)
+		rsa1024 := newTestRSAKey(t, 1024)
+		ecKey := newTestKey(t)
+		edKey := newTestEd25519Key(t)
+
+		badCases := map[string]struct {
+			signer testKey
+			jwk    serviceauth.JWK
+		}{
+			"1024-bit RSA": {rsa1024, rsa1024.jwk("k1")},
+			"even RSA e": {rsa2048, func() serviceauth.JWK {
+				j := rsa2048.jwk("k1")
+				j.E = b64([]byte{2})
+				return j
+			}()},
+			"private d": {rsa2048, func() serviceauth.JWK {
+				j := rsa2048.jwk("k1")
+				j.D = "AAAA"
+				return j
+			}()},
+			"EC key without alg": {rsa2048, func() serviceauth.JWK {
+				j := ecKey.jwk("k1")
+				j.Alg = ""
+				return j
+			}()},
+			"OKP key without alg": {rsa2048, func() serviceauth.JWK {
+				j := edKey.jwk("k1")
+				j.Alg = ""
+				return j
+			}()},
+		}
+		for name, tc := range badCases {
+			t.Run(name, func(t *testing.T) {
+				opts := options(func(_ context.Context, _ string) (*serviceauth.JWK, error) {
+					j := tc.jwk
+					return &j, nil
+				}, nowFn)
+				opts.Alg = webhook.AlgRS256
+				verify, err := webhook.JWTBodyHashVerifier(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rec := post(t, verify(echo(t)), tokenForAlg(t, tc.signer, webhook.AlgRS256, "k1", now)); rec.Code != http.StatusUnauthorized {
+					t.Fatalf("status %d, want 401", rec.Code)
+				}
+			})
+		}
+	})
+
+	t.Run("EdDSA accepts Ed25519 header and JWK alg, rejects private d and other curves", func(t *testing.T) {
+		edKey := newTestEd25519Key(t)
+		rsaKey := newTestRSAKey(t, 2048)
+		opts := options(func(_ context.Context, kid string) (*serviceauth.JWK, error) {
+			j := edKey.jwk(kid)
+			j.Alg = "Ed25519"
+			return &j, nil
+		}, nowFn)
+		opts.Alg = webhook.AlgEdDSA
+		verify, err := webhook.JWTBodyHashVerifier(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, headerAlg := range []string{webhook.AlgEdDSA, "Ed25519"} {
+			if rec := post(t, verify(echo(t)), tokenForAlg(t, edKey, headerAlg, "k1", now)); rec.Code != http.StatusOK {
+				t.Fatalf("header alg %q: status %d, want 200", headerAlg, rec.Code)
+			}
+		}
+
+		for name, mutate := range map[string]func(*serviceauth.JWK){
+			"private d":  func(j *serviceauth.JWK) { j.D = "AAAA" },
+			"X25519 crv": func(j *serviceauth.JWK) { j.Crv = "X25519" },
+			"short x":    func(j *serviceauth.JWK) { j.X = "AAAA" },
+			"use enc":    func(j *serviceauth.JWK) { j.Use = "enc" },
+			"RSA key": func(j *serviceauth.JWK) {
+				*j = rsaKey.jwk("k1")
+				j.Alg = ""
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				opts := options(func(_ context.Context, kid string) (*serviceauth.JWK, error) {
+					j := edKey.jwk(kid)
+					mutate(&j)
+					return &j, nil
+				}, nowFn)
+				opts.Alg = webhook.AlgEdDSA
+				v, err := webhook.JWTBodyHashVerifier(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rec := post(t, v(echo(t)), tokenForAlg(t, edKey, webhook.AlgEdDSA, "k1", now)); rec.Code != http.StatusUnauthorized {
+					t.Fatalf("status %d, want 401", rec.Code)
+				}
+			})
+		}
+	})
+
+	t.Run("JWKS filters keys by configured algorithm", func(t *testing.T) {
+		ecKey := newTestKey(t)
+		rsaKey := newTestRSAKey(t, 2048)
+		edKey := newTestEd25519Key(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			ecNoAlg := ecKey.jwk("ec")
+			ecNoAlg.Alg = ""
+			rsaNoAlg := rsaKey.jwk("rsa")
+			rsaNoAlg.Alg = ""
+			edNoAlg := edKey.jwk("ed")
+			edNoAlg.Alg = ""
+			_ = json.NewEncoder(w).Encode(serviceauth.JWKS{Keys: []serviceauth.JWK{ecNoAlg, rsaNoAlg, edNoAlg}})
+		}))
+		t.Cleanup(server.Close)
+
+		for _, tc := range []struct {
+			alg        string
+			key        testKey
+			goodKid    string
+			mismatched []string
+		}{
+			{webhook.AlgRS256, rsaKey, "rsa", []string{"ec", "ed"}},
+			{webhook.AlgEdDSA, edKey, "ed", []string{"ec", "rsa"}},
+		} {
+			opts := options(nil, nowFn)
+			opts.Alg = tc.alg
+			opts.JWKSURL = server.URL
+			verify, err := webhook.JWTBodyHashVerifier(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := verify(echo(t))
+			if rec := post(t, handler, tokenForAlg(t, tc.key, tc.alg, tc.goodKid, now)); rec.Code != http.StatusOK {
+				t.Fatalf("%s/%s: status %d, want 200", tc.alg, tc.goodKid, rec.Code)
+			}
+			for _, badKid := range tc.mismatched {
+				if rec := post(t, handler, tokenForAlg(t, tc.key, tc.alg, badKid, now)); rec.Code != http.StatusUnauthorized {
+					t.Fatalf("%s/%s: status %d, want 401", tc.alg, badKid, rec.Code)
+				}
+			}
+		}
+	})
 }

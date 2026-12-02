@@ -28,10 +28,21 @@ import (
 	"context"
 {{- end }}
 	gohttp "net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+{{- if .Auth.Identity }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/identity"
+{{- end }}
+{{- if $m.HasProbeIdempotent }}
+	runtimeidempotency "{{ .Naming.HTTPRuntimeGoModule }}/idempotency"
+{{- end }}
 	runtimemcp "{{ .Naming.HTTPRuntimeGoModule }}/mcp"
+	runtimemiddleware "{{ .Naming.HTTPRuntimeGoModule }}/middleware"
 	runtimerouting "{{ .Naming.HTTPRuntimeGoModule }}/routing"
+{{- if .HasServiceCallers }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/serviceauth"
+{{- end }}
 {{- if $served }}
 	mcpsession "{{ .Naming.HTTPRuntimeGoModule }}/session"
 	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
@@ -65,11 +76,23 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 	if err != nil {
 		return nil, err
 	}
-{{- if $m.Instructions }}
+{{- if .Auth.Identity }}
+	if cfg.AuthMiddleware == nil {
+		cfg.AuthMiddleware = cfg.Identity.Middleware
+	}
+{{- end }}
+{{- if or $m.Instructions .Auth.Identity }}
 	opts := cfg.MCP
+{{- if $m.Instructions }}
 	if opts.Instructions == "" {
 		opts.Instructions = mcpInstructions
 	}
+{{- end }}
+{{- if .Auth.Identity }}
+	if opts.Challenge == nil {
+		opts.Challenge = identity.OAuthChallenge(cfg.Identity)
+	}
+{{- end }}
 {{- end }}
 	return runtimemcp.Mount{
 		API:          {{ printf "%q" .SchemaName }},
@@ -89,16 +112,125 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- end }}
 {{- end }}
 		},
+{{- if $m.HasServicePermits }}
+		// Each tool's route's service clause check, which tools/list evaluates
+		// alongside Permits.
+		ServicePermits: map[string]func(gohttp.Handler) gohttp.Handler{
+{{- range $m.Tools }}
+{{- if .HasServiceClause }}
+{{- if eq .Endpoint.ServiceCallers.Mode "require" }}
+			{{ printf "%q" .Name }}: serviceauth.Require({{ range $i, $api := .Endpoint.ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end }}),
+{{- else }}
+			{{ printf "%q" .Name }}: serviceauth.AllowOr(
+				{{- if .Endpoint.ServiceCallers.From }}[]string{ {{- range $i, $api := .Endpoint.ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end -}} }{{ else }}nil{{ end }},
+{{- if and $.AuthWired .Endpoint.RequiresAuth }}
+				cfg.AuthMiddleware,
+{{- authSnippet "routesProtectedMiddleware" $ }}
+{{- end }}
+{{- if .Endpoint.RequiredPerms }}
+{{- if .Endpoint.IdentityOperation }}
+				cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
+{{- else }}
+{{- authSnippet "routePermissions" .Endpoint }}
+{{- end }}
+{{- end }}
+			),
+{{- end }}
+{{- end }}
+{{- end }}
+		},
+{{- end }}
 		// The tools whose route stops before its implementation for a
 		// route's check (D98): each a generated handler's.
 		Checked: map[string]bool{
 {{- range $m.Tools }}
-{{- if .Checked }}
+{{- if .RouteChecked }}
 			{{ printf "%q" .Name }}: true,
 {{- end }}
 {{- end }}
 		},
-	}.Handler({{ if $m.Instructions }}opts{{ else }}cfg.MCP{{ end }})
+{{- if $m.HasProbeChecks }}
+		// Pre-check handlers (D98) for manual and identity tools: each runs
+		// the route's middleware controls against a probe handler stopping
+		// before the manual or identity handler.
+		CheckHandlers: map[string]gohttp.Handler{
+{{- range $m.Tools }}
+{{- if .ProbeChecked }}
+			{{ printf "%q" .Name }}: func() gohttp.Handler {
+				probe := runtimemcp.ReachedHandler()
+{{- if .Endpoint.ManualRouteRegistration }}
+				if cfg.ManualRoutes != nil && cfg.ManualRoutes.{{ .Endpoint.ImplName }} == nil {
+					probe = manualHandler(nil, "{{ .Endpoint.Namespace }}.{{ .Endpoint.Name }}")
+				}
+{{- end }}
+				return runtimemcp.CheckProbeWith(
+					probe,
+					cfg.MinClientVersions.Middleware,
+{{- if and (not .Endpoint.ServiceCallers) $.AuthWired .Endpoint.RequiresAuth }}
+					cfg.AuthMiddleware,
+{{- authSnippet "routesProtectedMiddleware" $ }}
+{{- end }}
+{{- authSnippet "routeMiddlewaresFirst" .Endpoint }}
+{{- if ne .Endpoint.WebhookHMACProviderTypesExpr "" }}
+					webhookHMACVerifierMiddleware(cfg, {{ .Endpoint.WebhookHMACProviderTypesExpr }}),
+{{- end }}
+{{- if .Endpoint.BodyLimit }}
+					runtimemiddleware.BodyLimit({{ .Endpoint.BodyLimit }}, RespondError),
+{{- end }}
+{{- if $.HasServiceCallers }}
+					serviceauth.Authenticate(cfg.ServiceAuthenticator),
+{{- end }}
+{{- if not .Endpoint.ServiceCallers }}
+{{- if .Endpoint.RequiredPerms }}
+{{- if .Endpoint.IdentityOperation }}
+					cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
+{{- else }}
+{{- authSnippet "routePermissions" .Endpoint }}
+{{- end }}
+{{- end }}
+{{- else if eq .Endpoint.ServiceCallers.Mode "require" }}
+					serviceauth.Require({{ range $i, $api := .Endpoint.ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end }}),
+{{- if and $.AuthWired .Endpoint.RequiresAuth }}
+					cfg.AuthMiddleware,
+{{- authSnippet "routesProtectedMiddleware" $ }}
+{{- end }}
+{{- if .Endpoint.RequiredPerms }}
+{{- if .Endpoint.IdentityOperation }}
+					cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
+{{- else }}
+{{- authSnippet "routePermissions" .Endpoint }}
+{{- end }}
+{{- end }}
+{{- else }}
+					serviceauth.AllowOr(
+						{{- if .Endpoint.ServiceCallers.From }}[]string{ {{- range $i, $api := .Endpoint.ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end -}} }{{ else }}nil{{ end }},
+{{- if and $.AuthWired .Endpoint.RequiresAuth }}
+						cfg.AuthMiddleware,
+{{- authSnippet "routesProtectedMiddleware" $ }}
+{{- end }}
+{{- if .Endpoint.RequiredPerms }}
+{{- if .Endpoint.IdentityOperation }}
+						cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
+{{- else }}
+{{- authSnippet "routePermissions" .Endpoint }}
+{{- end }}
+{{- end }}
+					),
+{{- end }}
+{{- if .Endpoint.Encrypted }}
+					runtimemiddleware.DecryptPayloadMiddleware(cfg.PayloadDecryptor, LoggerFromContext),
+{{- end }}
+{{- authSnippet "routeMiddlewaresAfterDecrypt" .Endpoint }}
+{{- if .Endpoint.Idempotent }}
+					runtimeidempotency.Middleware(runtimeidempotency.Options{Store: cfg.IdempotencyStore, Operation: {{ printf "%q" .Endpoint.IdempotencyOperation }}, TTL: {{ .Endpoint.IdempotencyTTLSeconds }} * time.Second, Required: {{ .Endpoint.Idempotent.Required }}{{ if .Endpoint.Timeout }}, InFlight: {{ .Endpoint.Timeout }} * time.Second{{ end }}, Principal: runtimeidempotency.CallerPrincipal}),
+{{- end }}
+				)
+			}(),
+{{- end }}
+{{- end }}
+		},
+{{- end }}
+	}.Handler({{ if or $m.Instructions .Auth.Identity }}opts{{ else }}cfg.MCP{{ end }})
 }
 
 // registerMCP mounts handler at /mcp of r, the /api group: POST, and GET
@@ -110,16 +242,46 @@ func registerMCP(r chi.Router, cfg Config, handler gohttp.Handler) {
 		{Method: gohttp.MethodGet, Path: "/mcp", Handler: handler},
 		{Method: gohttp.MethodDelete, Path: "/mcp", Handler: handler},
 	}
+	var middlewares []runtimerouting.Middleware
+	challenge := cfg.MCP.Challenge
+{{- if .Auth.Identity }}
+	if challenge == nil {
+		challenge = identity.OAuthChallenge(cfg.Identity)
+	}
+{{- end }}
+	if challenge != nil {
+		middlewares = append(middlewares, runtimemcp.ChallengeMiddleware(challenge))
+	}
+	if cfg.MCP.RateLimitPerMinute > 0 {
+		middlewares = append(middlewares, runtimemiddleware.RateLimit(
+			cfg.MCP.RateLimitPerMinute,
+			time.Minute,
+			LoggerFromContext,
+{{- if .Deps.RateLimitStore }}
+			runtimemiddleware.WithStore(cfg.RateLimitStore, {{ printf "%q" .SchemaName }}, "mcp"),
+{{- else if .HasClientRateLimit }}
+			runtimemiddleware.WithClientRateLimits(cfg.ClientRateLimits, "POST /api/mcp"),
+{{- end }}
+		))
+	}
+{{- if .HasServiceCallers }}
+	middlewares = append(middlewares, serviceauth.Authenticate(cfg.ServiceAuthenticator))
+{{- end }}
 {{- if and $m.RequiresAuth .AuthWired }}
-	runtimerouting.RegisterGroup(
-		r,
-		routes,
+	middlewares = append(
+		middlewares,
 		cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" . }}
 	)
-{{- else }}
-	runtimerouting.Register(r, routes)
 {{- end }}
+	if cfg.MCP.Timeout > 0 {
+		middlewares = append(middlewares, runtimemiddleware.Timeout(cfg.MCP.Timeout, LoggerFromContext))
+	}
+	if len(middlewares) > 0 {
+		runtimerouting.RegisterGroup(r, routes, middlewares...)
+	} else {
+		runtimerouting.Register(r, routes)
+	}
 }
 {{- if $served }}
 {{- $w := .Deps.Wiring }}

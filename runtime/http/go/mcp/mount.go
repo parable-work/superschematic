@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
@@ -59,6 +63,19 @@ type EndpointOptions struct {
 	ServerInfo *ServerInfo
 	// Instructions initialize gives the client.
 	Instructions string
+	// RateLimitPerMinute caps requests per minute per client on the MCP
+	// endpoint itself; 0 or negative disables the limit. Each call's route
+	// keeps its own @rateLimit.
+	RateLimitPerMinute int
+	// Timeout caps how long a request to the MCP endpoint may take before
+	// it answers 504; 0 or negative disables the timeout. Each call's route
+	// keeps its own @timeout.
+	Timeout time.Duration
+	// Challenge computes the WWW-Authenticate header value attached to a
+	// 401 Unauthorized response from the MCP endpoint (RFC 9728 section
+	// 5.1, #695), such as identity.OAuthChallenge(cfg.Identity). Nil or an
+	// empty return value leaves the 401 without WWW-Authenticate.
+	Challenge func(*http.Request) string
 	// ConfirmationKey is the key the endpoint signs its confirmations with
 	// (D93): at least 32 bytes, random, the same on every replica.
 	// Required when a tool confirms; the generated entrypoint passes the
@@ -102,12 +119,22 @@ type Mount struct {
 	// the check would let the caller through. A tool with none is offered
 	// to every caller the endpoint admits.
 	Permits map[string]func(http.Handler) http.Handler
+	// ServicePermits are each tool's route's service clause check, by the
+	// tool's name, which tools/list evaluates alongside Permits: for
+	// @requireService, the service check runs alongside Permits[name]; for
+	// @allowService, serviceauth.AllowOr wraps the end-user checks so a
+	// listed service caller stands in for the end user.
+	ServicePermits map[string]func(http.Handler) http.Handler
 	// Checked are the tools whose route stops at its implementation for a
 	// route's check (requestctx.WithRouteCheck, D98): a generated handler,
-	// which calls CheckContext before the implementation. A tool that asks
-	// and is not here, a manual route's or the user model's, is confirmed
-	// unchecked.
+	// which calls CheckContext before the implementation.
 	Checked map[string]bool
+	// CheckHandlers are per-tool pre-check handlers (D98) for tools whose
+	// route handler does not call requestctx.CheckContext (manual routes
+	// and identity routes): each runs the route's middleware controls
+	// against a probe handler that stops before the manual or identity
+	// handler.
+	CheckHandlers map[string]http.Handler
 }
 
 type toolCallKey struct{}
@@ -168,6 +195,11 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if m.RequiresAuth && CallerOf(ctx) == `[null,null]` {
+			if opts.Challenge != nil && w.Header().Get("WWW-Authenticate") == "" {
+				if value := opts.Challenge(r); value != "" {
+					w.Header().Set("WWW-Authenticate", value)
+				}
+			}
 			response.RequestError(w, r, http.StatusUnauthorized, "Authentication required", "unauthorized")
 			return
 		}
@@ -203,9 +235,17 @@ type requestTools struct {
 	requestID string
 }
 
-// offered reports whether the caller may call tool's route: its
-// permission check lets the request through.
+// offered reports whether the caller may call tool's route: its service
+// clause check (when present) and its permission check both let the request
+// through.
 func (t *requestTools) offered(tool *RouteTool) bool {
+	if check := t.endpoint.mount.ServicePermits[tool.Name]; check != nil {
+		reached := false
+		check(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })).ServeHTTP(discard{}, t.request)
+		if !reached {
+			return false
+		}
+	}
 	permit := t.endpoint.mount.Permits[tool.Name]
 	if permit == nil {
 		return true
@@ -260,7 +300,8 @@ func (t *requestTools) Check(ctx context.Context, name string, args map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if !t.endpoint.mount.Checked[tool.Name] {
+	checkHandler := t.endpoint.mount.CheckHandlers[tool.Name]
+	if checkHandler == nil && !t.endpoint.mount.Checked[tool.Name] {
 		return nil, nil
 	}
 	reached := false
@@ -268,7 +309,13 @@ func (t *requestTools) Check(ctx context.Context, name string, args map[string]a
 	if refusal != nil {
 		return &CallOutcome{Problem: t.refusalProblem(refusal)}, nil
 	}
-	answer := t.serve(request)
+	var answer *recorder
+	if checkHandler != nil {
+		answer = &recorder{header: http.Header{}, status: http.StatusOK}
+		checkHandler.ServeHTTP(answer, request)
+	} else {
+		answer = t.serve(request)
+	}
 	if answer.header.Get(idempotency.ReplayHeader) == "true" {
 		outcome := OutcomeOf(answer.status, answer.header, answer.body.Bytes(), t.requestID, request.URL.EscapedPath())
 		return &outcome, nil
@@ -361,6 +408,105 @@ type discard struct{}
 func (discard) Header() http.Header         { return http.Header{} }
 func (discard) Write(b []byte) (int, error) { return len(b), nil }
 func (discard) WriteHeader(int)             {}
+
+// ChallengeMiddleware attaches challenge(r) as WWW-Authenticate on any 401
+// Unauthorized response that does not already carry one (RFC 9728 section
+// 5.1, #695), so 401 responses emitted by authentication middleware before
+// the MCP handler runs carry the discovery challenge too.
+func ChallengeMiddleware(challenge func(*http.Request) string) func(http.Handler) http.Handler {
+	if challenge == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cw := &challengeWriter{ResponseWriter: w, req: r, challenge: challenge}
+			next.ServeHTTP(cw, r)
+		})
+	}
+}
+
+type challengeWriter struct {
+	http.ResponseWriter
+	req         *http.Request
+	challenge   func(*http.Request) string
+	wroteHeader bool
+}
+
+func (w *challengeWriter) WriteHeader(status int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if status == http.StatusUnauthorized && w.Header().Get("WWW-Authenticate") == "" {
+			if value := w.challenge(w.req); value != "" {
+				w.Header().Set("WWW-Authenticate", value)
+			}
+		}
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *challengeWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *challengeWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *challengeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ReachedHandler is the terminal probe handler for a route pre-check (D98):
+// it validates the request path's percent-encoding, drains the body so any
+// MaxBytesReader limit triggers, marks the route check reached, and answers
+// 204 No Content without invoking the route's real handler.
+func ReachedHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL != nil && r.URL.RawPath != "" {
+			decoded, err := url.PathUnescape(r.URL.RawPath)
+			if err != nil || !utf8.ValidString(decoded) {
+				response.RequestError(w, r, http.StatusBadRequest, "The request path is not valid percent-encoding", "bad_request")
+				return
+			}
+		}
+		if r.Body != nil {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					response.RequestError(w, r, http.StatusRequestEntityTooLarge, "Request body too large", "payload_too_large")
+					return
+				}
+			}
+		}
+		_ = requestctx.CheckContext(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// CheckProbe wraps ReachedHandler with middlewares (outermost first),
+// skipping nil entries, to pre-check a manual or identity tool's route
+// controls before confirmation (D98).
+func CheckProbe(middlewares ...func(http.Handler) http.Handler) http.Handler {
+	return CheckProbeWith(ReachedHandler(), middlewares...)
+}
+
+// CheckProbeWith wraps probe (or ReachedHandler when nil) with middlewares
+// (outermost first), skipping nil entries.
+func CheckProbeWith(probe http.Handler, middlewares ...func(http.Handler) http.Handler) http.Handler {
+	if probe == nil {
+		probe = ReachedHandler()
+	}
+	h := probe
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		if middlewares[i] != nil {
+			h = middlewares[i](h)
+		}
+	}
+	return h
+}
 
 // ToolOf is a tool as a runtime package describes it, a map of what
 // tools/list answers (crosstable.CalendarMCPTool, crosstable.SearchMCPTool).

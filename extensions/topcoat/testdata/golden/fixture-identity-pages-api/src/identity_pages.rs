@@ -185,7 +185,7 @@ fn allowed(service: &Service, caller: &IdentityPrincipal, name: &str) -> Result<
 /// but for one that names permissions (`details.permissions`): a role's
 /// that are malformed (422), that the caller does not hold and so may not
 /// give (403), or that a user holds and the caller does not, so may not
-/// set their password, disable or enable them (403). Its message lists
+/// set their password, approve, disable or enable them (403). Its message lists
 /// them, at the control `at`.
 fn refusal_of(err: &ApiError, at: &str) -> Refusal {
     let named: Vec<&str> = err
@@ -888,7 +888,7 @@ async fn user_page(cx: &Cx, id: &str) -> Result<UserPage, Refusal> {
 }
 
 /// A user's page: their login, name, state and roles, and for a caller who
-/// may, the forms that disable or enable them, set their password, and
+/// may, the forms that approve, disable or enable them, set their password, and
 /// grant or revoke a role.
 #[page("/console/users/{user_id}")]
 pub async fn identity_user_page(cx: &Cx) -> topcoat::Result<impl View> {
@@ -954,6 +954,22 @@ pub async fn identity_enable_user_page(cx: &Cx) -> topcoat::Result<impl View> {
     let sent = set_disabled(cx, &id, false).await;
     let shown = user_posted(cx, &id, "access", sent).await?;
     Ok(view! { user_answer(id: id, shown: shown) })
+}
+
+/// Approves a user who waits for approval, then goes back to their page
+/// (303); a user who holds a permission the caller does not (403) or is
+/// not pending (409) is refused at the form.
+#[page(POST "/console/users/{user_id}/approve")]
+pub async fn identity_approve_user_page(cx: &Cx) -> topcoat::Result<impl View> {
+    let id = user_id(cx).to_owned();
+    let sent = approve_user(cx, &id).await;
+    let shown = user_posted(cx, &id, "access", sent).await?;
+    Ok(view! { user_answer(id: id, shown: shown) })
+}
+
+async fn approve_user(cx: &Cx, id: &str) -> Result<(), Refusal> {
+    let caller = needs_caller(cx).await?;
+    service(cx)?.approve_user(&caller, id).await.map(drop).map_err(|err| refusal_of(&err, "access"))
 }
 
 async fn set_disabled(cx: &Cx, id: &str, disabled: bool) -> Result<(), Refusal> {
@@ -1029,8 +1045,8 @@ async fn grant(cx: &Cx, id: &str, role: &str, grant: bool) -> Result<(), Refusal
 }
 
 /// A user's page: their details, their roles with a revoke button each,
-/// the grant form, and the forms that disable or enable them and set their
-/// password, each for a caller who may.
+/// the grant form, and the forms that approve, disable or enable them and set
+/// their password, each for a caller who may.
 #[component]
 async fn user_details(cx: &Cx, page: UserPage, failed: Failed) -> topcoat::Result<impl View> {
     let UserPage { user, grantable, writes_users, writes_roles } = page;
@@ -1105,8 +1121,13 @@ async fn user_details(cx: &Cx, page: UserPage, failed: Failed) -> topcoat::Resul
         if writes_users {
             <section class="ss-section" aria-labelledby="identity-user-access">
                 <h2 id="identity-user-access">"Access"</h2>
+                form_errors(messages: access_messages)
+                if user.pending {
+                    <form method="post" action=(format!("{href}/approve")) class="ss-action" data-action="approve">
+                        <button type="submit">"Approve the user"</button>
+                    </form>
+                }
                 <form method="post" action=(toggle) class="ss-action" data-action="access">
-                    form_errors(messages: access_messages)
                     <button type="submit">(toggle_label)</button>
                 </form>
                 <form method="post" action=(format!("{href}/password")) class="ss-form" data-action="password">

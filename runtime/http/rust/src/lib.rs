@@ -30,6 +30,9 @@ mod context;
 mod controls;
 // A site's CORS (D55), which a stack server answers for the APIs it serves.
 pub mod cors;
+// A FileDownload result (D81, D141): Content-Disposition, ETag, Last-Modified,
+// 304 conditional responses, and sandbox headers.
+pub mod download;
 mod error;
 // The filters of a list operation (FilterBy, D106): the router's reader,
 // and the typed filter an implementation takes.
@@ -111,6 +114,9 @@ pub mod stackconfig;
 #[cfg(feature = "otel")]
 pub mod telemetry;
 mod token_source;
+// Multipart file uploads (D81): extraction, per-field constraints, and JSON
+// field parsing with upload fields set aside.
+pub mod upload;
 // The wake a queue client sends after an enqueue (D145), with the
 // `postgres` feature.
 #[cfg(any(feature = "identity", feature = "postgres", feature = "sqlite"))]
@@ -142,6 +148,9 @@ pub use body::{json_body_bytes, query_values_from_uri};
 pub use context::RequestContext;
 #[cfg(feature = "server")]
 pub use controls::RouteControls;
+#[cfg(feature = "server")]
+pub use download::download_response;
+pub use download::{download_bytes_response, FileDownload, FileSpec};
 pub use error::ApiError;
 #[cfg(feature = "server")]
 pub use handle::handle;
@@ -200,6 +209,12 @@ pub use shutdown::CancellationToken;
 pub use shutdown::Shutdown;
 pub use token_source::{
     GoogleIdTokenSource, HttpGetter, SignedKeySource, TokenFileSource, TokenFuture, TokenSource,
+};
+#[cfg(feature = "server")]
+pub use upload::decode_uploads_server;
+pub use upload::{
+    check_upload_input, decode_uploads_bytes, parse_upload_input, required_upload_input,
+    upload_body_limit_bytes, DecodedUpload, UploadFieldSpec, UploadedFile, UploadedFiles,
 };
 #[cfg(feature = "server")]
 pub use webhook::{

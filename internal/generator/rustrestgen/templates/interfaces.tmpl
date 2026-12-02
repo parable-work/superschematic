@@ -9,7 +9,7 @@
 
 #![allow(unused_imports)]
 
-{{ if or .HasPages .HasFilters .HasUnpagedSorts }}use crate::runtime;
+{{ if or .HasPages .HasFilters .HasUnpagedSorts .HasFileUploads .HasFileDownloads }}use crate::runtime;
 {{ end }}use crate::types;
 use async_trait::async_trait;
 {{- if or .WebhookProviders .ManualEndpoints }}
@@ -71,6 +71,10 @@ pub struct {{ .ArgsName }} {
 {{- with .Input }}
     /// The request body.
     pub input: {{ .RustType }},
+{{- end }}
+{{- if .Uploads }}
+    /// The uploaded files of this multipart request, keyed by wire field name (D81).
+    pub files: runtime::UploadedFiles,
 {{- end }}
 {{- range .BodyArgs }}
     /// The `{{ .Name }}` field of the request body.{{ if .KeepNull }} `Some(Value::Null)` is a

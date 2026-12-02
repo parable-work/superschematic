@@ -14,12 +14,15 @@ of the Go (webhook.JWTBodyHashVerifier) and Rust (JwtBodyHashVerifier)
 verifiers, in their order, so a request gets the same answer from each:
 
   1. The header holds a compact JWS: three base64url segments, the first two
-     JSON objects. Its alg is the configured one (never none) and its kid a
-     non-empty string, checked before any key is looked up.
+     JSON objects. Its alg is the configured one (never none; Ed25519 reads
+     as EdDSA) and its kid a non-empty string, checked before any key is
+     looked up.
   2. The key with that kid, held or looked up (below). One that cannot be
      looked up, with none held: 503 service_unavailable.
-  3. The signature verifies with the key, a P-256 key whose use, when set,
-     is sig and whose alg, when set, is the configured one.
+  3. The signature verifies with the key, matching the configured alg's key
+     type (P-256 for ES256, RSA >= 2048 bits for RS256, OKP Ed25519 for
+     EdDSA), with no private member, whose use, when set, is sig and whose
+     alg, when set, is the configured one.
   4. iat is a number, at most maxAge in the past and clockSkew in the
      future.
   5. The body, read up to maxBodyBytes (413 payload_too_large past it), has
@@ -44,8 +47,8 @@ It verifies with WebCrypto and imports nothing from node:, so it runs on
 Node.js, Bun and Cloudflare Workers.
 */
 
-/** The algorithms jwtBodyHashVerifier accepts: ECDSA over P-256 with SHA-256, whose JWS signature is r||s. */
-export type JwtWebhookAlgorithm = 'ES256';
+/** The algorithms jwtBodyHashVerifier accepts. A token header's `alg` of `Ed25519` (RFC 9864) is read as `EdDSA`. */
+export type JwtWebhookAlgorithm = 'ES256' | 'RS256' | 'EdDSA';
 
 /** A provider's public key, as its key endpoint answers it (Plaid's JWKPublicKey fits). */
 export interface WebhookJwk {
@@ -53,6 +56,8 @@ export interface WebhookJwk {
   readonly crv?: string;
   readonly x?: string;
   readonly y?: string;
+  readonly n?: string;
+  readonly e?: string;
   readonly kid?: string;
   readonly use?: string;
   readonly alg?: string;
@@ -100,6 +105,49 @@ const KEY_MAX_AGE_MS = 60 * 60_000;
 const LOOKUP_MIN_INTERVAL_MS = 60_000;
 /** One lookup may take this long, as in Go and Rust; past it, it has failed. */
 const LOOKUP_TIMEOUT_MS = 10_000;
+/** The smallest RSA modulus accepted, as RFC 7518 requires for RS256. */
+const MIN_RSA_BITS = 2048;
+
+type KeyKind = 'RSA' | 'EC' | 'OKP';
+
+const KIND_OF: Record<JwtWebhookAlgorithm, KeyKind> = { RS256: 'RSA', ES256: 'EC', EdDSA: 'OKP' };
+
+const KINDS: Record<
+  KeyKind,
+  {
+    readonly material: (jwk: WebhookJwk) => JsonWebKey;
+    readonly importAs: RsaHashedImportParams | EcKeyImportParams | Algorithm;
+    readonly verifyAs: Algorithm | EcdsaParams;
+  }
+> = {
+  RSA: {
+    material: jwk => ({ kty: 'RSA', n: unpadded(jwk.n), e: unpadded(jwk.e) }),
+    importAs: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    verifyAs: { name: 'RSASSA-PKCS1-v1_5' },
+  },
+  EC: {
+    material: jwk => ({ kty: 'EC', crv: 'P-256', x: unpadded(jwk.x), y: unpadded(jwk.y) }),
+    importAs: { name: 'ECDSA', namedCurve: 'P-256' },
+    verifyAs: { name: 'ECDSA', hash: 'SHA-256' },
+  },
+  OKP: {
+    material: jwk => ({ kty: 'OKP', crv: 'Ed25519', x: unpadded(jwk.x) }),
+    importAs: { name: 'Ed25519' },
+    verifyAs: { name: 'Ed25519' },
+  },
+};
+
+function isAlgorithm(value: unknown): value is JwtWebhookAlgorithm {
+  return typeof value === 'string' && Object.hasOwn(KIND_OF, value);
+}
+
+function normalizeAlg(value: unknown): unknown {
+  return value === 'Ed25519' ? 'EdDSA' : value;
+}
+
+function unpadded(value: string | undefined): string | undefined {
+  return value?.replace(/=+$/u, '');
+}
 
 function refused(reason: string): never {
   throw new HttpProblem(401, INVALID_SIGNATURE_DETAIL, { code: INVALID_SIGNATURE_CODE, cause: new Error(reason) });
@@ -149,7 +197,7 @@ export function jwtBodyHashVerifier(options: JwtBodyHashVerifierOptions): Middle
   if (typeof options.header !== 'string' || options.header.trim() === '') {
     configError('header is required (the header that carries the token, such as plaid-verification)');
   }
-  if (options.alg !== 'ES256') configError(`alg ${JSON.stringify(options.alg)} is not supported; use ES256`);
+  if (!isAlgorithm(options.alg)) configError(`alg ${JSON.stringify(options.alg)} is not supported; use ES256, RS256 or EdDSA`);
   if (typeof options.bodyHashClaim !== 'string' || options.bodyHashClaim === '') {
     configError('bodyHashClaim is required (the claim that holds the body\'s SHA-256, such as request_body_sha256)');
   }
@@ -175,12 +223,12 @@ export function jwtBodyHashVerifier(options: JwtBodyHashVerifierOptions): Middle
     const claims = jsonSegment(encodedClaims);
     const signature = base64urlDecode(encodedSignature);
     if (!jose || !claims || !signature) refused('a segment of the token is not base64url JSON');
-    if (jose.alg !== alg) refused(`the token's alg ${JSON.stringify(jose.alg)} is not ${alg}`);
+    if (normalizeAlg(jose.alg) !== alg) refused(`the token's alg ${JSON.stringify(jose.alg)} is not ${alg}`);
     const kid = jose.kid;
     if (typeof kid !== 'string' || kid === '') refused('the token has no kid');
 
     const key = await keys.key(kid);
-    if (!(await verifiesES256(key, new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`), signature))) {
+    if (!(await verifiesSignature(alg, key, new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`), signature))) {
       refused(`the signature does not verify with key ${JSON.stringify(kid)}`);
     }
 
@@ -236,17 +284,48 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Whether a key is one the verifier can use: public, EC P-256 with 32-byte coordinates, for signing with alg. */
+function jwkBytes(value: string | undefined): Uint8Array | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  return base64urlDecode(unpadded(value)!);
+}
+
+function bitLength(bytes: Uint8Array): number {
+  const start = bytes.findIndex(byte => byte !== 0);
+  if (start < 0) return 0;
+  return (bytes.length - start - 1) * 8 + (32 - Math.clz32(bytes[start]!));
+}
+
+/** The kind of a public key the verifier can use, or undefined when it cannot. */
+function keyKindOf(jwk: WebhookJwk): KeyKind | undefined {
+  if (jwk.d !== undefined && jwk.d !== '') return undefined;
+  switch (jwk.kty) {
+    case 'RSA': {
+      const modulus = jwkBytes(jwk.n);
+      const exponentBytes = jwkBytes(jwk.e);
+      if (!modulus || !exponentBytes || bitLength(modulus) < MIN_RSA_BITS) return undefined;
+      const exponent = exponentBytes.reduce((value, byte) => value * 256n + BigInt(byte), 0n);
+      if (exponent < 3n || exponent > 2n ** 31n - 1n || exponent % 2n === 0n) return undefined;
+      return 'RSA';
+    }
+    case 'EC':
+      if (jwk.crv !== 'P-256') return undefined;
+      if (jwkBytes(jwk.x)?.length !== 32 || jwkBytes(jwk.y)?.length !== 32) return undefined;
+      return 'EC';
+    case 'OKP':
+      if (jwk.crv !== 'Ed25519') return undefined;
+      if (jwkBytes(jwk.x)?.length !== 32) return undefined;
+      return 'OKP';
+    default:
+      return undefined;
+  }
+}
+
+/** Whether a key is one the verifier can use: public, matching alg's key kind, for signing with alg. */
 function usable(jwk: WebhookJwk, alg: JwtWebhookAlgorithm): boolean {
-  const coordinate = (value: string | undefined) => value !== undefined && base64urlDecode(value.replace(/=+$/u, ''))?.length === 32;
   return (
-    (jwk.d === undefined || jwk.d === '') &&
-    jwk.kty === 'EC' &&
-    jwk.crv === 'P-256' &&
-    coordinate(jwk.x) &&
-    coordinate(jwk.y) &&
+    keyKindOf(jwk) === KIND_OF[alg] &&
     (jwk.use === undefined || jwk.use === '' || jwk.use === 'sig') &&
-    (jwk.alg === undefined || jwk.alg === '' || jwk.alg === alg)
+    (jwk.alg === undefined || jwk.alg === '' || normalizeAlg(jwk.alg) === alg)
   );
 }
 
@@ -267,20 +346,20 @@ interface HeldKey {
   imported?: Promise<CryptoKey>;
 }
 
-/** The ES256 check: a 64-byte r||s signature, which WebCrypto's ECDSA takes as is. */
-async function verifiesES256(key: HeldKey, input: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>): Promise<boolean> {
-  if (signature.length !== 64) return false;
+/** Verifies signature over input under alg with WebCrypto. */
+async function verifiesSignature(
+  alg: JwtWebhookAlgorithm,
+  key: HeldKey,
+  input: Uint8Array<ArrayBuffer>,
+  signature: Uint8Array<ArrayBuffer>
+): Promise<boolean> {
+  if ((alg === 'ES256' || alg === 'EdDSA') && signature.length !== 64) return false;
+  const kind = KINDS[KIND_OF[alg]];
   try {
-    key.imported ??= crypto.subtle.importKey(
-      'jwk',
-      { kty: 'EC', crv: 'P-256', x: key.jwk.x?.replace(/=+$/u, ''), y: key.jwk.y?.replace(/=+$/u, '') },
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['verify']
-    );
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await key.imported, signature, input);
+    key.imported ??= crypto.subtle.importKey('jwk', kind.material(key.jwk), kind.importAs, false, ['verify']);
+    return await crypto.subtle.verify(kind.verifyAs, await key.imported, signature, input);
   } catch {
-    // A point off the curve fails the import.
+    // A point off the curve or malformed key material fails the import or verify.
     return false;
   }
 }

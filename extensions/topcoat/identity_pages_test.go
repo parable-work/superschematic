@@ -77,6 +77,7 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 		"const SIGN_IN_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_LOGIN;",
 		"const CHANGE_PASSWORD_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_CHANGE_PASSWORD;",
 		`#[page(POST "/console/account/sessions/revoke")]`,
+		`#[page(POST "/console/users/{user_id}/approve")]`,
 	} {
 		if !strings.Contains(pages, want) {
 			t.Errorf("the default pages lack %s", want)
@@ -233,7 +234,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use schemas_fixture_identity_pages_api_topcoat::api::runtime::identity::{
-    hash_password, Config, IdentityAuthenticator, NewUser, Rusqlite, SqlStore, Store, HOST_COOKIE_NAME,
+    hash_password, Config, IdentityAuthenticator, NewUser, NewUserGrants, Rusqlite, SqlStore, Store, HOST_COOKIE_NAME,
 };
 use schemas_fixture_identity_pages_api_topcoat::api::runtime::{ApiError, RequestContext};
 use schemas_fixture_identity_pages_api_topcoat::api::{
@@ -1072,6 +1073,108 @@ async fn an_admin_lists_and_revokes_a_users_api_keys() {
     let member_account = send(&router, "GET", "/console/account", Some(&member), &[]).await;
     assert!(member_account.body.contains("There are no API keys."), "{}", member_account.body);
     assert_eq!(api_notes_with_key(&router, &token, Some("https://member.example.com"), None).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_admin_approves_a_pending_user() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection.execute_batch(include_str!("identity.sql")).unwrap();
+    let store: Arc<SqlStore> = Arc::new(identity::store(Rusqlite::new(connection).unwrap()).unwrap());
+    let config = Config::parse(CONFIG.as_bytes()).unwrap();
+    let hash = hash_password(PASSWORD, config.argon2_params()).unwrap();
+    let user = |login: &str, name: &str| NewUser {
+        login: login.to_string(),
+        name: name.to_string(),
+        password_hash: hash.clone(),
+        at: SystemTime::now(),
+    };
+    let admin = store.create_user(user("admin@example.com", "Admin")).await.unwrap();
+    store.create_user(user("member@example.com", "Member")).await.unwrap();
+    let admin_role = store.create_role("admin", &["identity".to_string(), "notes".to_string()]).await.unwrap();
+    store.grant_role(&admin.id, &admin_role.id, SystemTime::now()).await.unwrap();
+    let helpdesk_role = store.create_role("helpdesk", &["identity.users".to_string()]).await.unwrap();
+    let helpdesk_user = store.create_user(user("helpdesk@example.com", "Helpdesk")).await.unwrap();
+    store.grant_role(&helpdesk_user.id, &helpdesk_role.id, SystemTime::now()).await.unwrap();
+    let auditor_role = store.create_role("auditor", &["identity.users.read".to_string()]).await.unwrap();
+    let auditor_user = store.create_user(user("auditor@example.com", "Auditor")).await.unwrap();
+    store.grant_role(&auditor_user.id, &auditor_role.id, SystemTime::now()).await.unwrap();
+    let notes_role = store.create_role("notes-user", &["notes".to_string()]).await.unwrap();
+    let pending_user = store
+        .create_user_with(
+            user("pending@example.com", "Penny"),
+            NewUserGrants { pending: true, roles: vec![notes_role.name.clone()], first: None },
+        )
+        .await
+        .unwrap();
+    assert!(pending_user.pending);
+    let service = Arc::new(identity::service(store, config).unwrap());
+    let implementations = Implementations { note: Arc::new(Notes), authenticator: Arc::new(IdentityAuthenticator::new(service)) };
+    let pages = IdentityPageAuthenticator::of(&implementations);
+    let router = Router::builder().discover().fixture_identity_pages_api(implementations, pages).build();
+
+    let admin_cookie = sign_in(&router, "admin@example.com", PASSWORD).await;
+    let helpdesk_cookie = sign_in(&router, "helpdesk@example.com", PASSWORD).await;
+    let auditor_cookie = sign_in(&router, "auditor@example.com", PASSWORD).await;
+
+    // Pending user cannot sign in until approved.
+    let early = send(&router, "POST", "/console/sign-in", None, &[("login", "pending@example.com"), ("password", PASSWORD)]).await;
+    assert_eq!(early.status, StatusCode::FORBIDDEN, "{}", early.body);
+
+    // Users list shows Pending approval and links to the pending user's page.
+    let users = send(&router, "GET", "/console/users", Some(&admin_cookie), &[]).await;
+    assert_eq!(users.status, StatusCode::OK, "{}", users.body);
+    assert!(users.body.contains("Pending approval"), "{}", users.body);
+    let pending_page = href_of(&users.body, "pending@example.com").to_string();
+    let member_page = href_of(&users.body, "member@example.com").to_string();
+
+    // Active user page does not show the Approve form; POSTing approve returns 409 at the access section.
+    let member_view = send(&router, "GET", &member_page, Some(&admin_cookie), &[]).await;
+    assert_eq!(member_view.status, StatusCode::OK, "{}", member_view.body);
+    assert!(!member_view.body.contains("Approve the user"), "{}", member_view.body);
+    let not_pending = send(&router, "POST", &format!("{member_page}/approve"), Some(&admin_cookie), &[]).await;
+    assert_eq!(not_pending.status, StatusCode::CONFLICT, "{}", not_pending.body);
+    assert!(not_pending.body.contains("<h1>Member</h1>") && not_pending.body.contains("The user is not waiting for approval"), "{}", not_pending.body);
+
+    // Auditor with users.read alone sees Pending approval without the Approve form, and POST approve is 403.
+    let audit_view = send(&router, "GET", &pending_page, Some(&auditor_cookie), &[]).await;
+    assert_eq!(audit_view.status, StatusCode::OK, "{}", audit_view.body);
+    assert!(audit_view.body.contains("Pending approval"), "{}", audit_view.body);
+    assert!(!audit_view.body.contains("Approve the user"), "{}", audit_view.body);
+    let audit_approve = send(&router, "POST", &format!("{pending_page}/approve"), Some(&auditor_cookie), &[]).await;
+    assert_eq!(audit_approve.status, StatusCode::FORBIDDEN, "{}", audit_approve.body);
+    assert!(audit_approve.body.contains("Insufficient permissions"), "{}", audit_approve.body);
+
+    // Helpdesk without the pending user's notes permission is refused 403 at the form.
+    let helpdesk_approve = send(&router, "POST", &format!("{pending_page}/approve"), Some(&helpdesk_cookie), &[]).await;
+    assert_eq!(helpdesk_approve.status, StatusCode::FORBIDDEN, "{}", helpdesk_approve.body);
+    assert!(
+        helpdesk_approve.body.contains("<h1>Penny</h1>")
+            && helpdesk_approve.body.contains(r#"<p class="form-error">No one administers a user holding a permission they do not hold: notes</p>"#),
+        "{}",
+        helpdesk_approve.body
+    );
+
+    // Admin sees the Approve form and approves the pending user.
+    let admin_view = send(&router, "GET", &pending_page, Some(&admin_cookie), &[]).await;
+    assert_eq!(admin_view.status, StatusCode::OK, "{}", admin_view.body);
+    assert!(admin_view.body.contains("Pending approval"), "{}", admin_view.body);
+    assert!(admin_view.body.contains(&format!(r#"action="{pending_page}/approve""#)), "{}", admin_view.body);
+    assert!(admin_view.body.contains("Approve the user"), "{}", admin_view.body);
+
+    let approved = send(&router, "POST", &format!("{pending_page}/approve"), Some(&admin_cookie), &[]).await;
+    assert_eq!(approved.status, StatusCode::SEE_OTHER, "{}", approved.body);
+    assert_eq!(approved.location.as_deref(), Some(pending_page.as_str()));
+
+    let after = send(&router, "GET", &pending_page, Some(&admin_cookie), &[]).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.body);
+    assert!(after.body.contains("Active") && !after.body.contains("Pending approval"), "{}", after.body);
+    assert!(!after.body.contains("Approve the user"), "{}", after.body);
+
+    // Approved user can now sign in; approving again is 409 not_pending.
+    sign_in(&router, "pending@example.com", PASSWORD).await;
+    let again = send(&router, "POST", &format!("{pending_page}/approve"), Some(&admin_cookie), &[]).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert!(again.body.contains("The user is not waiting for approval"), "{}", again.body);
 }
 
 #[tokio::test]

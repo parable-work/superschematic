@@ -158,6 +158,8 @@ func dispatchToolOf(tool ToolDefinition, target dispatchTarget, inputTypeFields 
 		arm.Unsupported = "a scoped namespace"
 	case endpoint.HasFileUpload:
 		arm.Unsupported = "a file upload"
+	case endpoint.FileDownload:
+		arm.Unsupported = "a file download"
 	case endpoint.HasEncryptedBody || endpoint.Encrypted:
 		arm.Unsupported = "an encrypted body"
 	}

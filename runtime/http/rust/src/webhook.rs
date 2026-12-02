@@ -6,12 +6,14 @@
 //! verifiers, in their order, so a request gets the same answer from each:
 //!
 //! 1. The header holds a compact JWS: three base64url segments, the first
-//!    two JSON objects. Its `alg` is the configured one (never `none`) and
-//!    its `kid` a non-empty string.
+//!    two JSON objects. Its `alg` is the configured one (never `none`;
+//!    `Ed25519` reads as `EdDSA`) and its `kid` a non-empty string.
 //! 2. The key with that `kid`, held or looked up (below). One that cannot be
 //!    looked up, with none held: 503 `service_unavailable`.
-//! 3. The signature verifies with the key, a P-256 key whose `use`, when
-//!    set, is `sig` and whose `alg`, when set, is the configured one.
+//! 3. The signature verifies with the key, matching the configured `alg`'s
+//!    key type (P-256 for ES256, RSA >= 2048 bits for RS256, OKP Ed25519
+//!    for EdDSA), with no private member, whose `use`, when set, is `sig`
+//!    and whose `alg`, when set, is the configured one.
 //! 4. `iat` is a number, at most `max_age` in the past and `clock_skew` in
 //!    the future.
 //! 5. The body, read up to `max_body_bytes` (413 `payload_too_large` past
@@ -114,7 +116,8 @@ pub struct JwtBodyHashOptions {
     /// The header that carries the compact JWS, such as `Plaid-Verification`.
     pub header: String,
     pub keys: WebhookKeys,
-    /// The algorithm the token header must name: [`JwsAlgorithm::Es256`].
+    /// The algorithm the token header must name: [`JwsAlgorithm::Es256`],
+    /// [`JwsAlgorithm::Rs256`], or [`JwsAlgorithm::EdDsa`].
     pub alg: JwsAlgorithm,
     /// The oldest `iat` accepted.
     pub max_age: Duration,
@@ -166,8 +169,8 @@ fn unavailable(cause: impl Into<String>) -> Refusal {
 }
 
 impl JwtBodyHashVerifier {
-    /// Checks the config: a header, ES256, a positive `max_age` and a body
-    /// hash claim.
+    /// Checks the config: a header, a supported algorithm (ES256, RS256, or
+    /// EdDSA), a positive `max_age`, and a body hash claim.
     pub fn new(options: JwtBodyHashOptions) -> Result<Self, String> {
         let fail = |message: &str| Err(format!("JwtBodyHashVerifier: {message}"));
         if options.header.trim().is_empty() {
@@ -176,14 +179,11 @@ impl JwtBodyHashVerifier {
         let Ok(header) = HeaderName::try_from(options.header.trim()) else {
             return fail(&format!("header {:?} is no header name", options.header));
         };
-        if options.alg != JwsAlgorithm::Es256 {
-            let name = match options.alg {
-                JwsAlgorithm::Rs256 => "RS256",
-                JwsAlgorithm::Es256 => "ES256",
-                JwsAlgorithm::EdDsa => "EdDSA",
-            };
-            return fail(&format!("alg {name} is not supported; use ES256"));
-        }
+        let alg_name = match options.alg {
+            JwsAlgorithm::Rs256 => "RS256",
+            JwsAlgorithm::Es256 => "ES256",
+            JwsAlgorithm::EdDsa => "EdDSA",
+        };
         if options.max_age.is_zero() {
             return fail("max_age must be positive");
         }
@@ -198,7 +198,7 @@ impl JwtBodyHashVerifier {
         Ok(Self {
             header,
             alg: options.alg,
-            alg_name: "ES256",
+            alg_name,
             max_age: options.max_age.as_secs_f64(),
             clock_skew: options
                 .clock_skew
@@ -266,7 +266,12 @@ impl JwtBodyHashVerifier {
         ) else {
             return Err(invalid("a segment of the token is not base64url JSON"));
         };
-        if header.get("alg").and_then(Value::as_str) != Some(self.alg_name) {
+        if header
+            .get("alg")
+            .and_then(Value::as_str)
+            .and_then(JwsAlgorithm::from_header)
+            != Some(self.alg)
+        {
             return Err(invalid(format!(
                 "the token's alg {:?} is not {}",
                 header.get("alg"),
@@ -277,7 +282,7 @@ impl JwtBodyHashVerifier {
             Some(kid) if !kid.is_empty() => kid,
             _ => return Err(invalid("the token has no kid")),
         };
-        let key = self.keys.key(kid, || self.now(), self.alg_name).await?;
+        let key = self.keys.key(kid, || self.now(), self.alg).await?;
         let input = format!("{encoded_header}.{encoded_claims}");
         if !key.verify(self.alg, input.as_bytes(), &signature) {
             return Err(invalid(format!(
@@ -362,25 +367,39 @@ fn equal_text(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
-/// The key a JWK holds, when the verifier can use it: public, EC P-256, a
-/// `use` of `sig` and an `alg` of `alg` when they are set.
-fn usable(jwk: &Map<String, Value>, alg: &str) -> Option<PublicKey> {
+fn valid_rsa_exponent(e: &[u8]) -> bool {
+    if e.is_empty() || e.len() > 4 {
+        return false;
+    }
+    let value = e
+        .iter()
+        .fold(0u32, |acc, &byte| (acc << 8) | u32::from(byte));
+    (3..=(1u32 << 31) - 1).contains(&value) && value % 2 == 1
+}
+
+/// The key a JWK holds, when the verifier can use it: public, matching
+/// `alg`'s key type, a `use` of `sig` and an `alg` matching `alg` when set.
+fn usable(jwk: &Map<String, Value>, alg: JwsAlgorithm) -> Option<PublicKey> {
     let member = |name: &str| jwk.get(name).and_then(Value::as_str).unwrap_or_default();
-    if member("kty") != "EC" || member("crv") != "P-256" {
+    let jwk_alg = member("alg");
+    if !matches!(member("use"), "" | "sig")
+        || !(jwk_alg.is_empty() || JwsAlgorithm::from_header(jwk_alg) == Some(alg))
+    {
         return None;
     }
-    if !matches!(member("use"), "" | "sig") || !(member("alg").is_empty() || member("alg") == alg) {
-        return None;
-    }
-    match PublicKey::from_jwk(jwk) {
-        Ok(key @ PublicKey::P256(_)) => Some(key),
+    match (PublicKey::from_jwk(jwk).ok()?, alg) {
+        (key @ PublicKey::P256(_), JwsAlgorithm::Es256) => Some(key),
+        (PublicKey::Rsa { n, e }, JwsAlgorithm::Rs256) if valid_rsa_exponent(&e) => {
+            Some(PublicKey::Rsa { n, e })
+        }
+        (key @ PublicKey::Ed25519(_), JwsAlgorithm::EdDsa) => Some(key),
         _ => None,
     }
 }
 
 /// The usable keys of a JWKS document by `kid`; of two keys with one
 /// `kid`, the first is kept.
-fn key_set(document: &[u8], alg: &str) -> Result<HashMap<String, Arc<PublicKey>>, String> {
+fn key_set(document: &[u8], alg: JwsAlgorithm) -> Result<HashMap<String, Arc<PublicKey>>, String> {
     let document: Value =
         serde_json::from_slice(document).map_err(|err| format!("the key set: {err}"))?;
     let Some(entries) = document.get("keys").and_then(Value::as_array) else {
@@ -451,7 +470,7 @@ impl KeyCache {
         &self,
         kid: &str,
         now: impl Fn() -> Duration,
-        alg: &str,
+        alg: JwsAlgorithm,
     ) -> Result<Arc<PublicKey>, Refusal> {
         let millis = || u64::try_from(now().as_millis()).unwrap_or(u64::MAX);
         loop {
@@ -544,7 +563,7 @@ impl KeyCache {
     async fn lookup(
         &self,
         kid: &str,
-        alg: &str,
+        alg: JwsAlgorithm,
     ) -> Result<HashMap<String, Arc<PublicKey>>, String> {
         match &self.source {
             WebhookKeys::Lookup(lookup) => {

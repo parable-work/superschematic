@@ -340,6 +340,118 @@ pub struct BinaryStream {
     pub content_type: String,
     pub response: reqwest::Response,
 }
+{{- if .HasFileDownloads}}
+
+/// The file a `FileDownload` operation answers (D81): its bytes, the filename
+/// `Content-Disposition` offered (`filename*` first, `None` when absent), the
+/// `Content-Type` it was sent with, and the response's headers.
+#[derive(Debug, Clone)]
+pub struct FileDownload {
+    pub bytes: Vec<u8>,
+    pub filename: Option<String>,
+    pub content_type: String,
+    pub headers: reqwest::header::HeaderMap,
+}
+
+/// Extracts the filename offered by a `Content-Disposition` header: prefers
+/// RFC 8187 `filename*` (UTF-8) over `filename`, returning `None` when absent.
+pub fn filename_from_content_disposition(disposition: &str) -> Option<String> {
+    let (_, rest) = disposition.split_once(';')?;
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    let mut plain: Option<String> = None;
+    let mut extended: Option<String> = None;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b';') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b';' {
+            i += 1;
+        }
+        let key = rest[key_start..i].trim().to_ascii_lowercase();
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let mut out = String::new();
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    let ch = rest[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    let ch = rest[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            while i < bytes.len() && bytes[i] != b';' {
+                i += 1;
+            }
+            out
+        } else {
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b';' {
+                i += 1;
+            }
+            rest[val_start..i].trim().to_string()
+        };
+        if key == "filename*" && extended.is_none() {
+            if let Some((charset, tail)) = value.split_once('\'') {
+                if charset.eq_ignore_ascii_case("utf-8") {
+                    if let Some((_, encoded)) = tail.split_once('\'') {
+                        if let Some(decoded) = percent_decode_utf8(encoded) {
+                            if !decoded.is_empty() {
+                                extended = Some(decoded);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if key == "filename" && plain.is_none() && !value.is_empty() {
+            plain = Some(value);
+        }
+    }
+    extended.or(plain)
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let hex = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes.get(i + 1).copied().and_then(hex)?;
+            let lo = bytes.get(i + 2).copied().and_then(hex)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+{{- end}}
 
 #[derive(Debug, Clone)]
 pub struct UploadFile {

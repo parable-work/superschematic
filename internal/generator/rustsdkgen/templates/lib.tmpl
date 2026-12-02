@@ -26,4 +26,7 @@ pub use runtime::{Equals, Ordered, Text};
 {{- if .HasPagedEndpoints}}
 pub use runtime::{Page, Pager};
 {{- end}}
+{{- if .HasFileDownloads}}
+pub use runtime::FileDownload;
+{{- end}}
 pub use sdk::{{.SDKStructName}};

@@ -44,10 +44,29 @@ type InputInfo struct {
 	// without validators, which has no rules to check.
 	Prepare  string
 	Required bool
+	// AllowsUnknownFields reports whether undeclared keys are accepted when
+	// parsing this input (either from @allowUnknownFields or keepsUndeclaredKeys).
+	AllowsUnknownFields bool
 	// KeepsUndeclaredKeys reports whether the route parses the input with
 	// the keys its type does not declare allowed, as the naming file's
 	// [rust_api] table says (keepsUndeclaredKeys).
 	KeepsUndeclaredKeys bool
+}
+
+// PrepareOption renders InputInfo.Prepare as an Option<ObjectPrepare> expression.
+func (i InputInfo) PrepareOption() string {
+	if i.Prepare == "" {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%s)", i.Prepare)
+}
+
+// UnknownFieldsExpr renders schema::UnknownFields::Allow or Refuse.
+func (i InputInfo) UnknownFieldsExpr() string {
+	if i.AllowsUnknownFields {
+		return "schema::UnknownFields::Allow"
+	}
+	return "schema::UnknownFields::Refuse"
 }
 
 // PatternStatic is a compiled pattern the router's parameter specs share.
@@ -158,6 +177,24 @@ func (b *builder) params(ep apigen.EndpointInfo, info *EndpointInfo) error {
 	if ep.HasInput {
 		fields["input"] = "its input"
 	}
+	if ep.HasFileUpload {
+		fields["files"] = "its files"
+		uploads := make([]UploadFieldInfo, 0, len(ep.FileUploadFields))
+		for _, field := range ep.FileUploadFields {
+			maxBytes := field.MaxSize
+			if maxBytes <= 0 {
+				maxBytes = ir.DefaultUploadMaxBytes
+			}
+			uploads = append(uploads, UploadFieldInfo{
+				Name:         field.Name,
+				Required:     field.Required,
+				MaxBytes:     maxBytes,
+				ContentTypes: field.AllowedTypes,
+				Extensions:   field.AllowedExtensions,
+			})
+		}
+		info.Uploads = uploads
+	}
 	if ep.Page != nil {
 		fields["page"] = "its page"
 	}
@@ -224,6 +261,11 @@ func (b *builder) params(ep apigen.EndpointInfo, info *EndpointInfo) error {
 		// has no check of undeclared keys to leave out.
 		input.KeepsUndeclaredKeys = keeps && input.Prepare != ""
 		info.Input = input
+	}
+	if ep.FileDownload != nil {
+		info.Download = ep.FileDownload
+		info.OutputRustType = "runtime::FileDownload"
+		return nil
 	}
 	if ep.Page != nil {
 		return b.page(ep, info)
@@ -475,6 +517,7 @@ func (b *builder) input(typeName string, required, allowsUnknownFields bool) (*I
 	if !required {
 		input.RustType = rustutil.WrapOptionalType(input.RustType)
 	}
+	input.AllowsUnknownFields = allowsUnknownFields
 	if validators, ok := b.validatorsOf(typeName); ok {
 		input.Parse = validators + "::parse_" + codegen.ToSnakeCase(typeName)
 		input.Prepare = validators + "::prepare_" + codegen.ToSnakeCase(typeName)

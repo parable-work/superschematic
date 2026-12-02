@@ -45,22 +45,80 @@ type GoMCPTool struct {
 	Endpoint EndpointInfo
 }
 
-// Permitted reports whether tools/list asks the tool's route's permission
-// check of the caller: its route has one.
-func (t GoMCPTool) Permitted() bool { return len(t.Endpoint.RequiredPerms) > 0 }
+// HasServiceClause reports whether the tool's route declares @requireService
+// or @allowService.
+func (t GoMCPTool) HasServiceClause() bool { return t.Endpoint.ServiceCallers != nil }
 
-// Checked reports whether the tool's route stops before its
-// implementation for a route's check (D98): a generated handler's, which
-// calls CheckContext there. A manual route's and the user model's do not.
-func (t GoMCPTool) Checked() bool {
-	return !t.Endpoint.ManualRouteRegistration && t.Endpoint.IdentityOperation == ""
+// AllowsService reports whether the tool's route declares @allowService, whose
+// serviceauth.AllowOr middleware wraps its end-user permission check so a
+// listed service caller stands in for the end user.
+func (t GoMCPTool) AllowsService() bool {
+	return t.Endpoint.ServiceCallers != nil && t.Endpoint.ServiceCallers.Mode == "allow"
 }
 
-// ProviderPermits reports whether a tool's permission check is the auth
-// provider's routePermissions, whose imports mcp.go then takes.
+// Permitted reports whether tools/list asks the tool's route's standalone
+// permission check of the caller: its route has RequiredPerms and is not
+// wrapped inside @allowService's ServicePermits entry.
+func (t GoMCPTool) Permitted() bool {
+	return len(t.Endpoint.RequiredPerms) > 0 && !t.AllowsService()
+}
+
+// ProbeChecked reports whether the tool's pre-check (D98) runs its route's
+// middleware controls against a probe handler stopping before the manual or
+// identity handler, rather than dispatching through the router's CheckContext
+// hook.
+func (t GoMCPTool) ProbeChecked() bool {
+	return t.Endpoint.ManualRouteRegistration || t.Endpoint.IdentityOperation != ""
+}
+
+// RouteChecked reports whether the tool's pre-check (D98) dispatches through
+// its generated route handler's CheckContext hook.
+func (t GoMCPTool) RouteChecked() bool { return !t.ProbeChecked() }
+
+// Checked reports whether the tool has a route pre-check before confirmation
+// (D98): true for every tool, either through its generated handler's
+// CheckContext hook or, for manual and identity routes, through CheckHandlers.
+func (t GoMCPTool) Checked() bool { return true }
+
+// ProviderPermits reports whether any tool emits the auth provider's
+// routePermissions snippet (in Permits, ServicePermits, or CheckHandlers),
+// whose imports mcp.go then takes.
 func (m *GoMCP) ProviderPermits() bool {
 	for _, tool := range m.Tools {
-		if tool.Permitted() && tool.Endpoint.IdentityOperation == "" {
+		if len(tool.Endpoint.RequiredPerms) > 0 && tool.Endpoint.IdentityOperation == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasServicePermits reports whether any tool has a service clause checked in
+// ServicePermits.
+func (m *GoMCP) HasServicePermits() bool {
+	for _, tool := range m.Tools {
+		if tool.HasServiceClause() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasProbeChecks reports whether any tool uses CheckHandlers' middleware probe
+// (manual or identity routes).
+func (m *GoMCP) HasProbeChecks() bool {
+	for _, tool := range m.Tools {
+		if tool.ProbeChecked() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasProbeIdempotent reports whether any probe-checked tool is @idempotent and
+// therefore imports the idempotency runtime in mcp.go.
+func (m *GoMCP) HasProbeIdempotent() bool {
+	for _, tool := range m.Tools {
+		if tool.ProbeChecked() && tool.Endpoint.Idempotent != nil {
 			return true
 		}
 	}
