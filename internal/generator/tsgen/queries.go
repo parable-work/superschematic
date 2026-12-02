@@ -16,7 +16,7 @@ import (
 // HTTP runtime's queriesOf runs as the Go ORM's Queries runs the same
 // statement (sqlutil.QueriesOf).
 
-// ORMQuery is a declared query as orm.ts writes it.
+// ORMQuery is a declared query as orm.ts or orm-sqlite.ts writes it.
 type ORMQuery struct {
 	// Name is the query's function, Doc its class's comment.
 	Name string
@@ -25,8 +25,15 @@ type ORMQuery struct {
 	// a row, from the package's ./types entry.
 	ParamsType string
 	RowType    string
-	// Text is the statement, a format string (sqlutil.QueryModel.Text).
-	Text string
+	// RunsPostgres and RunsSQLite report which dialects the query runs on.
+	RunsPostgres bool
+	RunsSQLite   bool
+	// SQLite is true on definitions emitted in orm-sqlite.ts.
+	SQLite bool
+	// Text is the statement, a format string (sqlutil.QueryModel.Text), and
+	// SQLiteText is the SQLite positional variant (?1, ?2, ...).
+	Text       string
+	SQLiteText string
 	// Params are the parameters in positional order, Row the row's fields,
 	// each with the codec's flags.
 	Params []ORMColumn
@@ -42,6 +49,11 @@ type ORMQuery struct {
 	// runtime fills for the caller.
 	Audience []sqlutil.QueryAudienceMark
 }
+
+// AudienceContains and AudiencePlaceholder are the SQLite audience condition
+// templates for orm-sqlite.ts query marks.
+func (ORMQuery) AudienceContains() string    { return sqlutil.SQLiteAudienceContains }
+func (ORMQuery) AudiencePlaceholder() string { return sqlutil.SQLiteAudiencePlaceholder }
 
 // ResultType is the TypeScript type a call of the query resolves to: its
 // rows, its one row, or its row or null (D95). A paged query's is its
@@ -74,16 +86,30 @@ type ORMQueryOrder struct {
 // ORMQueryPage is a paged query's statements and its key.
 type ORMQueryPage struct {
 	// KeyType names the interface of a row's position in the order.
-	KeyType string
-	Key     []ORMQueryKey
-	First   string
-	After   string
+	KeyType     string
+	Key         []ORMQueryKey
+	First       string
+	After       string
+	SQLiteFirst string
+	SQLiteAfter string
+	Options     []ORMQueryPageOrder
+}
+
+// ORMQueryPageOrder is one sort option of a paged query's orderBy.
+type ORMQueryPageOrder struct {
+	Value       string
+	First       string
+	After       string
+	SQLiteFirst string
+	SQLiteAfter string
+	Key         []string
 }
 
 // ORMQueryKey is a member of a paged query's key and its TypeScript type.
 type ORMQueryKey struct {
-	Member string
-	Type   string
+	Member   string
+	Type     string
+	Optional bool
 }
 
 // QueriesConst is the name of the queries' definitions in orm.ts.
@@ -101,12 +127,15 @@ func typeScriptQueries(schema *ir.Schema, opts Options, types map[string]*TypeIn
 	var out []ORMQuery
 	for _, q := range models {
 		query := ORMQuery{
-			Name:       q.Name,
-			ParamsType: qualifyTypes(q.Params, known),
-			RowType:    qualifyTypes(q.Row, known),
-			Text:       q.Text,
-			Returns:    q.Returns,
-			Audience:   q.Audience,
+			Name:         q.Name,
+			ParamsType:   qualifyTypes(q.Params, known),
+			RowType:      qualifyTypes(q.Row, known),
+			RunsPostgres: q.RunsOn("postgres"),
+			RunsSQLite:   q.RunsOn("sqlite"),
+			Text:         q.Text,
+			SQLiteText:   q.SQLiteText,
+			Returns:      q.Returns,
+			Audience:     q.Audience,
 		}
 		if td := schema.Types[q.Type]; td != nil {
 			query.Doc = codegen.DocText(td.Description, td.Comment)
@@ -129,14 +158,42 @@ func typeScriptQueries(schema *ir.Schema, opts Options, types map[string]*TypeIn
 			query.OrderBy = &ORMQueryOrder{Param: o.Param.Name, Options: o.Options, Default: o.Default}
 		}
 		if p := q.Page; p != nil {
-			page := &ORMQueryPage{KeyType: codegen.ToPascalCase(q.Name) + "QueryPageKey", First: p.First, After: p.After}
+			page := &ORMQueryPage{
+				KeyType:     codegen.ToPascalCase(q.Name) + "QueryPageKey",
+				First:       p.First,
+				After:       p.After,
+				SQLiteFirst: p.SQLiteFirst,
+				SQLiteAfter: p.SQLiteAfter,
+			}
 			info := types[q.Row]
-			for _, k := range p.Key {
+			allKey := p.AllKey
+			if len(allKey) == 0 {
+				allKey = p.Key
+			}
+			for _, k := range allKey {
 				t := qualifyTypes(fieldType(info, k.Name), known)
 				if t == "" {
 					return nil, fmt.Errorf("tsgen: query %s: page key %s has no TypeScript type", q.Name, k.Name)
 				}
-				page.Key = append(page.Key, ORMQueryKey{Member: k.Name, Type: t})
+				page.Key = append(page.Key, ORMQueryKey{
+					Member:   k.Name,
+					Type:     t,
+					Optional: len(p.Options) > 0 && !p.SharedKey[k.Name],
+				})
+			}
+			for _, opt := range p.Options {
+				members := make([]string, len(opt.Key))
+				for i, k := range opt.Key {
+					members[i] = k.Name
+				}
+				page.Options = append(page.Options, ORMQueryPageOrder{
+					Value:       opt.Value,
+					First:       opt.First,
+					After:       opt.After,
+					SQLiteFirst: opt.SQLiteFirst,
+					SQLiteAfter: opt.SQLiteAfter,
+					Key:         members,
+				})
 			}
 			query.Page = page
 		}
@@ -160,8 +217,10 @@ func queryColumn(f sqlutil.QueryField, column string) (ORMColumn, error) {
 		Date:          cl.DateLike && !cl.DateTimeLike && !cl.JSON,
 		LocalDateTime: cl.LocalDateTimeLike && !cl.JSON,
 		Int64:         cl.IntLike && !cl.JSON,
-		Numeric:       strings.HasPrefix(strings.ToUpper(cl.SQLType), "NUMERIC") || strings.HasPrefix(strings.ToUpper(cl.SQLType), "DECIMAL"),
+		Numeric:       !cl.JSON && (strings.HasPrefix(strings.ToUpper(cl.SQLType), "NUMERIC") || strings.HasPrefix(strings.ToUpper(cl.SQLType), "DECIMAL")),
 		Vector:        cl.Vector,
+		Point:         cl.Point,
+		Interval:      cl.Interval,
 		Boolean:       cl.BoolLike && !cl.JSON,
 		Required:      !f.Nullable,
 	}
@@ -181,6 +240,7 @@ func (c ORMColumn) QueryFlags() string {
 		}
 	}
 	flag(c.JSON, "json")
+	flag(c.JSONText, "jsonText")
 	flag(c.List, "list")
 	flag(c.UUID, "uuid")
 	flag(c.Timestamp, "timestamp")
@@ -189,6 +249,8 @@ func (c ORMColumn) QueryFlags() string {
 	flag(c.Int64, "int64")
 	flag(c.Numeric, "numeric")
 	flag(c.Vector, "vector")
+	flag(c.Point, "point")
+	flag(c.Interval, "interval")
 	flag(c.Boolean, "boolean")
 	flag(c.Required, "required")
 	return b.String()

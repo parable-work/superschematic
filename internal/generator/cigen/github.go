@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/queryverify"
 	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/internal/stack/local"
@@ -207,7 +208,18 @@ type job struct {
 	// cloud jobs sign in with an identity token they ask GitHub for.
 	cloud       bool
 	concurrency string
+	services    []jobService
 	steps       []step
+}
+
+// jobService is a service container attached to a GitHub Actions job (e.g.
+// Postgres for `superschematic queries verify`).
+type jobService struct {
+	id      string
+	image   string
+	env     [][2]string
+	ports   []string
+	options string
 }
 
 // signedIn is how a cloud job signs in: a step, which may ask GitHub for
@@ -399,6 +411,36 @@ func (g github) check() job {
 	sites := slices.Sorted(maps.Keys(st.Sites))
 	workspace := len(tsPackages) > 0 || len(sites) > 0
 	steps := append([]step{g.checkout()}, g.install())
+	var services []jobService
+	if len(st.QueryServices) > 0 {
+		steps = append(steps, g.installMigrate())
+		needsPG, needsVec := false, false
+		for _, qs := range st.QueryServices {
+			if qs.Postgres {
+				needsPG = true
+				if qs.NeedsVectors {
+					needsVec = true
+				}
+			}
+		}
+		if needsPG {
+			image := local.DefaultPostgresImage
+			if needsVec {
+				image = local.DefaultVectorPostgresImage
+			}
+			services = append(services, jobService{
+				id:    "postgres",
+				image: image,
+				env: [][2]string{
+					{"POSTGRES_USER", "postgres"},
+					{"POSTGRES_PASSWORD", "postgres"},
+					{"POSTGRES_DB", "postgres"},
+				},
+				ports:   []string{"5432:5432"},
+				options: "--health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5",
+			})
+		}
+	}
 	if len(goModules) > 0 && g.req.Version != "" {
 		steps = append(steps, g.archives())
 	}
@@ -420,6 +462,9 @@ func (g github) check() job {
 	}
 	steps = append(steps, packages...)
 	steps = append(steps, g.build(), g.workflowCurrent())
+	for _, qs := range st.QueryServices {
+		steps = append(steps, g.verifyQueries(qs))
+	}
 	if rulesGo {
 		steps = append(steps, rulesArchive(st.RulesCheckout))
 	}
@@ -486,7 +531,37 @@ func (g github) check() job {
 			run:  "bun run " + st.Sites[site].Build,
 		})
 	}
-	return job{id: "check", name: "check", cond: notClosed, steps: steps}
+	return job{id: "check", name: "check", cond: notClosed, services: services, steps: steps}
+}
+
+// ciQueriesPostgresURL is the connection string of the check job's Postgres
+// service container, used by `superschematic queries verify`.
+const ciQueriesPostgresURL = "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
+
+// verifyQueries verifies a DB service's declared queries against Postgres
+// and/or SQLite and fails if queries.lock is missing or drifted.
+func (g github) verifyQueries(qs registry.CIQueryService) step {
+	lock := path.Join(qs.Dir, queryverify.LockFile)
+	qDir := shellWord(qs.Dir)
+	qLock := shellWord(lock)
+	cmd := g.cli + " queries verify " + qDir
+	var env [][2]string
+	if qs.Postgres {
+		env = [][2]string{{"SUPERSCHEMATIC_QUERIES_DATABASE_URL", ciQueriesPostgresURL}}
+	}
+	return step{
+		name: "Verify queries of " + qs.Name,
+		env:  env,
+		run: strings.Join([]string{
+			cmd,
+			fmt.Sprintf("if ! git ls-files --error-unmatch -- %s >/dev/null 2>&1; then", qLock),
+			fmt.Sprintf(`  echo "::error file=%s::%s is not committed; run %s and commit %s" && exit 1`, lock, lock, cmd, lock),
+			"fi",
+			fmt.Sprintf("git diff --exit-code -- %s || {", qLock),
+			fmt.Sprintf(`  echo "::error file=%s::%s does not match what queries verify wrote; run %s and commit %s" && exit 1`, lock, lock, cmd, lock),
+			"}",
+		}, "\n"),
+	}
 }
 
 // bundleCheck bundles a server, job or worker some environment places on a
@@ -1179,6 +1254,28 @@ func (j job) write(w *yamlWriter) {
 		w.line(2, "concurrency:")
 		w.line(3, "group: "+scalar(j.concurrency))
 		w.line(3, "cancel-in-progress: false")
+	}
+	if len(j.services) > 0 {
+		w.line(2, "services:")
+		for _, svc := range j.services {
+			w.line(3, svc.id+":")
+			w.line(4, "image: "+scalar(svc.image))
+			if len(svc.env) > 0 {
+				w.line(4, "env:")
+				for _, kv := range svc.env {
+					w.line(5, kv[0]+": "+scalar(kv[1]))
+				}
+			}
+			if len(svc.ports) > 0 {
+				w.line(4, "ports:")
+				for _, p := range svc.ports {
+					w.line(5, "- "+scalar(p))
+				}
+			}
+			if svc.options != "" {
+				w.line(4, "options: "+scalar(svc.options))
+			}
+		}
 	}
 	w.line(2, "steps:")
 	for _, s := range j.steps {

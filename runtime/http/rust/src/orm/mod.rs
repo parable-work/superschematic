@@ -53,6 +53,7 @@ pub mod parties;
 mod plan;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+pub mod queries;
 pub mod routes;
 pub mod rowfeatures;
 mod run;
@@ -154,6 +155,9 @@ pub struct Definition {
     pub clear_history_actor: String,
     /// The tables, in the schema's order.
     pub tables: Vec<Table>,
+    /// The declared queries (`@query`, D86), in query name order.
+    #[serde(default)]
+    pub queries: Vec<queries::Query>,
     /// The references of the database (D154): its `@references` tables,
     /// the tables a reference may point at, and the conversations whose
     /// ref blocks are references; none for a database with neither.
@@ -200,6 +204,14 @@ impl Definition {
             .iter()
             .find(|table| table.name == name)
             .ok_or_else(|| Error::Definition(format!("the ORM has no table {name}")))
+    }
+
+    /// The declared query named `name`.
+    pub fn query(&self, name: &str) -> Result<&queries::Query, Error> {
+        self.queries
+            .iter()
+            .find(|query| query.name == name)
+            .ok_or_else(|| Error::Definition(format!("the ORM has no query {name}")))
     }
 
     /// The table that is `access` to per-record access (D156):
@@ -905,6 +917,8 @@ pub struct Relation {
 pub enum Error {
     /// A read or a write that names no live row.
     NotFound(String),
+    /// A declared query returning `one` or `optional` read more than one row (D95).
+    TooManyRows(String),
     /// A write that stamps the acting user, with none (D87).
     NoUser,
     /// `find_page`'s after key holds no key, or its row no longer exists
@@ -995,6 +1009,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NotFound(message)
+            | Error::TooManyRows(message)
             | Error::PageKey(message)
             | Error::VersionConflict(message)
             | Error::Invalid(message)

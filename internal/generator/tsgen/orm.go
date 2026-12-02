@@ -790,6 +790,9 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if out.Queries, err = typeScriptQueries(schema, opts, types, known); err != nil {
 		return nil, err
 	}
+	if out.SQLite != nil && len(out.Queries) > 0 {
+		out.SQLite.Queries = sqliteORMQueries(out.Queries)
+	}
 	members := map[string]string{}
 	for _, table := range out.Tables {
 		members[table.Type] = table.Member

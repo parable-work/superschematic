@@ -36,6 +36,9 @@ type ORMSQLite struct {
 	// Tables are the tables on SQLite: each ORMTable with its statements,
 	// unique keys and columns as SQLite holds them.
 	Tables []ORMTable
+	// Queries are the declared queries that run on SQLite, with SQLite
+	// positional statements and jsonText row codecs.
+	Queries []ORMQuery
 	// LeftOut are the tables the SQLite repositories do not hold yet, each
 	// with why (sqlutil.SQLiteTableRefusal); orm-sqlite.ts names them.
 	LeftOut []ORMRefusal
@@ -137,6 +140,44 @@ func (o *ORMInfo) SQLiteRuntimeTypes() []string {
 		return []string{"OrmDefinition", "OrmOptions", "RulesLayout", "SqlDatabase", "TableDefinition"}
 	}
 	return []string{"OrmDefinition", "OrmOptions", "SqlDatabase", "TableDefinition"}
+}
+
+// sqliteORMQueries adapts schema's declared queries for orm-sqlite.ts: keeps
+// those that run on SQLite, uses their SQLite positional statements, and
+// switches JSON row fields to jsonText.
+func sqliteORMQueries(queries []ORMQuery) []ORMQuery {
+	var out []ORMQuery
+	for _, q := range queries {
+		if !q.RunsSQLite {
+			continue
+		}
+		sq := q
+		sq.SQLite = true
+		sq.Text = q.SQLiteText
+		sq.Row = make([]ORMColumn, len(q.Row))
+		for i, c := range q.Row {
+			if c.JSON {
+				c.JSON, c.JSONText = false, true
+			}
+			sq.Row[i] = c
+		}
+		if q.Page != nil {
+			page := *q.Page
+			page.First = q.Page.SQLiteFirst
+			page.After = q.Page.SQLiteAfter
+			if len(q.Page.Options) > 0 {
+				page.Options = make([]ORMQueryPageOrder, len(q.Page.Options))
+				for i, opt := range q.Page.Options {
+					opt.First = opt.SQLiteFirst
+					opt.After = opt.SQLiteAfter
+					page.Options[i] = opt
+				}
+			}
+			sq.Page = &page
+		}
+		out = append(out, sq)
+	}
+	return out
 }
 
 // LeftOutNames are the tables orm-sqlite.ts leaves out, joined.

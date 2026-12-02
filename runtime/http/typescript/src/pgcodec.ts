@@ -293,9 +293,13 @@ function timestampOf(text: string): Date {
   return date;
 }
 
-/** A POINT, as its text or as pg's {x, y}, as the location {lat: y, lon: x}. */
+/** A POINT, as its text, JSON object text (SQLite) or pg's {x, y}, as the location {lat: y, lon: x}. */
 function decodePoint(value: unknown): { lat: number; lon: number } {
-  if (typeof value === 'string') return parsePoint(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{')) return decodePoint(JSON.parse(trimmed));
+    return parsePoint(trimmed);
+  }
   const { x, y, lat, lon } = value as { x?: unknown; y?: unknown; lat?: unknown; lon?: unknown };
   if (typeof x === 'number' && typeof y === 'number') return { lat: y, lon: x };
   if (typeof lat === 'number' && typeof lon === 'number') return { lat, lon };

@@ -26,18 +26,39 @@ type QueryParamUse struct {
 	Start, End int
 }
 
+// QueryJoinRef is one table or view reference in a query's FROM/JOIN clauses,
+// with its alias, subquery nesting depth (0 for the top-level query), and
+// whether an outer join may leave its rows null.
+type QueryJoinRef struct {
+	Table string
+	Alias string
+	Depth int
+	Outer bool
+}
+
 // QueryScan is what ScanQuery finds in a query's SQL.
 type QueryScan struct {
 	// Params are the :name uses, in order.
 	Params []QueryParamUse
 	// NotNull are the fields a `@notNull a, b` comment names.
 	NotNull []string
-	// OuterTables are the tables a LEFT or FULL JOIN joins, as Postgres
-	// names them (an unquoted name in lower case), whose columns a row may
-	// hold as null though their columns are NOT NULL. AllOuter is a query
-	// with a RIGHT or FULL JOIN, which may null every table's columns.
+	// OuterTables are the top-level (depth 0) tables an outer join may
+	// leave null, as Postgres names them (an unquoted name in lower case).
+	// AllOuter is a conservative fallback when a top-level RIGHT/FULL JOIN
+	// appears without a tracked FROM scope.
 	OuterTables []string
 	AllOuter    bool
+	// JoinRefs are all table references across FROM/JOIN clauses with their
+	// alias, subquery depth, and outer-join nullability.
+	JoinRefs []QueryJoinRef
+	// SelectAliases maps top-level SELECT output column names that come
+	// straight from a qualified column reference (e.g. `a.name AS label`)
+	// to their qualifier alias (`"a"`). Empty string marks an ambiguous name.
+	SelectAliases map[string]string
+	// WildcardAliases lists qualifiers selected as `alias.*` at top level,
+	// and BareWildcard is true when the top-level SELECT includes bare `*`.
+	WildcardAliases map[string]bool
+	BareWildcard    bool
 	// Identifiers are the names the SQL writes outside strings and
 	// comments, as Postgres reads them: an unquoted one in lower case, a
 	// quoted one as it is.
@@ -88,6 +109,10 @@ func ScanQuery(sql string) (QueryScan, error) {
 		ch := sql[i]
 		switch {
 		case ch == ':' && i+1 < len(sql) && sql[i+1] == ':':
+			if err := statement(); err != nil {
+				return scan, err
+			}
+			words = append(words, queryWord{upper: "::", depth: depth})
 			i += 2
 			continue
 		case ch == ':' && i+1 < len(sql) && isQueryIdentStart(sql[i+1]):
@@ -187,10 +212,12 @@ func ScanQuery(sql string) (QueryScan, error) {
 			if err := statement(); err != nil {
 				return scan, err
 			}
+			words = append(words, queryWord{upper: string(ch), depth: depth})
 		}
 		i++
 	}
-	scan.OuterTables, scan.AllOuter = outerJoins(words)
+	scan.OuterTables, scan.AllOuter, scan.JoinRefs = outerJoins(words)
+	scan.SelectAliases, scan.WildcardAliases, scan.BareWildcard = selectQualifiers(words)
 	scan.ManyRows = queryManyRows(words)
 	scan.TableRefs = tableRefs(words)
 	for _, w := range words {
@@ -206,52 +233,281 @@ func isQueryIdentStart(ch byte) bool {
 	return ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z'
 }
 
-// outerJoins reads the tables a LEFT or FULL JOIN joins, by the last name
-// of each table reference, and whether a RIGHT or FULL JOIN makes every
-// table outer.
-func outerJoins(words []queryWord) ([]string, bool) {
-	var tables []string
-	all := false
-	for i, w := range words {
-		if w.upper != "JOIN" {
-			continue
-		}
-		kind := ""
-		for j := i - 1; j >= 0 && j >= i-2; j-- {
-			switch words[j].upper {
-			case "OUTER":
-				continue
-			case "LEFT", "RIGHT", "FULL":
-				kind = words[j].upper
+// outerJoins tracks every FROM/JOIN table reference with its alias, subquery
+// nesting depth and outer-join nullability. A LEFT JOIN marks its right-hand
+// table (or parenthesized join group) outer; a RIGHT JOIN marks prior tables
+// in the same FROM scope at that subquery depth outer without touching other
+// depths or its right-hand table; a FULL JOIN marks both sides in that scope
+// outer. OuterTables lists the depth-0 outer tables in order.
+func outerJoins(words []queryWord) ([]string, bool, []QueryJoinRef) {
+	type fromScope struct {
+		start      int
+		parenDepth int
+		active     bool
+	}
+	var refs []QueryJoinRef
+	allOuter := false
+	scopes := map[int]*fromScope{}
+	outerParens := map[int]bool{}
+	var parenSubquery []bool
+	subDepth := 0
+	expectJoinTarget := false
+
+	inOuterParen := func(d int) bool {
+		for od := range outerParens {
+			if od < d {
+				return true
 			}
-			break
 		}
-		if kind == "RIGHT" || kind == "FULL" {
-			all = true
-		}
-		if kind != "LEFT" && kind != "FULL" {
-			continue
-		}
-		j := i + 1
-		if j < len(words) && words[j].upper == "LATERAL" {
+		return false
+	}
+
+	parseRef := func(j int, outer bool) bool {
+		for j < len(words) && (words[j].upper == "ONLY" || words[j].upper == "LATERAL") {
 			j++
 		}
-		name := ""
-		for ; j < len(words); j++ {
-			if words[j].raw == "" || words[j].upper == "LITERAL" {
-				break
-			}
+		if j >= len(words) {
+			return false
+		}
+		if words[j].upper == "(" {
+			expectJoinTarget = true
+			return false
+		}
+		if words[j].raw == "" || words[j].upper == "LITERAL" {
+			return false
+		}
+		name := words[j].raw
+		for j+2 < len(words) && words[j+1].upper == "." && words[j+2].raw != "" {
+			j += 2
 			name = words[j].raw
-			if j+1 >= len(words) || words[j+1].upper != "." {
-				break
-			}
+		}
+		j++
+		if j < len(words) && words[j].upper == "(" {
+			// Table-valued function call such as generate_series(...).
+			return false
+		}
+		if j < len(words) && words[j].upper == "AS" {
 			j++
 		}
-		if name != "" {
-			tables = append(tables, name)
+		alias := name
+		if j < len(words) && words[j].raw != "" && words[j].upper != "LITERAL" && !queryAliasStops[words[j].upper] && !queryRefEnds[words[j].upper] {
+			alias = words[j].raw
+		}
+		refs = append(refs, QueryJoinRef{Table: name, Alias: alias, Depth: subDepth, Outer: outer})
+		return true
+	}
+
+	for i, w := range words {
+		switch {
+		case w.upper == "(":
+			isSub := i+1 < len(words) && (words[i+1].upper == "SELECT" || words[i+1].upper == "WITH" || words[i+1].upper == "VALUES")
+			parenSubquery = append(parenSubquery, isSub)
+			if isSub {
+				subDepth++
+				expectJoinTarget = false
+			} else if expectJoinTarget {
+				expectJoinTarget = false
+				parseRef(i+1, inOuterParen(w.depth+1))
+			}
+		case w.upper == ")":
+			delete(outerParens, w.depth)
+			if len(parenSubquery) > 0 {
+				wasSub := parenSubquery[len(parenSubquery)-1]
+				parenSubquery = parenSubquery[:len(parenSubquery)-1]
+				if wasSub && subDepth > 0 {
+					delete(scopes, subDepth)
+					subDepth--
+				}
+			}
+		case w.upper == "FROM":
+			if i > 0 && words[i-1].upper == "DISTINCT" {
+				continue
+			}
+			// Ignore FROM inside function calls (e.g. EXTRACT(EPOCH FROM ts))
+			// nested inside an already-active FROM clause at a shallower paren depth.
+			if sc := scopes[subDepth]; sc != nil && sc.active && w.depth > sc.parenDepth {
+				continue
+			}
+			scopes[subDepth] = &fromScope{start: len(refs), parenDepth: w.depth, active: true}
+			expectJoinTarget = false
+			parseRef(i+1, inOuterParen(w.depth))
+		case w.upper == "JOIN":
+			kind := ""
+			for j := i - 1; j >= 0 && j >= i-2; j-- {
+				switch words[j].upper {
+				case "OUTER":
+					continue
+				case "LEFT", "RIGHT", "FULL":
+					kind = words[j].upper
+				}
+				break
+			}
+			if kind == "RIGHT" || kind == "FULL" {
+				if sc := scopes[subDepth]; sc != nil {
+					for k := sc.start; k < len(refs); k++ {
+						if refs[k].Depth == subDepth {
+							refs[k].Outer = true
+						}
+					}
+				} else if subDepth == 0 {
+					allOuter = true
+				}
+			}
+			rhsOuter := inOuterParen(w.depth) || kind == "LEFT" || kind == "FULL"
+			expectJoinTarget = false
+			j := i + 1
+			for j < len(words) && (words[j].upper == "ONLY" || words[j].upper == "LATERAL") {
+				j++
+			}
+			if j < len(words) && words[j].upper == "(" {
+				if rhsOuter {
+					outerParens[w.depth] = true
+				}
+				expectJoinTarget = true
+			} else {
+				parseRef(i+1, rhsOuter)
+			}
+		case w.upper == ",":
+			if sc := scopes[subDepth]; sc != nil && sc.active && w.depth == sc.parenDepth {
+				expectJoinTarget = false
+				parseRef(i+1, inOuterParen(w.depth))
+			}
+		case queryRefEnds[w.upper]:
+			if sc := scopes[subDepth]; sc != nil && w.depth == sc.parenDepth {
+				delete(scopes, subDepth)
+			}
 		}
 	}
-	return tables, all
+
+	var tables []string
+	for _, r := range refs {
+		if r.Depth == 0 && r.Outer {
+			tables = append(tables, r.Table)
+		}
+	}
+	return tables, allOuter, refs
+}
+
+// selectQualifiers reads the top-level SELECT list (depth 0) and maps each
+// unambiguously qualified column reference (e.g. `a.name AS account_name` or
+// `a.id`) to its qualifier alias (`"a"`), plus `alias.*` and bare `*` wildcards.
+func selectQualifiers(words []queryWord) (map[string]string, map[string]bool, bool) {
+	selectIdx := -1
+	selectCount := 0
+	for i, w := range words {
+		if w.depth == 0 && w.upper == "SELECT" {
+			selectCount++
+			if selectIdx < 0 {
+				selectIdx = i
+			}
+		}
+	}
+	// Multiple top-level SELECTs (e.g. UNION) merge columns across branches.
+	if selectIdx < 0 || selectCount > 1 {
+		return nil, nil, false
+	}
+	start := selectIdx + 1
+	if start < len(words) && words[start].depth == 0 {
+		switch words[start].upper {
+		case "ALL":
+			start++
+		case "DISTINCT":
+			start++
+			if start+1 < len(words) && words[start].depth == 0 && words[start].upper == "ON" && words[start+1].upper == "(" {
+				start += 2
+				for start < len(words) && !(words[start].depth == 0 && words[start].upper == ")") {
+					start++
+				}
+				if start < len(words) {
+					start++
+				}
+			}
+		}
+	}
+	end := len(words)
+	for i := start; i < len(words); i++ {
+		if words[i].depth == 0 && (words[i].upper == "FROM" || words[i].upper == "INTO" || queryRefEnds[words[i].upper]) {
+			end = i
+			break
+		}
+	}
+	var aliases map[string]string
+	var wildcards map[string]bool
+	bareWildcard := false
+
+	recordItem := func(seg []queryWord) {
+		if len(seg) == 0 {
+			return
+		}
+		if len(seg) == 1 && seg[0].upper == "*" {
+			bareWildcard = true
+			return
+		}
+		if len(seg) == 3 && seg[0].raw != "" && seg[0].upper != "LITERAL" && seg[1].upper == "." && seg[2].upper == "*" {
+			if wildcards == nil {
+				wildcards = map[string]bool{}
+			}
+			wildcards[seg[0].raw] = true
+			return
+		}
+		if len(seg) == 5 && seg[0].raw != "" && seg[0].upper != "LITERAL" && seg[1].upper == "." &&
+			seg[2].raw != "" && seg[2].upper != "LITERAL" && seg[3].upper == "." && seg[4].upper == "*" {
+			if wildcards == nil {
+				wildcards = map[string]bool{}
+			}
+			wildcards[seg[2].raw] = true
+			return
+		}
+		// Match `[schema.]qual.col [[AS] out]`.
+		ident := func(w queryWord) bool {
+			return w.raw != "" && w.upper != "LITERAL" && w.depth == 0
+		}
+		var qual, col, out string
+		switch {
+		case len(seg) >= 3 && ident(seg[0]) && seg[1].upper == "." && ident(seg[2]):
+			// Either `qual.col ...` or `schema.qual.col ...`.
+			rest := seg[3:]
+			if len(rest) >= 2 && rest[0].upper == "." && ident(rest[1]) {
+				qual, col = seg[2].raw, rest[1].raw
+				rest = rest[2:]
+			} else {
+				qual, col = seg[0].raw, seg[2].raw
+			}
+			switch len(rest) {
+			case 0:
+				out = col
+			case 1:
+				if ident(rest[0]) {
+					out = rest[0].raw
+				}
+			case 2:
+				if rest[0].upper == "AS" && ident(rest[1]) {
+					out = rest[1].raw
+				}
+			}
+		}
+		if out == "" {
+			return
+		}
+		if aliases == nil {
+			aliases = map[string]string{}
+		}
+		if prev, exists := aliases[out]; exists && prev != qual {
+			aliases[out] = ""
+		} else {
+			aliases[out] = qual
+		}
+	}
+
+	segStart := start
+	for i := start; i < end; i++ {
+		if words[i].depth == 0 && words[i].upper == "," {
+			recordItem(words[segStart:i])
+			segStart = i + 1
+		}
+	}
+	recordItem(words[segStart:end])
+	return aliases, wildcards, bareWildcard
 }
 
 // QueryField is a field of a query's params or row type as both ORMs bind
@@ -294,16 +550,26 @@ type QueryModel struct {
 	// RowFields are the row's fields, in declaration order.
 	RowFields []QueryField
 
-	// Text is the statement: a format string whose %s is the order's
-	// fragment when the query has an OrderBy.
-	Text string
+	// Text is the Postgres statement: a format string whose %s is the order's
+	// fragment when the query has an unpaged OrderBy. SQLiteText is the same
+	// statement with SQLite positional parameters (?1, ?2, ...).
+	Text       string
+	SQLiteText string
+
+	// Dialects lists the dialects the query declares (empty means all).
+	Dialects []string
 
 	// NotNull are the row fields the query vouches are never null, by
 	// name: the notNull option's and the SQL's @notNull hints.
 	NotNull map[string]bool
-	// OuterTables and AllOuter are ScanQuery's.
-	OuterTables []string
-	AllOuter    bool
+	// OuterTables, AllOuter, JoinRefs, SelectAliases, WildcardAliases and
+	// BareWildcard are ScanQuery's.
+	OuterTables     []string
+	AllOuter        bool
+	JoinRefs        []QueryJoinRef
+	SelectAliases   map[string]string
+	WildcardAliases map[string]bool
+	BareWildcard    bool
 
 	// Tables are the shapes of the tables of the schema the SQL names,
 	// sorted: each table's name and its columns' names, types and
@@ -352,12 +618,32 @@ type QueryOrderOption struct {
 // and After the page after a key, each the query's statement in a subquery
 // ordered by Key, whose %d is the rows to read (a page and one more, to
 // tell whether another follows). After binds the key's values after the
-// query's own parameters.
+// query's own parameters. When the query also declares orderBy, Options holds
+// one (First, After) pair per enum value, AllKey is the union of key fields
+// across all options, and SharedKey marks fields present in every option.
 type QueryPageModel struct {
-	Key   []QueryField
-	Desc  bool
-	First string
-	After string
+	Key         []QueryField
+	Desc        bool
+	First       string
+	After       string
+	SQLiteFirst string
+	SQLiteAfter string
+	Options     []QueryPageOrderModel
+	AllKey      []QueryField
+	SharedKey   map[string]bool
+}
+
+// QueryPageOrderModel is one sort option of a paged query's orderBy: the
+// enum value that picks it, its keyset fields and direction, and the Postgres
+// and SQLite (First, After) statements built over that key.
+type QueryPageOrderModel struct {
+	Value       string
+	Key         []QueryField
+	Desc        bool
+	First       string
+	After       string
+	SQLiteFirst string
+	SQLiteAfter string
 }
 
 // QueryPageAlias is the alias a paged query's subquery is read through.
@@ -366,9 +652,21 @@ const QueryPageAlias = "q"
 // QueryStatement is one statement verification prepares for a query: the
 // query's text, with an order's option filled in, or a page's statement.
 type QueryStatement struct {
-	// Label says which, for an error: "", "order date", "first page".
+	// Label says which, for an error: "", "order date", "first page",
+	// "order date, first page", "order date, page after a key".
 	Label string
 	SQL   string
+	// AfterKey is the key fields bound after the query's own args for a
+	// page-after statement; empty for every other statement.
+	AfterKey []QueryField
+}
+
+// RunsOn reports whether q runs on dialect.
+func (q *QueryModel) RunsOn(dialect string) bool {
+	if len(q.Dialects) == 0 {
+		return true
+	}
+	return slices.Contains(q.Dialects, dialect)
 }
 
 // Statements are the statements of the query as Postgres runs them, each
@@ -376,26 +674,57 @@ type QueryStatement struct {
 // of DefaultLimit rows.
 // Each audience mark holds its PrepareCondition (#735).
 func (q *QueryModel) Statements() []QueryStatement {
+	return q.statements(false)
+}
+
+// SQLiteStatements are the statements of the query as SQLite runs them, with
+// SQLite positional parameters (?1, ?2, ...).
+func (q *QueryModel) SQLiteStatements() []QueryStatement {
+	return q.statements(true)
+}
+
+func (q *QueryModel) statements(sqlite bool) []QueryStatement {
 	marks := func(text string) string {
 		if len(q.Audience) == 0 {
 			return text
 		}
 		return FillAudienceMarks(text, func(i int) string { return q.Audience[i].PrepareCondition() })
 	}
+	base := q.Text
+	if sqlite {
+		base = q.SQLiteText
+	}
 	switch {
+	case q.Page != nil && len(q.Page.Options) > 0:
+		out := make([]QueryStatement, 0, len(q.Page.Options)*2)
+		for _, opt := range q.Page.Options {
+			first, after := opt.First, opt.After
+			if sqlite {
+				first, after = opt.SQLiteFirst, opt.SQLiteAfter
+			}
+			out = append(out,
+				QueryStatement{Label: "order " + opt.Value + ", first page", SQL: fmt.Sprintf(marks(first), DefaultLimit+1)},
+				QueryStatement{Label: "order " + opt.Value + ", page after a key", SQL: fmt.Sprintf(marks(after), DefaultLimit+1), AfterKey: opt.Key},
+			)
+		}
+		return out
 	case q.OrderBy != nil:
 		out := make([]QueryStatement, 0, len(q.OrderBy.Options))
 		for _, option := range q.OrderBy.Options {
-			out = append(out, QueryStatement{Label: "order " + option.Value, SQL: fmt.Sprintf(marks(q.Text), option.SQL)})
+			out = append(out, QueryStatement{Label: "order " + option.Value, SQL: fmt.Sprintf(marks(base), option.SQL)})
 		}
 		return out
 	case q.Page != nil:
+		first, after := q.Page.First, q.Page.After
+		if sqlite {
+			first, after = q.Page.SQLiteFirst, q.Page.SQLiteAfter
+		}
 		return []QueryStatement{
-			{Label: "first page", SQL: fmt.Sprintf(marks(q.Page.First), DefaultLimit+1)},
-			{Label: "page after a key", SQL: fmt.Sprintf(marks(q.Page.After), DefaultLimit+1)},
+			{Label: "first page", SQL: fmt.Sprintf(marks(first), DefaultLimit+1)},
+			{Label: "page after a key", SQL: fmt.Sprintf(marks(after), DefaultLimit+1), AfterKey: q.Page.Key},
 		}
 	}
-	return []QueryStatement{{SQL: strings.ReplaceAll(marks(q.Text), "%%", "%")}}
+	return []QueryStatement{{SQL: strings.ReplaceAll(marks(base), "%%", "%")}}
 }
 
 // QueriesOf models every query of schema (ir.Schema.Queries), in query
@@ -505,7 +834,15 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 
 func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, sqlTypes map[string]string, enums, unions map[string]bool) (QueryModel, error) {
 	def := td.Query
-	q := QueryModel{Name: def.Name, Type: td.Name, Params: def.Params, Row: def.Row, NotNull: map[string]bool{}, Returns: def.Returning()}
+	q := QueryModel{
+		Name:     def.Name,
+		Type:     td.Name,
+		Params:   def.Params,
+		Row:      def.Row,
+		Dialects: append([]string(nil), def.Dialects...),
+		NotNull:  map[string]bool{},
+		Returns:  def.Returning(),
+	}
 	params := schema.Types[def.Params]
 	row := schema.Types[def.Row]
 	if params == nil || row == nil {
@@ -527,17 +864,18 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 	if err != nil {
 		return q, err
 	}
-	q.OuterTables, q.AllOuter = scan.OuterTables, scan.AllOuter
+	q.OuterTables, q.AllOuter, q.JoinRefs = scan.OuterTables, scan.AllOuter, scan.JoinRefs
+	q.SelectAliases, q.WildcardAliases, q.BareWildcard = scan.SelectAliases, scan.WildcardAliases, scan.BareWildcard
 	for _, name := range append(append([]string(nil), def.NotNull...), scan.NotNull...) {
 		q.NotNull[name] = true
 	}
 
 	orderParam := ""
-	if def.OrderBy != nil {
+	if def.OrderBy != nil && def.Page == nil {
 		orderParam = def.OrderBy.Param
 	}
 	positions := map[string]int{}
-	var b strings.Builder
+	var b, sb strings.Builder
 	at := 0
 	marks := 0
 	// writeMarks writes the text up to before and the directive of each
@@ -545,8 +883,12 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 	writeMarks := func(before int) {
 		for marks < len(scan.Audience) && scan.Audience[marks].Start < before {
 			use := scan.Audience[marks]
-			b.WriteString(strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%"))
-			b.WriteString(QueryAudienceMark{}.directive(marks))
+			chunk := strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%")
+			b.WriteString(chunk)
+			sb.WriteString(chunk)
+			dir := QueryAudienceMark{}.directive(marks)
+			b.WriteString(dir)
+			sb.WriteString(dir)
 			at = use.End
 			marks++
 		}
@@ -556,7 +898,9 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 			break
 		}
 		writeMarks(use.Start)
-		b.WriteString(strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%"))
+		chunk := strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%")
+		b.WriteString(chunk)
+		sb.WriteString(chunk)
 		at = use.End
 		pf := FieldNamed(params, use.Name)
 		if pf == nil {
@@ -564,6 +908,7 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 		}
 		if use.Name == orderParam {
 			b.WriteString("%s")
+			sb.WriteString("%s")
 			continue
 		}
 		n, ok := positions[use.Name]
@@ -575,10 +920,14 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 			q.Args = append(q.Args, arg)
 		}
 		fmt.Fprintf(&b, "$%d", n)
+		fmt.Fprintf(&sb, "?%d", n)
 	}
 	writeMarks(scan.End)
-	b.WriteString(strings.ReplaceAll(def.SQL[at:scan.End], "%", "%%"))
+	tail := strings.ReplaceAll(def.SQL[at:scan.End], "%", "%%")
+	b.WriteString(tail)
+	sb.WriteString(tail)
 	q.Text = strings.TrimSpace(b.String())
+	q.SQLiteText = strings.TrimSpace(sb.String())
 
 	if def.OrderBy != nil {
 		pf := FieldNamed(params, def.OrderBy.Param)
@@ -591,21 +940,76 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 		}
 		q.OrderBy = order
 	}
-	if def.Page != nil {
-		page := &QueryPageModel{Desc: def.Page.Desc}
-		for _, name := range def.Page.Key {
+	resolveRowKey := func(names []string) ([]QueryField, error) {
+		key := make([]QueryField, 0, len(names))
+		for _, name := range names {
 			found := false
 			for _, rf := range q.RowFields {
 				if rf.Name == name {
-					page.Key = append(page.Key, rf)
+					key = append(key, rf)
 					found = true
+					break
 				}
 			}
 			if !found {
-				return q, fmt.Errorf("its page key %s is no field of its row type %s", name, def.Row)
+				return nil, fmt.Errorf("its page key %s is no field of its row type %s", name, def.Row)
 			}
 		}
-		page.First, page.After = queryPageStatements(q.Text, page.Key, len(q.Args), page.Desc)
+		return key, nil
+	}
+	pgPlaceholder := func(n int) string { return fmt.Sprintf("$%d", n) }
+	sqlitePlaceholder := func(n int) string { return fmt.Sprintf("?%d", n) }
+	if def.Page != nil {
+		key, err := resolveRowKey(def.Page.Key)
+		if err != nil {
+			return q, err
+		}
+		page := &QueryPageModel{Key: key, Desc: def.Page.Desc, SharedKey: map[string]bool{}}
+		if def.OrderBy != nil && len(def.OrderBy.PageOptions) > 0 {
+			seenAll := map[string]bool{}
+			for _, rf := range page.Key {
+				page.AllKey = append(page.AllKey, rf)
+				seenAll[rf.Name] = true
+			}
+			counts := map[string]int{}
+			for _, value := range def.OrderBy.OptionValues() {
+				po := def.OrderBy.PageOptions[value]
+				optKey, err := resolveRowKey(po.Key)
+				if err != nil {
+					return q, err
+				}
+				first, after := queryPageStatements(q.Text, optKey, len(q.Args), po.Desc, pgPlaceholder)
+				sqFirst, sqAfter := queryPageStatements(q.SQLiteText, optKey, len(q.Args), po.Desc, sqlitePlaceholder)
+				page.Options = append(page.Options, QueryPageOrderModel{
+					Value:       value,
+					Key:         optKey,
+					Desc:        po.Desc,
+					First:       first,
+					After:       after,
+					SQLiteFirst: sqFirst,
+					SQLiteAfter: sqAfter,
+				})
+				for _, rf := range optKey {
+					counts[rf.Name]++
+					if !seenAll[rf.Name] {
+						seenAll[rf.Name] = true
+						page.AllKey = append(page.AllKey, rf)
+					}
+				}
+			}
+			for _, rf := range page.AllKey {
+				if counts[rf.Name] == len(page.Options) {
+					page.SharedKey[rf.Name] = true
+				}
+			}
+		} else {
+			page.First, page.After = queryPageStatements(q.Text, page.Key, len(q.Args), page.Desc, pgPlaceholder)
+			page.SQLiteFirst, page.SQLiteAfter = queryPageStatements(q.SQLiteText, page.Key, len(q.Args), page.Desc, sqlitePlaceholder)
+			page.AllKey = append([]QueryField(nil), page.Key...)
+			for _, rf := range page.Key {
+				page.SharedKey[rf.Name] = true
+			}
+		}
 		q.Page = page
 	}
 	return q, nil
@@ -614,7 +1018,7 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 // queryPageStatements are a paged query's statements over text, the
 // query's statement, whose args parameters come first: the first page, and
 // the page after a key, whose values bind next.
-func queryPageStatements(text string, key []QueryField, args int, desc bool) (first, after string) {
+func queryPageStatements(text string, key []QueryField, args int, desc bool, placeholder func(int) string) (first, after string) {
 	comparison, direction := ">", "ASC"
 	if desc {
 		comparison, direction = "<", "DESC"
@@ -625,7 +1029,7 @@ func queryPageStatements(text string, key []QueryField, args int, desc bool) (fi
 	for i, f := range key {
 		columns[i] = QueryPageAlias + "." + QuoteIdentifier(f.Column)
 		order[i] = columns[i] + " " + direction
-		values[i] = fmt.Sprintf("$%d", args+i+1)
+		values[i] = placeholder(args + i + 1)
 	}
 	// The subquery ends on a line of its own, so a comment on the query's
 	// last line ends before it.
@@ -637,15 +1041,15 @@ func queryPageStatements(text string, key []QueryField, args int, desc bool) (fi
 }
 
 // QueryValueProblem is why a field of a query's params or row type cannot
-// cross between a query and its language types, or "". Both ORMs bind and
-// read a scalar, an enum, a list of either, a JSON value (Generic.JSON, a
-// @jsonField type, JsonField<T>) and a vector; a POINT, an INTERVAL, a map,
-// a list of lists, a union, an object type, a relation and an
-// Encrypted<T> field are left for later.
+// cross between a query and its language types, or "". The ORMs bind and
+// read scalars (including POINT and INTERVAL), enums, lists of scalars or
+// enums, JSON values (Generic.JSON, @jsonField types, JsonField<T>, maps,
+// T[][], unions), and vectors; object types without @jsonField, lists of
+// JSON values or vectors, relations, GEOGRAPHY/GEOMETRY, and Encrypted<T>
+// fields are refused.
 func QueryValueProblem(schema *ir.Schema, f *ir.FieldDef) string {
 	ref := f.TypeRef
 	target := schema.Types[ref.Name]
-	_, union := schema.Unions[ref.Name]
 	sqlType := strings.ToUpper(ColumnType(schema, f, ScalarSQLTypes(schema)))
 	json := f.JsonField || (target != nil && target.JsonField) || ref.Name == "Generic.JSON"
 	switch {
@@ -653,19 +1057,13 @@ func QueryValueProblem(schema *ir.Schema, f *ir.FieldDef) string {
 		return "an Encrypted<T> field; a query reads and binds a column's value, never a sealed one"
 	case f.Relation != nil || f.HasMany || f.ManyToMany || (target != nil && target.Role == ir.RoleDBTable && !target.JsonField && !f.JsonField):
 		return "a relation; a query's field holds the key's scalar, such as Identity.UUID"
-	case ref.IsMap:
-		return "a map, which no query codec reads yet; hold it as Generic.JSON"
-	case ref.IsArrayOfArrays:
-		return "a list of lists, which no query codec reads yet; hold it as Generic.JSON"
-	case union:
-		return "a union, which no query codec reads yet"
-	case target != nil && !target.JsonField && !f.JsonField:
+	case target != nil && !target.JsonField && !f.JsonField && !ref.IsMap && !ref.IsArrayOfArrays:
 		return "an object type; mark the type @jsonField to read and bind it as JSON"
-	case ref.IsArray && (json || ref.Name == ir.VectorScalarName):
+	case ref.IsArray && !ref.IsArrayOfArrays && (json || ref.Name == ir.VectorScalarName):
 		return "a list of JSON values or vectors, which no query codec reads yet; hold it as Generic.JSON"
 	case ref.Name == ir.VectorScalarName && f.ValidateDimensions == nil:
 		return "an Embedding.Vector without dimensions; give it Validate<Embedding.Vector, { dimensions: n }>"
-	case strings.HasPrefix(sqlType, "POINT"), strings.HasPrefix(sqlType, "INTERVAL"), strings.HasPrefix(sqlType, "GEOGRAPHY"), strings.HasPrefix(sqlType, "GEOMETRY"):
+	case strings.HasPrefix(sqlType, "GEOGRAPHY"), strings.HasPrefix(sqlType, "GEOMETRY"):
 		return "a " + strings.TrimSuffix(sqlType, "[]") + " value, which no query codec reads yet"
 	}
 	return ""

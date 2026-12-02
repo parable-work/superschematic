@@ -112,13 +112,13 @@ func queryOf(td *ir.TypeDef, args []any) (*ir.QueryDef, error) {
 	return def, nil
 }
 
-// queryOrderBy reads orderBy: { param, options: { value: fragment }, default? }.
+// queryOrderBy reads orderBy: { param, options: { value: fragment | { key, desc? } }, default? }.
 func queryOrderBy(value any) (*ir.QueryOrderBy, error) {
 	obj, ok := value.(map[string]any)
 	if !ok {
 		return nil, ArgErrorf(2, "@query orderBy must be an object: { param, options, default? }")
 	}
-	out := &ir.QueryOrderBy{Options: map[string]string{}}
+	out := &ir.QueryOrderBy{}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
 		case "param", "default":
@@ -134,21 +134,69 @@ func queryOrderBy(value any) (*ir.QueryOrderBy, error) {
 		case "options":
 			options, ok := obj[key].(map[string]any)
 			if !ok || len(options) == 0 {
-				return nil, ArgErrorf(2, "@query orderBy.options must map each value of the parameter to an ORDER BY fragment")
+				return nil, ArgErrorf(2, "@query orderBy.options must map each value of the parameter to an ORDER BY fragment or { key, desc? }")
 			}
-			for option, fragment := range options {
-				s, ok := fragment.(string)
-				if !ok || s == "" {
-					return nil, ArgErrorf(2, "@query orderBy.options.%s must be a non-empty string literal, an ORDER BY fragment", option)
+			for _, option := range slices.Sorted(maps.Keys(options)) {
+				raw := options[option]
+				switch v := raw.(type) {
+				case string:
+					if v == "" {
+						return nil, ArgErrorf(2, "@query orderBy.options.%s must be a non-empty string literal, an ORDER BY fragment", option)
+					}
+					if out.Options == nil {
+						out.Options = map[string]string{}
+					}
+					out.Options[option] = v
+				case map[string]any:
+					po, err := queryPageOrder(option, v)
+					if err != nil {
+						return nil, err
+					}
+					if out.PageOptions == nil {
+						out.PageOptions = map[string]ir.QueryPageOrder{}
+					}
+					out.PageOptions[option] = po
+				default:
+					return nil, ArgErrorf(2, "@query orderBy.options.%s must be a non-empty string literal or { key, desc? }", option)
 				}
-				out.Options[option] = s
 			}
 		default:
 			return nil, ArgErrorf(2, "@query orderBy has no option %q; it takes param, options and default", key)
 		}
 	}
-	if out.Param == "" || len(out.Options) == 0 {
+	if len(out.Options) > 0 && len(out.PageOptions) > 0 {
+		return nil, ArgErrorf(2, "@query orderBy.options cannot mix ORDER BY string fragments with paged { key, desc? } options")
+	}
+	if out.Param == "" || (len(out.Options) == 0 && len(out.PageOptions) == 0) {
 		return nil, ArgErrorf(2, "@query orderBy needs a param and its options")
+	}
+	return out, nil
+}
+
+// queryPageOrder reads one { key: [field, ...], desc? } option of a paged
+// query's orderBy.
+func queryPageOrder(option string, obj map[string]any) (ir.QueryPageOrder, error) {
+	var out ir.QueryPageOrder
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		switch key {
+		case "key":
+			list, err := stringList(obj[key])
+			if err != nil || len(list) == 0 {
+				return out, ArgErrorf(2, "@query orderBy.options.%s.key must be a non-empty list of row fields", option)
+			}
+			out.Key = list
+		case "desc":
+			b, ok := obj[key].(bool)
+			if !ok {
+				return out, ArgErrorf(2, "@query orderBy.options.%s.desc must be a boolean", option)
+			}
+			out.Desc = b
+		default:
+			return out, ArgErrorf(2, "@query orderBy.options.%s has no option %q; it takes key and desc", option, key)
+		}
+	}
+	if len(out.Key) == 0 {
+		return out, ArgErrorf(2, "@query orderBy.options.%s needs its key", option)
 	}
 	return out, nil
 }

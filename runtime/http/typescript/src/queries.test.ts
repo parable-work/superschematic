@@ -140,4 +140,134 @@ describe('declared queries', () => {
     rows = [{ id: hyphenated }, { id: hyphenated }];
     await expect(queries.named!({ name: 'a', order: 'id' })).rejects.toThrow('orm: query named returns one row or none, and its statement read 2');
   });
+
+  test('paged queries with an orderBy dispatch per option and reject mismatched cursors', async () => {
+    const pagedDefs: Record<string, QueryDefinition> = {
+      items: {
+        text: 'SELECT id, amount, name FROM item WHERE active = $1',
+        params: [{ name: 'active', column: 'active', required: true }],
+        row: [
+          { name: 'id', column: 'id', int64: true, required: true },
+          { name: 'amount', column: 'amount', int64: true, required: true },
+          { name: 'name', column: 'name', required: true },
+        ],
+        orderBy: { param: 'order', options: {}, default: 'amount' },
+        page: {
+          first: '',
+          after: '',
+          key: ['id'],
+          options: {
+            amount: {
+              first: 'SELECT * FROM (SELECT id, amount, name FROM item WHERE active = $1\n) AS q ORDER BY q.amount DESC, q.id DESC LIMIT %d',
+              after: 'SELECT * FROM (SELECT id, amount, name FROM item WHERE active = $1\n) AS q WHERE (q.amount, q.id) < ($2, $3) ORDER BY q.amount DESC, q.id DESC LIMIT %d',
+              key: ['amount', 'id'],
+            },
+            name: {
+              first: 'SELECT * FROM (SELECT id, amount, name FROM item WHERE active = $1\n) AS q ORDER BY q.name ASC, q.id ASC LIMIT %d',
+              after: 'SELECT * FROM (SELECT id, amount, name FROM item WHERE active = $1\n) AS q WHERE (q.name, q.id) > ($2, $3) ORDER BY q.name ASC, q.id ASC LIMIT %d',
+              key: ['name', 'id'],
+            },
+          },
+        },
+      },
+    };
+    const sent: { text: string; values: unknown[] }[] = [];
+    const queries = queriesOf(
+      pagedDefs,
+      async (text, values) => {
+        sent.push({ text, values });
+        if (text.includes('q.name ASC')) {
+          return {
+            rows: [
+              { id: '1', amount: '10', name: 'Alpha' },
+              { id: '2', amount: '20', name: 'Bravo' },
+              { id: '3', amount: '30', name: 'Charlie' },
+            ],
+          };
+        }
+        return {
+          rows: [
+            { id: '3', amount: '30', name: 'Charlie' },
+            { id: '2', amount: '20', name: 'Bravo' },
+            { id: '1', amount: '10', name: 'Alpha' },
+          ],
+        };
+      },
+      2
+    );
+
+    const p1 = (await queries.items!({ active: true }, {})) as { rows: { id: number }[]; next: Record<string, unknown> | null };
+    expect(sent[0]!.text).toContain('ORDER BY q.amount DESC, q.id DESC LIMIT 3');
+    expect(p1.next).toEqual({ amount: 20, id: 2 });
+
+    await queries.items!({ active: true, order: 'amount' }, { after: p1.next });
+    expect(sent[1]!.text).toContain('(q.amount, q.id) < ($2, $3)');
+    expect(sent[1]!.values).toEqual([true, 20, 2]);
+
+    await expect(queries.items!({ active: true, order: 'name' }, { after: p1.next })).rejects.toBeInstanceOf(PageKeyError);
+
+    const n1 = (await queries.items!({ active: true, order: 'name' }, {})) as { rows: { name: string }[]; next: Record<string, unknown> | null };
+    expect(n1.next).toEqual({ name: 'Bravo', id: 2 });
+  });
+
+  test('sqlite dialect encodes and decodes json, list, point, interval, bool and audience marks', async () => {
+    const sqDefs: Record<string, QueryDefinition> = {
+      report: {
+        dialect: 'sqlite',
+        text: 'SELECT id, ok, tags, meta, grid, spot, span FROM item WHERE ok = ?1 AND spot = ?2 AND span = ?3 AND %A{0}',
+        params: [
+          { name: 'ok', column: 'ok', boolean: true, required: true },
+          { name: 'spot', column: 'spot', point: true, required: true },
+          { name: 'span', column: 'span', interval: true, required: true },
+        ],
+        row: [
+          { name: 'id', column: 'id', int64: true, required: true },
+          { name: 'ok', column: 'ok', boolean: true, required: true },
+          { name: 'tags', column: 'tags', list: true, required: true },
+          { name: 'meta', column: 'meta', json: true, required: true },
+          { name: 'grid', column: 'grid', json: true, required: true },
+          { name: 'spot', column: 'spot', point: true, required: true },
+          { name: 'span', column: 'span', interval: true, required: true },
+        ],
+        audience: [{ effective: 'effective_audience', agents: 'effective_agents', contains: 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))', placeholder: '?%d' }],
+      },
+    };
+    const sent: { text: string; values: unknown[] }[] = [];
+    const queries = queriesOf(
+      sqDefs,
+      async (text, values) => {
+        sent.push({ text, values });
+        return {
+          rows: [
+            {
+              id: 7,
+              ok: 1,
+              tags: '["a","b"]',
+              meta: '{"k":"v"}',
+              grid: '[[1,2],[3]]',
+              spot: '{"lat":37.7,"lon":-122.4}',
+              span: '30m',
+            },
+          ],
+        };
+      },
+      20,
+      () => ({ subject: hyphenated, kind: 'user' })
+    );
+
+    const rows = (await queries.report!({ ok: true, spot: { lat: 37.7, lon: -122.4 }, span: '30m' })) as Record<string, unknown>[];
+    expect(sent[0]!.text).toContain('json_each(effective_audience) WHERE json_each.value IN (?4)');
+    expect(sent[0]!.values).toEqual([1, '{"lat":37.7,"lon":-122.4}', '30m0s', hyphenated]);
+    expect(rows).toEqual([
+      {
+        id: 7,
+        ok: true,
+        tags: ['a', 'b'],
+        meta: { k: 'v' },
+        grid: [[1, 2], [3]],
+        spot: { lat: 37.7, lon: -122.4 },
+        span: '30m0s',
+      },
+    ]);
+  });
 });

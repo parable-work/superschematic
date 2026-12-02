@@ -116,6 +116,21 @@ type CIStack struct {
 	// job builds its dist/, the core's WebAssembly module with it, before
 	// it installs the workspace.
 	RulesTypeScript []string
+
+	// QueryServices are the DB services of the stack that declare @query
+	// statements, sorted by name, which CI verifies with
+	// `superschematic queries verify` (D86).
+	QueryServices []CIQueryService
+}
+
+// CIQueryService is a DB service of the stack that declares @query
+// statements, which CI verifies against Postgres and/or SQLite (D86).
+type CIQueryService struct {
+	Name         string
+	Dir          string
+	Postgres     bool
+	SQLite       bool
+	NeedsVectors bool
 }
 
 // CISite is a static site a CI job builds: its package's directory,

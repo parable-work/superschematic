@@ -213,6 +213,68 @@ export const {{.Const}}: TableDefinition = {
 /** Where the behaviors' core finds each table whose fields are behaviors (D103), whose writes run through the core on SQLite as on Postgres. */
 export const {{.RulesConst}}: RulesLayout = {{.RulesLayout}};
 {{- end}}
+{{- if .SQLite.Queries}}
+
+/** The declared queries of {{$.SchemaName}} on SQLite as the runtime runs them. */
+export const {{.QueriesConst}}: NonNullable<OrmDefinition['queries']> = {
+{{- range .SQLite.Queries}}
+{{- $q := .}}
+  {{.Name}}: {
+    dialect: 'sqlite',
+    text: {{jsonString .Text}},
+    params: [
+{{- range .Params}}
+      { name: {{jsonString .Member}}, column: {{jsonString .Column}}{{.QueryFlags}} },
+{{- end}}
+    ],
+    row: [
+{{- range .Row}}
+      { name: {{jsonString .Member}}, column: {{jsonString .Column}}{{.QueryFlags}} },
+{{- end}}
+    ],
+{{- with .OrderBy}}
+    orderBy: {
+      param: {{jsonString .Param}},
+{{- if not $q.Page}}
+      options: {
+{{- range .Options}}
+        {{jsonString .Value}}: {{jsonString .SQL}},
+{{- end}}
+      },
+{{- end}}
+{{- if .Default}}
+      default: {{jsonString .Default}},
+{{- end}}
+    },
+{{- end}}
+{{- with .Page}}
+    page: {
+      first: {{jsonString .First}},
+      after: {{jsonString .After}},
+      key: [{{range $i, $k := .Key}}{{if $i}}, {{end}}{{jsonString $k.Member}}{{end}}],
+{{- if .Options}}
+      options: {
+{{- range .Options}}
+        {{jsonString .Value}}: { first: {{jsonString .First}}, after: {{jsonString .After}}, key: [{{range $i, $m := .Key}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] },
+{{- end}}
+      },
+{{- end}}
+    },
+{{- end}}
+{{- if .ReturnsOne}}
+    returns: {{jsonString .Returns}},
+{{- end}}
+{{- with .Audience}}
+    audience: [
+{{- range .}}
+      { effective: {{jsonString .Effective}}, agents: {{jsonString .Agents}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}}, contains: {{jsonString $q.AudienceContains}}, placeholder: {{jsonString $q.AudiencePlaceholder}} },
+{{- end}}
+    ],
+{{- end}}
+  },
+{{- end}}
+};
+{{- end}}
 
 /** The tables of {{$.SchemaName}} on SQLite and the clauses their statements are written with. */
 export const {{.Const}}: OrmDefinition = {
@@ -245,6 +307,9 @@ export const {{.Const}}: OrmDefinition = {
     {{.Member}}: {{.Const}},
 {{- end}}
   },
+{{- if .SQLite.Queries}}
+  queries: {{.QueriesConst}},
+{{- end}}
 {{- if .Rules}}
   rules: {{.RulesConst}},
 {{- end}}

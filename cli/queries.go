@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/queryverify"
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -116,21 +117,59 @@ func runQueriesVerify(cmd *cobra.Command, a *app, flags *queriesVerifyFlags, ser
 }
 
 // verifyQueries prepares the queries of the DB service name of this
-// version on Postgres (queryverify.Verify) and returns their lock, or an
-// error that names each query that does not hold, prefixed with command.
-// The Postgres is databaseURL, else $SUPERSCHEMATIC_QUERIES_DATABASE_URL,
-// else one in Docker.
+// version on Postgres and/or SQLite (queryverify.Verify) and returns their
+// lock, or an error that names each query that does not hold, prefixed with
+// command. The Postgres is databaseURL, else
+// $SUPERSCHEMATIC_QUERIES_DATABASE_URL, else one in Docker.
 func (v *schemaVersion) verifyQueries(cmd *cobra.Command, name, databaseURL, command string) (*queryverify.Lock, error) {
-	schema, _, err := v.load(name)
+	schema, cfg, err := v.load(name)
 	if err != nil {
 		return nil, err
 	}
-	if len(schema.Queries()) == 0 {
+	queries := schema.Queries()
+	if len(queries) == 0 {
 		return &queryverify.Lock{Version: queryverify.LockVersion}, nil
 	}
-	createSQL, err := v.createSQL(name)
+	outputs, err := registry.ParseOutputs(cfg.Outputs, v.reg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("schema config for %s: %w", name, err)
+	}
+	hasPostgres, hasSQLite := false, false
+	explicitSQLite := false
+	for _, td := range queries {
+		if td.Query.RunsOn("postgres") {
+			hasPostgres = true
+		}
+		if td.Query.RunsOn("sqlite") {
+			hasSQLite = true
+			for _, d := range td.Query.Dialects {
+				if d == "sqlite" {
+					explicitSQLite = true
+				}
+			}
+		}
+	}
+	serviceHasSQLite := false
+	if outputs.SQL != nil {
+		for _, d := range outputs.SQL.Dialects {
+			if d == string(sqlmigrate.SQLite) {
+				serviceHasSQLite = true
+			}
+		}
+	}
+	var createSQL string
+	if hasPostgres {
+		createSQL, err = v.createSQL(name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var sqliteCreateSQL string
+	if hasSQLite && (serviceHasSQLite || explicitSQLite || !hasPostgres) {
+		sqliteCreateSQL, err = v.sqliteCreateSQL(name)
+		if err != nil {
+			return nil, err
+		}
 	}
 	runner, err := migrateRunner()
 	if err != nil {
@@ -145,12 +184,13 @@ func (v *schemaVersion) verifyQueries(cmd *cobra.Command, name, databaseURL, com
 	}
 	stderr := cmd.ErrOrStderr()
 	lock, problems, err := queryverify.Verify(cmd.Context(), queryverify.Options{
-		Schema:      schema,
-		CreateSQL:   createSQL,
-		DatabaseURL: databaseURL,
-		Image:       image,
-		Runner:      runner,
-		Log:         func(format string, args ...any) { logLine(stderr, format, args...) },
+		Schema:          schema,
+		CreateSQL:       createSQL,
+		SQLiteCreateSQL: sqliteCreateSQL,
+		DatabaseURL:     databaseURL,
+		Image:           image,
+		Runner:          runner,
+		Log:             func(format string, args ...any) { logLine(stderr, format, args...) },
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", command, err)
@@ -204,6 +244,32 @@ func (v *schemaVersion) createSQL(name string) (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+// sqliteCreateSQL is the create.sql a build of this version writes for the DB
+// service name on SQLite.
+func (v *schemaVersion) sqliteCreateSQL(name string) (string, error) {
+	schema, cfg, err := v.load(name)
+	if err != nil {
+		return "", err
+	}
+	outputs, err := registry.ParseOutputs(cfg.Outputs, v.reg)
+	if err != nil {
+		return "", fmt.Errorf("schema config for %s: %w", name, err)
+	}
+	deps := map[string]*ir.Schema{}
+	for _, dep := range cfg.Dependencies {
+		depSchema, _, err := v.load(dep.Name)
+		if err != nil {
+			return "", fmt.Errorf("load dependency %s of %s: %w", dep.Name, name, err)
+		}
+		deps[dep.Name] = depSchema
+	}
+	model, err := sqlmigrate.BuildModel(schema, generator.SQLOptions(cfg, outputs, deps, v.names), sqlmigrate.SQLite)
+	if err != nil {
+		return "", fmt.Errorf("sqlite model for %s: %w", name, err)
+	}
+	return sqlmigrate.CreateSQL(model)
 }
 
 // migrateRunner locates the migration runner, which prepares the queries

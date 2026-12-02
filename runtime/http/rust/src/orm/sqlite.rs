@@ -1294,6 +1294,57 @@ fn constraint_columns(message: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn cell_value(cell: ValueRef<'_>, column: &Column) -> Result<Value, String> {
+    member(cell, column)
+}
+
+impl Repositories<'_> {
+    /// Runs the declared query `name` on SQLite and returns all decoded rows (D86).
+    pub fn query_many<P, R>(&self, name: &str, params: &P) -> Result<Vec<R>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::sqlite::run_many(self, name, params)
+    }
+
+    /// Runs the declared query `name` on SQLite expecting exactly one row
+    /// (`Error::NotFound` on zero, `Error::TooManyRows` on more than one, D95).
+    pub fn query_one<P, R>(&self, name: &str, params: &P) -> Result<R, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::sqlite::run_one(self, name, params)
+    }
+
+    /// Runs the declared query `name` on SQLite expecting zero or one row
+    /// (`Error::TooManyRows` on more than one, D95).
+    pub fn query_optional<P, R>(&self, name: &str, params: &P) -> Result<Option<R>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::sqlite::run_optional(self, name, params)
+    }
+
+    /// Runs the paged declared query `name` on SQLite and returns one page of
+    /// rows and its next cursor key when more rows follow (D86).
+    pub fn query_page<P, R, K>(
+        &self,
+        name: &str,
+        params: &P,
+        page: Option<&super::queries::QueryPageOptions<K>>,
+    ) -> Result<super::queries::QueryPage<R, K>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+        K: Serialize + DeserializeOwned,
+    {
+        super::queries::sqlite::run_page(self, name, params, page)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

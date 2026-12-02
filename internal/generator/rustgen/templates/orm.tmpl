@@ -71,7 +71,7 @@
 
 #![allow(clippy::doc_markdown, clippy::option_option)]
 
-{{if or .ORM.Tables .ORM.OperationStructs .ORM.OperationEnums -}}
+{{if or .ORM.Tables .ORM.HasPagedQueries .ORM.OperationStructs .ORM.OperationEnums -}}
 use serde::{Deserialize, Serialize};
 {{end -}}
 use {{.HTTPRuntimeIdent}}::orm;
@@ -84,6 +84,9 @@ pub use orm::{
     Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
     WriteOptions,
 };
+{{- if .ORM.Queries}}
+pub use orm::queries::{QueryPage, QueryPageOptions};
+{{- end}}
 
 {{if gt (len .Scalars) 0 -}}
 #[allow(unused_imports)]
@@ -167,6 +170,22 @@ pub struct {{.Type}}Filter {
 {{- end}}
 }
 {{end}}
+{{- range .ORM.Queries}}
+{{- $q := .}}
+{{- with .Page}}
+/// The position of a row of the query `{{$q.Name}}` in its order: the fields its pages are keyed by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct {{.KeyType}} {
+{{- range .Key}}
+{{- if or .Optional .Rename}}
+    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}"{{end}}{{if and .Optional .Rename}}, {{end}}{{if .Optional}}default, skip_serializing_if = "Option::is_none"{{end}})]
+{{- end}}
+    pub {{.Name}}: {{if .Optional}}Option<{{.Type}}>{{else}}{{.Type}}{{end}},
+{{- end}}
+}
+
+{{- end}}
+{{- end}}
 {{- range .ORM.OperationEnums}}
 {{rustDoc .Doc 0}}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -778,6 +797,40 @@ pub mod postgres {
 {{- end}}
     }
 
+{{- if .ORM.HasPostgresQueries}}
+
+    /// The declared queries of `{{$.SchemaName}}` on Postgres (D86).
+    pub struct Queries<'r, 'a, C>(&'r orm::postgres::Repositories<'a, C>);
+
+    impl<'a, C: GenericClient + Sync> Queries<'_, 'a, C> {
+{{- range .ORM.Queries}}
+{{- if .RunsPostgres}}
+        /// Runs the declared query `{{.Name}}`.
+{{- with rustDoc .Doc 2}}
+        ///
+{{.}}
+{{- end}}
+{{- if .Page}}
+        pub async fn {{.Fn}}(
+            &self,
+            params: &{{.ParamsType}},
+            page: Option<&QueryPageOptions<{{.Page.KeyType}}>>,
+        ) -> Result<{{.ResultType}}, orm::Error> {
+            self.0.query_page("{{.Name}}", params, page).await
+        }
+{{- else}}
+        pub async fn {{.Fn}}(
+            &self,
+            params: &{{.ParamsType}},
+        ) -> Result<{{.ResultType}}, orm::Error> {
+            self.0.{{.RunnerFn}}("{{.Name}}", params).await
+        }
+{{- end}}
+{{- end}}
+{{- end}}
+    }
+{{- end}}
+
     /// The repositories of `{{$.SchemaName}}` on a Postgres client, acting as a
     /// user or as no one.
     pub struct Repositories<'a, C>(orm::postgres::Repositories<'a, C>);
@@ -852,6 +905,13 @@ pub mod postgres {
         pub fn untyped(&self) -> &orm::postgres::Repositories<'a, C> {
             &self.0
         }
+{{- if .ORM.HasPostgresQueries}}
+
+        /// The declared queries of `{{$.SchemaName}}` (D86).
+        pub fn queries(&self) -> Queries<'_, 'a, C> {
+            Queries(&self.0)
+        }
+{{- end}}
 {{- if .ORM.References}}
 
         /// The references of the database's rows, and the rows that point at a
@@ -1250,6 +1310,37 @@ pub mod sqlite {
 {{- end}}
     }
 
+{{- if .ORM.HasSQLiteQueries}}
+
+    /// The declared queries of `{{$.SchemaName}}` on SQLite (D86).
+    pub struct Queries<'r, 'a>(&'r orm::sqlite::Repositories<'a>);
+
+    impl<'a> Queries<'_, 'a> {
+{{- range .ORM.Queries}}
+{{- if .RunsSQLite}}
+        /// Runs the declared query `{{.Name}}` on SQLite.
+{{- with rustDoc .Doc 2}}
+        ///
+{{.}}
+{{- end}}
+{{- if .Page}}
+        pub fn {{.Fn}}(
+            &self,
+            params: &{{.ParamsType}},
+            page: Option<&QueryPageOptions<{{.Page.KeyType}}>>,
+        ) -> Result<{{.ResultType}}, orm::Error> {
+            self.0.query_page("{{.Name}}", params, page)
+        }
+{{- else}}
+        pub fn {{.Fn}}(&self, params: &{{.ParamsType}}) -> Result<{{.ResultType}}, orm::Error> {
+            self.0.{{.RunnerFn}}("{{.Name}}", params)
+        }
+{{- end}}
+{{- end}}
+{{- end}}
+    }
+{{- end}}
+
     /// The repositories of `{{$.SchemaName}}` on a SQLite connection, acting as
     /// a user or as no one.
     pub struct Repositories<'a>(orm::sqlite::Repositories<'a>);
@@ -1323,6 +1414,13 @@ pub mod sqlite {
         pub fn untyped(&self) -> &orm::sqlite::Repositories<'a> {
             &self.0
         }
+{{- if .ORM.HasSQLiteQueries}}
+
+        /// The declared queries of `{{$.SchemaName}}` on SQLite (D86).
+        pub fn queries(&self) -> Queries<'_, 'a> {
+            Queries(&self.0)
+        }
+{{- end}}
 {{- if .ORM.References}}
 
         /// The references of the database's rows, and the rows that point at a

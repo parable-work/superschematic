@@ -39,6 +39,9 @@ type ORMInfo struct {
 	// Tables are the tables with a repository, in the schema's order.
 	Tables []ORMTable
 
+	// Queries are the declared queries (@query, D86), in query name order.
+	Queries []ORMQuery
+
 	// Postgres and SQLite are the database's definition in each dialect as
 	// the Rust raw string literal a constant holds. SQLite is empty for a
 	// DB service that lists no sqlite dialect.
@@ -220,6 +223,7 @@ type ormDefinition struct {
 	HistoryActorCTE   string     `json:"historyActorCTE,omitempty"`
 	ClearHistoryActor string     `json:"clearHistoryActor,omitempty"`
 	Tables            []ormTable `json:"tables"`
+	Queries           []ormQuery `json:"queries,omitempty"`
 	// References and Attachments are the database's references and files
 	// (D154), in each dialect (#611).
 	References  *rustRowReferences `json:"references,omitempty"`
@@ -842,11 +846,14 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if err := rustORMViews(schema, opts, info, &postgres, &sqlite, projections, uuidType, keyTypes); err != nil {
 		return nil, err
 	}
+	if err := rustORMQueries(schema, opts, info, &postgres, &sqlite, types); err != nil {
+		return nil, err
+	}
 	if postgres.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
 		return nil, err
 	}
 	info.EnvironmentSearch = postgres.EnvironmentSearch != nil
-	if len(info.Tables) == 0 && postgres.EnvironmentSearch == nil {
+	if len(info.Tables) == 0 && len(info.Queries) == 0 && postgres.EnvironmentSearch == nil {
 		return nil, nil
 	}
 	repository := map[string]bool{}

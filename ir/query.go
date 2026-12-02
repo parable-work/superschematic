@@ -59,19 +59,37 @@ type QueryDef struct {
 }
 
 // QueryOrderBy is a query's safe dynamic sort: the parameter Param, an enum
-// of the schema, picks one of Options, each a fixed ORDER BY fragment the
-// statement holds where :Param stands. No caller text reaches the SQL.
+// of the schema, picks one of Options (for an unpaged query, each a fixed
+// ORDER BY fragment the statement holds where :Param stands) or PageOptions
+// (for a paged query, each a keyset key and direction). No caller text
+// reaches the SQL.
 type QueryOrderBy struct {
 	// Param is the Params field that picks the order.
 	Param string `json:"param" yaml:"param"`
 
 	// Options maps each value of the enum to its fragment, such as
-	// `li."date" DESC, li.id DESC`.
-	Options map[string]string `json:"options" yaml:"options"`
+	// `li."date" DESC, li.id DESC`, for an unpaged query.
+	Options map[string]string `json:"options,omitempty" yaml:"options,omitempty"`
+
+	// PageOptions maps each value of the enum to its keyset key and direction
+	// for a paged query.
+	PageOptions map[string]QueryPageOrder `json:"pageOptions,omitempty" yaml:"pageOptions,omitempty"`
 
 	// Default is the option a null Param picks; empty when Param is
 	// required.
 	Default string `json:"default,omitempty" yaml:"default,omitempty"`
+}
+
+// QueryPageOrder is one sort option of a paged query's orderBy: the Row
+// fields its keyset orders and pages by (including the page's tiebreaker
+// key), and whether the key runs descending.
+type QueryPageOrder struct {
+	// Key names the Row fields the rows are ordered and paged by for this
+	// option: ["amount", "id"].
+	Key []string `json:"key" yaml:"key"`
+
+	// Desc orders by the key descending.
+	Desc bool `json:"desc,omitempty" yaml:"desc,omitempty"`
 }
 
 // QueryPage pages a query's rows by a keyset (D60): the rows come in the
@@ -116,6 +134,14 @@ func (q *QueryDef) RunsOn(dialect string) bool {
 
 // OptionValues are the values of the order's options, sorted.
 func (o *QueryOrderBy) OptionValues() []string {
+	if len(o.PageOptions) > 0 {
+		values := make([]string, 0, len(o.PageOptions))
+		for value := range o.PageOptions {
+			values = append(values, value)
+		}
+		sort.Strings(values)
+		return values
+	}
 	values := make([]string, 0, len(o.Options))
 	for value := range o.Options {
 		values = append(values, value)

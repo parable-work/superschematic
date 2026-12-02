@@ -6954,6 +6954,14 @@
           "additionalProperties": {
             "type": "string"
           },
+          "default": {},
+          "type": "object"
+        },
+        "pageOptions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/QueryPageOrder"
+          },
+          "default": {},
           "type": "object"
         },
         "param": {
@@ -6961,12 +6969,30 @@
         }
       },
       "required": [
-        "param",
-        "options"
+        "param"
       ],
       "type": "object"
     },
     "QueryPage": {
+      "additionalProperties": false,
+      "properties": {
+        "desc": {
+          "default": false,
+          "type": "boolean"
+        },
+        "key": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "QueryPageOrder": {
       "additionalProperties": false,
       "properties": {
         "desc": {

@@ -287,6 +287,7 @@ type (
 	CIArchive      = registry.CIArchive
 	CIApp          = registry.CIApp
 	CIStack        = registry.CIStack
+	CIQueryService = registry.CIQueryService
 	CISite         = registry.CISite
 	CIEnvironment  = registry.CIEnvironment
 	CIOptions      = registry.CIOptions

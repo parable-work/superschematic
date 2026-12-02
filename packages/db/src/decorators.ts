@@ -499,19 +499,27 @@ export function notifyChanges<TTable = any>(_options?: NotifyChangesOptions<TTab
 /** The fields of a type, as a query's options name its params' and row's fields. */
 export type QueryField<T> = Extract<keyof T, string>;
 
+/** One sort option of a paged query's orderBy: the row fields it orders and pages by, including the page's tiebreaker key. */
+export interface QueryPageOrder<TRow = unknown> {
+  /** The row fields the rows are ordered and paged by for this option, including the page's tiebreaker key: ["amount", "id"]. */
+  readonly key: readonly QueryField<TRow>[];
+  /** Orders by the key descending. */
+  readonly desc?: boolean;
+}
+
 /** A query's safe dynamic sort (@query's orderBy). */
-export interface QueryOrderBy<TParams> {
-  /** The parameter that picks the order: an enum field of the params, written in the SQL as :param where ORDER BY's terms go. */
+export interface QueryOrderBy<TParams, TRow = unknown> {
+  /** The parameter that picks the order: an enum field of the params. Written as :param in an unpaged query's SQL; omitted from a paged query's SQL. */
   readonly param: QueryField<TParams>;
-  /** Each value of the enum and its fixed ORDER BY fragment, such as `li."date" DESC, li.id DESC`. No caller text reaches the SQL. */
-  readonly options: Readonly<Record<string, string>>;
+  /** Each value of the enum and its fixed ORDER BY fragment (unpaged), or its keyset key and direction (paged). No caller text reaches the SQL. */
+  readonly options: Readonly<Record<string, string | QueryPageOrder<TRow>>>;
   /** The option a null param picks; required when the param may be null. */
   readonly default?: string;
 }
 
 /** A query's keyset paging (@query's page), as findPage pages a table (D60). */
 export interface QueryPage<TRow> {
-  /** The row fields the rows are ordered and paged by, which together tell every row apart: ["date", "id"]. */
+  /** The row fields the rows are ordered and paged by, which together tell every row apart: ["date", "id"]. When orderBy is also set, these fields are the required tiebreaker key included in every order option. */
   readonly key: readonly QueryField<TRow>[];
   /** Orders by the key descending. */
   readonly desc?: boolean;
@@ -533,8 +541,8 @@ export interface QueryOptions<TParams, TRow> {
   readonly sql: string;
   /** Row fields the query vouches are never null, which Postgres cannot tell (an aggregate, a computed column); a `-- @notNull field` comment says the same. */
   readonly notNull?: readonly QueryField<TRow>[];
-  /** An enum parameter that picks one of fixed ORDER BY fragments. */
-  readonly orderBy?: QueryOrderBy<TParams>;
+  /** An enum parameter that picks one of fixed ORDER BY fragments, or keyset orders on a paged query. */
+  readonly orderBy?: QueryOrderBy<TParams, TRow>;
   /** Reads the rows a page at a time by a keyset of row fields. */
   readonly page?: QueryPage<TRow>;
   /**

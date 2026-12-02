@@ -33,15 +33,24 @@ type Query struct {
 	// Params and Row are the Go types of its params and of a row.
 	Params string
 	Row    string
+	// RunsPostgres and RunsSQLite report which dialects the query runs on.
+	RunsPostgres bool
+	RunsSQLite   bool
 	// Const names the statement's constant and SQL is its Go literal: the
 	// statement as it runs, or, with an order, its format string.
-	Const string
-	SQL   string
+	Const       string
+	SQL         string
+	SQLiteConst string
+	SQLiteSQL   string
 	// Args are the statements that append each parameter, in positional
-	// order, to args.
-	Args []string
-	// RowFields read the row's fields.
-	RowFields []QueryRowField
+	// order, to args (Postgres), and SQLiteArgs for SQLite.
+	Args       []string
+	SQLiteArgs []string
+	// RowFields read the row's fields on Postgres, and SQLiteColumns holds
+	// the sqliteColumn definitions for SQLite row decoding.
+	RowFields        []QueryRowField
+	SQLiteColumns    []QuerySQLiteColumn
+	SQLiteColumnsVar string
 	// Order is the query's dynamic sort, Page its keyset paging.
 	Order *QueryOrder
 	Page  *QueryPage
@@ -52,6 +61,23 @@ type Query struct {
 	// statement of a query with marks stays a format string.
 	Audience    []sqlutil.QueryAudienceMark
 	AudienceVar string
+	// UsesPoint is true when any parameter, row field or page key has SQL
+	// type POINT or POINT[], requiring pgtype in queries.go.
+	UsesPoint bool
+}
+
+// QuerySQLiteColumn describes one row column for SQLite query decoding.
+type QuerySQLiteColumn struct {
+	Column    string
+	Member    string
+	UUID      bool
+	Timestamp bool
+	Boolean   bool
+	Interval  bool
+	Numeric   bool
+	JSON      bool
+	JSONNull  bool
+	List      bool
 }
 
 // Result is the Go type a call of the query that is not paged returns
@@ -110,25 +136,67 @@ type QueryOrder struct {
 
 // QueryPage is a paged query's statements, as format strings whose %d is
 // the rows to read, and its key: the struct of a row's position, its
-// fields, and the statements that append each to args.
+// fields, and the statements that append each to args. When the query also
+// declares orderBy, Options holds one (First, After) pair per sort option.
 type QueryPage struct {
-	FirstConst, AfterConst string
-	First, After           string
-	KeyType                string
-	Key                    []QueryKeyField
+	FirstConst, AfterConst             string
+	SQLiteFirstConst, SQLiteAfterConst string
+	First, After                       string
+	SQLiteFirst, SQLiteAfter           string
+	KeyType                            string
+	Key                                []QueryKeyField
+	Options                            []QueryPageOrder
+}
+
+// QueryPageOrder is one sort option of a paged query's orderBy.
+type QueryPageOrder struct {
+	Value                              string
+	FirstConst, AfterConst             string
+	SQLiteFirstConst, SQLiteAfterConst string
+	First, After                       string
+	SQLiteFirst, SQLiteAfter           string
+	Key                                []QueryKeyField
 }
 
 // QueryKeyField is a field of a paged query's key.
 type QueryKeyField struct {
-	GoName string
-	GoType string
-	Bind   string
+	Name       string
+	GoName     string
+	GoType     string
+	Optional   bool
+	Bind       string
+	SQLiteBind string
 }
 
 // HasQueries reports whether the database declares queries, which
 // queries.go runs.
 func (o *ORMOutput) HasQueries() bool {
 	return len(o.Queries) > 0
+}
+
+// HasPointQueries reports whether any declared query binds or scans a POINT
+// or POINT[] value, requiring github.com/jackc/pgx/v5/pgtype in queries.go.
+func (o *ORMOutput) HasPointQueries() bool {
+	for _, q := range o.Queries {
+		if q.UsesPoint {
+			return true
+		}
+	}
+	return false
+}
+
+// HasSQLiteQueries reports whether the database targets SQLite and has at
+// least one query that runs on SQLite.
+func (o *ORMOutput) HasSQLiteQueries() bool {
+	if !o.SQLite {
+		return false
+	}
+	for _, q := range o.Queries {
+		if q.RunsSQLite {
+			return true
+		}
+	}
+	return false
 }
 
 // HasAudienceQueries reports whether a declared query marks an audience
@@ -142,6 +210,60 @@ func (o *ORMOutput) HasAudienceQueries() bool {
 	return false
 }
 
+// querySQLiteColumn builds the sqliteColumn flags for a query parameter or
+// row field, matching sqlite.tmpl's column codecs.
+func querySQLiteColumn(column, member string, f Field, class sqlutil.ColumnClass) QuerySQLiteColumn {
+	return QuerySQLiteColumn{
+		Column:    column,
+		Member:    member,
+		UUID:      class.UUIDLike,
+		Timestamp: class.DateTimeLike,
+		Boolean:   class.BoolLike,
+		Interval:  class.Interval,
+		Numeric:   class.Decimal,
+		JSON:      class.JSON || class.AnyJSON || class.Point || class.Vector,
+		JSONNull:  !f.IsRequired && class.AnyJSON && !f.IsArray,
+		List:      class.List,
+	}
+}
+
+func querySQLiteColumnLiteral(c QuerySQLiteColumn) string {
+	var parts []string
+	if c.UUID {
+		parts = append(parts, "uuid: true")
+	}
+	if c.Timestamp {
+		parts = append(parts, "timestamp: true")
+	}
+	if c.Boolean {
+		parts = append(parts, "boolean: true")
+	}
+	if c.Interval {
+		parts = append(parts, "interval: true")
+	}
+	if c.Numeric {
+		parts = append(parts, "numeric: true")
+	}
+	if c.JSON {
+		parts = append(parts, "json: true")
+	}
+	if c.JSONNull {
+		parts = append(parts, "jsonNull: true")
+	}
+	if c.List {
+		parts = append(parts, "list: true")
+	}
+	return "sqliteColumn{" + strings.Join(parts, ", ") + "}"
+}
+
+func querySQLiteBind(f Field, class sqlutil.ColumnClass, expr string) string {
+	if !f.IsRequired && !f.GoPointer() && f.GoType == "string" {
+		return fmt.Sprintf("querySQLiteText(%s)", expr)
+	}
+	col := querySQLiteColumn("", "", f, class)
+	return fmt.Sprintf("querySQLiteValue(%s, %s)", expr, querySQLiteColumnLiteral(col))
+}
+
 // queriesOf is what queries.go writes for schema's queries.
 func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames map[string]bool, dependencies map[string]*ir.Schema, shapes codegen.GoOptionalShapes) ([]Query, error) {
 	models, err := sqlutil.QueriesOf(schema, dependencies)
@@ -152,12 +274,16 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 	for _, q := range models {
 		method := codegen.ToPascalCase(q.Name)
 		query := Query{
-			Name:    q.Name,
-			Method:  method,
-			Params:  "types." + q.Params,
-			Row:     "types." + q.Row,
-			Const:   lowerFirstRune(q.Name) + "Query",
-			Returns: q.Returns,
+			Name:             q.Name,
+			Method:           method,
+			Params:           "types." + q.Params,
+			Row:              "types." + q.Row,
+			RunsPostgres:     q.RunsOn("postgres"),
+			RunsSQLite:       q.RunsOn("sqlite"),
+			Const:            lowerFirstRune(q.Name) + "Query",
+			SQLiteConst:      lowerFirstRune(q.Name) + "SQLiteQuery",
+			SQLiteColumnsVar: lowerFirstRune(q.Name) + "SQLiteColumns",
+			Returns:          q.Returns,
 		}
 		doc := ""
 		if td := schema.Types[q.Type]; td != nil {
@@ -168,29 +294,41 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 			query.MethodDoc = docComment("", method+" runs the query "+q.Name+": "+doc)
 		}
 		text := q.Text
-		if q.OrderBy == nil && len(q.Audience) == 0 {
+		sqliteText := q.SQLiteText
+		if (q.OrderBy == nil || q.Page != nil) && len(q.Audience) == 0 {
 			text = strings.ReplaceAll(text, "%%", "%")
+			sqliteText = strings.ReplaceAll(sqliteText, "%%", "%")
 		}
 		query.SQL = strconv.Quote(text)
+		query.SQLiteSQL = strconv.Quote(sqliteText)
 		if len(q.Audience) > 0 {
 			query.Audience = q.Audience
 			query.AudienceVar = lowerFirstRune(q.Name) + "Audience"
 		}
 		for _, a := range q.Args {
+			if a.Class.Point {
+				query.UsesPoint = true
+			}
 			f := extractField(a.Def, schema, scalars, unionNames, shapes)
-			bind, err := queryBind(f, a.Class, "params."+codegen.ToPascalCase(a.Name))
+			expr := "params." + codegen.ToPascalCase(a.Name)
+			bind, err := queryBind(f, a.Class, expr)
 			if err != nil {
 				return nil, fmt.Errorf("ormgen: query %s: parameter %s: %w", q.Name, a.Name, err)
 			}
 			query.Args = append(query.Args, "args = append(args, "+bind+")")
+			query.SQLiteArgs = append(query.SQLiteArgs, "args = append(args, "+querySQLiteBind(f, a.Class, expr)+")")
 		}
 		for _, rf := range q.RowFields {
+			if rf.Class.Point {
+				query.UsesPoint = true
+			}
 			f := extractField(rf.Def, schema, scalars, unionNames, shapes)
 			field, err := queryRowField(q.Name, f, rf)
 			if err != nil {
 				return nil, fmt.Errorf("ormgen: query %s: row field %s: %w", q.Name, rf.Name, err)
 			}
 			query.RowFields = append(query.RowFields, field)
+			query.SQLiteColumns = append(query.SQLiteColumns, querySQLiteColumn(rf.Column, rf.Name, f, rf.Class))
 		}
 		if o := q.OrderBy; o != nil {
 			f := extractField(o.Param.Def, schema, scalars, unionNames, shapes)
@@ -207,20 +345,76 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 		}
 		if p := q.Page; p != nil {
 			page := &QueryPage{
-				FirstConst: lowerFirstRune(q.Name) + "FirstPage",
-				AfterConst: lowerFirstRune(q.Name) + "PageAfter",
-				First:      strconv.Quote(p.First),
-				After:      strconv.Quote(p.After),
-				KeyType:    method + "PageKey",
+				FirstConst:       lowerFirstRune(q.Name) + "FirstPage",
+				AfterConst:       lowerFirstRune(q.Name) + "PageAfter",
+				SQLiteFirstConst: lowerFirstRune(q.Name) + "SQLiteFirstPage",
+				SQLiteAfterConst: lowerFirstRune(q.Name) + "SQLitePageAfter",
+				First:            strconv.Quote(p.First),
+				After:            strconv.Quote(p.After),
+				SQLiteFirst:      strconv.Quote(p.SQLiteFirst),
+				SQLiteAfter:      strconv.Quote(p.SQLiteAfter),
+				KeyType:          method + "PageKey",
 			}
-			for _, k := range p.Key {
+			buildKeyField := func(k sqlutil.QueryField, optional bool) (QueryKeyField, error) {
+				if k.Class.Point {
+					query.UsesPoint = true
+				}
 				f := extractField(k.Def, schema, scalars, unionNames, shapes)
 				goName := codegen.ToPascalCase(k.Name)
-				bind, err := queryBind(f, k.Class, "after."+goName)
-				if err != nil {
-					return nil, fmt.Errorf("ormgen: query %s: page key %s: %w", q.Name, k.Name, err)
+				expr := "after." + goName
+				if optional {
+					expr = "*after." + goName
 				}
-				page.Key = append(page.Key, QueryKeyField{GoName: goName, GoType: f.ValueGoType(), Bind: "args = append(args, " + bind + ")"})
+				bind, err := queryBind(f, k.Class, expr)
+				if err != nil {
+					return QueryKeyField{}, fmt.Errorf("ormgen: query %s: page key %s: %w", q.Name, k.Name, err)
+				}
+				goType := f.ValueGoType()
+				if optional {
+					goType = "*" + goType
+				}
+				return QueryKeyField{
+					Name:       k.Name,
+					GoName:     goName,
+					GoType:     goType,
+					Optional:   optional,
+					Bind:       "args = append(args, " + bind + ")",
+					SQLiteBind: "args = append(args, " + querySQLiteBind(f, k.Class, expr) + ")",
+				}, nil
+			}
+			allKey := p.AllKey
+			if len(allKey) == 0 {
+				allKey = p.Key
+			}
+			for _, k := range allKey {
+				optional := len(p.Options) > 0 && !p.SharedKey[k.Name]
+				kf, err := buildKeyField(k, optional)
+				if err != nil {
+					return nil, err
+				}
+				page.Key = append(page.Key, kf)
+			}
+			for _, opt := range p.Options {
+				suffix := codegen.ToPascalCase(opt.Value)
+				po := QueryPageOrder{
+					Value:            opt.Value,
+					FirstConst:       lowerFirstRune(q.Name) + suffix + "FirstPage",
+					AfterConst:       lowerFirstRune(q.Name) + suffix + "PageAfter",
+					SQLiteFirstConst: lowerFirstRune(q.Name) + suffix + "SQLiteFirstPage",
+					SQLiteAfterConst: lowerFirstRune(q.Name) + suffix + "SQLitePageAfter",
+					First:            strconv.Quote(opt.First),
+					After:            strconv.Quote(opt.After),
+					SQLiteFirst:      strconv.Quote(opt.SQLiteFirst),
+					SQLiteAfter:      strconv.Quote(opt.SQLiteAfter),
+				}
+				for _, k := range opt.Key {
+					kf, err := buildKeyField(k, !p.SharedKey[k.Name])
+					if err != nil {
+						return nil, err
+					}
+					po.Key = append(po.Key, kf)
+				}
+				page.Options = append(page.Options, po)
 			}
 			query.Page = page
 		}
@@ -245,6 +439,10 @@ func queryValue(class sqlutil.ColumnClass, v string) (string, error) {
 		return "queryVectorText(" + v + ")", nil
 	case class.JSON || class.AnyJSON:
 		return "", fmt.Errorf("a JSON value binds through queryJSON")
+	case class.Point:
+		return "pgtype.Point{P: pgtype.Vec2{X: " + v + ".Lon, Y: " + v + ".Lat}, Valid: true}", nil
+	case class.Interval:
+		return "time.Duration(" + v + ")", nil
 	case class.UUIDLike:
 		return "[16]byte(" + v + ".ToUUID())", nil
 	case class.DateTimeLike:
@@ -276,6 +474,10 @@ func queryBind(f Field, class sqlutil.ColumnClass, expr string) (string, error) 
 	case f.IsArray:
 		target, value := "string", ""
 		switch {
+		case class.Point:
+			target = "pgtype.Point"
+		case class.Interval:
+			target = "time.Duration"
 		case class.UUIDLike:
 			target = "[16]byte"
 		case class.DateTimeLike:
@@ -333,6 +535,12 @@ func queryRowField(query string, f Field, rf sqlutil.QueryField) (QueryRowField,
 		out.After = fmt.Sprintf("if %s != nil {\nv, err := queryParseVector[%s](*%s)\nif err != nil {\n%s\n}\n%s = v\n}", temp, f.ValueGoType(), temp, fail, field)
 	case f.IsArray:
 		switch {
+		case class.Point:
+			out.Temp, out.Dest = "var "+temp+" []pgtype.Point", "&"+temp
+			out.After = fmt.Sprintf("if %s != nil {\nlist := make([]%s, len(%s))\nfor i, pt := range %s {\nif !pt.Valid {\nreturn nil, fmt.Errorf(\"query %s: column %s[%%d]: null element\", i)\n}\nlist[i] = %s{Lat: pt.P.Y, Lon: pt.P.X}\n}\n%s = list\n}", temp, elem, temp, temp, query, rf.Column, elem, field)
+		case class.Interval:
+			out.Temp, out.Dest = "var "+temp+" []*time.Duration", "&"+temp
+			out.After = fmt.Sprintf("if %s != nil {\nlist := make([]%s, len(%s))\nfor i, d := range %s {\nif d == nil {\nreturn nil, fmt.Errorf(\"query %s: column %s[%%d]: null element\", i)\n}\nlist[i] = %s(*d)\n}\n%s = list\n}", temp, elem, temp, temp, query, rf.Column, elem, field)
 		case class.UUIDLike, class.Decimal:
 			out.Temp, out.Dest = "var "+temp+" []string", "&"+temp
 			out.After = fmt.Sprintf("if %s != nil {\nv, err := queryScanList[%s](%s)\nif err != nil {\n%s\n}\n%s = v\n}", temp, elem, temp, fail, field)
@@ -358,6 +566,12 @@ func queryRowField(query string, f Field, rf sqlutil.QueryField) (QueryRowField,
 			out.Temp, out.Dest = "var "+temp+" []string", "&"+temp
 			out.After = fmt.Sprintf("%s = queryConvert(%s, func(s string) %s { return %s(s) })", field, temp, elem, elem)
 		}
+	case class.Point:
+		out.Temp, out.Dest = "var "+temp+" pgtype.Point", "&"+temp
+		out.After = fmt.Sprintf("if %s.Valid {\n%s\n}", temp, assign(elem+"{Lat: "+temp+".P.Y, Lon: "+temp+".P.X}"))
+	case class.Interval:
+		out.Temp, out.Dest = "var "+temp+" *time.Duration", "&"+temp
+		out.After = fmt.Sprintf("if %s != nil {\n%s\n}", temp, assign(elem+"(*"+temp+")"))
 	case class.DateLike && !class.DateTimeLike:
 		out.Temp, out.Dest = "var "+temp+" *time.Time", "&"+temp
 		out.After = fmt.Sprintf("if %s != nil {\n%s\n}", temp, assign(elem+"("+temp+".Format(time.DateOnly))"))

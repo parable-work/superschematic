@@ -8,13 +8,13 @@ import (
 
 	migrate "github.com/parable-work/superschematic/runtime/migrate/go"
 	"github.com/parable-work/superschematic/runtime/migrate/go/postgres"
+	"github.com/parable-work/superschematic/runtime/migrate/go/sqlite"
 )
 
 // describe runs a describe document (migrate.DescribeDocument) on the
-// Postgres --database-url names, in a database it creates there and drops
-// when it is done, and prints what Postgres described of each statement as
-// JSON (migrate.DescribeResult). `superschematic queries verify` writes the
-// document and judges the result (D86).
+// Postgres or SQLite --database-url names and prints what the database
+// described of each statement as JSON (migrate.DescribeResult).
+// `superschematic queries verify` writes the document and judges the result (D86).
 func describe(ctx context.Context, args []string, o options) error {
 	fs, urlFlag := flags("describe", o)
 	path := fs.String("statements", "", "the describe `document` superschematic queries verify wrote")
@@ -28,8 +28,9 @@ func describe(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
-	if migrate.URLDialect(url) != migrate.Postgres {
-		return usageErrorf("describe prepares statements on Postgres; %q is no postgres:// URL", url)
+	dialect := migrate.URLDialect(url)
+	if dialect != migrate.Postgres && dialect != migrate.SQLite {
+		return usageErrorf("describe prepares statements on Postgres or SQLite; %q is no postgres:// or sqlite: URL", url)
 	}
 	data, err := os.ReadFile(*path)
 	if err != nil {
@@ -39,7 +40,13 @@ func describe(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *path, err)
 	}
-	result, err := postgres.Describe(ctx, url, doc)
+	var result *migrate.DescribeResult
+	switch dialect {
+	case migrate.Postgres:
+		result, err = postgres.Describe(ctx, url, doc)
+	case migrate.SQLite:
+		result, err = sqlite.Describe(ctx, doc)
+	}
 	if err != nil {
 		return err
 	}

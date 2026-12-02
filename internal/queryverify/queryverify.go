@@ -76,11 +76,28 @@ func statementID(q sqlutil.QueryModel, i int) string {
 	return fmt.Sprintf("%s/%d", q.Name, i)
 }
 
-// DocumentOf is the describe document of queries over createSQL.
+// DocumentOf is the Postgres describe document of queries over createSQL.
 func DocumentOf(createSQL string, queries []sqlutil.QueryModel) Document {
 	doc := Document{Version: DescribeVersion, DDL: createSQL}
 	for _, q := range queries {
+		if !q.RunsOn("postgres") {
+			continue
+		}
 		for i, st := range q.Statements() {
+			doc.Statements = append(doc.Statements, Statement{ID: statementID(q, i), SQL: st.SQL})
+		}
+	}
+	return doc
+}
+
+// SQLiteDocumentOf is the SQLite describe document of queries over createSQL.
+func SQLiteDocumentOf(createSQL string, queries []sqlutil.QueryModel) Document {
+	doc := Document{Version: DescribeVersion, DDL: createSQL}
+	for _, q := range queries {
+		if !q.RunsOn("sqlite") {
+			continue
+		}
+		for i, st := range q.SQLiteStatements() {
 			doc.Statements = append(doc.Statements, Statement{ID: statementID(q, i), SQL: st.SQL})
 		}
 	}
@@ -163,8 +180,8 @@ func Judge(queries []sqlutil.QueryModel, result *Result) (*Lock, []string) {
 				continue
 			}
 			args := q.Args
-			if st.Label == "page after a key" {
-				args = append(append([]sqlutil.QueryField(nil), args...), q.Page.Key...)
+			if len(st.AfterKey) > 0 {
+				args = append(append([]sqlutil.QueryField(nil), args...), st.AfterKey...)
 			}
 			problems = append(problems, judgeParams(where, q, args, d.Params)...)
 			problems = append(problems, judgeColumns(where, q, d.Columns)...)
@@ -248,21 +265,145 @@ func judgeColumns(where string, q sqlutil.QueryModel, columns []Column) []string
 	return problems
 }
 
+// JudgeSQLite compares what SQLite prepared of each query's statements with
+// the declared row columns (syntax, error-free prepare, and output column
+// names/counts; SQLite does not infer bind-parameter types or NOT NULL).
+func JudgeSQLite(queries []sqlutil.QueryModel, result *Result) (*Lock, []string) {
+	described := map[string]Description{}
+	for _, d := range result.Statements {
+		described[d.ID] = d
+	}
+	lock := &Lock{Version: LockVersion}
+	var problems []string
+	for _, q := range queries {
+		if !q.RunsOn("sqlite") {
+			continue
+		}
+		if problem := AudienceProblem(q); problem != "" {
+			problems = append(problems, problem)
+			continue
+		}
+		var entry *LockedQuery
+		for i, st := range q.SQLiteStatements() {
+			d, ok := described[statementID(q, i)]
+			where := "query " + q.Name
+			if st.Label != "" {
+				where += " (" + st.Label + ")"
+			}
+			if !ok {
+				problems = append(problems, where+": the SQLite runner described no such statement")
+				continue
+			}
+			if d.Error != "" {
+				problems = append(problems, fmt.Sprintf("%s: SQLite refuses it: %s", where, d.Error))
+				continue
+			}
+			problems = append(problems, judgeSQLiteColumns(where, q, d.Columns)...)
+			if entry == nil {
+				entry = &LockedQuery{Name: q.Name, Hash: Hash(q), Params: []string{}, Columns: []LockedColumn{}}
+				for _, a := range q.Args {
+					entry.Params = append(entry.Params, strings.ToLower(a.SQLType))
+				}
+				for _, rf := range q.RowFields {
+					entry.Columns = append(entry.Columns, LockedColumn{Name: rf.Column, Type: strings.ToLower(rf.SQLType), NotNull: !rf.Nullable})
+				}
+			}
+		}
+		if entry != nil {
+			lock.Queries = append(lock.Queries, *entry)
+		}
+	}
+	return lock, problems
+}
+
+func judgeSQLiteColumns(where string, q sqlutil.QueryModel, columns []Column) []string {
+	var problems []string
+	byName := map[string]bool{}
+	for _, c := range columns {
+		if byName[c.Name] {
+			problems = append(problems, fmt.Sprintf("%s: SQLite returns two columns named %s; give one another name with AS", where, c.Name))
+		}
+		byName[c.Name] = true
+	}
+	fields := map[string]bool{}
+	for _, f := range q.RowFields {
+		fields[f.Column] = true
+		if !byName[f.Column] {
+			problems = append(problems, fmt.Sprintf("%s: SQLite returns no column %s, which %s.%s reads; select it, AS %s", where, f.Column, q.Row, f.Name, f.Column))
+		}
+	}
+	for _, c := range columns {
+		if !fields[c.Name] {
+			problems = append(problems, fmt.Sprintf("%s: SQLite returns column %s, which no field of %s reads; add a field whose column it is, or leave it out", where, c.Name, q.Row))
+		}
+	}
+	return problems
+}
+
 // straightNotNull reports whether column c comes straight from a NOT NULL
 // column of a table no outer join of q may leave out: a table's NOT NULL
 // column, or a column of a projection's view whose field is required
 // (sqlutil.QueryModel.ViewNotNull, D95), which the view's model the lock
 // hashes holds.
 func straightNotNull(q sqlutil.QueryModel, c Column) bool {
-	return c.Table != "" && (c.NotNull || q.ViewNotNull[c.Table+"."+c.Column]) && !outer(q, c.Table)
+	return c.Table != "" && (c.NotNull || q.ViewNotNull[c.Table+"."+c.Column]) && !outer(q, c)
 }
 
-func outer(q sqlutil.QueryModel, table string) bool {
+func outer(q sqlutil.QueryModel, c Column) bool {
 	if q.AllOuter {
 		return true
 	}
+	if len(q.JoinRefs) == 0 {
+		for _, t := range q.OuterTables {
+			if t == c.Table {
+				return true
+			}
+		}
+		return false
+	}
+	var matching []sqlutil.QueryJoinRef
+	anyRefOuter := false
+	for _, r := range q.JoinRefs {
+		if r.Depth == 0 && r.Table == c.Table {
+			matching = append(matching, r)
+			if r.Outer {
+				anyRefOuter = true
+			}
+		}
+	}
+	inOuterTables := false
 	for _, t := range q.OuterTables {
-		if t == table {
+		if t == c.Table {
+			inOuterTables = true
+			break
+		}
+	}
+	if len(matching) == 0 || (inOuterTables && !anyRefOuter) {
+		return inOuterTables
+	}
+	if qual := q.SelectAliases[c.Name]; qual != "" {
+		for _, r := range matching {
+			if r.Alias == qual {
+				return r.Outer
+			}
+		}
+	}
+	if !q.BareWildcard && len(q.WildcardAliases) > 0 {
+		matchedWildcard := false
+		for _, r := range matching {
+			if q.WildcardAliases[r.Alias] {
+				matchedWildcard = true
+				if r.Outer {
+					return true
+				}
+			}
+		}
+		if matchedWildcard {
+			return false
+		}
+	}
+	for _, r := range matching {
+		if r.Outer {
 			return true
 		}
 	}
@@ -352,13 +493,15 @@ func compatible(sqlType string, t Type) bool {
 
 // Options configure Verify.
 type Options struct {
-	// Schema is the DB service whose queries are verified, and CreateSQL
-	// its create.sql on Postgres.
-	Schema    *ir.Schema
-	CreateSQL string
+	// Schema is the DB service whose queries are verified, CreateSQL its
+	// create.sql on Postgres, and SQLiteCreateSQL its create.sql on SQLite
+	// when any query targets SQLite.
+	Schema          *ir.Schema
+	CreateSQL       string
+	SQLiteCreateSQL string
 	// DatabaseURL names a Postgres server whose role may create a
 	// database: Verify describes the queries in one of its own there. Empty
-	// starts Image in Docker for the run.
+	// starts Image in Docker for the run when any query runs on Postgres.
 	DatabaseURL string
 	Image       string
 	// Runner is the migration runner, superschematic-migrate.
@@ -368,9 +511,10 @@ type Options struct {
 	Log func(format string, args ...any)
 }
 
-// Verify describes the service's queries on Postgres and judges them
-// (Judge). It returns the lock and the problems, or an error when it could
-// not ask Postgres.
+// Verify describes the service's queries on Postgres (for queries that run on
+// postgres) and on SQLite (for queries that run on sqlite when SQLiteCreateSQL
+// is supplied) and judges them. It returns the lock and the problems, or an
+// error when it could not ask the runner.
 func Verify(ctx context.Context, opts Options) (*Lock, []string, error) {
 	queries, err := sqlutil.QueriesOf(opts.Schema, nil)
 	if err != nil {
@@ -383,21 +527,61 @@ func Verify(ctx context.Context, opts Options) (*Lock, []string, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	url := opts.DatabaseURL
-	if url == "" {
-		logf("starting %s in Docker to prepare the queries on", opts.Image)
-		started, stop, err := StartPostgres(ctx, opts.Image)
+	var pgQueries, sqliteQueries []sqlutil.QueryModel
+	for _, q := range queries {
+		if q.RunsOn("postgres") {
+			pgQueries = append(pgQueries, q)
+		}
+		if q.RunsOn("sqlite") {
+			sqliteQueries = append(sqliteQueries, q)
+		}
+	}
+
+	merged := map[string]LockedQuery{}
+	var problems []string
+
+	if len(pgQueries) > 0 {
+		url := opts.DatabaseURL
+		if url == "" {
+			logf("starting %s in Docker to prepare the queries on", opts.Image)
+			started, stop, err := StartPostgres(ctx, opts.Image)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer stop()
+			url = started
+		}
+		result, err := Describe(ctx, opts.Runner, url, DocumentOf(opts.CreateSQL, pgQueries))
 		if err != nil {
 			return nil, nil, err
 		}
-		defer stop()
-		url = started
+		pgLock, pgProblems := Judge(pgQueries, result)
+		problems = append(problems, pgProblems...)
+		for _, entry := range pgLock.Queries {
+			merged[entry.Name] = entry
+		}
 	}
-	result, err := Describe(ctx, opts.Runner, url, DocumentOf(opts.CreateSQL, queries))
-	if err != nil {
-		return nil, nil, err
+
+	if len(sqliteQueries) > 0 && opts.SQLiteCreateSQL != "" {
+		result, err := Describe(ctx, opts.Runner, "sqlite::memory:", SQLiteDocumentOf(opts.SQLiteCreateSQL, sqliteQueries))
+		if err != nil {
+			return nil, nil, err
+		}
+		sqliteLock, sqliteProblems := JudgeSQLite(sqliteQueries, result)
+		problems = append(problems, sqliteProblems...)
+		for _, entry := range sqliteLock.Queries {
+			if _, exists := merged[entry.Name]; !exists {
+				merged[entry.Name] = entry
+			}
+		}
 	}
-	lock, problems := Judge(queries, result)
+
+	lock := &Lock{Version: LockVersion, Queries: make([]LockedQuery, 0, len(merged))}
+	for _, q := range queries {
+		if entry, ok := merged[q.Name]; ok {
+			lock.Queries = append(lock.Queries, entry)
+		}
+	}
 	return lock, problems, nil
 }
 

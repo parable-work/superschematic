@@ -1372,6 +1372,53 @@ fn key_columns(detail: &str) -> Vec<String> {
     }
 }
 
+impl<C: GenericClient + Sync> Repositories<'_, C> {
+    /// Runs the declared query `name` and returns all decoded rows (D86).
+    pub async fn query_many<P, R>(&self, name: &str, params: &P) -> Result<Vec<R>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::postgres::run_many(self, name, params).await
+    }
+
+    /// Runs the declared query `name` expecting exactly one row (`Error::NotFound`
+    /// on zero, `Error::TooManyRows` on more than one, D95).
+    pub async fn query_one<P, R>(&self, name: &str, params: &P) -> Result<R, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::postgres::run_one(self, name, params).await
+    }
+
+    /// Runs the declared query `name` expecting zero or one row (`Error::TooManyRows`
+    /// on more than one, D95).
+    pub async fn query_optional<P, R>(&self, name: &str, params: &P) -> Result<Option<R>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        super::queries::postgres::run_optional(self, name, params).await
+    }
+
+    /// Runs the paged declared query `name` and returns one page of rows and its
+    /// next cursor key when more rows follow (D86).
+    pub async fn query_page<P, R, K>(
+        &self,
+        name: &str,
+        params: &P,
+        page: Option<&super::queries::QueryPageOptions<K>>,
+    ) -> Result<super::queries::QueryPage<R, K>, Error>
+    where
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+        K: Serialize + DeserializeOwned,
+    {
+        super::queries::postgres::run_page(self, name, params, page).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

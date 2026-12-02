@@ -32,8 +32,9 @@ func TestScanQuery(t *testing.T) {
 		{name: "a notNull hint", sql: "SELECT a, b -- @notNull a, b\n/* @notNull c */ FROM t", notNull: []string{"a", "b", "c"}},
 		{name: "a trailing semicolon", sql: "SELECT :a;  -- done\n", params: []string{"a"}, end: len("SELECT :a")},
 		{name: "outer joins", sql: `SELECT 1 FROM line_item li JOIN account a ON true LEFT JOIN category c ON true LEFT OUTER JOIN public."Budget" b ON true`, outer: []string{"category", "Budget"}},
-		{name: "a full join", sql: "SELECT 1 FROM a FULL OUTER JOIN b ON true", outer: []string{"b"}, allOuter: true},
-		{name: "a right join", sql: "SELECT 1 FROM a RIGHT JOIN b ON true", allOuter: true},
+		{name: "a full join", sql: "SELECT 1 FROM a FULL OUTER JOIN b ON true", outer: []string{"a", "b"}},
+		{name: "a right join", sql: "SELECT 1 FROM a RIGHT JOIN b ON true", outer: []string{"a"}},
+		{name: "a subquery right join stays scoped", sql: "SELECT o.id FROM outer_tbl o WHERE EXISTS (SELECT 1 FROM x RIGHT JOIN y ON true)", outer: nil},
 		{name: "a positional parameter", sql: "SELECT $1", err: "the SQL holds the positional parameter $1"},
 		{name: "two statements", sql: "SELECT 1; SELECT 2", err: "the SQL holds more than one statement"},
 		{name: "an open string", sql: "SELECT 'x", err: "a string is not closed"},
@@ -306,5 +307,158 @@ func TestQueryManyRows(t *testing.T) {
 				t.Fatalf("many rows = %q, want %q", scan.ManyRows, tc.want)
 			}
 		})
+	}
+}
+
+// TestFinerOuterJoinNullability: ScanQuery tracks join depth, table aliases,
+// and top-level SELECT qualifiers so an inner-joined alias of a table is not
+// tainted by an outer-joined alias of the same table, and a RIGHT/FULL join
+// inside a subquery stays scoped to that subquery (issue #665).
+func TestFinerOuterJoinNullability(t *testing.T) {
+	// Self-join: inner alias c1 and left-joined alias c2 of the same table.
+	selfJoin := `SELECT c1.id AS id, c1.name AS name, c2.name AS parent_name FROM category c1 LEFT JOIN category c2 ON c2.id = c1.parent_id`
+	scan, err := ScanQuery(selfJoin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.JoinRefs) != 2 {
+		t.Fatalf("JoinRefs = %+v, want 2 refs", scan.JoinRefs)
+	}
+	if scan.JoinRefs[0].Table != "category" || scan.JoinRefs[0].Alias != "c1" || scan.JoinRefs[0].Outer || scan.JoinRefs[0].Depth != 0 {
+		t.Errorf("first ref = %+v, want inner c1 at depth 0", scan.JoinRefs[0])
+	}
+	if scan.JoinRefs[1].Table != "category" || scan.JoinRefs[1].Alias != "c2" || !scan.JoinRefs[1].Outer || scan.JoinRefs[1].Depth != 0 {
+		t.Errorf("second ref = %+v, want outer c2 at depth 0", scan.JoinRefs[1])
+	}
+	if scan.SelectAliases["id"] != "c1" || scan.SelectAliases["name"] != "c1" || scan.SelectAliases["parent_name"] != "c2" {
+		t.Errorf("SelectAliases = %+v", scan.SelectAliases)
+	}
+
+	// Subquery RIGHT JOIN does not taint the outer query's table.
+	subRight := `SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM a RIGHT JOIN b ON b.id = a.id)`
+	scan, err = ScanQuery(subRight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan.AllOuter || len(scan.OuterTables) != 0 {
+		t.Fatalf("subquery right join leaked outer nullability: allOuter=%v outer=%v", scan.AllOuter, scan.OuterTables)
+	}
+	if len(scan.JoinRefs) != 3 || scan.JoinRefs[0].Outer || scan.JoinRefs[0].Depth != 0 ||
+		!scan.JoinRefs[1].Outer || scan.JoinRefs[1].Depth != 1 || scan.JoinRefs[2].Outer || scan.JoinRefs[2].Depth != 1 {
+		t.Fatalf("subquery right join refs = %+v", scan.JoinRefs)
+	}
+
+	// Top-level RIGHT JOIN marks only the left-hand table outer, not the right.
+	topRight := `SELECT a.id AS a_id, b.id AS b_id FROM a RIGHT JOIN b ON b.a_id = a.id`
+	scan, err = ScanQuery(topRight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(scan.OuterTables, []string{"a"}) || scan.AllOuter {
+		t.Fatalf("top right join: outer=%v allOuter=%v", scan.OuterTables, scan.AllOuter)
+	}
+}
+
+// TestSQLitePagedSortsAndCodecs: SQLite parameter rewriting (?1, ?2),
+// paged+sorted QueriesOf statements, and relaxed QueryValueProblem codecs
+// (maps, T[][], unions, POINT, INTERVAL) (issue #665).
+func TestSQLitePagedSortsAndCodecs(t *testing.T) {
+	s := &ir.Schema{
+		Name: "test-db",
+		Kind: ir.SchemaKindDB,
+		Scalars: map[string]*ir.ScalarDef{
+			"Geo.Point":     {Name: "Geo.Point", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "POINT"}},
+			"Time.Duration": {Name: "Time.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL"}},
+		},
+		Enums: map[string]*ir.EnumDef{
+			"ItemOrder": {Name: "ItemOrder", Values: []ir.EnumValueDef{
+				{Name: "Largest", SerializedAs: "largest"},
+				{Name: "Title", SerializedAs: "title"},
+			}},
+		},
+		Unions: map[string]*ir.UnionDef{
+			"Payload": {Name: "Payload", Types: []string{"PayloadA"}},
+		},
+		Types: map[string]*ir.TypeDef{
+			"PayloadA": {Name: "PayloadA", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "a", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			}},
+			"Item": {Name: "Item", Role: ir.RoleDBTable, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "number"}, Required: true, Key: true},
+				{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "amount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+			}},
+			"ListParams": {Name: "ListParams", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "minAmount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+				{Name: "order", TypeRef: ir.TypeRef{Name: "ItemOrder"}, Required: false},
+				{Name: "meta", TypeRef: ir.TypeRef{Name: "string", IsMap: true}, Required: false},
+				{Name: "grid", TypeRef: ir.TypeRef{Name: "number", IsArray: true, IsArrayOfArrays: true}, Required: false},
+				{Name: "payload", TypeRef: ir.TypeRef{Name: "Payload"}, Required: false},
+				{Name: "spot", TypeRef: ir.TypeRef{Name: "Geo.Point"}, Required: false},
+				{Name: "span", TypeRef: ir.TypeRef{Name: "Time.Duration"}, Required: false},
+			}},
+			"ListRow": {Name: "ListRow", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+				{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "amount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+			}},
+			"ListItems": {Name: "ListItems", Role: ir.RoleQuery, Query: &ir.QueryDef{
+				Name:     "listItems",
+				Params:   "ListParams",
+				Row:      "ListRow",
+				Dialects: []string{"postgres", "sqlite"},
+				SQL:      "SELECT id, title, amount FROM item WHERE amount >= :minAmount AND :meta IS NULL AND :grid IS NULL AND :payload IS NULL AND :spot IS NULL AND :span IS NULL",
+				Page:     &ir.QueryPage{Key: []string{"id"}},
+				OrderBy: &ir.QueryOrderBy{
+					Param:   "order",
+					Default: "largest",
+					PageOptions: map[string]ir.QueryPageOrder{
+						"largest": {Key: []string{"amount", "id"}, Desc: true},
+						"title":   {Key: []string{"title", "id"}},
+					},
+				},
+			}},
+		},
+	}
+
+	for _, f := range s.Types["ListParams"].Fields {
+		if prob := QueryValueProblem(s, f); prob != "" {
+			t.Errorf("QueryValueProblem(%s) = %q, want empty", f.Name, prob)
+		}
+	}
+
+	queries, err := QueriesOf(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 {
+		t.Fatalf("len(queries) = %d, want 1", len(queries))
+	}
+	q := queries[0]
+	if !q.RunsOn("postgres") || !q.RunsOn("sqlite") {
+		t.Fatalf("Dialects = %v, want postgres+sqlite", q.Dialects)
+	}
+	if !strings.Contains(q.SQLiteText, "?1") || strings.Contains(q.SQLiteText, "$1") {
+		t.Errorf("SQLiteText = %q, want ?1 placeholders", q.SQLiteText)
+	}
+	if q.Page == nil || len(q.Page.Options) != 2 {
+		t.Fatalf("Page = %+v, want 2 options", q.Page)
+	}
+	if !q.Page.SharedKey["id"] || q.Page.SharedKey["amount"] || q.Page.SharedKey["title"] {
+		t.Errorf("SharedKey = %+v, want only id shared", q.Page.SharedKey)
+	}
+	pgStmts := q.Statements()
+	if len(pgStmts) != 4 {
+		t.Fatalf("len(pgStmts) = %d, want 4 (2 options x first/after)", len(pgStmts))
+	}
+	if len(pgStmts[1].AfterKey) != 2 || pgStmts[1].AfterKey[0].Name != "amount" || pgStmts[1].AfterKey[1].Name != "id" {
+		t.Errorf("pgStmts[1].AfterKey = %+v", pgStmts[1].AfterKey)
+	}
+	sqStmts := q.SQLiteStatements()
+	if len(sqStmts) != 4 {
+		t.Fatalf("len(sqStmts) = %d, want 4", len(sqStmts))
+	}
+	if !strings.Contains(sqStmts[1].SQL, "(q.amount, q.id) < (?7, ?8)") {
+		t.Errorf("sqStmts[1].SQL = %s, want SQLite row-value cursor comparison", sqStmts[1].SQL)
 	}
 }

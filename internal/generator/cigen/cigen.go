@@ -21,10 +21,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
+	"github.com/parable-work/superschematic/internal/queryverify"
 	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/internal/stack"
@@ -331,7 +333,72 @@ func stackOf(c registry.GenerateContext, name string, envs []*ir.ResolvedEnviron
 		}
 	}
 	rulesOf(c, name, &out, envs, rel)
+	queryServicesOf(c, &out, envs)
 	return out, nil
+}
+
+// queryServicesOf records each DB service reached by envs that declares @query
+// statements, sorted by name, so generated CI runs `queries verify` against
+// Postgres (pgvector when needed) and/or SQLite (D86).
+func queryServicesOf(c registry.GenerateContext, st *registry.CIStack, envs []*ir.ResolvedEnvironment) {
+	if c.LoadDependency == nil {
+		return
+	}
+	seen := map[string]bool{}
+	var names []string
+	add := func(db string) {
+		if db == "" || seen[db] {
+			return
+		}
+		seen[db] = true
+		names = append(names, db)
+	}
+	for _, env := range envs {
+		for _, d := range env.Deployables {
+			if d.Kind != ir.DeployableDatabase {
+				continue
+			}
+			if len(d.Services) == 0 {
+				add(d.Name)
+				continue
+			}
+			for _, svc := range d.Services {
+				add(svc.Name)
+			}
+		}
+		for _, e := range env.Edges {
+			if e.Kind == ir.EdgeSQL {
+				add(e.Service.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	for _, db := range names {
+		schema, err := c.LoadDependency(db)
+		if err != nil {
+			continue
+		}
+		queries := schema.Queries()
+		if len(queries) == 0 {
+			continue
+		}
+		hasPG, hasSQLite := false, false
+		for _, td := range queries {
+			if td.Query.RunsOn("postgres") {
+				hasPG = true
+			}
+			if td.Query.RunsOn("sqlite") {
+				hasSQLite = true
+			}
+		}
+		st.QueryServices = append(st.QueryServices, registry.CIQueryService{
+			Name:         db,
+			Dir:          path.Join(st.ServicesRoot, db),
+			Postgres:     hasPG,
+			SQLite:       hasSQLite,
+			NeedsVectors: hasPG && queryverify.NeedsVectors(schema),
+		})
+	}
 }
 
 // packageManager names the package manager of the schemas root by its

@@ -1,4 +1,6 @@
-import { decodeRow, encodeParam, type RowField } from './pgcodec.js';
+import { decodeRow, encodeParam, vectorText, type RowField } from './pgcodec.js';
+import { formatDuration, parseDuration } from './queue-core.js';
+import { uuidToDb } from './uuid.js';
 import type { AccessCaller } from './caller.js';
 import { NotFoundError, PageKeyError, TooManyRowsError, audienceConditions, fill, type RowPage } from './orm.js';
 
@@ -40,13 +42,22 @@ export interface QueryAudienceDefinition {
   readonly effective: string;
   readonly agents: string;
   readonly probe?: string;
+  readonly contains?: string;
+  readonly placeholder?: string;
 }
 
-/** A query's dynamic sort: the parameter that picks it, each value's fixed ORDER BY fragment, and a null parameter's pick. */
+/** A query's dynamic sort: the parameter that picks it, each value's fixed ORDER BY fragment (unpaged), and a null parameter's pick. */
 export interface QueryOrderDefinition {
   readonly param: string;
-  readonly options: Readonly<Record<string, string>>;
+  readonly options?: Readonly<Record<string, string>>;
   readonly default?: string;
+}
+
+/** One sort option of a paged query's orderBy: its first/after statements and key members. */
+export interface QueryPageOrderDefinition {
+  readonly first: string;
+  readonly after: string;
+  readonly key: readonly string[];
 }
 
 /** A paged query's statements, each the query in a subquery ordered by its key, %d the rows to read, and its key's row members. */
@@ -54,13 +65,14 @@ export interface QueryPageDefinition {
   readonly first: string;
   readonly after: string;
   readonly key: readonly string[];
+  readonly options?: Readonly<Record<string, QueryPageOrderDefinition>>;
 }
 
 /** A declared query, as a types package's ./orm entry describes it. */
 export interface QueryDefinition {
   /** The statement, a format string: %s is the order's fragment, %% a %. */
   readonly text: string;
-  /** The parameters, in positional order: $1 is the first. */
+  /** The parameters, in positional order: $1 (or ?1 on SQLite) is the first. */
   readonly params: readonly RowField[];
   /** The row's fields, each read from its column. */
   readonly row: readonly RowField[];
@@ -70,6 +82,8 @@ export interface QueryDefinition {
   readonly returns?: 'one' | 'optional';
   /** The statement's :audience marks, by the n of their %A{n} (#735). */
   readonly audience?: readonly QueryAudienceDefinition[];
+  /** The SQL dialect of the statement and codecs ('postgres' by default). */
+  readonly dialect?: 'postgres' | 'sqlite';
 }
 
 /** The options of a paged query. */
@@ -115,9 +129,36 @@ function marked(def: QueryDefinition, text: string, args: unknown[], sees: Query
   });
 }
 
-function encode(name: string, field: RowField, value: unknown, what: string): unknown {
+function encodeSQLiteScalar(value: unknown, field: RowField, inList: boolean): unknown {
+  if (field.point) return inList ? value : JSON.stringify(value);
+  if (field.interval) return formatDuration(parseDuration(String(value)));
+  if (field.uuid) return uuidToDb(value);
+  if (field.timestamp) return value instanceof Date ? value.toISOString() : String(value);
+  if (field.boolean) return inList ? Boolean(value) : value ? 1 : 0;
+  if (field.int64 && typeof value === 'bigint') {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) return value.toString();
+    return Number(value);
+  }
+  return value;
+}
+
+function encodeSQLiteParam(value: unknown, field: RowField): unknown {
+  if (value === undefined) return null;
+  if (field.json || field.jsonText) {
+    if (value === null) return field.required ? 'null' : null;
+    return JSON.stringify(value);
+  }
+  if (value === null) return null;
+  if (field.vector) return vectorText(value);
+  if (field.list && Array.isArray(value)) {
+    return JSON.stringify(value.map(el => (el === null || el === undefined ? null : encodeSQLiteScalar(el, field, true))));
+  }
+  return encodeSQLiteScalar(value, field, false);
+}
+
+function encode(name: string, def: QueryDefinition, field: RowField, value: unknown, what: string): unknown {
   try {
-    return encodeParam(value, field);
+    return def.dialect === 'sqlite' ? encodeSQLiteParam(value, field) : encodeParam(value, field);
   } catch (error) {
     throw new Error(`orm: query ${name}: ${what} ${field.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
@@ -125,48 +166,63 @@ function encode(name: string, field: RowField, value: unknown, what: string): un
 
 function decode<T>(name: string, def: QueryDefinition, row: Values): T {
   try {
-    return decodeRow<T>(row, def.row);
+    const fields = def.dialect === 'sqlite' ? def.row.map(f => (f.json ? { ...f, json: false, jsonText: true } : f)) : def.row;
+    return decodeRow<T>(row, fields);
   } catch (error) {
     throw new Error(`orm: query ${name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }
 
 async function runQuery(name: string, def: QueryDefinition, run: QueryRun, defaultLimit: number, params: Values, page: QueryPageOptions<Values>, sees: QuerySees): Promise<unknown> {
-  const args = def.params.map(p => encode(name, p, params[p.name], 'parameter'));
+  const args = def.params.map(p => encode(name, def, p, params[p.name], 'parameter'));
+  if (def.page) {
+    if (page.limit !== undefined && page.limit < 0) throw new Error(`orm: a page of query ${name} holds 1 or more rows, not ${page.limit}`);
+    const limit = page.limit ? page.limit : defaultLimit;
+    let first = def.page.first;
+    let after = def.page.after;
+    let key = def.page.key;
+    if (def.orderBy && def.page.options) {
+      const value = params[def.orderBy.param] ?? def.orderBy.default;
+      if (typeof value !== 'string' || !Object.hasOwn(def.page.options, value)) {
+        throw new Error(`orm: query ${name} orders by ${Object.keys(def.page.options).join(', ')}, not ${JSON.stringify(value)}`);
+      }
+      const option = def.page.options[value]!;
+      first = option.first;
+      after = option.after;
+      key = option.key;
+    }
+    let text = first;
+    if (page.after) {
+      for (const member of key) {
+        const value = page.after[member];
+        if (value === undefined || value === null) throw new PageKeyError(`the key of query ${name} holds no ${member}`);
+        const field = def.row.find(f => f.name === member);
+        if (!field) throw new Error(`orm: query ${name} pages by ${member}, which is no field of its row`);
+        args.push(encode(name, def, field, value, 'page key'));
+      }
+      text = after;
+    }
+    const { rows } = await run(fill(marked(def, text, args, sees), limit + 1), args);
+    const decoded = rows.map(row => decode<Values>(name, def, row));
+    if (decoded.length <= limit) return { rows: decoded, next: null } satisfies RowPage<Values, Values>;
+    const kept = decoded.slice(0, limit);
+    const last = kept[limit - 1]!;
+    const next: Values = {};
+    for (const member of key) next[member] = last[member];
+    return { rows: kept, next } satisfies RowPage<Values, Values>;
+  }
   if (def.orderBy) {
     const order = def.orderBy;
+    const options = order.options ?? {};
     const value = params[order.param] ?? order.default;
-    if (typeof value !== 'string' || !Object.hasOwn(order.options, value)) {
-      throw new Error(`orm: query ${name} orders by ${Object.keys(order.options).join(', ')}, not ${JSON.stringify(value)}`);
+    if (typeof value !== 'string' || !Object.hasOwn(options, value)) {
+      throw new Error(`orm: query ${name} orders by ${Object.keys(options).join(', ')}, not ${JSON.stringify(value)}`);
     }
-    const { rows } = await run(fill(marked(def, def.text, args, sees), order.options[value]), args);
+    const { rows } = await run(fill(marked(def, def.text, args, sees), options[value]), args);
     return answer(name, def, rows.map(row => decode(name, def, row)));
   }
-  if (!def.page) {
-    const { rows } = await run(fill(marked(def, def.text, args, sees)), args);
-    return answer(name, def, rows.map(row => decode(name, def, row)));
-  }
-  if (page.limit !== undefined && page.limit < 0) throw new Error(`orm: a page of query ${name} holds 1 or more rows, not ${page.limit}`);
-  const limit = page.limit ? page.limit : defaultLimit;
-  let text = def.page.first;
-  if (page.after) {
-    for (const member of def.page.key) {
-      const value = page.after[member];
-      if (value === undefined || value === null) throw new PageKeyError(`the key of query ${name} holds no ${member}`);
-      const field = def.row.find(f => f.name === member);
-      if (!field) throw new Error(`orm: query ${name} pages by ${member}, which is no field of its row`);
-      args.push(encode(name, field, value, 'page key'));
-    }
-    text = def.page.after;
-  }
-  const { rows } = await run(fill(marked(def, text, args, sees), limit + 1), args);
-  const decoded = rows.map(row => decode<Values>(name, def, row));
-  if (decoded.length <= limit) return { rows: decoded, next: null } satisfies RowPage<Values, Values>;
-  const kept = decoded.slice(0, limit);
-  const last = kept[limit - 1]!;
-  const next: Values = {};
-  for (const member of def.page.key) next[member] = last[member];
-  return { rows: kept, next } satisfies RowPage<Values, Values>;
+  const { rows } = await run(fill(marked(def, def.text, args, sees)), args);
+  return answer(name, def, rows.map(row => decode(name, def, row)));
 }
 
 /** What a call of a query that is not paged answers: its rows, or, when it returns 'one' or 'optional', its one row. */

@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -68,9 +69,6 @@ func checkQueries(schema *ir.Schema, r *Result) {
 			if !slices.Contains(queryDialects, d) {
 				r.errorf(td.Owner, "%s: %s names the dialect %q; a query runs on postgres or sqlite", td.Name, where, d)
 			}
-		}
-		if !def.RunsOn("postgres") {
-			r.errorf(td.Owner, "%s: %s runs on %s alone; a query is verified and run on Postgres, so its dialects list postgres", td.Name, where, strings.Join(def.Dialects, ", "))
 		}
 		params := checkQueryType(schema, td, def.Params, "params", r)
 		row := checkQueryType(schema, td, def.Row, "row", r)
@@ -172,8 +170,12 @@ func checkQuerySQL(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params, 
 			r.errorf(td.Owner, "%s: %s uses :%s, which is no field of its params type %s; declare it there, or spell it as a field", td.Name, where, use.Name, def.Params)
 		}
 	}
+	pagedOrderParam := ""
+	if def.OrderBy != nil && def.Page != nil {
+		pagedOrderParam = def.OrderBy.Param
+	}
 	for _, f := range params.Fields {
-		if f != nil && !used[f.Name] {
+		if f != nil && !used[f.Name] && f.Name != pagedOrderParam {
 			r.errorf(td.Owner, "%s: %s does not use its parameter %s; write :%s in its SQL, or drop the field from %s", td.Name, where, f.Name, f.Name, def.Params)
 		}
 	}
@@ -183,7 +185,7 @@ func checkQuerySQL(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params, 
 		}
 	}
 	if def.OrderBy != nil {
-		checkQueryOrder(schema, td, def, params, scan, r)
+		checkQueryOrder(schema, td, def, params, row, scan, r)
 	}
 	if def.Page != nil {
 		checkQueryPage(schema, td, def, row, r)
@@ -218,11 +220,13 @@ func checkQueryReturns(td *ir.TypeDef, def *ir.QueryDef, scan sqlutil.QueryScan,
 }
 
 // checkQueryOrder checks a query's orderBy: its parameter is an enum field
-// of the params, the SQL writes it where ORDER BY's terms go and nowhere a
-// value goes, each value of the enum is an option, each option a value of
-// the enum and a fragment of no parameter and no statement of its own, and
-// a parameter that may be null names its default.
-func checkQueryOrder(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params *ir.TypeDef, scan sqlutil.QueryScan, r *Result) {
+// of the params, each value of the enum is an option, each option a value of
+// the enum, and a parameter that may be null names its default. For an
+// unpaged query, the SQL writes :param where ORDER BY's terms go and each
+// option is a fixed ORDER BY fragment. For a paged query, :param does not
+// appear in the SQL, and each option names its keyset columns (including the
+// page's tiebreaker key) and direction.
+func checkQueryOrder(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params, row *ir.TypeDef, scan sqlutil.QueryScan, r *Result) {
 	where := "query " + def.Name
 	order := def.OrderBy
 	f := sqlutil.FieldNamed(params, order.Param)
@@ -235,9 +239,6 @@ func checkQueryOrder(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params
 		r.errorf(td.Owner, "%s: %s orders by %s, which is of type %s; the order's parameter is an enum of the schema whose values are the options", td.Name, where, order.Param, f.TypeRef.Name)
 		return
 	}
-	if def.Page != nil {
-		r.errorf(td.Owner, "%s: %s takes an orderBy and a page; a page is read in the order of its key", td.Name, where)
-	}
 	values := map[string]bool{}
 	for _, v := range enum.Values {
 		value := v.SerializedAs
@@ -245,20 +246,75 @@ func checkQueryOrder(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params
 			value = v.Name
 		}
 		values[value] = true
-		if _, ok := order.Options[value]; !ok {
-			r.errorf(td.Owner, "%s: %s's order has no option for %s, a value of %s; give each value its fragment", td.Name, where, value, enum.Name)
-		}
 	}
-	for _, value := range order.OptionValues() {
-		if !values[value] {
-			r.errorf(td.Owner, "%s: %s's order option %s is no value of %s", td.Name, where, value, enum.Name)
+	if def.Page != nil {
+		if len(order.Options) > 0 {
+			r.errorf(td.Owner, "%s: %s is paged, so its orderBy options must each specify { key, desc? }, not a raw ORDER BY fragment", td.Name, where)
 		}
-		fragment, err := sqlutil.ScanQuery(order.Options[value])
-		switch {
-		case err != nil:
-			r.errorf(td.Owner, "%s: %s's order option %s: %v", td.Name, where, value, err)
-		case len(fragment.Params) > 0 || fragment.End < len(order.Options[value]):
-			r.errorf(td.Owner, "%s: %s's order option %s is a fixed fragment of ORDER BY's terms, with no parameter and no semicolon", td.Name, where, value)
+		for _, v := range enum.Values {
+			value := v.SerializedAs
+			if value == "" {
+				value = v.Name
+			}
+			if _, ok := order.PageOptions[value]; !ok {
+				r.errorf(td.Owner, "%s: %s's order has no option for %s, a value of %s; give each value its page key", td.Name, where, value, enum.Name)
+			}
+		}
+		for _, value := range slices.Sorted(maps.Keys(order.PageOptions)) {
+			if !values[value] {
+				r.errorf(td.Owner, "%s: %s's order option %s is no value of %s", td.Name, where, value, enum.Name)
+				continue
+			}
+			po := order.PageOptions[value]
+			if len(po.Key) == 0 {
+				r.errorf(td.Owner, "%s: %s's order option %s has an empty key; list the row fields it orders by", td.Name, where, value)
+				continue
+			}
+			checkQueryKeyFields(schema, td, def, row, po.Key, where+"'s order option "+value, r)
+			for _, tie := range def.Page.Key {
+				if !slices.Contains(po.Key, tie) {
+					r.errorf(td.Owner, "%s: %s's order option %s omits the page tiebreaker field %s; include every field of page.key in each order option's key", td.Name, where, value, tie)
+				}
+			}
+		}
+		for _, use := range scan.Params {
+			if use.Name == order.Param {
+				r.errorf(td.Owner, "%s: %s is paged and orders by %s, so :%s does not go in its SQL; the page wrapper orders the rows", td.Name, where, order.Param, order.Param)
+			}
+		}
+	} else {
+		if len(order.PageOptions) > 0 {
+			r.errorf(td.Owner, "%s: %s has paged orderBy options ({ key, desc? }), and the query is not paged; add page or use ORDER BY string fragments", td.Name, where)
+		}
+		for _, v := range enum.Values {
+			value := v.SerializedAs
+			if value == "" {
+				value = v.Name
+			}
+			if _, ok := order.Options[value]; !ok {
+				r.errorf(td.Owner, "%s: %s's order has no option for %s, a value of %s; give each value its fragment", td.Name, where, value, enum.Name)
+			}
+		}
+		for _, value := range slices.Sorted(maps.Keys(order.Options)) {
+			if !values[value] {
+				r.errorf(td.Owner, "%s: %s's order option %s is no value of %s", td.Name, where, value, enum.Name)
+			}
+			fragment, err := sqlutil.ScanQuery(order.Options[value])
+			switch {
+			case err != nil:
+				r.errorf(td.Owner, "%s: %s's order option %s: %v", td.Name, where, value, err)
+			case len(fragment.Params) > 0 || fragment.End < len(order.Options[value]):
+				r.errorf(td.Owner, "%s: %s's order option %s is a fixed fragment of ORDER BY's terms, with no parameter and no semicolon", td.Name, where, value)
+			}
+		}
+		for _, use := range scan.Params {
+			if use.Name != order.Param {
+				continue
+			}
+			before := strings.ToUpper(strings.TrimSpace(def.SQL[:use.Start]))
+			if !strings.HasSuffix(before, "BY") && !strings.HasSuffix(before, ",") {
+				r.errorf(td.Owner, "%s: %s writes :%s where a value goes; the order's parameter stands where ORDER BY's terms go, as ORDER BY :%s", td.Name, where, order.Param, order.Param)
+			}
 		}
 	}
 	if order.Default != "" && !values[order.Default] {
@@ -266,15 +322,6 @@ func checkQueryOrder(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, params
 	}
 	if !f.Required && order.Default == "" {
 		r.errorf(td.Owner, "%s: %s orders by %s, which may be null; name the option a null picks, as default: %q", td.Name, where, order.Param, firstOption(order))
-	}
-	for _, use := range scan.Params {
-		if use.Name != order.Param {
-			continue
-		}
-		before := strings.ToUpper(strings.TrimSpace(def.SQL[:use.Start]))
-		if !strings.HasSuffix(before, "BY") && !strings.HasSuffix(before, ",") {
-			r.errorf(td.Owner, "%s: %s writes :%s where a value goes; the order's parameter stands where ORDER BY's terms go, as ORDER BY :%s", td.Name, where, order.Param, order.Param)
-		}
 	}
 }
 
@@ -290,9 +337,13 @@ func firstOption(order *ir.QueryOrderBy) string {
 // checkQueryPage checks a paged query's key: one or more required row
 // fields, each one value a keyset compares, which tell its rows apart.
 func checkQueryPage(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir.TypeDef, r *Result) {
-	where := "query " + def.Name
+	checkQueryKeyFields(schema, td, def, row, def.Page.Key, "query "+def.Name, r)
+}
+
+func checkQueryKeyFields(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir.TypeDef, keys []string, where string, r *Result) {
+	sqlTypes := sqlutil.ScalarSQLTypes(schema)
 	seen := map[string]bool{}
-	for _, name := range def.Page.Key {
+	for _, name := range keys {
 		f := sqlutil.FieldNamed(row, name)
 		switch {
 		case f == nil:
@@ -301,8 +352,8 @@ func checkQueryPage(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir
 			r.errorf(td.Owner, "%s: %s pages by %s twice", td.Name, where, name)
 		case !f.Required:
 			r.errorf(td.Owner, "%s: %s pages by %s, which may be null; a page key is required, as a row's key is", td.Name, where, name)
-		case f.TypeRef.IsArray || f.JsonField || f.TypeRef.Name == "Generic.JSON" || f.TypeRef.Name == ir.VectorScalarName || sqlutil.IsJSONFieldType(schema, f.TypeRef.Name):
-			r.errorf(td.Owner, "%s: %s pages by %s, a list, a JSON value or a vector; a page key is one value that sorts", td.Name, where, name)
+		case f.TypeRef.IsArray || f.TypeRef.IsMap || f.JsonField || f.TypeRef.Name == "Generic.JSON" || f.TypeRef.Name == ir.VectorScalarName || sqlutil.IsJSONFieldType(schema, f.TypeRef.Name) || sqlutil.IsUnionType(schema, f.TypeRef.Name) || strings.HasPrefix(strings.ToUpper(sqlutil.ColumnType(schema, f, sqlTypes)), "POINT"):
+			r.errorf(td.Owner, "%s: %s pages by %s, a list, a map, a union, a point, a JSON value or a vector; a page key is one value that sorts", td.Name, where, name)
 		}
 		seen[name] = true
 	}

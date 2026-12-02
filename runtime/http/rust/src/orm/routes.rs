@@ -440,9 +440,10 @@ impl From<Error> for ApiError {
                     refused.with_details(details)
                 }
             }
-            Error::Encryption(message) | Error::Definition(message) | Error::Database(message) => {
-                ApiError::internal(message)
-            }
+            Error::TooManyRows(message)
+            | Error::Encryption(message)
+            | Error::Definition(message)
+            | Error::Database(message) => ApiError::internal(message),
         }
     }
 }

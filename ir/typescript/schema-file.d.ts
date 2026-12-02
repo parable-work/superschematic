@@ -828,11 +828,17 @@ export interface QueryDef {
 
 export interface QueryOrderBy {
   default?: string;
-  options: { [key: string]: string };
+  options?: { [key: string]: string };
+  pageOptions?: { [key: string]: QueryPageOrder };
   param: string;
 }
 
 export interface QueryPage {
+  desc?: boolean;
+  key: string[];
+}
+
+export interface QueryPageOrder {
   desc?: boolean;
   key: string[];
 }

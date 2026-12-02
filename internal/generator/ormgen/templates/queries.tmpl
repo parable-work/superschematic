@@ -4,6 +4,9 @@ package orm
 
 import (
 	"context"
+{{- if .HasSQLiteQueries }}
+	"database/sql"
+{{- end }}
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -14,6 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+{{- if .HasPointQueries }}
+	"github.com/jackc/pgx/v5/pgtype"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 
@@ -33,6 +39,9 @@ type queryRunner interface {
 // Queries runs the database's declared queries.
 type Queries struct {
 	runner queryRunner
+{{- if .SQLite }}
+	sqliteRunner sqliteQuerier
+{{- end }}
 }
 
 // GetQueries returns the database's declared queries, run on the pool.
@@ -96,11 +105,37 @@ func (q *Queries) run(ctx context.Context, name, sql string, args []any) (pgx.Ro
 	}
 	return rows, nil
 }
+{{- if .HasSQLiteQueries }}
+
+// runSQLite sends a query's statement on SQLite, refusing a Queries with no database.
+func (q *Queries) runSQLite(ctx context.Context, name, stmt string, args []any) (*sql.Rows, error) {
+	if q == nil || q.sqliteRunner == nil {
+		return nil, fmt.Errorf("query %s: no database", name)
+	}
+	rows, err := q.sqliteRunner.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query %s: %w", name, err)
+	}
+	return rows, nil
+}
+{{- end }}
 {{- range .Queries }}
 {{- $q := . }}
 
-// {{ .Const }} is the statement of the query {{ .Name }}{{ if .Order }}, its %s the fragment of the order its parameter picks{{ end }}{{ if .Audience }}, each %A{n} its audience mark n{{ end }}.
+// {{ .Const }} is the statement of the query {{ .Name }}{{ if and .Order (not .Page) }}, its %s the fragment of the order its parameter picks{{ end }}{{ if .Audience }}, each %A{n} its audience mark n{{ end }}.
 const {{ .Const }} = {{ .SQL }}
+{{- if and $.SQLite .RunsSQLite }}
+
+// {{ .SQLiteConst }} is the SQLite statement of the query {{ .Name }}.
+const {{ .SQLiteConst }} = {{ .SQLiteSQL }}
+
+// {{ .SQLiteColumnsVar }} maps each result column of {{ .Name }} to its SQLite codec.
+var {{ .SQLiteColumnsVar }} = map[string]*sqliteColumn{
+{{- range .SQLiteColumns }}
+	{{ printf "%q" .Column }}: {name: {{ printf "%q" .Column }}, member: {{ printf "%q" .Member }}{{ if .UUID }}, uuid: true{{ end }}{{ if .Timestamp }}, timestamp: true{{ end }}{{ if .Boolean }}, boolean: true{{ end }}{{ if .Interval }}, interval: true{{ end }}{{ if .Numeric }}, numeric: true{{ end }}{{ if .JSON }}, json: true{{ end }}{{ if .JSONNull }}, jsonNull: true{{ end }}{{ if .List }}, list: true{{ end }}},
+{{- end }}
+}
+{{- end }}
 {{- if .Audience }}
 
 // {{ .AudienceVar }} are the :audience marks of the query {{ .Name }} (#735), by the n of their %A{n}: each table's audience through its alias.
@@ -110,6 +145,7 @@ var {{ .AudienceVar }} = []accessTable{
 {{- end }}
 }
 {{- end }}
+{{- if and .Order (not .Page) }}
 {{- with .Order }}
 
 // {{ .Const }} are the orders of the query {{ $q.Name }}: each value of its parameter and its fragment.
@@ -119,13 +155,33 @@ var {{ .Const }} = map[string]string{
 {{- end }}
 }
 {{- end }}
+{{- end }}
 {{- with .Page }}
+{{- if .Options }}
+
+// Per-order page statements of the query {{ $q.Name }}, each %d the rows to read.
+const (
+{{- range .Options }}
+	{{ .FirstConst }} = {{ .First }}
+	{{ .AfterConst }} = {{ .After }}
+{{- if and $.SQLite $q.RunsSQLite }}
+	{{ .SQLiteFirstConst }} = {{ .SQLiteFirst }}
+	{{ .SQLiteAfterConst }} = {{ .SQLiteAfter }}
+{{- end }}
+{{- end }}
+)
+{{- else }}
 
 // {{ .FirstConst }} and {{ .AfterConst }} read a page of the query {{ $q.Name }}, the first and the one after a key, their %d the rows to read.
 const (
 	{{ .FirstConst }} = {{ .First }}
 	{{ .AfterConst }} = {{ .After }}
+{{- if and $.SQLite $q.RunsSQLite }}
+	{{ .SQLiteFirstConst }} = {{ .SQLiteFirst }}
+	{{ .SQLiteAfterConst }} = {{ .SQLiteAfter }}
+{{- end }}
 )
+{{- end }}
 
 // {{ .KeyType }} is the position of a row of the query {{ $q.Name }} in its order: the fields its pages are keyed by.
 type {{ .KeyType }} struct {
@@ -149,11 +205,73 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}, page 
 {{- else }}
 func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .Result }}, error) {
 {{- end }}
+{{- if $.SQLite }}
+	if q != nil && q.sqliteRunner != nil {
+{{- if not .RunsSQLite }}
+		return {{ if .Page }}nil{{ else }}{{ .Zero }}{{ end }}, fmt.Errorf("query {{ .Name }}: %w", ErrPostgresOnly)
+{{- else }}
+		return q.{{ lowerFirst .Method }}SQLite(ctx, params{{ if .Page }}, page{{ end }})
+{{- end }}
+	}
+{{- end }}
+{{- if not .RunsPostgres }}
+	return {{ if .Page }}nil{{ else }}{{ .Zero }}{{ end }}, fmt.Errorf("query {{ .Name }}: runs on sqlite alone")
+{{- else }}
 	args := make([]any, 0, {{ len .Args }})
 {{- range .Args }}
 	{{ . }}
 {{- end }}
-{{- if .Order }}
+{{- if and .Page .Order }}
+	order := {{ .Order.Value }}
+	limit := {{ $.DefaultLimit }}
+	if page != nil && page.Limit < 0 {
+		return nil, fmt.Errorf("query {{ .Name }}: a page holds 1 or more rows, not %d", page.Limit)
+	}
+	if page != nil && page.Limit > 0 {
+		limit = page.Limit
+	}
+	var statement string
+	switch order {
+{{- range .Page.Options }}
+	case {{ printf "%q" .Value }}:
+		statement = {{ .FirstConst }}
+		if page != nil && page.After != nil {
+			after := page.After
+{{- range .Key }}
+{{- if .Optional }}
+			if after.{{ .GoName }} == nil {
+				return nil, fmt.Errorf("query {{ $q.Name }}: order %q requires page key field {{ .Name }}", order)
+			}
+{{- end }}
+			{{ .Bind }}
+{{- end }}
+			statement = {{ .AfterConst }}
+		}
+{{- end }}
+	default:
+		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+	}
+	rows, err := q.run(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
+	if err != nil {
+		return nil, err
+	}
+	found, err := scan{{ .Method }}(rows)
+	if err != nil {
+		return nil, err
+	}
+	out := &{{ .Method }}Page{Rows: found}
+	if len(found) > limit {
+		out.Rows = found[:limit]
+		last := found[limit-1]
+		switch order {
+{{- range .Page.Options }}
+		case {{ printf "%q" .Value }}:
+			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.Optional }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
+{{- end }}
+		}
+	}
+	return out, nil
+{{- else if .Order }}
 	order := {{ .Order.Value }}
 	fragment, ok := {{ .Order.Const }}[order]
 	if !ok {
@@ -201,7 +319,137 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	}
 {{- template "queryAnswer" . }}
 {{- end }}
+{{- end }}
 }
+{{- if and $.SQLite .RunsSQLite }}
+
+{{- if .Page }}
+func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ .Params }}, page *QueryPageOptions[{{ .Page.KeyType }}]) (*{{ .Method }}Page, error) {
+{{- else }}
+func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ .Params }}) ({{ .Result }}, error) {
+{{- end }}
+	args := make([]any, 0, {{ len .SQLiteArgs }})
+{{- range .SQLiteArgs }}
+	{{ . }}
+{{- end }}
+{{- if and .Page .Order }}
+	order := {{ .Order.Value }}
+	limit := {{ $.DefaultLimit }}
+	if page != nil && page.Limit < 0 {
+		return nil, fmt.Errorf("query {{ .Name }}: a page holds 1 or more rows, not %d", page.Limit)
+	}
+	if page != nil && page.Limit > 0 {
+		limit = page.Limit
+	}
+	var statement string
+	switch order {
+{{- range .Page.Options }}
+	case {{ printf "%q" .Value }}:
+		statement = {{ .SQLiteFirstConst }}
+		if page != nil && page.After != nil {
+			after := page.After
+{{- range .Key }}
+{{- if .Optional }}
+			if after.{{ .GoName }} == nil {
+				return nil, fmt.Errorf("query {{ $q.Name }}: order %q requires page key field {{ .Name }}", order)
+			}
+{{- end }}
+			{{ .SQLiteBind }}
+{{- end }}
+			statement = {{ .SQLiteAfterConst }}
+		}
+{{- end }}
+	default:
+		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
+	if err != nil {
+		return nil, err
+	}
+	found, err := scanSQLiteQuery[{{ .Row }}]({{ printf "%q" .Name }}, rows, {{ .SQLiteColumnsVar }})
+	if err != nil {
+		return nil, err
+	}
+	out := &{{ .Method }}Page{Rows: found}
+	if len(found) > limit {
+		out.Rows = found[:limit]
+		last := found[limit-1]
+		switch order {
+{{- range .Page.Options }}
+		case {{ printf "%q" .Value }}:
+			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.Optional }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
+{{- end }}
+		}
+	}
+	return out, nil
+{{- else if .Order }}
+	order := {{ .Order.Value }}
+	fragment, ok := {{ .Order.Const }}[order]
+	if !ok {
+		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args){{ else }}{{ .SQLiteConst }}{{ end }}, fragment), args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	found, err := scanSQLiteQuery[{{ .Row }}]({{ printf "%q" .Name }}, rows, {{ .SQLiteColumnsVar }})
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+{{- if .Answer }}
+	return {{ .Answer }}({{ printf "%q" .Name }}, found)
+{{- else }}
+	return found, nil
+{{- end }}
+{{- else if .Page }}
+	limit, statement := {{ $.DefaultLimit }}, {{ .Page.SQLiteFirstConst }}
+	if page != nil && page.Limit < 0 {
+		return nil, fmt.Errorf("query {{ .Name }}: a page holds 1 or more rows, not %d", page.Limit)
+	}
+	if page != nil && page.Limit > 0 {
+		limit = page.Limit
+	}
+	if page != nil && page.After != nil {
+		after := page.After
+{{- range .Page.Key }}
+		{{ .SQLiteBind }}
+{{- end }}
+		statement = {{ .Page.SQLiteAfterConst }}
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
+	if err != nil {
+		return nil, err
+	}
+	found, err := scanSQLiteQuery[{{ .Row }}]({{ printf "%q" .Name }}, rows, {{ .SQLiteColumnsVar }})
+	if err != nil {
+		return nil, err
+	}
+	out := &{{ .Method }}Page{Rows: found}
+	if len(found) > limit {
+		out.Rows = found[:limit]
+		last := found[limit-1]
+		out.Next = &{{ .Page.KeyType }}{ {{- range $i, $k := .Page.Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: last.{{ $k.GoName }}{{ end -}} }
+	}
+	return out, nil
+{{- else }}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, {{ if .Audience }}strings.ReplaceAll(querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args), "%%", "%"){{ else }}{{ .SQLiteConst }}{{ end }}, args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	found, err := scanSQLiteQuery[{{ .Row }}]({{ printf "%q" .Name }}, rows, {{ .SQLiteColumnsVar }})
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+{{- if .Answer }}
+	return {{ .Answer }}({{ printf "%q" .Name }}, found)
+{{- else }}
+	return found, nil
+{{- end }}
+{{- end }}
+}
+{{- end }}
+
+{{- if .RunsPostgres }}
 
 // scan{{ .Method }} reads the rows of the query {{ .Name }}, each column into the field it is named after.
 func scan{{ .Method }}(rows pgx.Rows) ([]{{ .Row }}, error) {
@@ -245,6 +493,7 @@ func scan{{ .Method }}(rows pgx.Rows) ([]{{ .Row }}, error) {
 	return out, nil
 }
 {{- end }}
+{{- end }}
 
 {{- if .HasAudienceQueries }}
 
@@ -283,6 +532,119 @@ func queryAudience(ctx context.Context, text string, marks []accessTable, args *
 		b.WriteByte(text[i])
 	}
 	return b.String()
+}
+{{- if .HasSQLiteQueries }}
+
+// querySQLiteAudience replaces each %A{n} mark with SQLite's audience
+// conditions for ctx's caller, binding parameters after args.
+func querySQLiteAudience(ctx context.Context, text string, marks []accessTable, args *[]any) string {
+	caller, held := PrincipalOf(ctx)
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] != '%' || i+1 >= len(text) {
+			b.WriteByte(text[i])
+			continue
+		}
+		if text[i+1] == '%' {
+			b.WriteString("%%")
+			i++
+			continue
+		}
+		if text[i+1] == 'A' && i+2 < len(text) && text[i+2] == '{' {
+			if end := strings.IndexByte(text[i+3:], '}'); end >= 0 {
+				if n, err := strconv.Atoi(text[i+3 : i+3+end]); err == nil && n < len(marks) {
+					condition := "1 = 1"
+					if held {
+						condition = sqliteAudienceCondition(marks[n], caller, args, false)
+					}
+					b.WriteString(strings.ReplaceAll(condition, "%", "%%"))
+					i += 3 + end
+					continue
+				}
+			}
+		}
+		b.WriteByte(text[i])
+	}
+	return b.String()
+}
+{{- end }}
+{{- end }}
+{{- if .HasSQLiteQueries }}
+
+// querySQLiteValue converts a Go query argument to its SQLite bind value
+// using the same codecs as sqlite.go's table columns.
+func querySQLiteValue(v any, col sqliteColumn) any {
+	if v == nil {
+		return nil
+	}
+	if rv := reflect.ValueOf(v); (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil() {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return queryBindError{err: err}
+	}
+	cell, err := sqliteCellOf(raw, &col)
+	if err != nil {
+		return queryBindError{err: err}
+	}
+	return cell
+}
+
+// querySQLiteText binds a Nullable<string> on SQLite: empty text is SQL NULL.
+func querySQLiteText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// scanSQLiteQuery decodes SQLite rows of a declared query into T by matching
+// each result column name to its sqliteColumn definition.
+func scanSQLiteQuery[T any](name string, rows *sql.Rows, cols map[string]*sqliteColumn) ([]T, error) {
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("query %s: %w", name, err)
+	}
+	out := []T{}
+	for rows.Next() {
+		cells := make([]any, len(names))
+		ptrs := make([]any, len(names))
+		for i := range cells {
+			ptrs[i] = &cells[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, fmt.Errorf("query %s: %w", name, err)
+		}
+		record := make(sqliteRecord, len(names))
+		for i, colName := range names {
+			col, ok := cols[colName]
+			if !ok {
+				return nil, fmt.Errorf("query %s: column %q is no field of %T", name, colName, out)
+			}
+			raw, err := sqliteMemberOf(cells[i], col)
+			if err != nil {
+				return nil, fmt.Errorf("query %s: column %s: %w", name, colName, err)
+			}
+			if raw != nil {
+				record[col.member] = raw
+			}
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			return nil, fmt.Errorf("query %s: %w", name, err)
+		}
+		var row T
+		if err := json.Unmarshal(data, &row); err != nil {
+			return nil, fmt.Errorf("query %s: %w", name, err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query %s: %w", name, err)
+	}
+	return out, nil
 }
 {{- end }}
 

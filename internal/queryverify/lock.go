@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -87,6 +88,7 @@ func Hash(q sqlutil.QueryModel) string {
 		AllOuter   bool     `json:"allOuter"`
 		Tables     []string `json:"tables"`
 		Returns    string   `json:"returns,omitempty"`
+		Dialects   []string `json:"dialects,omitempty"`
 	}
 	in.Name = q.Name
 	for _, st := range q.Statements() {
@@ -108,6 +110,10 @@ func Hash(q sqlutil.QueryModel) string {
 	in.Tables = q.Tables
 	if q.Returns != ir.QueryReturnsMany {
 		in.Returns = q.Returns
+	}
+	if !q.RunsOn("postgres") || slices.Contains(q.Dialects, "sqlite") {
+		in.Dialects = append([]string(nil), q.Dialects...)
+		sort.Strings(in.Dialects)
 	}
 	data, _ := json.Marshal(in)
 	sum := sha256.Sum256(data)

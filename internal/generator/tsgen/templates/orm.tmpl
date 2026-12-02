@@ -501,7 +501,7 @@ export const {{.Const}}: TableDefinition = {
 /** The position of a row of the query {{$q.Name}} in its order: the members its pages are keyed by. */
 export interface {{.KeyType}} {
 {{- range .Key}}
-  readonly {{.Member}}: {{.Type}};
+  readonly {{.Member}}{{if .Optional}}?{{end}}: {{.Type}};
 {{- end}}
 }
 {{- end}}
@@ -524,6 +524,8 @@ export interface {{.Name}}Queries {
 /** The declared queries of {{$.SchemaName}} as the runtime runs them: each statement, its parameters and its row as the codec reads them. */
 export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
 {{- range .Queries}}
+{{- if .RunsPostgres}}
+{{- $q := .}}
   {{.Name}}: {
     text: {{jsonString .Text}},
     params: [
@@ -539,11 +541,13 @@ export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
 {{- with .OrderBy}}
     orderBy: {
       param: {{jsonString .Param}},
+{{- if not $q.Page}}
       options: {
 {{- range .Options}}
         {{jsonString .Value}}: {{jsonString .SQL}},
 {{- end}}
       },
+{{- end}}
 {{- if .Default}}
       default: {{jsonString .Default}},
 {{- end}}
@@ -554,6 +558,13 @@ export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
       first: {{jsonString .First}},
       after: {{jsonString .After}},
       key: [{{range $i, $k := .Key}}{{if $i}}, {{end}}{{jsonString $k.Member}}{{end}}],
+{{- if .Options}}
+      options: {
+{{- range .Options}}
+        {{jsonString .Value}}: { first: {{jsonString .First}}, after: {{jsonString .After}}, key: [{{range $i, $m := .Key}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] },
+{{- end}}
+      },
+{{- end}}
     },
 {{- end}}
 {{- if .ReturnsOne}}
@@ -567,6 +578,7 @@ export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
     ],
 {{- end}}
   },
+{{- end}}
 {{- end}}
 };
 {{- end}}

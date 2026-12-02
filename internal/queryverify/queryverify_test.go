@@ -113,6 +113,13 @@ func TestCompatible(t *testing.T) {
 		{"VARCHAR(80)", Type{Name: "text"}, true},
 		{"CITEXT", Type{Name: "text"}, true},
 		{"JSONB", Type{Name: "json"}, true},
+		{"JSONB", Type{Name: "jsonb"}, true},
+		{"POINT", Type{Name: "point"}, true},
+		{"POINT[]", Type{Name: "_point", Element: "point"}, true},
+		{"POINT", Type{Name: "text"}, false},
+		{"INTERVAL", Type{Name: "interval"}, true},
+		{"INTERVAL[]", Type{Name: "_interval", Element: "interval"}, true},
+		{"INTERVAL", Type{Name: "text"}, false},
 		{"vector(3)", Type{Name: "vector"}, true},
 		{"DATE", Type{Name: "date"}, true},
 		{"BOOLEAN", Type{Name: "bool"}, true},
@@ -502,5 +509,127 @@ func verifyFixture(t *testing.T, fixtureDir, url, runner string) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("%s is not what verify writes; run with -update:\n%s", path, got)
+	}
+}
+
+// TestFinerOuterJoinAndSQLiteAndPagedSortJudge covers alias-aware outer-join
+// nullability, paged+sorted statement judging, and SQLite column/error judging
+// (issue #665).
+func TestFinerOuterJoinAndSQLiteAndPagedSortJudge(t *testing.T) {
+	// 1. Self-join: inner alias c1 is non-null, outer alias c2 is nullable.
+	selfSchema := &ir.Schema{
+		Name: "self-db",
+		Kind: ir.SchemaKindDB,
+		Types: map[string]*ir.TypeDef{
+			"Category": {Name: "Category", Role: ir.RoleDBTable, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "parentId", TypeRef: ir.TypeRef{Name: "string"}, Required: false},
+			}},
+			"SelfParams": {Name: "SelfParams", Role: ir.RoleEmbeddedStruct},
+			"SelfRow": {Name: "SelfRow", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "parentName", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			}},
+			"SelfQuery": {Name: "SelfQuery", Role: ir.RoleQuery, Query: &ir.QueryDef{
+				Name:   "selfQuery",
+				Params: "SelfParams",
+				Row:    "SelfRow",
+				SQL:    "SELECT c1.id AS id, c1.name AS name, c2.name AS parent_name FROM category c1 LEFT JOIN category c2 ON c2.id = c1.parent_id",
+			}},
+		},
+	}
+	qs, err := sqlutil.QueriesOf(selfSchema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := Description{
+		ID: "selfQuery/0",
+		Columns: []Column{
+			{Name: "id", Type: Type{Type: "text", Name: "text"}, Table: "category", Column: "id", NotNull: true},
+			{Name: "name", Type: Type{Type: "text", Name: "text"}, Table: "category", Column: "name", NotNull: true},
+			{Name: "parent_name", Type: Type{Type: "text", Name: "text"}, Table: "category", Column: "name", NotNull: true},
+		},
+	}
+	_, problems := Judge(qs, &Result{Version: DescribeVersion, Statements: []Description{desc}})
+	if len(problems) != 1 || !strings.Contains(problems[0], "column parent_name reads category.name of a table an outer join may leave out") {
+		t.Fatalf("self-join problems = %v, want only parent_name flagged", problems)
+	}
+
+	// 2. JudgeSQLite checks column presence, extras, and SQLite prepare errors.
+	sqSchema := &ir.Schema{
+		Name: "sq-db",
+		Kind: ir.SchemaKindDB,
+		Enums: map[string]*ir.EnumDef{
+			"ItemOrder": {Name: "ItemOrder", Values: []ir.EnumValueDef{
+				{Name: "Amount", SerializedAs: "amount"},
+				{Name: "Name", SerializedAs: "name"},
+			}},
+		},
+		Types: map[string]*ir.TypeDef{
+			"Item": {Name: "Item", Role: ir.RoleDBTable, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "number"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "amount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+			}},
+			"P": {Name: "P", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "min", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+				{Name: "order", TypeRef: ir.TypeRef{Name: "ItemOrder"}, Required: false},
+			}},
+			"R": {Name: "R", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "amount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+			}},
+			"PagedItems": {Name: "PagedItems", Role: ir.RoleQuery, Query: &ir.QueryDef{
+				Name:     "pagedItems",
+				Params:   "P",
+				Row:      "R",
+				Dialects: []string{"sqlite"},
+				SQL:      "SELECT id, name, amount FROM item WHERE amount >= :min",
+				Page:     &ir.QueryPage{Key: []string{"id"}},
+				OrderBy: &ir.QueryOrderBy{
+					Param:   "order",
+					Default: "amount",
+					PageOptions: map[string]ir.QueryPageOrder{
+						"amount": {Key: []string{"amount", "id"}, Desc: true},
+						"name":   {Key: []string{"name", "id"}},
+					},
+				},
+			}},
+		},
+	}
+	sqQueries, err := sqlutil.QueriesOf(sqSchema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqDoc := SQLiteDocumentOf("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount INTEGER NOT NULL);", sqQueries)
+	if len(sqDoc.Statements) != 4 {
+		t.Fatalf("SQLiteDocumentOf statements = %d, want 4", len(sqDoc.Statements))
+	}
+	goodCols := []Column{{Name: "id"}, {Name: "name"}, {Name: "amount"}}
+	var goodDescs []Description
+	for _, st := range sqDoc.Statements {
+		goodDescs = append(goodDescs, Description{ID: st.ID, Columns: goodCols})
+	}
+	lock, problems := JudgeSQLite(sqQueries, &Result{Version: DescribeVersion, Statements: goodDescs})
+	if len(problems) != 0 || len(lock.Queries) != 1 {
+		t.Fatalf("JudgeSQLite good: lock=%+v problems=%v", lock, problems)
+	}
+	badDescs := append([]Description(nil), goodDescs...)
+	badDescs[0] = Description{ID: sqDoc.Statements[0].ID, Columns: []Column{{Name: "id"}, {Name: "extra"}}}
+	badDescs[1] = Description{ID: sqDoc.Statements[1].ID, Error: "no such column: bad"}
+	_, problems = JudgeSQLite(sqQueries, &Result{Version: DescribeVersion, Statements: badDescs})
+	joined := strings.Join(problems, "\n")
+	for _, want := range []string{
+		"SQLite returns no column name",
+		"SQLite returns no column amount",
+		"SQLite returns column extra",
+		"SQLite refuses it: no such column: bad",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("JudgeSQLite problems missing %q:\n%s", want, joined)
+		}
 	}
 }

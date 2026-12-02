@@ -1248,6 +1248,11 @@ type parsedJob struct {
 	Environment string            `yaml:"environment"`
 	Permissions map[string]string `yaml:"permissions"`
 	Env         map[string]string `yaml:"env"`
+	Services    map[string]struct {
+		Image string            `yaml:"image"`
+		Env   map[string]string `yaml:"env"`
+		Ports []string          `yaml:"ports"`
+	} `yaml:"services"`
 	Concurrency struct {
 		Group            string `yaml:"group"`
 		CancelInProgress bool   `yaml:"cancel-in-progress"`
@@ -1605,6 +1610,91 @@ func TestTheWorkflowStepRefusesAMissingOrStaleWorkflow(t *testing.T) {
 		h.git("commit", "--quiet", "-m", "workflow")
 		if out, err := h.run(); err != nil {
 			t.Errorf("extension CLI clean workflow: %v\n%s", err, out)
+		}
+	})
+}
+
+// TestQueryVerifyInCheck: a stack whose DB services declare queries installs
+// superschematic-migrate in check, attaches a Postgres (or pgvector) service
+// container only when a query runs on Postgres, and verifies each DB service's
+// queries and queries.lock freshness (issue #665).
+func TestQueryVerifyInCheck(t *testing.T) {
+	t.Run("postgres queries", func(t *testing.T) {
+		req := storefrontRequest()
+		req.Stack.QueryServices = []publicregistry.CIQueryService{
+			{Name: "ledger-db", Dir: "schemas/services/ledger-db", Postgres: true},
+		}
+		files, err := cigen.GitHub().Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "storefront-stack.yml")
+		if err := os.WriteFile(path, files[0].Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lint(t, path)
+
+		check := parseWorkflow(t, files[0].Data).jobs["check"]
+		pg, ok := check.Services["postgres"]
+		if !ok || pg.Image != "postgres:16-alpine" {
+			t.Fatalf("check.services.postgres = %+v (present=%v), want postgres:16-alpine", pg, ok)
+		}
+		if s := check.step("Install superschematic-migrate " + version); s == nil || !strings.Contains(s.Run, "superschematic-migrate") {
+			t.Fatalf("check lacks superschematic-migrate install step: %+v", check.Steps)
+		}
+		v := check.step("Verify queries of ledger-db")
+		if v == nil {
+			t.Fatalf("check lacks Verify queries of ledger-db step")
+		}
+		if !strings.Contains(v.Env["SUPERSCHEMATIC_QUERIES_DATABASE_URL"], "postgres://postgres:postgres@localhost:5432/postgres") {
+			t.Errorf("verify env = %+v", v.Env)
+		}
+		if !strings.Contains(v.Run, "superschematic queries verify schemas/services/ledger-db") ||
+			!strings.Contains(v.Run, "git diff --exit-code -- schemas/services/ledger-db/queries.lock") {
+			t.Errorf("verify run = %s", v.Run)
+		}
+	})
+
+	t.Run("pgvector queries", func(t *testing.T) {
+		req := storefrontRequest()
+		req.Stack.QueryServices = []publicregistry.CIQueryService{
+			{Name: "search-db", Dir: "schemas/services/search-db", Postgres: true, NeedsVectors: true},
+		}
+		files, err := cigen.GitHub().Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := parseWorkflow(t, files[0].Data).jobs["check"]
+		if pg := check.Services["postgres"]; !strings.HasPrefix(pg.Image, "pgvector/pgvector:") {
+			t.Fatalf("pgvector image = %q, want pgvector/pgvector:*", pg.Image)
+		}
+	})
+
+	t.Run("sqlite-only queries", func(t *testing.T) {
+		req := storefrontRequest()
+		req.Stack.QueryServices = []publicregistry.CIQueryService{
+			{Name: "local-db", Dir: "schemas/services/local-db", SQLite: true},
+		}
+		files, err := cigen.GitHub().Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "storefront-stack.yml")
+		if err := os.WriteFile(path, files[0].Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lint(t, path)
+
+		check := parseWorkflow(t, files[0].Data).jobs["check"]
+		if len(check.Services) != 0 {
+			t.Fatalf("sqlite-only queries unexpectedly attached services: %+v", check.Services)
+		}
+		if check.step("Install superschematic-migrate "+version) == nil {
+			t.Fatal("sqlite-only check lacks superschematic-migrate install step")
+		}
+		v := check.step("Verify queries of local-db")
+		if v == nil || len(v.Env) != 0 || !strings.Contains(v.Run, "superschematic queries verify schemas/services/local-db") {
+			t.Fatalf("sqlite-only verify step = %+v", v)
 		}
 	})
 }

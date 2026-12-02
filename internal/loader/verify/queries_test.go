@@ -106,9 +106,45 @@ WHERE (:prefix::text IS NULL OR name LIKE :prefix) /* :z */ GROUP BY name ORDER 
 		{"an order where a value goes", func(s *ir.Schema) {
 			s.Types["Totals"].Query.SQL = strings.Replace(s.Types["Totals"].Query.SQL, "ORDER BY :order", "ORDER BY name LIMIT :order", 1)
 		}, "query totals writes :order where a value goes"},
-		{"a page and an order", func(s *ir.Schema) {
+		{"a page and an order with raw fragments", func(s *ir.Schema) {
 			s.Types["Totals"].Query.Page = &ir.QueryPage{Key: []string{"name"}}
-		}, "query totals takes an orderBy and a page"},
+		}, "query totals is paged, so its orderBy options must each specify { key, desc? }"},
+		{"a page and an order with structured options", func(s *ir.Schema) {
+			q := s.Types["Totals"].Query
+			q.SQL = strings.Replace(q.SQL, " ORDER BY :order", "", 1)
+			q.Page = &ir.QueryPage{Key: []string{"name"}}
+			q.OrderBy = &ir.QueryOrderBy{
+				Param:   "order",
+				Default: "name",
+				PageOptions: map[string]ir.QueryPageOrder{
+					"name":   {Key: []string{"name"}},
+					"amount": {Key: []string{"total", "name"}, Desc: true},
+				},
+			}
+		}, ""},
+		{"a page and an order writing :order in SQL", func(s *ir.Schema) {
+			q := s.Types["Totals"].Query
+			q.Page = &ir.QueryPage{Key: []string{"name"}}
+			q.OrderBy = &ir.QueryOrderBy{
+				Param: "order",
+				PageOptions: map[string]ir.QueryPageOrder{
+					"name":   {Key: []string{"name"}},
+					"amount": {Key: []string{"total", "name"}, Desc: true},
+				},
+			}
+		}, "query totals is paged and orders by order, so :order does not go in its SQL"},
+		{"a page and an order omitting the tiebreaker", func(s *ir.Schema) {
+			q := s.Types["Totals"].Query
+			q.SQL = strings.Replace(q.SQL, " ORDER BY :order", "", 1)
+			q.Page = &ir.QueryPage{Key: []string{"name"}}
+			q.OrderBy = &ir.QueryOrderBy{
+				Param: "order",
+				PageOptions: map[string]ir.QueryPageOrder{
+					"name":   {Key: []string{"name"}},
+					"amount": {Key: []string{"total"}, Desc: true},
+				},
+			}
+		}, "query totals's order option amount omits the page tiebreaker field name"},
 		{"a page by a nullable field", func(s *ir.Schema) {
 			q := s.Types["Totals"].Query
 			q.OrderBy = nil
@@ -117,12 +153,41 @@ WHERE (:prefix::text IS NULL OR name LIKE :prefix) /* :z */ GROUP BY name ORDER 
 			s.Types["TotalsRow"].Fields[0].Required = false
 			q.Page = &ir.QueryPage{Key: []string{"name", "nope"}}
 		}, "query totals pages by name, which may be null"},
+		{"a page by a map field", func(s *ir.Schema) {
+			q := s.Types["Totals"].Query
+			q.OrderBy = nil
+			q.SQL = strings.Replace(q.SQL, " ORDER BY :order", "", 1)
+			s.Types["TotalsParams"].Fields = s.Types["TotalsParams"].Fields[:1]
+			s.Types["TotalsRow"].Fields = append(s.Types["TotalsRow"].Fields, &ir.FieldDef{
+				Name:     "meta",
+				TypeRef:  ir.TypeRef{Name: "string", IsMap: true},
+				Required: true,
+			})
+			q.Page = &ir.QueryPage{Key: []string{"meta"}}
+		}, "query totals pages by meta, a list, a map, a union, a point, a JSON value or a vector"},
 		{"a dialect that is no dialect", func(s *ir.Schema) {
 			s.Types["Totals"].Query.Dialects = []string{"postgres", "mysql"}
 		}, `query totals names the dialect "mysql"`},
 		{"a query on sqlite alone", func(s *ir.Schema) {
 			s.Types["Totals"].Query.Dialects = []string{"sqlite"}
-		}, "query totals runs on sqlite alone; a query is verified and run on Postgres"},
+		}, ""},
+		{"maps, nested arrays, unions, POINT and INTERVAL in params and rows", func(s *ir.Schema) {
+			s.Scalars = map[string]*ir.ScalarDef{
+				"Geo.Point":     {Name: "Geo.Point", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "POINT"}},
+				"Time.Duration": {Name: "Time.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL"}},
+			}
+			s.Types["PayloadA"] = &ir.TypeDef{Name: "PayloadA", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{{Name: "a", TypeRef: ir.TypeRef{Name: "string"}, Required: true}}}
+			s.Unions = map[string]*ir.UnionDef{
+				"Payload": {Name: "Payload", Types: []string{"PayloadA"}},
+			}
+			s.Types["TotalsRow"].Fields = append(s.Types["TotalsRow"].Fields,
+				&ir.FieldDef{Name: "meta", TypeRef: ir.TypeRef{Name: "string", IsMap: true}, Required: true},
+				&ir.FieldDef{Name: "grid", TypeRef: ir.TypeRef{Name: "number", IsArray: true, IsArrayOfArrays: true}, Required: true},
+				&ir.FieldDef{Name: "payload", TypeRef: ir.TypeRef{Name: "Payload"}, Required: true},
+				&ir.FieldDef{Name: "spot", TypeRef: ir.TypeRef{Name: "Geo.Point"}, Required: true},
+				&ir.FieldDef{Name: "span", TypeRef: ir.TypeRef{Name: "Time.Duration"}, Required: true},
+			)
+		}, ""},
 		{"two queries of one name", func(s *ir.Schema) {
 			other := *s.Types["Totals"]
 			other.Name = "Totals2"

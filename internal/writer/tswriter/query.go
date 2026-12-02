@@ -48,9 +48,23 @@ func queryArgs(className string, q *ir.QueryDef) string {
 		parts = append(parts, "notNull: ["+quotedList(q.NotNull)+"]")
 	}
 	if o := q.OrderBy; o != nil {
-		options := make([]string, 0, len(o.Options))
-		for _, value := range o.OptionValues() {
-			options = append(options, quote(value)+": "+quote(o.Options[value]))
+		var options []string
+		if len(o.PageOptions) > 0 {
+			options = make([]string, 0, len(o.PageOptions))
+			for _, value := range o.OptionValues() {
+				po := o.PageOptions[value]
+				entry := "{ key: [" + quotedList(po.Key) + "]"
+				if po.Desc {
+					entry += ", desc: true"
+				}
+				entry += " }"
+				options = append(options, quote(value)+": "+entry)
+			}
+		} else {
+			options = make([]string, 0, len(o.Options))
+			for _, value := range o.OptionValues() {
+				options = append(options, quote(value)+": "+quote(o.Options[value]))
+			}
 		}
 		order := "orderBy: { param: " + quote(o.Param) + ", options: { " + strings.Join(options, ", ") + " }"
 		if o.Default != "" {

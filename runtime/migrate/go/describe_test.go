@@ -12,6 +12,7 @@ import (
 	migrate "github.com/parable-work/superschematic/runtime/migrate/go"
 	"github.com/parable-work/superschematic/runtime/migrate/go/internal/testdb"
 	"github.com/parable-work/superschematic/runtime/migrate/go/postgres"
+	"github.com/parable-work/superschematic/runtime/migrate/go/sqlite"
 )
 
 // describeTestdata holds the describe document and result the compiler's
@@ -110,5 +111,53 @@ func TestDescribeOnPostgres(t *testing.T) {
 	}
 	if after := testdb.Strings(t, url, "SELECT datname FROM pg_database WHERE datname LIKE 'superschematic_describe_%'"); len(after) > len(before) {
 		t.Fatalf("Describe left its database: %v", after)
+	}
+}
+
+// TestDescribeOnSQLite: sqlite.Describe applies the DDL to an in-memory
+// SQLite database, prepares each statement to validate syntax and column
+// names/counts (including row-value paged cursors), and reports SQLite
+// prepare errors cleanly (issue #665).
+func TestDescribeOnSQLite(t *testing.T) {
+	doc := &migrate.DescribeDocument{
+		Version: migrate.DescribeVersion,
+		DDL:     "CREATE TABLE line (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, amount INTEGER NOT NULL);",
+		Statements: []migrate.DescribeStatement{
+			{ID: "q/0", SQL: "SELECT id, name, SUM(amount) AS total FROM line WHERE name = ?1 GROUP BY id, name"},
+			{ID: "q/1", SQL: "SELECT amout FROM line"},
+			{ID: "q/2", SQL: "SELECT * FROM (SELECT id, name, amount FROM line WHERE amount >= ?1) AS q WHERE (q.amount, q.id) < (?2, ?3) ORDER BY q.amount DESC, q.id DESC LIMIT 101"},
+		},
+	}
+	result, err := sqlite.Describe(context.Background(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Statements) != 3 {
+		t.Fatalf("result = %+v", result)
+	}
+	q0 := result.Statements[0]
+	if q0.Error != "" {
+		t.Fatalf("q/0 unexpected error: %s", q0.Error)
+	}
+	var names0 []string
+	for _, c := range q0.Columns {
+		names0 = append(names0, c.Name)
+	}
+	if !reflect.DeepEqual(names0, []string{"id", "name", "total"}) {
+		t.Fatalf("q/0 columns = %v, want [id name total]", names0)
+	}
+	if q1 := result.Statements[1]; !strings.Contains(q1.Error, "no such column: amout") || q1.Columns != nil {
+		t.Fatalf("q/1 = %+v, want missing column error", q1)
+	}
+	q2 := result.Statements[2]
+	if q2.Error != "" {
+		t.Fatalf("q/2 row-value paged SQL failed on SQLite: %s", q2.Error)
+	}
+	var names2 []string
+	for _, c := range q2.Columns {
+		names2 = append(names2, c.Name)
+	}
+	if !reflect.DeepEqual(names2, []string{"id", "name", "amount"}) {
+		t.Fatalf("q/2 columns = %v, want [id name amount]", names2)
 	}
 }

@@ -299,15 +299,15 @@ func (db *SQLiteDatabase) ExecContext(ctx context.Context, query string, args ..
 }
 {{- if .HasQueries }}
 
-// GetQueries returns the declared queries, which are Postgres's (D86): each
-// answers ErrPostgresOnly.
+// GetQueries returns the database's declared queries, run on SQLite (D86).
 func (db *SQLiteDatabase) GetQueries() *Queries {
-	return &Queries{runner: db}
+	return &Queries{sqliteRunner: db}
 }
 
-// GetQueries returns the declared queries, which are Postgres's (D86).
+// GetQueries returns the database's declared queries, run in the SQLite
+// transaction (D86).
 func (tx *SQLiteTx) GetQueries() *Queries {
-	return &Queries{runner: tx}
+	return &Queries{sqliteRunner: tx}
 }
 {{- end }}
 
