@@ -447,6 +447,12 @@ pub const RULES_LAYOUT: &str = r#"{
               "convert": "epochMillis"
             },
             {
+              "name": "ttlMs",
+              "field": "leaseTtlMs",
+              "column": "lease_ttl_ms",
+              "type": "Generic.Int64"
+            },
+            {
               "name": "expiries",
               "field": "leaseExpiries",
               "column": "lease_expiries",

@@ -6,42 +6,23 @@
       "name": "accounts.limits",
       "identity": false,
       "operations": [
-        "AccountBudgetCheckReserveHandler",
-        "AccountBudgetObserveHandler",
-        "AccountBudgetRecordUsageForHandler",
-        "AccountBudgetRecordUsageHandler",
-        "AccountBudgetReserveForHandler",
-        "AccountBudgetReserveHandler",
-        "AccountBudgetSetLimitHandler",
-        "AccountBudgetSettleForHandler",
-        "AccountBudgetSettleHandler"
+        "AccountBudgetSetLimitHandler"
       ]
     },
     {
       "name": "accounts.observe",
       "identity": false,
       "operations": [
-        "AccountBudgetCheckReserveHandler",
-        "AccountBudgetObserveHandler",
-        "AccountBudgetRecordUsageForHandler",
-        "AccountBudgetRecordUsageHandler",
-        "AccountBudgetReserveForHandler",
-        "AccountBudgetReserveHandler",
-        "AccountBudgetSetLimitHandler",
-        "AccountBudgetSettleForHandler",
-        "AccountBudgetSettleHandler"
+        "AccountBudgetObserveHandler"
       ]
     },
     {
       "name": "jobs.override",
       "identity": false,
       "operations": [
-        "JobLeaseAcknowledgeHandler",
-        "JobLeaseAcquireHandler",
         "JobLeaseDirectHandler",
         "JobLeaseExpireHandler",
         "JobLeaseExpireHolderHandler",
-        "JobLeaseHeartbeatHandler",
         "JobLeaseReleaseHandler",
         "JobLeaseResetExpiriesHandler"
       ]

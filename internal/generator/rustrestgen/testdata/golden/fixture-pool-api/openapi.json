@@ -681,22 +681,22 @@
         "description": "The members of Account's Pool a pick keeps, or tries first, by the values own fields of Account hold; every member when absent.",
         "properties": {
           "kind": {
-            "description": "The value Account's kind holds.",
+            "description": "The value Account's kind holds, or null to match no value.",
             "nullable": true,
             "type": "string"
           },
           "name": {
-            "description": "The value Account's name holds.",
+            "description": "The value Account's name holds, or null to match no value.",
             "nullable": true,
             "type": "string"
           },
           "owner": {
-            "description": "The value Account's owner holds.",
+            "description": "The value Account's owner holds, or null to match no value.",
             "nullable": true,
             "type": "string"
           },
           "rank": {
-            "description": "The value Account's rank holds.",
+            "description": "The value Account's rank holds, or null to match no value.",
             "format": "int64",
             "maximum": 9007199254740991,
             "minimum": -9007199254740991,
@@ -704,7 +704,7 @@
             "type": "integer"
           },
           "vendor": {
-            "description": "The value Account's vendor holds.",
+            "description": "The value Account's vendor holds, or null to match no value.",
             "nullable": true,
             "type": "string"
           }

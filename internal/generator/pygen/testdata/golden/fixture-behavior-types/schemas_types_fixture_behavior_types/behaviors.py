@@ -299,6 +299,8 @@ class JobLease(BaseModel):
     renewed_at: Optional[int] = Field(default=None, alias="renewedAt", serialization_alias="renewedAt")
     # When the lease expires unless it is renewed, in epoch milliseconds; absent when the instance is free.
     expires_at: Optional[int] = Field(default=None, alias="expiresAt", serialization_alias="expiresAt")
+    # The lease's TTL, in milliseconds, as acquire chose it; absent when the instance is free.
+    ttl_ms: Optional[int] = Field(default=None, alias="ttlMs", serialization_alias="ttlMs")
     # Whether a lease is held and has not expired.
     active: bool = Field(..., alias="active", serialization_alias="active")
     # How many leases have expired or been abandoned since the last resetExpiries.

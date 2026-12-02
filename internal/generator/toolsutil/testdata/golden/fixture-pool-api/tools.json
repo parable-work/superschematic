@@ -1,7 +1,7 @@
 [
   {
     "name": "account.poolPick",
-    "inputSchemaDigest": "sha256:bd2ff06b4311b1e9b2b3f82b7dee28cfb790dca11699e94b4f8e56ac8c317280",
+    "inputSchemaDigest": "sha256:f85f48b849ae4ba23601501a4b307c04510720590aff2362badac9e983a84e55",
     "parameters": {
       "additionalProperties": false,
       "type": "object",
@@ -22,21 +22,21 @@
           "description": "The members to pick among, by the values own fields of the table hold, a null member absent; every member when absent.",
           "properties": {
             "kind": {
-              "description": "The value Account's kind holds.",
+              "description": "The value Account's kind holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "name": {
-              "description": "The value Account's name holds.",
+              "description": "The value Account's name holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "owner": {
-              "description": "The value Account's owner holds.",
+              "description": "The value Account's owner holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
@@ -44,7 +44,7 @@
             },
             "rank": {
               "x-superschematic-scalar": "Generic.Int64",
-              "description": "The value Account's rank holds.",
+              "description": "The value Account's rank holds, or null to match no value.",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991,
               "type": [
@@ -53,7 +53,7 @@
               ]
             },
             "vendor": {
-              "description": "The value Account's vendor holds.",
+              "description": "The value Account's vendor holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
@@ -70,21 +70,21 @@
           "description": "The members to try first, by the values own fields of the table hold, a null member absent; every member when absent.",
           "properties": {
             "kind": {
-              "description": "The value Account's kind holds.",
+              "description": "The value Account's kind holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "name": {
-              "description": "The value Account's name holds.",
+              "description": "The value Account's name holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "owner": {
-              "description": "The value Account's owner holds.",
+              "description": "The value Account's owner holds, or null to match no value.",
               "type": [
                 "string",
                 "null"
@@ -92,7 +92,7 @@
             },
             "rank": {
               "x-superschematic-scalar": "Generic.Int64",
-              "description": "The value Account's rank holds.",
+              "description": "The value Account's rank holds, or null to match no value.",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991,
               "type": [
@@ -101,7 +101,7 @@
               ]
             },
             "vendor": {
-              "description": "The value Account's vendor holds.",
+              "description": "The value Account's vendor holds, or null to match no value.",
               "type": [
                 "string",
                 "null"

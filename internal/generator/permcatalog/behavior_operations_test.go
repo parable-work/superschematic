@@ -222,9 +222,8 @@ func catalogOf(t *testing.T, api, db string) map[string][]string {
 func TestCatalogListsPoolsPermission(t *testing.T) {
 	operations := catalogOf(t, "fixture-pool-api", "fixture-pool-db")
 	want := map[string][]string{
-		"accounts.pool": {"AccountPoolMarkOutHandler", "AccountPoolReportRoomHandler"},
-		"accounts.observe": {"AccountBudgetCheckReserveHandler", "AccountBudgetObserveHandler", "AccountBudgetRecordUsageForHandler", "AccountBudgetRecordUsageHandler",
-			"AccountBudgetReserveForHandler", "AccountBudgetReserveHandler", "AccountBudgetSetLimitHandler", "AccountBudgetSettleForHandler", "AccountBudgetSettleHandler"},
+		"accounts.pool":    {"AccountPoolMarkOutHandler", "AccountPoolReportRoomHandler"},
+		"accounts.observe": {"AccountBudgetObserveHandler"},
 	}
 	if len(operations) != len(want) {
 		t.Errorf("the catalog = %v, want %v", operations, want)

@@ -6,15 +6,7 @@
       "name": "accounts.observe",
       "identity": false,
       "operations": [
-        "AccountBudgetCheckReserveHandler",
-        "AccountBudgetObserveHandler",
-        "AccountBudgetRecordUsageForHandler",
-        "AccountBudgetRecordUsageHandler",
-        "AccountBudgetReserveForHandler",
-        "AccountBudgetReserveHandler",
-        "AccountBudgetSetLimitHandler",
-        "AccountBudgetSettleForHandler",
-        "AccountBudgetSettleHandler"
+        "AccountBudgetObserveHandler"
       ]
     },
     {

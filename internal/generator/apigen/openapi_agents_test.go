@@ -130,9 +130,10 @@ func TestOpenAPIAgentsOperations(t *testing.T) {
 		t.Errorf("AccountBudgetObserveInput.meter = %v", ref)
 	}
 
-	// The permission catalog lists Job's Lease's jobs.override under each of
-	// Lease's operations, expireHolder's among them, and Account's
-	// accounts.limits and accounts.observe under each of Budget's.
+	// The permission catalog lists Job's Lease's jobs.override under the five
+	// Lease operations that check overridePermission (release, expire, direct,
+	// expireHolder, resetExpiries), Account's accounts.limits under setLimit,
+	// and accounts.observe under observe (D104 per-operation permissions).
 	var catalog struct {
 		Permissions []struct {
 			Name       string   `json:"name"`
@@ -146,7 +147,7 @@ func TestOpenAPIAgentsOperations(t *testing.T) {
 	for _, p := range catalog.Permissions {
 		operations[p.Name] = p.Operations
 	}
-	for permission, want := range map[string]int{"jobs.override": 8, "accounts.limits": 9, "accounts.observe": 9} {
+	for permission, want := range map[string]int{"jobs.override": 5, "accounts.limits": 1, "accounts.observe": 1} {
 		if got := operations[permission]; len(got) != want {
 			t.Errorf("%s is required by %v, want %d operations", permission, got, want)
 		}
