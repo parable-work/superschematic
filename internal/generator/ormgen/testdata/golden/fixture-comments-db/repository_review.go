@@ -134,7 +134,10 @@ type ReviewCommentsCommentMessage struct {
 	// Thread is for a reply, the id of the top-level message whose thread it is
 	// in; absent on a top-level message.
 	Thread *int64 `json:"thread,omitempty"`
-	// Via is the deployable of the service whose call posted or began it (D37).
+	// Via is the channel kind its author's call came over (D157): sms, email or
+	// another a channel adapter names, as a reply or an inbound message runs as
+	// its sender; absent for a call over the API; or, on an engine type, the
+	// deployable of the service whose call posted or began it (D37).
 	Via *string `json:"via,omitempty"`
 }
 

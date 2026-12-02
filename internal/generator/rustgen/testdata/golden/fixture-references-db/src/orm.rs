@@ -277,7 +277,7 @@ pub struct TicketCommentsCommentMessage {
     /// For a reply, the id of the top-level message whose thread it is in; absent on a top-level message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<i64>,
-    /// The deployable of the service whose call posted or began it (D37).
+    /// The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }
