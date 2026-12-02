@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -64,8 +63,6 @@ type Narrowing struct {
 	CreateParams any
 	// Preconditions is the declaration's preconditionSchema, or nil.
 	Preconditions any
-	// Variants is a Variants config, which types the instance's own fields.
-	Variants *Variants
 	// Vetoes are the codes of the declaration's vetoes a caller of the type
 	// may meet, in declaration order.
 	Vetoes []string
@@ -73,14 +70,6 @@ type Narrowing struct {
 	// names do not say so (Seats' take and assign), sorted, each once, which
 	// behaviorops lists beside ConfigPermissions' (D104).
 	Permissions []string
-}
-
-// Variants is Variants' config: Field holds the type Types names for the
-// value By holds.
-type Variants struct {
-	Field string
-	By    string
-	Types map[string]string
 }
 
 // Behavior is one behavior a type composes: its declaration and what its
@@ -102,7 +91,6 @@ var coreNarrowers = map[string]narrower{
 	"Revisions":    narrowRevisions,
 	"Dependencies": narrowDependencies,
 	"Rollups":      narrowRollups,
-	"Variants":     narrowVariants,
 	"Approvals":    narrowApprovals,
 	"Numbering":    narrowNumbering,
 	"Timers":       narrowTimers,
@@ -689,40 +677,6 @@ func narrowRollups(n *Narrowing, config map[string]any, _ Target) error {
 	return setField(n, "values", field, true)
 }
 
-// Variants: the type's own field takes a type per value of another; the
-// instance's own fields are typed as a union of them.
-func narrowVariants(n *Narrowing, config map[string]any, target Target) error {
-	field, _ := config["field"].(string)
-	by, _ := config["by"].(string)
-	types, _ := config["types"].(map[string]any)
-	if OwnField(target.Instance, field) == nil {
-		return fmt.Errorf("field %s is not a field of %s", field, target.Instance.Name)
-	}
-	byField := OwnField(target.Instance, by)
-	if byField == nil {
-		return fmt.Errorf("by %s is not a field of %s", by, target.Instance.Name)
-	}
-	var members []string
-	if enum := target.Document.Enums[byField.TypeRef.Name]; enum != nil {
-		members = EnumValues(enum)
-	} else if byField.TypeRef.Name != codegen.PrimitiveString && !stringScalar(target.Document, byField.TypeRef.Name) {
-		return fmt.Errorf("by %s is not a string or enum field of %s", by, target.Instance.Name)
-	}
-	out := &Variants{Field: field, By: by, Types: map[string]string{}}
-	for _, value := range SortedKeys(types) {
-		typeName, _ := types[value].(string)
-		if target.Document.Types[typeName] == nil || typeName == target.Instance.Name {
-			return fmt.Errorf("types: %s is not a type of the schema besides %s", typeName, target.Instance.Name)
-		}
-		if members != nil && !slices.Contains(members, value) {
-			return fmt.Errorf("types: %s is not a value of %s's enum %s", value, by, byField.TypeRef.Name)
-		}
-		out.Types[value] = typeName
-	}
-	n.Variants = out
-	return nil
-}
-
 // Numbering: the number and its label are absent on an instance made
 // before its schema composed Numbering, until assignNumber numbers it. The
 // config changes neither's type, so a nil config narrows as any does.
@@ -764,15 +718,6 @@ func narrowTimers(n *Narrowing, config map[string]any, target Target) error {
 		}
 	}
 	return setField(n, "deadlines", map[string]any{"type": "object", "additionalProperties": false, "properties": properties}, true)
-}
-
-// stringScalar reports whether a scalar's values are strings.
-func stringScalar(document *ir.Schema, name string) bool {
-	scalar := document.Scalars[name]
-	if scalar == nil {
-		return false
-	}
-	return ScalarJSONType(scalar) == "string"
 }
 
 // EnumValues lists an enum's values as an instance holds them.

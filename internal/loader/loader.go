@@ -346,6 +346,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 			if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
 				return nil, nil, err
 			}
+			mergeDependencyExternalUnions(&vin)
 			var verified *ir.Schema
 			err = o.profile.Measure("loader.verify", func() error {
 				var err error
@@ -1214,4 +1215,35 @@ func classifySchemaFiles(servicePath string) (dataFiles, tsFiles []string, err e
 	sort.Strings(dataFiles)
 	sort.Strings(tsFiles)
 	return dataFiles, tsFiles, nil
+}
+
+// mergeDependencyExternalUnions adds variant unions declared in already-loaded
+// Database and DependencySchemas into vin.ExternalUnions without overwriting
+// entries already resolved by the TypeScript reader.
+func mergeDependencyExternalUnions(vin *verify.Input) {
+	addFrom := func(dep *ir.Schema) {
+		if dep == nil || len(dep.Unions) == 0 {
+			return
+		}
+		for name, u := range dep.Unions {
+			if u == nil || !u.IsVariant() {
+				continue
+			}
+			if vin.ExternalUnions == nil {
+				vin.ExternalUnions = make(map[string]*ir.UnionDef)
+			}
+			if _, exists := vin.ExternalUnions[name]; !exists {
+				vin.ExternalUnions[name] = u
+			}
+		}
+	}
+	addFrom(vin.Database)
+	depNames := make([]string, 0, len(vin.DependencySchemas))
+	for name := range vin.DependencySchemas {
+		depNames = append(depNames, name)
+	}
+	sort.Strings(depNames)
+	for _, name := range depNames {
+		addFrom(vin.DependencySchemas[name])
+	}
 }

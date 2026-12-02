@@ -1,5 +1,4 @@
-import { Generic } from "superscalar";
-import { behavior } from "@superschematic/schema";
+import { Variant, behavior } from "@superschematic/schema";
 
 export enum StepKind {
   Verify = "verify",
@@ -22,10 +21,11 @@ export abstract class ReviewResult {
   notes?: string;
 }
 
+export type StepResult = Variant<"kind", { verify: VerifyResult; review: ReviewResult }>;
+
 @behavior("Constants", { fields: ["kind"] })
-@behavior("Variants", { field: "result", by: "kind", types: { verify: "VerifyResult", review: "ReviewResult" } })
 export abstract class Step {
   title: string;
   kind: StepKind;
-  result?: Generic.JSON;
+  result?: StepResult;
 }

@@ -49,12 +49,41 @@ use crate::unions::*;
 ///
 /// One step of a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "StepRowWire")]
 pub struct StepRow {
     pub id: IdentityUUID,
     pub title: String,
     pub kind: StepKind,
     #[serde(default)]
     pub result: Option<StepResult>,
+}
+
+/// `StepRow` as it is read: each variant field (D149) held as JSON, which
+/// `TryFrom` decodes as the member its sibling names.
+#[derive(Deserialize)]
+struct StepRowWire {
+    id: IdentityUUID,
+    title: String,
+    kind: StepKind,
+    #[serde(default)]
+    result: Option<serde_json::Value>,
+}
+
+impl TryFrom<StepRowWire> for StepRow {
+    type Error = serde_json::Error;
+
+    fn try_from(wire: StepRowWire) -> Result<Self, Self::Error> {
+        let result = match wire.result {
+            Some(value) if !value.is_null() => Some(StepResult::from_variant(variant_by(&wire.kind).as_deref(), value)?),
+            _ => None,
+        };
+        Ok(Self {
+            id: wire.id,
+            title: wire.title,
+            kind: wire.kind,
+            result,
+        })
+    }
 }
 
 /// What a create of a row of `Step` sets; a member left unset takes its
@@ -97,6 +126,16 @@ pub struct StepFilter {
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<StepFilter>,
+}
+
+/// The string a variant field's sibling holds (D149), which names the
+/// field's member: an enum's value or the text itself, and None for any
+/// other value or none.
+fn variant_by<T: Serialize>(by: &T) -> Option<String> {
+    match serde_json::to_value(by) {
+        Ok(serde_json::Value::String(text)) => Some(text),
+        _ => None,
+    }
 }
 
 /// The tables of `fixture-variant-field-db` and the clauses their statements are written

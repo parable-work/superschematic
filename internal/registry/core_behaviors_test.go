@@ -16,7 +16,7 @@ import (
 
 // coreBehaviorNames are the behaviors New registers, sorted.
 var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Numbering",
-	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Variants", "Workflow"}
+	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
 // implements (RulesPackage, D104), which only a table composes; the rest
@@ -120,21 +120,17 @@ func TestCoreBehaviors(t *testing.T) {
 		t.Errorf("Budget: config required %v, requires %v; Retries: config required %v, requires %v; want true, none, true, [Workflow]",
 			budget.ConfigRequired(), budget.Requires, retries.ConfigRequired(), retries.Requires)
 	}
-	// Constants and Variants judge the fields a write stores: no field, no
-	// operation, no requirement, and no precondition, since what they
-	// refuse is an issue at a field (invalid_instance). Variants declares no
-	// veto code; Constants declares one_way alone, a table's oneWay field
-	// moved back (D104).
+	// Constants judges the fields a write stores: no field, no operation,
+	// no requirement, and no precondition, since what it refuses is an issue
+	// at a field (invalid_instance). It declares one_way alone, a table's
+	// oneWay field moved back (D104).
 	constants, _ := reg.Behavior("Constants")
-	variants, _ := reg.Behavior("Variants")
-	for _, b := range []Behavior{constants, variants} {
-		if b.Package != EnginePackage || !b.ConfigRequired() || len(b.Requires) != 0 || len(b.Fields) != 0 || len(b.Operations) != 0 ||
-			len(b.PreconditionSchema) != 0 || len(b.CreateParamsSchema) != 0 {
-			t.Errorf("%s = %+v, want the engine's, a config, and no requirement, field, operation or parameter", b.Name, b)
-		}
+	if constants.Package != EnginePackage || !constants.ConfigRequired() || len(constants.Requires) != 0 || len(constants.Fields) != 0 || len(constants.Operations) != 0 ||
+		len(constants.PreconditionSchema) != 0 || len(constants.CreateParamsSchema) != 0 {
+		t.Errorf("Constants = %+v, want the engine's, a config, and no requirement, field, operation or parameter", constants)
 	}
-	if len(variants.Vetoes) != 0 || len(constants.Vetoes) != 1 || constants.Vetoes[0].Code != "one_way" {
-		t.Errorf("vetoes: Variants %+v, Constants %+v; want none and one_way", variants.Vetoes, constants.Vetoes)
+	if len(constants.Vetoes) != 1 || constants.Vetoes[0].Code != "one_way" {
+		t.Errorf("vetoes: Constants %+v; want one_way", constants.Vetoes)
 	}
 	// StateRules holds the own fields to the state of the type's Workflow:
 	// no field, no operation, and Workflow required, since its guard reads
@@ -455,15 +451,6 @@ func TestCoreBehaviors(t *testing.T) {
 		{constants, `{"fields": [""]}`, "behavior Constants config: "},
 		{constants, `{"fields": ["kind"], "permission": ""}`, "behavior Constants config: "},
 		{constants, `{"fields": ["kind"], "roles": ["admin"]}`, "behavior Constants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {"verify": "VerifyResult", "review": "ReviewResult"}}`, ""},
-		{variants, ``, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind"}`, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {}}`, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {"": "VerifyResult"}}`, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {"verify": ""}}`, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {"verify": ["VerifyResult"]}}`, "behavior Variants config: "},
-		{variants, `{"field": "", "by": "kind", "types": {"verify": "VerifyResult"}}`, "behavior Variants config: "},
-		{variants, `{"field": "result", "by": "kind", "types": {"verify": "VerifyResult"}, "otherwise": "AnyResult"}`, "behavior Variants config: "},
 		{stateRules, `{"states": {"sent": {"required": ["customer", "amount"], "frozen": ["amount"]}, "paid": {"frozen": "all"}}, "permission": "invoices.amend"}`, ""},
 		{stateRules, `{"states": {"draft": {"required": ["title"]}}}`, ""},
 		{stateRules, ``, "behavior StateRules config: "},

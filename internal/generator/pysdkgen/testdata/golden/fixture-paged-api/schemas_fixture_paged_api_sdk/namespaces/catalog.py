@@ -185,7 +185,9 @@ class CatalogNamespace:
             "dict_type": "type",
             "list_type": "type",
             "model_type": "type",
+            "type": "type",
             "enum": "enum",
+            "variant": "variant",
         }
         normalized = error_type.strip()
         if normalized in validator_map:

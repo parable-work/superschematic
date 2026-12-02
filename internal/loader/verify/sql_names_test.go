@@ -31,7 +31,7 @@ func namingSchema(edit func(s *ir.Schema)) *ir.Schema {
 func namingErrors(schema *ir.Schema) []string {
 	r := &Result{}
 	checkSQLNames(schema, r)
-	checkProjections(schema, r)
+	checkProjections(schema, Input{}, r)
 	checkQueues(schema, r)
 	return errorStrings(r)
 }

@@ -12,8 +12,9 @@ import (
 // a single value with no default, beside a string or enum sibling whose
 // enum has every arm's value); and no other use of one, as a list or map
 // element, an operation's result or an argument, where no sibling names
-// the member. A dependency's variant union an API field names is held by
-// the generators, which read the dependency (codegen.VariantFieldsOf).
+// the member. Dependency variant unions referenced by a dependent schema
+// are read from in.ExternalUnions (and in.Database / in.DependencySchemas)
+// so broken dependent fields and operations fail at load time.
 func checkVariants(schema *ir.Schema, in Input, r *Result) {
 	for _, name := range sortedTypeNames(schema.Unions) {
 		u := schema.Unions[name]
@@ -30,12 +31,39 @@ func checkVariants(schema *ir.Schema, in Input, r *Result) {
 			}
 		}
 	}
-	union := func(name string) *ir.UnionDef { return schema.Unions[name] }
+	union := func(name string) *ir.UnionDef {
+		if def := schema.Unions[name]; def != nil {
+			return def
+		}
+		if def := in.ExternalUnions[name]; def != nil {
+			return def
+		}
+		if in.Database != nil && in.Database.Unions[name] != nil {
+			return in.Database.Unions[name]
+		}
+		for _, depName := range sortedTypeNames(in.DependencySchemas) {
+			if dep := in.DependencySchemas[depName]; dep != nil && dep.Unions[name] != nil {
+				return dep.Unions[name]
+			}
+		}
+		return nil
+	}
 	enum := func(name string) *ir.EnumDef {
 		if def := schema.Enums[name]; def != nil {
 			return def
 		}
-		return in.ExternalEnums[name]
+		if def := in.ExternalEnums[name]; def != nil {
+			return def
+		}
+		if in.Database != nil && in.Database.Enums[name] != nil {
+			return in.Database.Enums[name]
+		}
+		for _, depName := range sortedTypeNames(in.DependencySchemas) {
+			if dep := in.DependencySchemas[depName]; dep != nil && dep.Enums[name] != nil {
+				return dep.Enums[name]
+			}
+		}
+		return nil
 	}
 	for _, defs := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
 		for _, name := range sortedTypeNames(defs) {
@@ -55,14 +83,14 @@ func checkVariants(schema *ir.Schema, in Input, r *Result) {
 			if op == nil {
 				continue
 			}
-			if u := schema.Unions[op.TypeRef.Name]; u.IsVariant() {
+			if u := union(op.TypeRef.Name); u.IsVariant() {
 				r.errorf("", "%s.%s: answers the variant union %s, whose member a sibling field names; answer a type that holds it beside %s (D149)", set.Name, op.Name, u.Name, u.By)
 			}
 			for _, arg := range op.Arguments {
 				if arg == nil {
 					continue
 				}
-				if u := schema.Unions[arg.TypeRef.Name]; u.IsVariant() {
+				if u := union(arg.TypeRef.Name); u.IsVariant() {
 					r.errorf("", "%s.%s: argument %s is of the variant union %s, whose member a sibling field names; take an input type that holds it beside %s (D149)", set.Name, op.Name, arg.Name, u.Name, u.By)
 				}
 			}

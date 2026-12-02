@@ -179,6 +179,7 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 	if err != nil {
 		return nil, err
 	}
+	enumNames := sqlutil.EnumNames(schema, dependencies)
 	var out []ProjectionRepository
 	for i := range views {
 		view := &views[i]
@@ -208,15 +209,54 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 			// A view's column is no table's audit field or key, whatever
 			// its name: it reads, filters and sorts as its type does.
 			field.IsAuditField, field.IsAuditTimestamp, field.IsPrimaryKey = false, false, false
+			if enumNames[field.IRType] && !field.IsEnum {
+				field.IsEnum = true
+				field.IsNullableEnum = !field.IsRequired && !field.IsArray && !field.IsMap
+			}
 			column := view.Column(field.DBName)
 			if column == nil {
 				return nil, fmt.Errorf("ormgen: projection %s's field %s has no column %s in the view sqlutil models", view.Type, fd.Name, field.DBName)
+			}
+			if field.IsJSONField && field.IsUnion {
+				field.JSONUnionDecoder = "decode" + td.Name + codegen.ToPascalCase(field.Name) + "JSONUnion"
+				if v := codegen.VariantFieldOf(td, fd, schema, dependencies); v != nil {
+					field.VariantByFunc = codegen.ToCamelCase(td.Name) + codegen.ToPascalCase(field.Name) + "VariantBy"
+				}
 			}
 			field.FilterKind = goFilterKind(column.Filter)
 			field.SQL = sqlutil.ColumnStatementsOf(column)
 			field.Sortable = column.Sortable
 			field.SortNulls = column.Sortable && !column.Required
 			p.Fields = append(p.Fields, field)
+		}
+		// A variant field's sibling (D149) may come after it, so its reader is
+		// written once every field is known.
+		for i := range p.Fields {
+			field := &p.Fields[i]
+			if field.VariantByFunc == "" {
+				continue
+			}
+			var fieldDef *ir.FieldDef
+			for _, fd := range td.Fields {
+				if fd.Name == field.Name {
+					fieldDef = fd
+				}
+			}
+			v := codegen.VariantFieldOf(td, fieldDef, schema, dependencies)
+			for _, by := range p.Fields {
+				if v == nil || by.Name != v.By.Name {
+					continue
+				}
+				ref := "entity." + codegen.ToPascalCase(by.Name)
+				if by.IsNullableEnum || by.IsNullableBool || by.IsNullableScalar {
+					field.VariantByBody = "if " + ref + " == nil {\n\t\treturn \"\"\n\t}\n\treturn string(*" + ref + ")"
+				} else {
+					field.VariantByBody = "return string(" + ref + ")"
+				}
+			}
+			if field.VariantByBody == "" {
+				return nil, fmt.Errorf("ormgen: projection %s's field %s is a variant field whose sibling is no column of the view", view.Type, field.Name)
+			}
 		}
 		for i := range p.Fields {
 			p.Members = append(p.Members, ColumnMember{Field: &p.Fields[i]})

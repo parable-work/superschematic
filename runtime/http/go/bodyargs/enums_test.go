@@ -178,3 +178,265 @@ func TestDecodeRefusal(t *testing.T) {
 		t.Errorf("a strict type: refusal = %+v", strict)
 	}
 }
+
+type stepKind string
+
+func (k stepKind) IsValid() bool { return k == "verify" || k == "review" || k == "note" }
+
+func (stepKind) Values() []stepKind { return []stepKind{"verify", "review", "note"} }
+
+func (k *stepKind) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	if !stepKind(text).IsValid() {
+		return &json.UnmarshalTypeError{Value: "string " + strconv.Quote(text), Type: reflect.TypeFor[stepKind]()}
+	}
+	*k = stepKind(text)
+	return nil
+}
+
+type verifyPayload struct {
+	Passed bool `json:"passed"`
+}
+
+type reviewPayload struct {
+	Verdict string `json:"verdict"`
+}
+
+type stepPayload interface{ isStepPayload() }
+
+func (verifyPayload) isStepPayload() {}
+func (reviewPayload) isStepPayload() {}
+
+type strayPayload json.RawMessage
+
+func (strayPayload) isStepPayload() {}
+
+type stepInput struct {
+	Title        string      `json:"title"`
+	Stage        *stage      `json:"stage,omitempty"`
+	Kind         stepKind    `json:"kind"`
+	Result       stepPayload `json:"result,omitempty"`
+	SubSteps     []stepInput `json:"subSteps,omitempty"`
+	requireValue bool
+}
+
+func (*stepInput) JSONFieldNames() []string {
+	return []string{"title", "stage", "kind", "result", "subSteps"}
+}
+
+func (*stepInput) VariantFields() map[string]string {
+	return map[string]string{"result": "kind"}
+}
+
+func (s *stepInput) UnmarshalJSON(data []byte) error {
+	type Alias stepInput
+	aux := &struct {
+		Result json.RawMessage `json:"result,omitempty"`
+		*Alias
+	}{Alias: (*Alias)(s)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if len(aux.Result) > 0 && string(aux.Result) != "null" {
+		switch s.Kind {
+		case "verify":
+			var p verifyPayload
+			if err := json.Unmarshal(aux.Result, &p); err != nil {
+				return err
+			}
+			s.Result = p
+		case "review":
+			var p reviewPayload
+			if err := json.Unmarshal(aux.Result, &p); err != nil {
+				return err
+			}
+			s.Result = p
+		default:
+			s.Result = strayPayload(aux.Result)
+		}
+	}
+	return nil
+}
+
+func (s *stepInput) Validate() validate.ValidationErrors {
+	errs := validate.NewValidationErrors()
+	if len(s.Title) > 5 {
+		errs.AddFieldError("title", "maxLength", "must be at most 5 characters")
+	}
+	if s.Result == nil {
+		if s.requireValue {
+			errs.AddFieldError("result", "required", "required field")
+		}
+	} else {
+		switch v := s.Result.(type) {
+		case verifyPayload:
+			if s.Kind != "verify" {
+				errs.AddFieldError("result", "variant", "holds a value its kind names no member for")
+			}
+		case reviewPayload:
+			if s.Kind != "review" {
+				errs.AddFieldError("result", "variant", "holds a value its kind names no member for")
+			} else if v.Verdict == "" {
+				nested := validate.NewValidationErrors()
+				nested.AddFieldError("verdict", "required", "required field")
+				errs.AddNestedError("result", nested)
+			}
+		default:
+			errs.AddFieldError("result", "variant", "holds a value its kind names no member for")
+		}
+	}
+	for i := range s.SubSteps {
+		if nested := s.SubSteps[i].Validate(); nested.HasErrors() {
+			errs.AddNestedError("subSteps["+strconv.Itoa(i)+"]", nested)
+		}
+	}
+	return errs
+}
+
+type requiredStepInput struct {
+	Title  string      `json:"title"`
+	Kind   stepKind    `json:"kind"`
+	Result stepPayload `json:"result"`
+}
+
+func (*requiredStepInput) JSONFieldNames() []string {
+	return []string{"title", "kind", "result"}
+}
+
+func (*requiredStepInput) VariantFields() map[string]string {
+	return map[string]string{"result": "kind"}
+}
+
+func (s *requiredStepInput) UnmarshalJSON(data []byte) error {
+	var inner stepInput
+	if err := json.Unmarshal(data, &inner); err != nil {
+		return err
+	}
+	s.Title, s.Kind, s.Result = inner.Title, inner.Kind, inner.Result
+	return nil
+}
+
+func (s *requiredStepInput) Validate() validate.ValidationErrors {
+	inner := stepInput{Title: s.Title, Kind: s.Kind, Result: s.Result, requireValue: true}
+	return inner.Validate()
+}
+
+// TestDecodeRefusalVariantSiblingEnum: when an invalid enum sibling of a
+// variant field is replaced during DecodeRefusal, any non-null variant payload
+// is reported as "variant" instead of decoding against the substituted first
+// enum arm; null/absent payloads keep their normal optional/required outcome.
+func TestDecodeRefusalVariantSiblingEnum(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want map[string]string
+	}{
+		{
+			name: "matches first arm shape still reports variant",
+			body: `{"title": "ok", "kind": "bogus", "result": {"passed": true}}`,
+			want: map[string]string{
+				"kind":   "enum: invalid enum value",
+				"result": "variant: holds a value its kind names no member for",
+			},
+		},
+		{
+			name: "wrong type for first arm does not turn into decode mismatch",
+			body: `{"title": "ok", "kind": "bogus", "result": {"passed": "not-a-bool"}}`,
+			want: map[string]string{
+				"kind":   "enum: invalid enum value",
+				"result": "variant: holds a value its kind names no member for",
+			},
+		},
+		{
+			name: "non-object variant value with unknown enum reports variant",
+			body: `{"title": "ok", "kind": "bogus", "result": 123}`,
+			want: map[string]string{
+				"kind":   "enum: invalid enum value",
+				"result": "variant: holds a value its kind names no member for",
+			},
+		},
+		{
+			name: "null optional variant with unknown enum reports enum only",
+			body: `{"title": "ok", "kind": "bogus", "result": null}`,
+			want: map[string]string{
+				"kind": "enum: invalid enum value",
+			},
+		},
+		{
+			name: "absent optional variant with unknown enum reports enum only",
+			body: `{"title": "ok", "kind": "bogus"}`,
+			want: map[string]string{
+				"kind": "enum: invalid enum value",
+			},
+		},
+		{
+			name: "nested object and sibling validation errors preserved",
+			body: `{"title": "toolong", "kind": "verify", "result": {"passed": true}, "subSteps": [{"title": "a", "kind": "bogus", "result": {"passed": "bad"}}]}`,
+			want: map[string]string{
+				"title":              "maxLength: must be at most 5 characters",
+				"subSteps[0].kind":   "enum: invalid enum value",
+				"subSteps[0].result": "variant: holds a value its kind names no member for",
+			},
+		},
+		{
+			name: "valid sibling enum with another invalid enum still validates real arm",
+			body: `{"title": "ok", "stage": "nope", "kind": "review", "result": {}}`,
+			want: map[string]string{
+				"stage":          "enum: invalid enum value",
+				"result.verdict": "required: required field",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var input stepInput
+			decodeErr := json.Unmarshal([]byte(tc.body), &input)
+			if decodeErr == nil {
+				t.Fatalf("expected decode error for %s", tc.body)
+			}
+			refusal := DecodeRefusal(json.RawMessage(tc.body), &input, decodeErr)
+			if refusal.Detail != BodyMismatch || refusal.Reason != "validation failed" {
+				t.Fatalf("refusal = %+v, want validation failed", refusal)
+			}
+			if got := flatten("", refusal.Errors); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("errors = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("required variant field with unknown enum", func(t *testing.T) {
+		for _, tc := range []struct {
+			body string
+			want map[string]string
+		}{
+			{
+				body: `{"title": "ok", "kind": "bogus", "result": {"passed": true}}`,
+				want: map[string]string{
+					"kind":   "enum: invalid enum value",
+					"result": "variant: holds a value its kind names no member for",
+				},
+			},
+			{
+				body: `{"title": "ok", "kind": "bogus", "result": null}`,
+				want: map[string]string{
+					"kind":   "enum: invalid enum value",
+					"result": "required: required field",
+				},
+			},
+		} {
+			var input requiredStepInput
+			decodeErr := json.Unmarshal([]byte(tc.body), &input)
+			refusal := DecodeRefusal(json.RawMessage(tc.body), &input, decodeErr)
+			if refusal.Reason != "validation failed" {
+				t.Fatalf("%s: refusal = %+v", tc.body, refusal)
+			}
+			if got := flatten("", refusal.Errors); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%s: errors = %v, want %v", tc.body, got, tc.want)
+			}
+		}
+	})
+}

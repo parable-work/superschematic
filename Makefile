@@ -487,7 +487,7 @@ cli-smoke: $(CORE_BIN)
 	@grep -q '"name": "Finance.Currency"' /tmp/superschematic-cli-smoke/commerce-currency-ir.json \
 		|| { echo "cli-smoke: the commerce currency fixture's IR names no Finance.Currency"; exit 1; }
 	@$(CORE_BIN) json-schema >/tmp/superschematic-cli-smoke/schema-file.json
-	@for b in Workflow Comments Revisions Dependencies Rollups Reactions Constants Variants StateRules Approvals Numbering Timers Derived Provenance \
+	@for b in Workflow Comments Revisions Dependencies Rollups Reactions Constants StateRules Approvals Numbering Timers Derived Provenance \
 		Lease Assignment Presence Blueprint Budget Retries Stock Calendar Holds Payments Seats Reconcile Schedules Pool; do \
 		grep -q "\"name\": \"$$b\"" /tmp/superschematic-cli-smoke/behaviors-ir.json && grep -q "\"const\": \"$$b\"" /tmp/superschematic-cli-smoke/schema-file.json \
 			|| { echo "cli-smoke: the core binary does not carry behavior $$b"; exit 1; }; done

@@ -740,16 +740,6 @@ export type TimersConfigSchema = {
   readonly sweepMs?: number;
 };
 
-/** Variants' configSchema. */
-export type VariantsConfigSchema = {
-  /** The type's own string or enum field, by JSON key, whose value picks the type. */
-  readonly by: string;
-  /** The type's own field the variants type, by JSON key: a Generic.JSON field, or one of a scalar whose values are JSON objects. */
-  readonly field: string;
-  /** By a value of by, the type of the schema document, besides the instance type, that field holds while by holds the value. */
-  readonly types: { readonly [key: string]: string };
-};
-
 /** Workflow's configSchema. */
 export type WorkflowConfigSchema = {
   /** The outcome of each state it names that a transition leaves: success, failure or neutral. Such a state counts as finished for the rules that read an outcome, as a terminal state does, though a row may leave it: a task that is done and may be reopened. Each key is a state of states that a transition leaves; a terminal state's outcome is outcomes'. A table's alone: an engine type refuses it. */
@@ -801,6 +791,5 @@ export interface BehaviorConfigSchemas {
   StateRules: StateRulesConfigSchema;
   Stock: StockConfigSchema;
   Timers: TimersConfigSchema;
-  Variants: VariantsConfigSchema;
   Workflow: WorkflowConfigSchema;
 }

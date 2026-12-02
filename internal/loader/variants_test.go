@@ -4,6 +4,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/loader/schemafile"
+	"github.com/parable-work/superschematic/internal/loader/tsreader"
+	"github.com/parable-work/superschematic/internal/loader/verify"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 const (
@@ -146,4 +151,352 @@ func TestVariantFieldAPIRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVariantFieldDependencyVerification verifies that a dependency's variant
+// union is checked at load time (via verify.Input.ExternalUnions) instead of
+// deferring to code generation (D149).
+func TestVariantFieldDependencyVerification(t *testing.T) {
+	_, in, err := tsreader.LoadService(variantFieldAPIFixture)
+	if err != nil {
+		t.Fatalf("tsreader.LoadService(%s): %v", variantFieldAPIFixture, err)
+	}
+	ext := in.ExternalUnions["StepResult"]
+	if ext == nil {
+		t.Fatalf("ExternalUnions missing StepResult: %+v", in.ExternalUnions)
+	}
+	if ext.By != "kind" || !reflect.DeepEqual(ext.Types, []string{"VerifyResult", "ReviewResult"}) ||
+		!reflect.DeepEqual(ext.Arms, map[string]string{"verify": "VerifyResult", "review": "ReviewResult"}) {
+		t.Fatalf("ExternalUnions[StepResult] = %+v", ext)
+	}
+
+	tsconfig := viewTSConfig(t)
+	apiConfig := `import { defineConfig, SchemaKind } from "@superschematic/schema-config";
+import { FixtureVariantFieldDb } from "@schemas/fixture-variant-field-db";
+export default defineConfig({
+  name: "temp-variant-api",
+  kind: SchemaKind.API,
+  dependencies: [FixtureVariantFieldDb],
+  outputs: {},
+});
+`
+	for _, tc := range []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "missing sibling",
+			src: `import { Nullable } from "@superschematic/schema";
+import { StepResult } from "@schemas/fixture-variant-field-db";
+export abstract class BrokenStepView {
+  result: Nullable<StepResult>;
+}
+`,
+			want: "which BrokenStepView has none of",
+		},
+		{
+			name: "list of variant",
+			src: `import { StepKind, StepResult } from "@schemas/fixture-variant-field-db";
+export abstract class BrokenStepView {
+  kind: StepKind;
+  results: StepResult[];
+}
+`,
+			want: "is a single value, not a list or a map",
+		},
+		{
+			name: "enum missing arm",
+			src: `import { Nullable } from "@superschematic/schema";
+import { StepResult } from "@schemas/fixture-variant-field-db";
+export enum NarrowKind {
+  Verify = "verify",
+}
+export abstract class BrokenStepView {
+  kind: NarrowKind;
+  result: Nullable<StepResult>;
+}
+`,
+			want: `arm "review" is no value`,
+		},
+		{
+			name: "operation result",
+			src: `import { Authenticated, HttpMethod, rest } from "@superschematic/api";
+import { StepResult } from "@schemas/fixture-variant-field-db";
+export class Steps extends Authenticated {
+  @rest(HttpMethod.GET, "steps/last")
+  lastResult(): StepResult {
+    throw new Error("schema declaration only");
+  }
+}
+`,
+			want: "answers the variant union StepResult",
+		},
+		{
+			name: "operation argument",
+			src: `import { Authenticated, HttpMethod, rest } from "@superschematic/api";
+import { StepResult } from "@schemas/fixture-variant-field-db";
+export class Steps extends Authenticated {
+  @rest(HttpMethod.POST, "steps/record")
+  record(result: StepResult): boolean {
+    throw new Error("schema declaration only");
+  }
+}
+`,
+			want: "argument result is of the variant union StepResult",
+		},
+	} {
+		t.Run("ts/"+tc.name, func(t *testing.T) {
+			dir := writeService(t, map[string]string{
+				"tsconfig.json":       tsconfig,
+				"schema.config.ts":    apiConfig,
+				"src/steps.schema.ts": tc.src,
+			})
+			_, err := LoadService(dir)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one that says %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("LoadDocuments with dependency variant union", func(t *testing.T) {
+		db, err := LoadService(variantFieldDBFixture)
+		if err != nil {
+			t.Fatalf("load db: %v", err)
+		}
+		doc, err := schemafile.Decode([]byte(`{
+			"name": "temp-api",
+			"kind": "API",
+			"imports": [{"package": "@schemas/fixture-variant-field-db", "types": ["StepResult"]}],
+			"types": {
+				"BrokenStepView": {
+					"name": "BrokenStepView",
+					"role": "APIView",
+					"fields": [{"name": "result", "typeRef": {"name": "StepResult"}}]
+				}
+			}
+		}`), "steps.schema.json")
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		_, err = LoadDocument(doc, "steps.schema.json", WithDependencies(map[string]*ir.Schema{"fixture-variant-field-db": db}))
+		if err == nil || !strings.Contains(err.Error(), "which BrokenStepView has none of") {
+			t.Fatalf("err = %v, want missing sibling error", err)
+		}
+	})
+}
+
+// TestVariantFieldProjectionsAndTableOperations verifies projection and
+// @tableOperation checks over variant fields (D149): projections selecting a
+// variant column must expose its discriminator sibling from the same table
+// alias; @tableOperation result and create views must include the sibling;
+// and @tableOperation PATCH inputs may update unrelated fields only.
+func TestVariantFieldProjectionsAndTableOperations(t *testing.T) {
+	baseDB, err := LoadService(variantFieldDBFixture)
+	if err != nil {
+		t.Fatalf("load %s: %v", variantFieldDBFixture, err)
+	}
+
+	t.Run("projection/valid with sibling", func(t *testing.T) {
+		db := copySchema(t, baseDB)
+		db.Types["StepProjection"] = &ir.TypeDef{
+			Name: "StepProjection",
+			Role: ir.RoleProjection,
+			Projection: &ir.ProjectionDef{
+				Name:      "step_view",
+				Source:    "Step",
+				Migration: "20261202100000",
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+				{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+				{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}, Required: true},
+			},
+		}
+		if res := verify.Run(db, verify.Input{}); res.Err() != nil {
+			t.Fatalf("expected valid projection, got: %v", res.Err())
+		}
+	})
+
+	t.Run("projection/missing sibling", func(t *testing.T) {
+		db := copySchema(t, baseDB)
+		db.Types["BrokenStepProjection"] = &ir.TypeDef{
+			Name: "BrokenStepProjection",
+			Role: ir.RoleProjection,
+			Projection: &ir.ProjectionDef{
+				Name:      "broken_step_view",
+				Source:    "Step",
+				Migration: "20261202100001",
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+				{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+			},
+		}
+		err := verify.Run(db, verify.Input{}).Err()
+		if err == nil || !strings.Contains(err.Error(), "without its discriminator sibling base.kind") {
+			t.Fatalf("err = %v, want missing discriminator sibling error", err)
+		}
+	})
+
+	t.Run("projection/sibling from different table alias", func(t *testing.T) {
+		db := copySchema(t, baseDB)
+		db.Types["CrossAliasProjection"] = &ir.TypeDef{
+			Name: "CrossAliasProjection",
+			Role: ir.RoleProjection,
+			Projection: &ir.ProjectionDef{
+				Name:      "cross_alias_step_view",
+				Source:    "Step",
+				Migration: "20261202100002",
+				Joins: []*ir.ProjectionJoin{
+					{
+						Kind:  "left",
+						Type:  "Step",
+						Alias: "other",
+						On:    []*ir.ProjectionJoinKey{{Left: "other.id", Right: "base.id"}},
+					},
+				},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+				{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}, Required: true, ProjectedFrom: "base.kind"},
+				{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}, ProjectedFrom: "other.result"},
+			},
+		}
+		err := verify.Run(db, verify.Input{}).Err()
+		if err == nil || !strings.Contains(err.Error(), "must project other.kind from the same table alias") {
+			t.Fatalf("err = %v, want same-alias discriminator error", err)
+		}
+	})
+
+	makeAPI := func(resultFields, bodyFields []*ir.FieldDef, method, path string) *ir.Schema {
+		api := ir.NewSchema("step-table-ops-api", ir.SchemaKindAPI)
+		api.Dependencies = []ir.ServiceRef{{Name: baseDB.Name, Kind: ir.SchemaKindDB}}
+		api.Scalars["Identity.UUID"] = baseDB.Scalars["Identity.UUID"]
+		api.Imports = []ir.Import{{Package: "@schemas/" + baseDB.Name, Types: []string{"StepKind", "StepResult"}}}
+		api.Types["StepView"] = &ir.TypeDef{
+			Name:   "StepView",
+			Role:   ir.RoleAPIView,
+			Source: &ir.SourceRef{Target: baseDB.Name + ".Step"},
+			Fields: resultFields,
+		}
+		op := &ir.FieldDef{
+			Name:           "op",
+			HTTPMethod:     method,
+			RestPath:       path,
+			TypeRef:        ir.TypeRef{Name: "StepView"},
+			Required:       true,
+			TableOperation: &ir.TableOperation{},
+		}
+		if strings.Contains(path, "{id}") {
+			op.Arguments = append(op.Arguments, &ir.ArgumentDef{
+				Name:     "id",
+				TypeRef:  ir.TypeRef{Name: "Identity.UUID"},
+				Required: true,
+			})
+		}
+		if bodyFields != nil {
+			api.Inputs["StepBody"] = &ir.TypeDef{
+				Name:   "StepBody",
+				Role:   ir.RoleAPIInput,
+				Source: &ir.SourceRef{Target: baseDB.Name + ".Step"},
+				Fields: bodyFields,
+			}
+			op.Arguments = append(op.Arguments, &ir.ArgumentDef{
+				Name:     "body",
+				TypeRef:  ir.TypeRef{Name: "StepBody"},
+				Required: true,
+			})
+		}
+		api.OperationSets = []*ir.OperationSet{{Name: "Steps", Operations: []*ir.FieldDef{op}}}
+		return api
+	}
+
+	validResult := []*ir.FieldDef{
+		{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+		{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}, Required: true},
+		{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+	}
+
+	t.Run("tableOperation/GET result with sibling passes", func(t *testing.T) {
+		api := makeAPI(validResult, nil, "GET", "steps/{id}")
+		if res := verify.CheckTableOperations(api, verify.Input{Database: baseDB}); res.Err() != nil {
+			t.Fatalf("expected valid GET @tableOperation, got: %v", res.Err())
+		}
+	})
+
+	t.Run("tableOperation/GET result without sibling refused", func(t *testing.T) {
+		api := makeAPI([]*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+			{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+		}, nil, "GET", "steps/{id}")
+		err := verify.CheckTableOperations(api, verify.Input{Database: baseDB}).Err()
+		if err == nil || !strings.Contains(err.Error(), "without its discriminator sibling kind") {
+			t.Fatalf("err = %v, want missing discriminator sibling error", err)
+		}
+	})
+
+	t.Run("tableOperation/POST create with sibling passes", func(t *testing.T) {
+		api := makeAPI(validResult, []*ir.FieldDef{
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}, Required: true},
+			{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+		}, "POST", "steps")
+		if res := verify.CheckTableOperations(api, verify.Input{Database: baseDB}); res.Err() != nil {
+			t.Fatalf("expected valid POST @tableOperation, got: %v", res.Err())
+		}
+	})
+
+	t.Run("tableOperation/POST create without sibling refused", func(t *testing.T) {
+		api := makeAPI(validResult, []*ir.FieldDef{
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+		}, "POST", "steps")
+		err := verify.CheckTableOperations(api, verify.Input{Database: baseDB}).Err()
+		if err == nil || !strings.Contains(err.Error(), "without its discriminator sibling kind") {
+			t.Fatalf("err = %v, want missing discriminator sibling error", err)
+		}
+	})
+
+	t.Run("tableOperation/PATCH unrelated field passes", func(t *testing.T) {
+		api := makeAPI(validResult, []*ir.FieldDef{
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}},
+		}, "PATCH", "steps/{id}")
+		if res := verify.CheckTableOperations(api, verify.Input{Database: baseDB}); res.Err() != nil {
+			t.Fatalf("expected valid PATCH @tableOperation on unrelated field, got: %v", res.Err())
+		}
+	})
+
+	t.Run("tableOperation/PATCH variant field refused", func(t *testing.T) {
+		api := makeAPI(validResult, []*ir.FieldDef{
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}},
+			{Name: "result", TypeRef: ir.TypeRef{Name: "StepResult"}},
+		}, "PATCH", "steps/{id}")
+		err := verify.CheckTableOperations(api, verify.Input{Database: baseDB}).Err()
+		if err == nil || !strings.Contains(err.Error(), "sets the variant field result") {
+			t.Fatalf("err = %v, want PATCH variant refusal", err)
+		}
+	})
+
+	t.Run("tableOperation/PATCH discriminator alone refused", func(t *testing.T) {
+		api := makeAPI(validResult, []*ir.FieldDef{
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "StepKind"}},
+		}, "PATCH", "steps/{id}")
+		err := verify.CheckTableOperations(api, verify.Input{Database: baseDB}).Err()
+		if err == nil || !strings.Contains(err.Error(), "the discriminator of Step's variant field result") {
+			t.Fatalf("err = %v, want PATCH discriminator refusal", err)
+		}
+	})
+}
+
+func copySchema(t *testing.T, s *ir.Schema) *ir.Schema {
+	t.Helper()
+	out := *s
+	out.Types = make(map[string]*ir.TypeDef, len(s.Types))
+	for k, v := range s.Types {
+		cp := *v
+		out.Types[k] = &cp
+	}
+	return &out
 }

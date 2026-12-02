@@ -912,3 +912,186 @@ fn a_request_and_its_unit_read_and_write_json() {
     assert!(matches!(list, Request::List { limit: Some(5), .. }));
     let _ = admin();
 }
+
+fn blueprint_team() -> Value {
+    json!({
+        "name": "Team",
+        "fields": [
+            {"name": "id", "typeRef": {"name": "string"}, "key": true},
+            {"name": "name", "typeRef": {"name": "string"}, "required": true}
+        ]
+    })
+}
+
+fn blueprint_task() -> Value {
+    json!({
+        "name": "Step",
+        "behaviors": [
+            {"name": "Workflow", "field": "status", "config": {
+                "states": ["todo", "done"],
+                "transitions": [{"from": "todo", "to": "done"}]
+            }},
+            {"name": "Constants", "config": {"fields": ["stepKey"]}},
+            {"name": "Dependencies", "config": {"schemas": ["Step"]}}
+        ],
+        "fields": [
+            {"name": "stepKey", "typeRef": {"name": "string"}, "required": true},
+            {"name": "title", "typeRef": {"name": "string"}, "required": true, "validateMaxLength": 20},
+            {"name": "priority", "typeRef": {"name": "Generic.Int64"}, "default": 1, "validateMin": 1},
+            {"name": "code", "typeRef": {"name": "string"}, "unique": true},
+            {"name": "dueAt", "typeRef": {"name": "Temporal.DateTime"}},
+            {"name": "run", "typeRef": {"name": "Run"}, "relation": {"type": "Run"}},
+            {"name": "team", "typeRef": {"name": "Team"}, "relation": {"type": "Team"}}
+        ]
+    })
+}
+
+fn blueprint_run(steps: Value) -> Value {
+    json!({
+        "name": "Run",
+        "behaviors": [
+            {"name": "Blueprint", "config": {
+                "schema": "Step",
+                "parentLink": "run",
+                "keyField": "stepKey",
+                "steps": steps
+            }}
+        ],
+        "fields": [
+            {"name": "name", "typeRef": {"name": "string"}, "required": true}
+        ]
+    })
+}
+
+#[test]
+fn blueprint_stamps_children_with_defaults_and_normalizes_their_own_fields() {
+    let mut host = Host::new();
+    host.publish(blueprint_team());
+    host.publish(blueprint_run(json!({
+        "build": {"data": {"title": "Build", "dueAt": "2026-02-01T01:00:00+01:00", "teamId": "eng"}},
+        "ship": {"after": ["build"], "data": {"title": "Ship", "priority": 2.0}}
+    })));
+    host.publish(blueprint_task());
+    host.create("Team", json!({"id": "eng", "name": "Engineering"}))
+        .expect("team");
+    let run = host
+        .create("Run", json!({"name": "Release 1"}))
+        .expect("run created");
+    let run_id = run["id"].as_str().expect("run id").to_owned();
+    let listed = host.ok(&Request::List {
+        type_name: "Step".into(),
+        filter: json!({"runId": {"eq": run_id}}),
+        sort: vec![Sort {
+            field: "stepKey".into(),
+            desc: false,
+        }],
+        limit: None,
+        cursor: None,
+    });
+    let items = listed["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["stepKey"], "build");
+    assert_eq!(items[0]["priority"], 1, "child default is filled");
+    assert_eq!(items[0]["dueAt"], "2026-02-01T00:00:00.000Z");
+    assert_eq!(items[0]["teamId"], "eng");
+    assert_eq!(items[1]["stepKey"], "ship");
+    assert_eq!(items[1]["priority"], 2, "whole float normalized to int");
+    assert_eq!(items[1]["dependenciesBlocked"], true);
+}
+
+#[test]
+fn blueprint_refuses_invalid_child_own_fields_and_writes_nothing() {
+    // Missing required field `title`, violated `validateMin` on `priority`,
+    // and invalid `dueAt` format.
+    let mut host = Host::new();
+    host.publish(blueprint_team());
+    host.publish(blueprint_run(json!({
+        "bad": {"data": {"priority": 0, "dueAt": "not-a-date"}}
+    })));
+    host.publish(blueprint_task());
+    let refused = host.create("Run", json!({"name": "Bad Run"})).unwrap_err();
+    assert_eq!(refused.code, Code::InvalidInstance);
+    let rules: Vec<(String, String)> = refused.details.as_ref().expect("details")["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .map(|issue| {
+            (
+                issue["path"].as_str().unwrap_or_default().to_owned(),
+                issue["rule"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("/title".to_owned(), "required".to_owned()),
+            ("/priority".to_owned(), "minimum".to_owned()),
+            ("/dueAt".to_owned(), "format".to_owned()),
+        ]
+    );
+    assert!(
+        host.list("Run", Value::Null).is_empty(),
+        "parent not written"
+    );
+    assert!(
+        host.list("Step", Value::Null).is_empty(),
+        "child not written"
+    );
+}
+
+#[test]
+fn blueprint_refuses_missing_child_relation_target() {
+    let mut host = Host::new();
+    host.publish(blueprint_team());
+    host.publish(blueprint_run(json!({
+        "s1": {"data": {"title": "First", "teamId": "ghost"}}
+    })));
+    host.publish(blueprint_task());
+    let refused = host
+        .create("Run", json!({"name": "Broken Link"}))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::InvalidInstance);
+    let issues = refused.details.as_ref().expect("details")["issues"]
+        .as_array()
+        .expect("issues");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["path"], "/teamId");
+    assert_eq!(issues[0]["rule"], "relation");
+    assert!(host.list("Run", Value::Null).is_empty());
+    assert!(host.list("Step", Value::Null).is_empty());
+}
+
+#[test]
+fn blueprint_refuses_child_unique_conflicts_against_store_and_siblings() {
+    // Conflict between two children stamped by the same Blueprint create.
+    let mut host = Host::new();
+    host.publish(blueprint_team());
+    host.publish(blueprint_run(json!({
+        "a": {"data": {"title": "A", "code": "dup"}},
+        "b": {"data": {"title": "B", "code": "dup"}}
+    })));
+    host.publish(blueprint_task());
+    let sibling_conflict = host
+        .create("Run", json!({"name": "Duplicate Siblings"}))
+        .unwrap_err();
+    assert_eq!(sibling_conflict.code, Code::Conflict);
+    assert!(host.list("Run", Value::Null).is_empty());
+    assert!(host.list("Step", Value::Null).is_empty());
+
+    // Conflict against an existing child row already in the store.
+    let mut host = Host::new();
+    host.publish(blueprint_team());
+    host.publish(blueprint_run(json!({
+        "only": {"data": {"title": "Unique", "code": "taken"}}
+    })));
+    host.publish(blueprint_task());
+    host.create("Run", json!({"name": "First Run"}))
+        .expect("first run succeeds");
+    let store_conflict = host
+        .create("Run", json!({"name": "Second Run"}))
+        .unwrap_err();
+    assert_eq!(store_conflict.code, Code::Conflict);
+    assert_eq!(host.list("Run", Value::Null).len(), 1);
+    assert_eq!(host.list("Step", Value::Null).len(), 1);
+}

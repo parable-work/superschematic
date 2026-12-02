@@ -489,7 +489,7 @@ jq -e '.types.Product.behaviors == [{"name": "acme.Rating", "config": {"maxStars
 "$OUT/acme-schematic" build "$RATINGS-ts" --emit-ir --out "$OUT/ratings-dist" >"$OUT/ratings-ts-ir.json"
 jq -e '.types.Product.behaviors == [{"name": "acme.Rating", "config": {"maxStars": 5}}]' "$OUT/ratings-ts-ir.json" >/dev/null
 "$OUT/acme-schematic" json-schema >"$OUT/acme-schema-file.json"
-jq -e '."$defs".BehaviorRef.properties.name.enum == ["Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Numbering", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Variants", "Workflow", "acme.Rating"]' "$OUT/acme-schema-file.json" >/dev/null
+jq -e '."$defs".BehaviorRef.properties.name.enum == ["Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Numbering", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow", "acme.Rating"]' "$OUT/acme-schema-file.json" >/dev/null
 "$OUT/acme-schematic" format --to=yaml --stdout "$RATINGS/src/product.schema.json" >"$OUT/ratings.schema.yaml"
 grep -qx '          maxStars: 5' "$OUT/ratings.schema.yaml"
 "$OUT/acme-schematic" format --to=ts --stdout "$RATINGS/src/product.schema.json" >"$OUT/ratings.schema.ts"
@@ -501,7 +501,7 @@ if "$OUT/superschematic" build "$RATINGS" --emit-ir --naming "$OUT/session.toml"
   echo "ERROR: the core-only binary accepted acme.Rating" >&2
   exit 1
 fi
-grep -q 'behavior "acme.Rating" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Variants, Workflow)' "$OUT/core-ratings.log"
+grep -q 'behavior "acme.Rating" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow)' "$OUT/core-ratings.log"
 
 echo "==> version graph: shop-db's Planogram, declared with no core edit"
 # The loader expands the declarations into ordinary types, marked with their

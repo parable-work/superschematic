@@ -43,7 +43,6 @@ import type {
   StateRulesConfig,
   StockConfig,
   TimersConfig,
-  VariantsConfig,
   WorkflowConfig,
   WorkflowOutcome,
 } from "./behavior";
@@ -71,7 +70,6 @@ import type {
   StateRulesConfigSchema,
   StockConfigSchema,
   TimersConfigSchema,
-  VariantsConfigSchema,
   WorkflowConfigSchema,
 } from "./behavior-config-schemas";
 
@@ -139,7 +137,6 @@ holds<Equal<RollupConfig["function"], RollupsConfigSchema["rollups"][string]["fu
 // the engine does not read it.
 holds<Matches<ReactionsConfig, ReactionsConfigSchema, "status">>();
 holds<Matches<ConstantsConfig, ConstantsConfigSchema, "oneWay">>();
-holds<Matches<VariantsConfig, VariantsConfigSchema>>();
 holds<Matches<StateRulesConfig, StateRulesConfigSchema, "status" | `states.${string}.by`>>();
 holds<Equal<StateRule["frozen"], StateRulesConfigSchema["states"][string]["frozen"]>>();
 holds<

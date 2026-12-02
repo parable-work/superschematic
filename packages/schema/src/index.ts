@@ -86,7 +86,6 @@ export type {
   TimersStart,
   TimersThen,
   TimersUntil,
-  VariantsConfig,
   WorkflowConfig,
   WorkflowOutcome,
   WorkflowTransition,

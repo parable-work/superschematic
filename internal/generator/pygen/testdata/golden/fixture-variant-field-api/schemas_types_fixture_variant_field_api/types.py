@@ -94,14 +94,14 @@ class CreateStepInput(BaseModel):
 
     result: Optional[StepResult] = Field(default=None, alias="result", serialization_alias="result")
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _read_result_variant(cls, data: Any) -> Any:
+    def _read_result_variant(cls, data: Any, handler: Any) -> Any:
         """Read result as the member of StepResult its sibling kind
         names (D149), as the Go, TypeScript and Rust decoders read it."""
-        from schemas_types_fixture_variant_field_db.unions import read_variant_field
+        from schemas_types_fixture_variant_field_db.unions import validate_variant_field
 
-        return read_variant_field("StepResult", data, ("result", "result"), ("kind", "kind"))
+        return validate_variant_field(cls, "StepResult", data, handler, ("result", "result"), ("kind", "kind"))
 
     def validate_all(self, *, by_alias: bool = False) -> ValidationErrors:
         """
@@ -282,14 +282,14 @@ class StepView(BaseModel):
 
     result: Optional[StepResult] = Field(default=None, alias="result", serialization_alias="result")
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _read_result_variant(cls, data: Any) -> Any:
+    def _read_result_variant(cls, data: Any, handler: Any) -> Any:
         """Read result as the member of StepResult its sibling kind
         names (D149), as the Go, TypeScript and Rust decoders read it."""
-        from schemas_types_fixture_variant_field_db.unions import read_variant_field
+        from schemas_types_fixture_variant_field_db.unions import validate_variant_field
 
-        return read_variant_field("StepResult", data, ("result", "result"), ("kind", "kind"))
+        return validate_variant_field(cls, "StepResult", data, handler, ("result", "result"), ("kind", "kind"))
 
     def validate_all(self, *, by_alias: bool = False) -> ValidationErrors:
         """

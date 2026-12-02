@@ -60,9 +60,10 @@ func DecodeRefusal(raw json.RawMessage, target any, err error, opts ...ReadOptio
 
 // decodeWithoutUnknownEnums decodes raw into target, a pointer, with each
 // string an enum type at its path lacks replaced by the enum's first value,
-// and returns "enum" at each such path, keyed as the type's Validate keys
-// its errors. ok is false when raw holds no such string or does not decode
-// once they are replaced.
+// and returns "enum" at each such path (plus "variant" at any sibling variant
+// field whose discriminator enum was replaced while the variant field held a
+// non-null value), keyed as the type's Validate keys its errors. ok is false
+// when raw holds no such string or does not decode once they are replaced.
 func decodeWithoutUnknownEnums(raw json.RawMessage, target any) (refused validate.ValidationErrors, ok bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -71,7 +72,7 @@ func decodeWithoutUnknownEnums(raw json.RawMessage, target any) (refused validat
 		return nil, false
 	}
 	refused = validate.NewValidationErrors()
-	value = replaceUnknownEnums(value, reflect.TypeOf(target).Elem(), refused, "")
+	value, _ = replaceUnknownEnums(value, reflect.TypeOf(target).Elem(), refused, "")
 	if !refused.HasErrors() {
 		return nil, false
 	}
@@ -84,13 +85,18 @@ func decodeWithoutUnknownEnums(raw json.RawMessage, target any) (refused validat
 
 // replaceUnknownEnums walks value, a decoded JSON value, as the Go type t
 // reads it and returns it with each string an enum lacks replaced by the
-// enum's first value, recording "enum" for it in errs at key. A list's
-// elements are at key[i], a map's values at key[k], and an object's fields
-// at their JSON keys in a ValidationErrors nested under key, or in errs
-// itself for the top-level object (key ""). A value of another JSON type
-// than t's is left for the decoder to refuse, and a union, whose member
-// the union's pick chooses, is not walked.
-func replaceUnknownEnums(value any, t reflect.Type, errs validate.ValidationErrors, key string) any {
+// enum's first value, recording "enum" for it in errs at key. The second
+// return value reports whether value itself was an unknown enum string that
+// was replaced. When a struct object has a variant field (VariantFields)
+// whose discriminator sibling enum was replaced, any non-null payload on the
+// variant field is removed before decoding (so it is not decoded against the
+// substituted first enum member) and recorded as "variant" beside the
+// sibling's "enum" error. A list's elements are at key[i], a map's values at
+// key[k], and an object's fields at their JSON keys in a ValidationErrors
+// nested under key, or in errs itself for the top-level object (key ""). A
+// value of another JSON type than t's is left for the decoder to refuse, and
+// a union, whose member the union's pick chooses, is not walked.
+func replaceUnknownEnums(value any, t reflect.Type, errs validate.ValidationErrors, key string) (any, bool) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -101,56 +107,91 @@ func replaceUnknownEnums(value any, t reflect.Type, errs validate.ValidationErro
 	case isEnumType(t):
 		text, isString := value.(string)
 		if !isString {
-			return value
+			return value, false
 		}
 		candidate := reflect.New(t).Elem()
 		candidate.SetString(text)
 		if candidate.MethodByName("IsValid").Call(nil)[0].Bool() {
-			return value
+			return value, false
 		}
 		members := candidate.MethodByName("Values").Call(nil)[0]
 		if members.Len() == 0 {
-			return value
+			return value, false
 		}
 		errs.SetFieldErrors(key, []validate.ValidationError{enumError})
-		return members.Index(0).String()
+		return members.Index(0).String(), true
 	case t.Kind() == reflect.Slice && t.Elem().Kind() != reflect.Uint8:
 		items, isList := value.([]any)
 		if !isList {
-			return value
+			return value, false
 		}
 		for i, item := range items {
-			items[i] = replaceUnknownEnums(item, t.Elem(), errs, fmt.Sprintf("%s[%d]", key, i))
+			items[i], _ = replaceUnknownEnums(item, t.Elem(), errs, fmt.Sprintf("%s[%d]", key, i))
 		}
 	case t.Kind() == reflect.Map && t.Key().Kind() == reflect.String:
 		entries, isObject := value.(map[string]any)
 		if !isObject {
-			return value
+			return value, false
 		}
 		for k, entry := range entries {
-			entries[k] = replaceUnknownEnums(entry, t.Elem(), errs, fmt.Sprintf("%s[%s]", key, k))
+			entries[k], _ = replaceUnknownEnums(entry, t.Elem(), errs, fmt.Sprintf("%s[%s]", key, k))
 		}
 	case t.Kind() == reflect.Struct && isObjectType(t):
 		object, isObject := value.(map[string]any)
 		if !isObject {
-			return value
+			return value, false
 		}
 		nested := errs
 		if key != "" {
 			nested = validate.NewValidationErrors()
 		}
+		variants := variantFieldsOf(t)
+		var replacedEnums map[string]bool
+		type deferredVariant struct {
+			jsonKey string
+			field   jsonField
+			byKey   string
+			member  any
+		}
+		var deferred []deferredVariant
 		for jsonKey, member := range object {
 			field, found := fieldOfKey(t, jsonKey)
 			if !found {
 				continue
 			}
-			object[jsonKey] = replaceUnknownEnums(member, field.Type, nested, field.name)
+			if byKey, isVariant := variants[field.name]; isVariant {
+				deferred = append(deferred, deferredVariant{
+					jsonKey: jsonKey,
+					field:   field,
+					byKey:   byKey,
+					member:  member,
+				})
+				continue
+			}
+			var replaced bool
+			object[jsonKey], replaced = replaceUnknownEnums(member, field.Type, nested, field.name)
+			if replaced {
+				if replacedEnums == nil {
+					replacedEnums = make(map[string]bool)
+				}
+				replacedEnums[field.name] = true
+			}
+		}
+		for _, v := range deferred {
+			if !replacedEnums[v.byKey] || v.member == nil {
+				continue
+			}
+			delete(object, v.jsonKey)
+			nested.SetFieldErrors(v.field.name, []validate.ValidationError{{
+				Validator: "variant",
+				Message:   fmt.Sprintf("holds a value its %s names no member for", v.byKey),
+			}})
 		}
 		if key != "" && nested.HasErrors() {
 			errs.AddNestedError(key, nested)
 		}
 	}
-	return value
+	return value, false
 }
 
 // isEnumRefusal reports whether err is a generated enum's refusal of a
@@ -180,6 +221,19 @@ func isEnumType(t reflect.Type) bool {
 func isObjectType(t reflect.Type) bool {
 	_, ok := reflect.PointerTo(t).MethodByName("JSONFieldNames")
 	return ok
+}
+
+// variantFieldsOf returns a generated object type's map of variant field JSON
+// keys to discriminator sibling JSON keys (D149), or nil when t declares none.
+func variantFieldsOf(t reflect.Type) map[string]string {
+	type variantFieldProvider interface {
+		VariantFields() map[string]string
+	}
+	provider, ok := reflect.Zero(reflect.PointerTo(t)).Interface().(variantFieldProvider)
+	if !ok {
+		return nil
+	}
+	return provider.VariantFields()
 }
 
 // inputFieldValue returns the type an InputField[T] wraps: a struct of Set,

@@ -67,7 +67,7 @@ func projectionSchema(mutate func(schema *ir.Schema, td *ir.TypeDef)) *ir.Schema
 func projectionErrors(t *testing.T, schema *ir.Schema) []string {
 	t.Helper()
 	r := &Result{}
-	checkProjections(schema, r)
+	checkProjections(schema, Input{}, r)
 	var msgs []string
 	for _, d := range r.Errors {
 		msgs = append(msgs, d.Msg)

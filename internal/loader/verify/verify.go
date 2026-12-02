@@ -118,6 +118,12 @@ type Input struct {
 	// values without treating dependency enums as local declarations.
 	ExternalEnums map[string]*ir.EnumDef
 
+	// ExternalUnions contains compiler-resolved variant union definitions
+	// referenced from dependency schemas (D149), so checkVariants verifies
+	// dependent fields, operations and views at load time without waiting for
+	// code generation.
+	ExternalUnions map[string]*ir.UnionDef
+
 	// Dialects are the SQL dialects a DB service's config lists
 	// (outputs.sql.dialects), which the loader reads from the config. A
 	// fence's checks read them (D119): on SQLite an @optimistic table's
@@ -321,7 +327,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkTriageOperations(schema, in, r)
 	checkAccessGrantsOperations(schema, in, r)
 	checkWritableBy(schema, in, r)
-	checkProjections(schema, r)
+	checkProjections(schema, in, r)
 	checkArraysOfArrays(schema, r)
 	checkEncryptedArguments(schema, r)
 	checkEncryptedOperations(schema, r)

@@ -2,6 +2,7 @@ package tsreader
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -289,8 +290,92 @@ func (w *walker) resolveTypeReference(node *astNode) (*typeInfo, *SchemaError) {
 	info.ref.Name = id.name
 	if info.isEnum {
 		w.recordExternalEnum(id)
+	} else if info.isObject {
+		w.recordExternalUnion(id)
 	}
 	return info, nil
+}
+
+// recordExternalUnion records a dependency's variant union a local field or
+// operation uses, for verify.Input.ExternalUnions (D149), so checkVariants
+// verifies dependent types and operations at load time instead of deferring
+// to code generation.
+func (w *walker) recordExternalUnion(id symbolIdentity) {
+	if id.decl == nil || id.decl.Kind != kindTypeAliasDeclaration {
+		return
+	}
+	ta := id.decl.AsTypeAliasDeclaration()
+	if !w.variantAlias(ta.Type) {
+		return
+	}
+	if owner, exists := w.externalUnionOwners[id.name]; exists {
+		if owner != id.pkg {
+			w.addErr(errorAtNode(
+				id.decl,
+				"external union %q is declared by both %s and %s; dependency union names must be unique",
+				id.name,
+				owner,
+				id.pkg,
+			))
+		}
+		return
+	}
+	ref := ta.Type.AsTypeReferenceNode()
+	if ref.TypeArguments == nil || len(ref.TypeArguments.Nodes) != 2 {
+		return
+	}
+	args := ref.TypeArguments.Nodes
+	by, ok := stringLiteralType(args[0])
+	if !ok || by == "" {
+		return
+	}
+	arms := args[1]
+	for arms.Kind == kindParenthesizedType {
+		arms = arms.AsParenthesizedTypeNode().Type
+	}
+	if arms.Kind != kindTypeLiteral {
+		return
+	}
+	def := &ir.UnionDef{
+		Name:    id.name,
+		Comment: w.typeComment(id.decl),
+		By:      by,
+		Arms:    map[string]string{},
+	}
+	for _, m := range arms.AsTypeLiteralNode().Members.Nodes {
+		if m.Kind != kindPropertySignature {
+			continue
+		}
+		sig := m.AsPropertySignatureDeclaration()
+		if sig.Type == nil {
+			continue
+		}
+		memberNode := sig.Type
+		for memberNode.Kind == kindParenthesizedType {
+			memberNode = memberNode.AsParenthesizedTypeNode().Type
+		}
+		if memberNode.Kind != kindTypeReference {
+			continue
+		}
+		typeName := memberNode.AsTypeReferenceNode().TypeName
+		memberName := entityRightmost(typeName).Text()
+		if armID, ok := w.identityOf(typeName); ok && armID.name != "" {
+			memberName = armID.name
+		}
+		if memberName == "" {
+			continue
+		}
+		value := m.Name().Text()
+		def.Arms[value] = memberName
+		if !slices.Contains(def.Types, memberName) {
+			def.Types = append(def.Types, memberName)
+		}
+	}
+	if len(def.Arms) == 0 {
+		return
+	}
+	w.externalUnions[id.name] = def
+	w.externalUnionOwners[id.name] = id.pkg
 }
 
 // recordExternalEnum records a dependency's enum a local field uses, for

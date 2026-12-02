@@ -58,11 +58,16 @@ pub struct Changed {
 
 /// How a host holds a row's own fields to its type when a row write of
 /// the change set sets them: the type, the own fields as the row held them
-/// and the merge patch the core wrote; the fields as the write leaves them,
-/// in their stored form, or its refusal. An update's patch and an
-/// operation's write of its row's own fields (`Cx::update`, D103's step 4)
-/// both come through it.
-pub type OwnFields<'a> = dyn Fn(&str, &Map<String, Value>, &Map<String, Value>) -> Result<Map<String, Value>, Refusal>
+/// (`None` for a create, `Some` for an update), and the fields or merge
+/// patch the core wrote; the fields as the write leaves them, in their
+/// stored form, or its refusal. A create (`Cx::create_row`, D149), an
+/// update's patch, and an operation's write of its row's own fields
+/// (`Cx::update`, D103's step 4) all come through it.
+pub type OwnFields<'a> = dyn Fn(
+        &str,
+        Option<&Map<String, Value>>,
+        &Map<String, Value>,
+    ) -> Result<Map<String, Value>, Refusal>
     + 'a;
 
 /// A command's run over the store: the core, every type's live version by
@@ -811,11 +816,17 @@ impl Bridge<'_> {
             let hears = self.hearing.contains(&type_name);
             match write {
                 RowWrite::Create { own, owned, .. } => {
-                    let data: Map<String, Value> = own
-                        .iter()
-                        .filter(|(_, value)| !value.is_null())
-                        .map(|(name, value)| (name.clone(), value.clone()))
-                        .collect();
+                    let data: Map<String, Value> = match self.own {
+                        Some(hold) => match hold(&type_name, None, own) {
+                            Ok(data) => data,
+                            Err(refusal) => return Ran::Refused(refusal),
+                        },
+                        None => own
+                            .iter()
+                            .filter(|(_, value)| !value.is_null())
+                            .map(|(name, value)| (name.clone(), value.clone()))
+                            .collect(),
+                    };
                     let owned = set_owned(&BTreeMap::new(), owned);
                     let after = StoredRow {
                         id: id.clone(),
@@ -862,7 +873,7 @@ impl Bridge<'_> {
                         continue;
                     };
                     let data = match self.own.filter(|_| !own.is_empty()) {
-                        Some(hold) => match hold(&type_name, &before.data, own) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
                             Ok(data) => data,
                             Err(refusal) => return Ran::Refused(refusal),
                         },

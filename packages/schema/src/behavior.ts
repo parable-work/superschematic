@@ -40,8 +40,6 @@ export interface BehaviorConfigs {
   Reactions: ReactionsConfig;
   /** Fields of the type that its create sets and nothing changes after. */
   Constants: ConstantsConfig;
-  /** Types an open JSON field of the type by the value of another of its fields. */
-  Variants: VariantsConfig;
   /** Own fields each state of the type's Workflow requires to enter it, or freezes while the instance is in it; it requires Workflow. */
   StateRules: StateRulesConfig;
   /** Sign-offs by distinct principals that gate states of the type's Workflow; it requires Workflow. */
@@ -312,20 +310,6 @@ export interface ConstantsConfig {
   readonly fields: readonly string[];
   /** The permission a caller needs to change them after the create; nobody may when absent. */
   readonly permission?: string;
-}
-
-/** Variants' config. */
-export interface VariantsConfig {
-  /** The type's own field the variants type: a Generic.JSON field, or one of a scalar whose values are JSON objects. */
-  readonly field: string;
-  /** The type's own string or enum field whose value picks the type. */
-  readonly by: string;
-  /**
-   * By a value of by, the type of the schema document, besides the instance
-   * type, that field holds while by holds the value. While by holds another
-   * value or none, field holds none.
-   */
-  readonly types: Readonly<Record<string, string>>;
 }
 
 /** StateRules' config. */

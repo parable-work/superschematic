@@ -963,6 +963,13 @@ func (*Step) JSONFieldNames() []string {
 	return []string{"id", "title", "kind", "result"}
 }
 
+// VariantFields maps each variant field's JSON key to its discriminator
+// sibling's JSON key (D149), so bodyargs.DecodeRefusal can report "variant"
+// without decoding the payload against a substituted sibling enum value.
+func (*Step) VariantFields() map[string]string {
+	return map[string]string{"result": "kind"}
+}
+
 // Validate validates all fields in Step
 func (t *Step) Validate() ValidationErrors {
 	errors := NewValidationErrors()

@@ -192,6 +192,28 @@ type TypeInfo struct {
 	HasDefaults bool
 }
 
+// HasVariantFields reports whether any field on t has a variant union type
+// (D149).
+func (t TypeInfo) HasVariantFields() bool {
+	for _, f := range t.Fields {
+		if f.Variant != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// VariantFieldList returns t's variant fields in field order (D149).
+func (t TypeInfo) VariantFieldList() []FieldInfo {
+	var out []FieldInfo
+	for _, f := range t.Fields {
+		if f.Variant != nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // UnionInfo holds information about a union type.
 type UnionInfo struct {
 	Name          string

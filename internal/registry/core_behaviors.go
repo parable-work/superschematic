@@ -48,7 +48,6 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"rollups", EnginePackage},
 	{"reactions", EnginePackage},
 	{"constants", EnginePackage},
-	{"variants", EnginePackage},
 	{"staterules", EnginePackage},
 	{"approvals", EnginePackage},
 	{"numbering", EnginePackage},

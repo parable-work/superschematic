@@ -96,6 +96,10 @@ type ORMInfo struct {
 	// agents modules read on Postgres (D193).
 	Parties bool
 	Agents  bool
+
+	// HasVariants is true when any table or projection row holds a variant
+	// field (D149), whose TryFrom calls variant_by to read the discriminator.
+	HasVariants bool
 }
 
 // ORMUse is a use of a behavior on a table that has operations (D103), as
@@ -179,6 +183,24 @@ type ORMTable struct {
 	// soft-deleted root, which the table's definition reads as a
 	// soft-deletable table's.
 	LiveRoot bool
+
+	// RowVariants are the row's variant fields (D149). When non-empty,
+	// orm.rs emits RowWireName with RowWire and deserializes <Type>Row
+	// through TryFrom so each variant column decodes as the member named
+	// by its discriminator sibling instead of serde untagged shape order.
+	RowVariants []RustVariant
+	RowWireName string
+	RowWire     []ORMMember
+}
+
+// IsRowVariant reports whether field is one of the row's variant fields.
+func (t ORMTable) IsRowVariant(field string) bool {
+	for _, v := range t.RowVariants {
+		if v.Field == field {
+			return true
+		}
+	}
+	return false
 }
 
 // ORMMember is a member of one of a table's types.
@@ -846,6 +868,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if err := rustORMViews(schema, opts, info, &postgres, &sqlite, projections, uuidType, keyTypes); err != nil {
 		return nil, err
 	}
+	if err := annotateORMVariantRows(info, schema, opts.Dependencies); err != nil {
+		return nil, err
+	}
 	if err := rustORMQueries(schema, opts, info, &postgres, &sqlite, types); err != nil {
 		return nil, err
 	}
@@ -1018,6 +1043,69 @@ func rustORMViews(
 		}
 		takenFns[fn] = v.Type
 		info.Tables = append(info.Tables, typed)
+	}
+	return nil
+}
+
+// annotateORMVariantRows gives each table or projection row that holds a
+// variant field (D149) a wire struct and TryFrom conversion, mirroring
+// annotateVariantTypes in types.rs so <Type>Row decodes each variant column
+// through <Union>::from_variant using its discriminator sibling.
+func annotateORMVariantRows(info *ORMInfo, schema *ir.Schema, dependencies map[string]*ir.Schema) error {
+	for i := range info.Tables {
+		t := &info.Tables[i]
+		td := schema.Types[t.Type]
+		if td == nil {
+			continue
+		}
+		variants, err := codegen.VariantFieldsOf(td, schema, dependencies)
+		if err != nil {
+			return fmt.Errorf("rustgen: %w", err)
+		}
+		if len(variants) == 0 {
+			continue
+		}
+		byWireName := make(map[string]ORMMember, len(t.Row))
+		for _, m := range t.Row {
+			wire := m.Rename
+			if wire == "" {
+				wire = strings.TrimPrefix(m.Name, "r#")
+			}
+			byWireName[wire] = m
+		}
+		byField := make(map[string]RustVariant, len(variants))
+		for _, v := range variants {
+			fieldMember, okField := byWireName[v.Field.Name]
+			byMember, okBy := byWireName[v.By.Name]
+			if !okField || !okBy {
+				continue
+			}
+			rv := RustVariant{
+				Field:    fieldMember.Name,
+				By:       byMember.Name,
+				Union:    v.Union.Name,
+				Required: !strings.HasPrefix(fieldMember.Type, "Option<"),
+			}
+			t.RowVariants = append(t.RowVariants, rv)
+			byField[fieldMember.Name] = rv
+		}
+		if len(t.RowVariants) == 0 {
+			continue
+		}
+		info.HasVariants = true
+		t.RowWireName = t.Type + "RowWire"
+		t.RowWire = make([]ORMMember, 0, len(t.Row))
+		for _, m := range t.Row {
+			wireMember := m
+			if rv, ok := byField[m.Name]; ok {
+				if rv.Required {
+					wireMember.Type = "serde_json::Value"
+				} else {
+					wireMember.Type = "Option<serde_json::Value>"
+				}
+			}
+			t.RowWire = append(t.RowWire, wireMember)
+		}
 	}
 	return nil
 }

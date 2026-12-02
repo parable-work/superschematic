@@ -1177,6 +1177,236 @@
           ]
         }
       }
+    },
+    {
+      "name": "a variant step with a valid verify arm",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "verify",
+          "outcome": {
+            "passed": true,
+            "score": 10
+          }
+        }
+      },
+      "status": 200,
+      "data": "ok",
+      "sdk": "sends"
+    },
+    {
+      "name": "a variant step with a valid review arm",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "review",
+          "outcome": {
+            "verdict": "approved",
+            "notes": "looks good"
+          }
+        }
+      },
+      "status": 200,
+      "data": "ok",
+      "sdk": "sends"
+    },
+    {
+      "name": "a variant step with an armless sibling and no outcome",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "note"
+        }
+      },
+      "status": 200,
+      "data": "ok",
+      "sdk": "sends"
+    },
+    {
+      "name": "a variant step whose verify arm breaks its own rule",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "verify",
+          "outcome": {
+            "passed": true,
+            "score": -1
+          }
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.outcome.score": [
+          "min"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.outcome.score": [
+            "min"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a variant step whose outcome has the wrong arm shape",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "review",
+          "outcome": {
+            "passed": true
+          }
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.outcome.verdict": [
+          "required"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.outcome.verdict": [
+            "required"
+          ]
+        }
+      },
+      "typedSkips": true
+    },
+    {
+      "name": "a variant step with a value on an armless sibling",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "note",
+          "outcome": {
+            "passed": true
+          }
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.outcome": [
+          "variant"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.outcome": [
+            "variant"
+          ]
+        }
+      },
+      "typedSkips": true
+    },
+    {
+      "name": "a variant step with an unknown sibling enum and an outcome matching the first arm",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "bogus",
+          "outcome": {
+            "passed": true
+          }
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.kind": [
+          "enum"
+        ],
+        "step.outcome": [
+          "variant"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.kind": [
+            "enum"
+          ],
+          "step.outcome": [
+            "variant"
+          ]
+        }
+      },
+      "typedSkips": true
+    },
+    {
+      "name": "a variant step with an unknown sibling enum and a wrong-type outcome",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "bogus",
+          "outcome": {
+            "passed": "not-a-bool"
+          }
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.kind": [
+          "enum"
+        ],
+        "step.outcome": [
+          "variant"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.kind": [
+            "enum"
+          ],
+          "step.outcome": [
+            "variant"
+          ]
+        }
+      },
+      "typedSkips": true
+    },
+    {
+      "name": "a variant step with an unknown sibling enum and no outcome",
+      "operation": "probe",
+      "path": "/api/probe",
+      "body": {
+        "step": {
+          "kind": "bogus"
+        }
+      },
+      "status": 400,
+      "input": true,
+      "reason": "validation failed",
+      "errors": {
+        "step.kind": [
+          "enum"
+        ]
+      },
+      "sdk": {
+        "errors": {
+          "step.kind": [
+            "enum"
+          ]
+        }
+      },
+      "typedSkips": true
     }
   ]
 }

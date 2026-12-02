@@ -83,6 +83,7 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		return nil, err
 	}
 	var externalEnums map[string]*ir.EnumDef
+	var externalUnions map[string]*ir.UnionDef
 	var depKinds map[string]ir.SchemaKind
 	if len(o.dependencies) > 0 {
 		depKinds = make(map[string]ir.SchemaKind, len(o.dependencies))
@@ -98,6 +99,15 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 					externalEnums = make(map[string]*ir.EnumDef)
 				}
 				externalEnums[enumName] = enumDef
+			}
+			for unionName, unionDef := range dep.Unions {
+				if unionDef == nil || !unionDef.IsVariant() {
+					continue
+				}
+				if externalUnions == nil {
+					externalUnions = make(map[string]*ir.UnionDef)
+				}
+				externalUnions[unionName] = unionDef
 			}
 		}
 	}
@@ -131,6 +141,7 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		DependencySchemas:      o.dependencies,
 		ImportSites:            importSites,
 		ExternalEnums:          externalEnums,
+		ExternalUnions:         externalUnions,
 		SearchFoldsDiacritics:  o.searchFoldsDiacritics,
 		SearchEnvironment:      o.searchEnvironment,
 		SearchEnvironmentIndex: o.searchEnvironmentIndex,

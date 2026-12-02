@@ -1394,6 +1394,15 @@ func (t *{{.Name}}) MaskSecrets() *{{.Name}} {
 func (*{{.Name}}) JSONFieldNames() []string {
 	return []string{ {{- range $i, $f := .Fields}}{{if $i}}, {{end}}"{{$f.Name}}"{{end -}} }
 }
+{{- if .HasVariantFields}}
+
+// VariantFields maps each variant field's JSON key to its discriminator
+// sibling's JSON key (D149), so bodyargs.DecodeRefusal can report "variant"
+// without decoding the payload against a substituted sibling enum value.
+func (*{{.Name}}) VariantFields() map[string]string {
+	return map[string]string{ {{- range $i, $f := .VariantFieldList}}{{if $i}}, {{end}}{{printf "%q" $f.Name}}: {{printf "%q" $f.Variant.ByKey}}{{end -}} }
+}
+{{- end}}
 
 // Validate validates all fields in {{.Name}}
 func (t *{{.Name}}) Validate() ValidationErrors {

@@ -14,9 +14,8 @@ import (
 
 // Each core narrowing types only fields its behavior declares, so a field a
 // declaration renames fails here, whether or not a golden composes the
-// behavior. Variants is left out: its config names the type's own fields,
-// and it declares none. Reconcile reads the Workflow its status names, so
-// its config names the item's.
+// behavior. Reconcile reads the Workflow its status names, so its config
+// names the item's.
 func TestCoreNarrowingsTypeDeclaredFields(t *testing.T) {
 	reg := registry.New(naming.Default())
 	document := ir.NewSchema("items", ir.SchemaKindGeneral)
@@ -24,9 +23,6 @@ func TestCoreNarrowingsTypeDeclaredFields(t *testing.T) {
 	target := Target{Schema: "items", Base: "Item", Document: document, Instance: item}
 	configs := map[string]json.RawMessage{"Reconcile": json.RawMessage(`{"status": "status", "observePermission": "items.observe"}`)}
 	for _, name := range NarrowerNames() {
-		if name == "Variants" {
-			continue
-		}
 		declaration, ok := reg.Behavior(name)
 		if !ok {
 			t.Errorf("%s has a narrowing and no declaration", name)

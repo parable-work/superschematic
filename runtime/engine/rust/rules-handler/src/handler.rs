@@ -1650,15 +1650,31 @@ impl<'a> Handler<'a> {
         let command = Command::new(context.caller.clone(), context.now, action)
             .with_request(context.request.clone())
             .with_preconditions(preconditions.clone());
-        // A row write's own fields are held to their type as an update's
-        // are, an operation's write of them (Cx::update) among them: the
-        // columns and their checks a table would hold them to.
-        let own = |type_name: &str, before: &Map<String, Value>, patch: &Map<String, Value>| {
-            let model = live.model(type_name)?;
-            validate::patched(model, before, patch)
-                .map(|patched| patched.fields)
-                .map_err(|issues| Refusal::invalid_instance(type_name, issues))
-        };
+        // A row write's own fields are held to their type as a create's or
+        // an update's are, a child row created by Cx::create_row (D149) and
+        // an operation's write of its row's own fields (Cx::update, D103's
+        // step 4) among them: the access policy, columns and checks a table
+        // would hold them to.
+        let own =
+            |type_name: &str, before: Option<&Map<String, Value>>, fields: &Map<String, Value>| {
+                if before.is_none() {
+                    self.ask(&context.caller, AccessAction::Write, type_name, None)?;
+                }
+                let model = live.model(type_name)?;
+                match before {
+                    Some(before) => validate::patched(model, before, fields)
+                        .map(|patched| patched.fields)
+                        .map_err(|issues| Refusal::invalid_instance(type_name, issues)),
+                    None => {
+                        let (stored, issues) = validate::own_fields(model, fields, Mode::Create);
+                        if issues.is_empty() {
+                            Ok(stored)
+                        } else {
+                            Err(Refusal::invalid_instance(type_name, issues))
+                        }
+                    }
+                }
+            };
         let readable = |schema: &str| self.allows(&context.caller, AccessAction::Read, schema);
         let bridge = Bridge {
             core: self.core,
@@ -1696,59 +1712,254 @@ impl<'a> Handler<'a> {
         })
     }
 
+    /// The issues a write's relations have in the state a change set leaves:
+    /// each member that names a row of its target that neither this change
+    /// set leaves live nor the store holds. Asks for each target row it needs.
+    fn relation_issues_in_change(
+        model: &Model,
+        own: &Map<String, Value>,
+        changed_rows: &[(String, String, Option<StoredRow>)],
+        reads: &mut Reads<'_>,
+    ) -> Vec<ValidationIssue> {
+        let mut issues = Vec::new();
+        for field in &model.fields {
+            let (Some(relation), Some(Value::String(key))) =
+                (&field.relation, own.get(&field.name))
+            else {
+                continue;
+            };
+            let in_change = changed_rows.iter().rev().find(|(t, k, _)| {
+                t == &relation.target && names_row(&Value::String(key.clone()), k)
+            });
+            let missing = match in_change {
+                Some((_, _, Some(_))) => false,
+                Some((_, _, None)) => true,
+                None => matches!(reads.row(&relation.target, key), Some(None)),
+            };
+            if missing {
+                issues.push(ValidationIssue::new(
+                    format!("/{}", field.name),
+                    "relation",
+                    format!(
+                        "{} points at {} {key}, which does not exist",
+                        relation.name, relation.target
+                    ),
+                ));
+            }
+        }
+        issues
+    }
+
+    /// The refusal of a write whose unique fields another row holds in the
+    /// state a change set leaves: store rows untouched by the change set plus
+    /// the peer rows the change set leaves live.
+    fn unique_conflict_in_change(
+        model: &Model,
+        id: &str,
+        data: &Map<String, Value>,
+        store_rows: &[&[StoredRow]],
+        touched: &BTreeSet<(&str, &str)>,
+        peers: &[&StoredRow],
+    ) -> Option<Refusal> {
+        for (index, unique) in model.uniques.iter().enumerate() {
+            let rows = store_rows.get(index).copied().unwrap_or_default();
+            let values: Option<Vec<&Value>> = unique
+                .fields
+                .iter()
+                .map(|name| data.get(name).filter(|value| !value.is_null()))
+                .collect();
+            let Some(values) = values else {
+                continue;
+            };
+            let matches = |row: &StoredRow| {
+                row.id != id
+                    && unique.fields.iter().zip(&values).all(|(name, value)| {
+                        row.data
+                            .get(name)
+                            .is_some_and(|held| crate::values::same(held, value))
+                    })
+            };
+            let store_holder = rows.iter().find(|row| {
+                !touched.contains(&(model.name.as_str(), row.id.as_str())) && matches(row)
+            });
+            let peer_holder = if unique.predicate.is_none() {
+                peers.iter().copied().find(|row| matches(row))
+            } else {
+                None
+            };
+            if let Some(holder) = store_holder.or(peer_holder) {
+                let shown: Vec<String> = unique
+                    .fields
+                    .iter()
+                    .zip(&values)
+                    .map(|(name, value)| format!("{name} {value}"))
+                    .collect();
+                let mut details = Map::new();
+                details.insert("fields".into(), json!(unique.fields));
+                details.insert("holder".into(), Value::String(holder.id.clone()));
+                return Some(Refusal {
+                    details: Some(Box::new(details)),
+                    ..Refusal::new(
+                        Code::Conflict,
+                        format!(
+                            "{} {} holds {}, which is unique",
+                            model.name,
+                            holder.id,
+                            shown.join(" and ")
+                        ),
+                    )
+                });
+            }
+        }
+        None
+    }
+
     /// The refusal of a change set whose row writes set own fields a
-    /// relation or a unique key refuses, as a foreign key and a unique
-    /// index refuse a table's write: an update's patch, and an operation's
-    /// write of its row's own fields (Cx::update, D103's step 4). Asks for
-    /// the rows it needs.
+    /// relation or a unique key refuses, or create a row whose key already
+    /// exists, as a foreign key, primary key and unique index refuse a
+    /// table's write: a child create (`Cx::create_row`, D149), an update's
+    /// patch, and an operation's write of its row's own fields (`Cx::update`,
+    /// D103's step 4). Asks for the rows it needs.
     fn own_writes_refusal(
         live: &Live,
         changed: &bridge::Changed,
         reading: Reading,
         reads: &mut Reads<'_>,
     ) -> Option<Refusal> {
+        let mut touched: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut updated_peers: BTreeMap<&str, Vec<&StoredRow>> = BTreeMap::new();
+        for (type_name, key, _) in &changed.rows {
+            touched.insert((type_name.as_str(), key.as_str()));
+        }
         for write in &changed.changes.rows {
-            let RowWrite::Update {
-                type_name,
-                key,
-                own,
-                ..
-            } = write
-            else {
-                continue;
-            };
-            let Ok(model) = live.model(type_name) else {
-                continue;
-            };
-            if own.is_empty() {
-                continue;
+            if let RowWrite::Update { type_name, key, .. } = write {
+                if let Some(after) = changed
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|(t, k, _)| t == type_name && k == key)
+                    .and_then(|(_, _, row)| row.as_ref())
+                {
+                    let slot = updated_peers.entry(type_name.as_str()).or_default();
+                    if !slot.iter().any(|row| row.id == after.id) {
+                        slot.push(after);
+                    }
+                }
             }
-            let (patch, _) = validate::own_fields(model, own, Mode::Patch);
-            let relation = Self::relation_issues(model, &patch, reads);
-            if !relation.is_empty() {
-                return Some(Refusal::invalid_instance(type_name, relation));
-            }
-            let touches_unique = model.uniques.iter().any(|unique| {
-                unique.predicate.is_some()
-                    || unique.fields.iter().any(|name| patch.contains_key(name))
-            });
-            if !touches_unique {
-                continue;
-            }
-            let after = changed
-                .rows
-                .iter()
-                .rev()
-                .find(|(t, k, _)| t == type_name && k == key)
-                .and_then(|(_, _, row)| row.as_ref());
-            let Some(after) = after else {
-                continue;
-            };
-            let Some(rows) = reads.unique_rows(reading, model, &after.data) else {
-                continue;
-            };
-            if let Some(conflict) = Self::unique_conflict(model, key, &after.data, &rows) {
-                return Some(conflict);
+        }
+        let mut created_peers: BTreeMap<&str, Vec<&StoredRow>> = BTreeMap::new();
+        for write in &changed.changes.rows {
+            match write {
+                RowWrite::Create {
+                    type_name,
+                    key: Some(key),
+                    ..
+                } => {
+                    let Ok(model) = live.model(type_name) else {
+                        continue;
+                    };
+                    let after = changed
+                        .rows
+                        .iter()
+                        .rev()
+                        .find(|(t, k, _)| t == type_name && k == key)
+                        .and_then(|(_, _, row)| row.as_ref());
+                    let Some(after) = after else {
+                        continue;
+                    };
+                    if let Some(Some(_)) = reads.row(type_name, key) {
+                        return Some(Refusal::new(
+                            Code::Conflict,
+                            format!("{type_name} {key} already exists"),
+                        ));
+                    }
+                    let relation =
+                        Self::relation_issues_in_change(model, &after.data, &changed.rows, reads);
+                    if !relation.is_empty() {
+                        return Some(Refusal::invalid_instance(type_name, relation));
+                    }
+                    if !model.uniques.is_empty() {
+                        if let Some(rows) = reads.unique_rows(reading, model, &after.data) {
+                            let mut peers: Vec<&StoredRow> = updated_peers
+                                .get(type_name.as_str())
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(earlier) = created_peers.get(type_name.as_str()) {
+                                peers.extend(earlier.iter().copied());
+                            }
+                            if let Some(conflict) = Self::unique_conflict_in_change(
+                                model,
+                                key,
+                                &after.data,
+                                &rows,
+                                &touched,
+                                &peers,
+                            ) {
+                                return Some(conflict);
+                            }
+                        }
+                    }
+                    created_peers
+                        .entry(type_name.as_str())
+                        .or_default()
+                        .push(after);
+                }
+                RowWrite::Update {
+                    type_name,
+                    key,
+                    own,
+                    ..
+                } => {
+                    let Ok(model) = live.model(type_name) else {
+                        continue;
+                    };
+                    if own.is_empty() {
+                        continue;
+                    }
+                    let (patch, _) = validate::own_fields(model, own, Mode::Patch);
+                    let relation =
+                        Self::relation_issues_in_change(model, &patch, &changed.rows, reads);
+                    if !relation.is_empty() {
+                        return Some(Refusal::invalid_instance(type_name, relation));
+                    }
+                    let touches_unique = model.uniques.iter().any(|unique| {
+                        unique.predicate.is_some()
+                            || unique.fields.iter().any(|name| patch.contains_key(name))
+                    });
+                    if !touches_unique {
+                        continue;
+                    }
+                    let after = changed
+                        .rows
+                        .iter()
+                        .rev()
+                        .find(|(t, k, _)| t == type_name && k == key)
+                        .and_then(|(_, _, row)| row.as_ref());
+                    let Some(after) = after else {
+                        continue;
+                    };
+                    let Some(rows) = reads.unique_rows(reading, model, &after.data) else {
+                        continue;
+                    };
+                    let mut peers: Vec<&StoredRow> = updated_peers
+                        .get(type_name.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(earlier) = created_peers.get(type_name.as_str()) {
+                        peers.extend(earlier.iter().copied());
+                    }
+                    if let Some(conflict) = Self::unique_conflict_in_change(
+                        model,
+                        key,
+                        &after.data,
+                        &rows,
+                        &touched,
+                        &peers,
+                    ) {
+                        return Some(conflict);
+                    }
+                }
+                _ => {}
             }
         }
         None

@@ -45,6 +45,41 @@ type {{ .TypeName }} struct {
 	{{ toGoName .Name }} {{ .StructType }} `json:"{{ .Name }}{{ if not .IsRequired }},omitempty{{ end }}"`
 	{{- end }}
 }
+{{- range .Fields }}
+{{- if .VariantByFunc }}
+
+// {{ .VariantByFunc }} is the value of {{ .Name }}'s sibling on entity, which
+// names the member of its variant union the column holds (D149).
+func {{ .VariantByFunc }}(entity *{{ $p.TypeName }}) string {
+	{{ .VariantByBody }}
+}
+
+// {{ .JSONUnionDecoder }} decodes {{ .Name }} as the member by, its sibling's
+// value, names (D149), as every other reader of the row does.
+func {{ .JSONUnionDecoder }}(raw []byte, by string) ({{ .ValueGoType }}, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var wrapper types.{{ .IRType }}Wrapper
+	if err := wrapper.UnmarshalVariantJSON(by, raw); err != nil {
+		return nil, err
+	}
+	return wrapper.Value, nil
+}
+{{- else if and .IsJSONField .IsUnion }}
+
+func {{ .JSONUnionDecoder }}(raw []byte) ({{ .ValueGoType }}, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var wrapper types.{{ .IRType }}Wrapper
+	if err := wrapper.UnmarshalJSON(raw); err != nil {
+		return nil, err
+	}
+	return wrapper.Value, nil
+}
+{{- end }}
+{{- end }}
 
 // {{ .TypeName }}Filter finds rows of the {{ .Relation }} view: each member set is a
 // condition, all of them ANDed, AllOf ANDs its filters' conditions with them
@@ -621,7 +656,8 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 {{- define "projectionPostCopy" }}
 {{- range $member := . }}
 {{- $f := $member.Field }}
-{{- if and $f.IsJSONField $f.IsUnion }}
+{{- if $f.VariantByFunc }}
+{{- else if and $f.IsJSONField $f.IsUnion }}
 		if len(temp{{ toGoName $f.Name }}) > 0 {
 			decoded, err := {{ $f.JSONUnionDecoder }}(temp{{ toGoName $f.Name }})
 			if err != nil {
@@ -680,6 +716,18 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 			result.{{ toGoName $f.Name }} = *temp{{ toGoName $f.Name }}
 		}
 		{{- end }}
+{{- end }}
+{{- end }}
+{{- range $member := . }}
+{{- $f := $member.Field }}
+{{- if $f.VariantByFunc }}
+		if len(temp{{ toGoName $f.Name }}) > 0 {
+			decoded, err := {{ $f.JSONUnionDecoder }}(temp{{ toGoName $f.Name }}, {{ $f.VariantByFunc }}(result))
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode JSON field {{ $f.Name }}: %w", err)
+			}
+			result.{{ toGoName $f.Name }} = decoded
+		}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -95,7 +95,7 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 	checkTableCreateBehaviors(schema, in, r)
 	reg := in.registry()
 	for _, m := range ops {
-		checkTableOperation(schema, db, reg, m.set, m.op, r)
+		checkTableOperation(schema, db, in, reg, m.set, m.op, r)
 		refuseSQLiteMergeRoutes(schema, in, dbName, m.set.Name+"."+m.op.Name, m.op, r)
 	}
 	// Each operation the loader filled documents itself (D111).
@@ -231,7 +231,28 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 }
 
 // checkTableOperation is checkTableOperations for one operation.
-func checkTableOperation(schema *ir.Schema, db *tableDatabase, reg *registry.Registry, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
+func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *registry.Registry, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
+	variantUnion := func(name string) *ir.UnionDef {
+		if u := schema.Unions[name]; u.IsVariant() {
+			return u
+		}
+		if db != nil && db.schema != nil {
+			if u := db.schema.Unions[name]; u.IsVariant() {
+				return u
+			}
+		}
+		if u := in.ExternalUnions[name]; u.IsVariant() {
+			return u
+		}
+		for _, depName := range sortedTypeNames(in.DependencySchemas) {
+			if dep := in.DependencySchemas[depName]; dep != nil {
+				if u := dep.Unions[name]; u.IsVariant() {
+					return u
+				}
+			}
+		}
+		return nil
+	}
 	owner := set.Name + "." + op.Name
 	failed := len(r.Errors)
 
@@ -396,7 +417,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, reg *registry.Reg
 		}
 	}
 
-	checkResultView(owner, result, r)
+	checkResultView(owner, result, variantUnion, r)
 	if kind == ir.TableOperationMerge && (len(op.TableOperation.By) > 0 || len(parents) > 0) {
 		// A merge reaches both rows, which no row rule or parent holds to
 		// one caller or one parent (D147).
@@ -437,7 +458,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, reg *registry.Reg
 		}
 		input, inputName = view, arg.Name
 		var hasBehaviors bool
-		starts, hasBehaviors = checkBodyView(owner, kind, input, parentOf, callerSets, r)
+		starts, hasBehaviors = checkBodyView(owner, kind, input, variantUnion, parentOf, callerSets, r)
 		if kind == ir.TableOperationCreate && hasBehaviors {
 			behaviors = behaviorops.CreateBehaviorMembers(input.source, reg)
 		}
@@ -488,14 +509,23 @@ func relationKeys(model *sqlutil.TableModel) string {
 }
 
 // checkResultView holds a result's view to what a handler can fill: every
-// field reads a column.
-func checkResultView(owner string, result *tableView, r *Result) {
+// field reads a column, and any variant field is accompanied by its
+// discriminator sibling (D149).
+func checkResultView(owner string, result *tableView, variantUnion func(string) *ir.UnionDef, r *Result) {
+	hasField := make(map[string]bool, len(result.view.Fields))
+	for _, f := range result.view.Fields {
+		hasField[f.Name] = true
+	}
 	for _, f := range result.view.Fields {
 		switch {
 		case f.Virtual:
 			r.errorf("", "%s: its result %s has the @virtual field %s, which no column of %s holds and no implementation of a @tableOperation fills; leave the field out of the view, or write the operation by hand", owner, result.view.Name, f.Name, result.source.Name)
 		case result.column(f.Name) == nil:
 			r.errorf("", "%s: its result %s has the field %s, which the repository of %s reads no column for", owner, result.view.Name, f.Name, result.source.Name)
+		default:
+			if u := variantUnion(f.TypeRef.Name); u.IsVariant() && !hasField[u.By] {
+				r.errorf("", "%s: its result %s selects the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, result.view.Name, f.Name, u.Name, u.By, u.By)
+			}
 		}
 	}
 }
@@ -694,8 +724,12 @@ func viewMember(c *sqlutil.ColumnModel) string {
 // handler reaches by the Workflow's transition; it returns those members,
 // in the view's order. An update's may not: a row changes state through
 // the Workflow's operations.
-func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[string]bool, r *Result) ([]string, bool) {
+func checkBodyView(owner, kind string, body *tableView, variantUnion func(string) *ir.UnionDef, parents, callerSets map[string]bool, r *Result) ([]string, bool) {
 	set := map[string]bool{}
+	hasField := make(map[string]bool, len(body.view.Fields))
+	for _, f := range body.view.Fields {
+		hasField[f.Name] = true
+	}
 	var starts []string
 	hasBehaviors := false
 	behaviorsType := behaviorops.CreateBehaviorsType(body.source.Name)
@@ -714,6 +748,14 @@ func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[
 			continue
 		}
 		set[f.Name] = true
+		if u := variantUnion(f.TypeRef.Name); u.IsVariant() {
+			if !hasField[u.By] {
+				r.errorf("", "%s: its body %s sets the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, body.view.Name, f.Name, u.Name, u.By, u.By)
+			}
+			if kind == ir.TableOperationUpdate {
+				r.errorf("", "%s: its body %s sets the variant field %s (%s); a generated PATCH updates columns independently and cannot validate %s against the row's existing %s; leave %s out of the update body, or write the operation by hand (D149)", owner, body.view.Name, f.Name, u.Name, f.Name, u.By, f.Name)
+			}
+		}
 		use, anchors := body.source.FieldBehavior(column.Field)
 		if anchors && use.Name == ir.WorkflowBehavior && kind == ir.TableOperationCreate && column.Relation == "" {
 			// The state the row starts in (D109): the create moves the
@@ -754,6 +796,13 @@ func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[
 		}
 	}
 	if kind != ir.TableOperationCreate {
+		if kind == ir.TableOperationUpdate {
+			for _, sf := range body.source.Fields {
+				if u := variantUnion(sf.TypeRef.Name); u.IsVariant() && hasField[u.By] {
+					r.errorf("", "%s: its body %s sets %s, the discriminator of %s's variant field %s (%s); a generated PATCH updates columns independently and cannot keep %s valid when %s changes; leave %s out of the update body, or write the operation by hand (D149)", owner, body.view.Name, u.By, body.source.Name, sf.Name, u.Name, sf.Name, u.By, u.By)
+				}
+			}
+		}
 		return nil, false
 	}
 	var missing []string

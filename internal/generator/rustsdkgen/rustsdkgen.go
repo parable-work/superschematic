@@ -1445,6 +1445,34 @@ func annotateUnionValidators(output *SDKOutput, apiOutput *apigen.APIOutput, typ
 		}
 		return ""
 	}
+	var containsUnion func(typeName string, seen map[string]bool) bool
+	containsUnion = func(typeName string, seen map[string]bool) bool {
+		if _, ok := apiOutput.TypeUnions[typeName]; ok {
+			return true
+		}
+		if seen[typeName] {
+			return false
+		}
+		seen[typeName] = true
+		for _, field := range apiOutput.TypeFields[typeName] {
+			if containsUnion(field.Type, seen) {
+				return true
+			}
+		}
+		return false
+	}
+	objectValidatorOf := func(typeName string) string {
+		if _, isUnion := apiOutput.TypeUnions[typeName]; isUnion {
+			return ""
+		}
+		if !containsUnion(typeName, map[string]bool{}) {
+			return ""
+		}
+		if fn := "validate_" + codegen.ToSnakeCase(typeName); validators[fn] {
+			return fn
+		}
+		return ""
+	}
 	// Every endpoint, the members' included.
 	var endpoints []*EndpointInfo
 	for n := range output.Namespaces {
@@ -1461,14 +1489,32 @@ func annotateUnionValidators(output *SDKOutput, apiOutput *apigen.APIOutput, typ
 	for _, endpoint := range endpoints {
 		for a := range endpoint.ScalarArgs {
 			arg := &endpoint.ScalarArgs[a]
-			if arg.UnionValidator = validatorOf(arg.typeName); arg.UnionValidator != "" {
+			fn := validatorOf(arg.typeName)
+			if fn == "" {
+				fn = objectValidatorOf(arg.typeName)
+			}
+			if arg.UnionValidator = fn; arg.UnionValidator != "" {
 				output.ChecksUnions = true
 			}
 		}
 		endpoint.InputUnionFields = nil
+		hasDirectVariant := false
 		for _, field := range endpoint.inputFields {
 			if fn := validatorOf(field.Type); fn != "" {
 				endpoint.InputUnionFields = append(endpoint.InputUnionFields, InputUnionField{Name: field.Name, Validator: fn, ArrayDepth: field.ArrayDepth(), IsMap: field.IsMap})
+				output.ChecksUnions = true
+			} else if _, isUnion := apiOutput.TypeUnions[field.Type]; isUnion {
+				// A variant union field's validator takes its sibling beside it,
+				// so validate the containing input type as a whole below.
+				hasDirectVariant = true
+			} else if fn := objectValidatorOf(field.Type); fn != "" {
+				endpoint.InputUnionFields = append(endpoint.InputUnionFields, InputUnionField{Name: field.Name, Validator: fn, ArrayDepth: field.ArrayDepth(), IsMap: field.IsMap})
+				output.ChecksUnions = true
+			}
+		}
+		if hasDirectVariant && endpoint.InputSchemaName != "" {
+			if fn := "validate_" + codegen.ToSnakeCase(endpoint.InputSchemaName); validators[fn] {
+				endpoint.InputUnionFields = append(endpoint.InputUnionFields, InputUnionField{Name: "", Validator: fn})
 				output.ChecksUnions = true
 			}
 		}

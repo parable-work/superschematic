@@ -242,6 +242,40 @@ types:
       - name: status
         typeRef: { name: Status }
         required: true
+  # VerifyOutcome is the verify arm of StepOutcome (D149).
+  VerifyOutcome:
+    name: VerifyOutcome
+    role: APIInput
+    fields:
+      - name: passed
+        typeRef: { name: boolean }
+        required: true
+      - name: score
+        typeRef: { name: number }
+        validateMin: 0
+  # ReviewOutcome is the review arm of StepOutcome (D149).
+  ReviewOutcome:
+    name: ReviewOutcome
+    role: APIInput
+    fields:
+      - name: verdict
+        typeRef: { name: string }
+        required: true
+        validateMinLength: 3
+      - name: notes
+        typeRef: { name: string }
+        validateMaxLength: 20
+  # VariantStep holds a variant union field discriminated by its sibling kind
+  # (D149).
+  VariantStep:
+    name: VariantStep
+    role: APIInput
+    fields:
+      - name: kind
+        typeRef: { name: StepKind }
+        required: true
+      - name: outcome
+        typeRef: { name: StepOutcome }
   # The probes, one union a field, each request setting one, and an enum
   # and a duration outside any union.
   Probe:
@@ -254,6 +288,8 @@ types:
         typeRef: { name: Status, isArray: true }
       - name: ticket
         typeRef: { name: Ticket }
+      - name: step
+        typeRef: { name: VariantStep }
       - name: wait
         typeRef: { name: Temporal.Duration }
       - name: waits
@@ -281,7 +317,25 @@ enums:
         serializedAs: open
       - name: Closed
         serializedAs: closed
+  # What a VariantStep does, which picks the shape of its outcome (D149).
+  StepKind:
+    name: StepKind
+    values:
+      - name: Verify
+        serializedAs: verify
+      - name: Review
+        serializedAs: review
+      - name: Note
+        serializedAs: note
 unions:
+  # A step's outcome in the shape its sibling kind picks (D149).
+  StepOutcome:
+    name: StepOutcome
+    types: [VerifyOutcome, ReviewOutcome]
+    by: kind
+    arms:
+      verify: VerifyOutcome
+      review: ReviewOutcome
   # An enum status or a z text.
   EnumCase:
     name: EnumCase

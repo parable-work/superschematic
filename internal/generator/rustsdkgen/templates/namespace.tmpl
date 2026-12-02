@@ -392,7 +392,11 @@ pub struct {{.FilesStructName}} {
         // The input's union fields are validated as the members the unions pick.
         let mut union_failures = Vec::new();
 {{- range .InputUnionFields}}
+{{- if .Name}}
         runtime::collect_union_errors("{{.Name}}", input_value.get("{{.Name}}"), {{.ArrayDepth}}, {{.IsMap}}, types::validators::{{.Validator}}, &mut union_failures)?;
+{{- else}}
+        runtime::collect_union_errors("", Some(&input_value), 0, false, types::validators::{{.Validator}}, &mut union_failures)?;
+{{- end}}
 {{- end}}
         runtime::refuse_union_failures(union_failures)?;
 {{- end}}

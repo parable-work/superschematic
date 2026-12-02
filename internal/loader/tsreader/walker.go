@@ -65,6 +65,13 @@ type walker struct {
 	// fields so composite defaults can validate serialized enum values.
 	externalEnums map[string]*ir.EnumDef
 
+	// externalUnions collects compiler-resolved dependency variant unions used
+	// by local fields or operations so checkVariants can verify them at load
+	// time (D149). externalUnionOwners tracks the declaring package of each
+	// entry to detect bare-name collisions across dependencies.
+	externalUnions      map[string]*ir.UnionDef
+	externalUnionOwners map[string]string
+
 	// relationTargets holds the class declaration each Relation field names,
 	// so applySource can flatten the types an @source target relates to.
 	relationTargets map[*ir.FieldDef]*astNode
@@ -96,21 +103,23 @@ type walker struct {
 
 func newWalker(sp *serviceProgram, cfg *SchemaConfig, schema *ir.Schema, packages *packageIndex, reg *registry.Registry) *walker {
 	return &walker{
-		checker:         sp.checker(),
-		packages:        packages,
-		schema:          schema,
-		cfg:             cfg,
-		sp:              sp,
-		servicePath:     sp.servicePath,
-		reg:             reg,
-		classFields:     make(map[*astNode][]*ir.FieldDef),
-		classUses:       make(map[*astNode][]fieldUse),
-		classImplements: make(map[*astNode][]fieldUse),
-		classBundles:    make(map[*astNode][]bundleUse),
-		imports:         make(map[string]map[string]bool),
-		externals:       make(map[string]bool),
-		externalTypes:   make(map[string]*ir.TypeDef),
-		externalEnums:   make(map[string]*ir.EnumDef),
+		checker:             sp.checker(),
+		packages:            packages,
+		schema:              schema,
+		cfg:                 cfg,
+		sp:                  sp,
+		servicePath:         sp.servicePath,
+		reg:                 reg,
+		classFields:         make(map[*astNode][]*ir.FieldDef),
+		classUses:           make(map[*astNode][]fieldUse),
+		classImplements:     make(map[*astNode][]fieldUse),
+		classBundles:        make(map[*astNode][]bundleUse),
+		imports:             make(map[string]map[string]bool),
+		externals:           make(map[string]bool),
+		externalTypes:       make(map[string]*ir.TypeDef),
+		externalEnums:       make(map[string]*ir.EnumDef),
+		externalUnions:      make(map[string]*ir.UnionDef),
+		externalUnionOwners: make(map[string]string),
 
 		relationTargets: make(map[*ir.FieldDef]*astNode),
 
@@ -1675,6 +1684,10 @@ func (w *walker) resolveDetached(decl *astNode) []*ir.FieldDef {
 	for name := range w.externalEnums {
 		enums[name] = true
 	}
+	unions := make(map[string]bool, len(w.externalUnions))
+	for name := range w.externalUnions {
+		unions[name] = true
+	}
 	errs := len(w.errs)
 	prevSuppress := w.suppressRecording
 	w.suppressRecording = true
@@ -1699,6 +1712,12 @@ func (w *walker) resolveDetached(decl *astNode) []*ir.FieldDef {
 	for name := range w.externalEnums {
 		if !enums[name] {
 			delete(w.externalEnums, name)
+		}
+	}
+	for name := range w.externalUnions {
+		if !unions[name] {
+			delete(w.externalUnions, name)
+			delete(w.externalUnionOwners, name)
 		}
 	}
 	return fields

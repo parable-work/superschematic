@@ -1,13 +1,7 @@
 {
   "kind": "General",
   "name": "Step",
-  "description": "A step an engine runs with the core's Constants and Variants and no extension: its kind is set at create and never changes, and its result has the shape its kind gives it, a VerifyResult for a verify step and a ReviewResult for a review, and none for a note.",
-  "scalars": {
-    "Generic.JSON": {
-      "name": "Generic.JSON",
-      "languagePrimitive": "object"
-    }
-  },
+  "description": "A step with the core's Constants and a discriminated-union variant field (D149): its kind is set at create and never changes, and its result has the shape its kind gives it, a VerifyResult for a verify step and a ReviewResult for a review, and none for a note.",
   "enums": {
     "StepKind": {
       "name": "StepKind",
@@ -18,18 +12,28 @@
       ]
     }
   },
+  "unions": {
+    "StepResult": {
+      "name": "StepResult",
+      "types": ["VerifyResult", "ReviewResult"],
+      "by": "kind",
+      "arms": {
+        "verify": "VerifyResult",
+        "review": "ReviewResult"
+      }
+    }
+  },
   "types": {
     "Step": {
       "name": "Step",
       "role": "EmbeddedStruct",
       "behaviors": [
-        { "name": "Constants", "config": { "fields": ["kind"] } },
-        { "name": "Variants", "config": { "field": "result", "by": "kind", "types": { "verify": "VerifyResult", "review": "ReviewResult" } } }
+        { "name": "Constants", "config": { "fields": ["kind"] } }
       ],
       "fields": [
         { "name": "title", "typeRef": { "name": "string" }, "required": true },
         { "name": "kind", "typeRef": { "name": "StepKind" }, "required": true },
-        { "name": "result", "typeRef": { "name": "Generic.JSON" } }
+        { "name": "result", "typeRef": { "name": "StepResult" } }
       ]
     },
     "VerifyResult": {

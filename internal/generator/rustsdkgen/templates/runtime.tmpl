@@ -576,7 +576,12 @@ fn flatten_field_errors(path: &str, errors: &Value, failures: &mut Vec<String>) 
     match errors {
         Value::Object(fields) => {
             for (field, nested) in fields {
-                flatten_field_errors(&format!("{path}.{field}"), nested, failures);
+                let next = if path.is_empty() {
+                    field.clone()
+                } else {
+                    format!("{path}.{field}")
+                };
+                flatten_field_errors(&next, nested, failures);
             }
         }
         Value::Array(items) => {

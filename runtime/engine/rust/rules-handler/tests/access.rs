@@ -657,3 +657,104 @@ fn permission_policy_filters_namespace_operations_by_schema_read_permission() {
         .expect("claimDeliveries");
     assert_eq!(schemas_in(&claimed, "claimed"), vec!["Note"]);
 }
+
+#[test]
+fn blueprint_child_create_checks_write_access_on_child_type() {
+    let mut host = Guarded::new(json!("permission"));
+    let admin = Caller::new("admin", ["Run", "Step"]);
+    let step_doc = json!({
+        "name": "Step",
+        "behaviors": [
+            {"name": "Constants", "config": {"fields": ["stepKey"]}}
+        ],
+        "fields": [
+            {"name": "stepKey", "typeRef": {"name": "string"}, "required": true},
+            {"name": "title", "typeRef": {"name": "string"}, "required": true},
+            {"name": "run", "typeRef": {"name": "Run"}, "relation": {"type": "Run"}}
+        ]
+    });
+    let run_doc = json!({
+        "name": "Run",
+        "behaviors": [
+            {"name": "Blueprint", "config": {
+                "schema": "Step",
+                "parentLink": "run",
+                "keyField": "stepKey",
+                "steps": {"s1": {"data": {"title": "First"}}}
+            }}
+        ],
+        "fields": [
+            {"name": "name", "typeRef": {"name": "string"}, "required": true}
+        ]
+    });
+    for (name, doc) in [("Run", run_doc), ("Step", step_doc)] {
+        host.as_(&admin, &Request::Define { document: doc })
+            .expect("define");
+        host.as_(
+            &admin,
+            &Request::Publish {
+                type_name: name.into(),
+                discard: false,
+            },
+        )
+        .expect("publish");
+    }
+
+    // Caller may write Run (and read Step), but may NOT write Step.
+    let run_only = Caller::new("run-only", ["Run.write", "Run.read", "Step.read"]);
+    let refused = host
+        .as_(
+            &run_only,
+            &Request::Create {
+                type_name: "Run".into(),
+                data: object(json!({"name": "Blocked"})),
+                params: Map::new(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, Code::Forbidden);
+    assert_eq!(
+        refused.message,
+        "run-only may not write Step in namespace default"
+    );
+    let runs = host
+        .as_(
+            &admin,
+            &Request::List {
+                type_name: "Run".into(),
+                filter: Value::Null,
+                sort: Vec::new(),
+                limit: None,
+                cursor: None,
+            },
+        )
+        .expect("list runs");
+    assert_eq!(runs["items"].as_array().map(Vec::len), Some(0));
+
+    // Caller with both Run.write and Step.write succeeds.
+    let writer = Caller::new("writer", ["Run.write", "Step.write"]);
+    let created = host
+        .as_(
+            &writer,
+            &Request::Create {
+                type_name: "Run".into(),
+                data: object(json!({"name": "Allowed"})),
+                params: Map::new(),
+            },
+        )
+        .expect("allowed");
+    assert_eq!(created["name"], "Allowed");
+    let steps = host
+        .as_(
+            &admin,
+            &Request::List {
+                type_name: "Step".into(),
+                filter: Value::Null,
+                sort: Vec::new(),
+                limit: None,
+                cursor: None,
+            },
+        )
+        .expect("list steps");
+    assert_eq!(steps["items"].as_array().map(Vec::len), Some(1));
+}

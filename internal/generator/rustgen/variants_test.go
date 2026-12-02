@@ -1,9 +1,11 @@
 package rustgen
 
 import (
+	_ "embed"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,9 @@ import (
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
+
+//go:embed testdata/orm/variant_field.rs
+var variantFieldORMTest string
 
 // TestGeneratedVariantFieldDecodesTheMemberItsSiblingNames builds the crate
 // of fixture-variant-field-db and runs a test in it (D149): Step reads its
@@ -150,5 +155,26 @@ fn a_step_round_trips() {
 				t.Fatalf("cargo %s in %s failed: %v\n%s", args[0], filepath.Base(dir), err, combined)
 			}
 		}
+	}
+}
+
+// TestVariantFieldORMOnSQLiteAndPostgres generates fixture-variant-field-db's
+// Rust crate with both sqlite and postgres ORM repositories and runs
+// testdata/orm/variant_field.rs: StepRow deserialization through StepRowWire,
+// SQLite round-trips (always), and Postgres round-trips when
+// SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL is set.
+func TestVariantFieldORMOnSQLiteAndPostgres(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compiled variant ORM check in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not found, skipping variant ORM check")
+	}
+	out := runRepositoriesOnBoth(t, cargo, "fixture-variant-field-db", "variant_field", variantFieldORMTest)
+	if os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL") == "" {
+		t.Log("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL is unset: the Postgres half did not run")
+	} else if !regexp.MustCompile(`the repositories ran on Postgres`).Match(out) {
+		t.Errorf("the Postgres half did not run:\n%s", out)
 	}
 }

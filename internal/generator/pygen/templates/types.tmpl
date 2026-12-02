@@ -421,14 +421,14 @@ class {{.Name}}(BaseModel):
 {{- end}}
 {{- range $.VariantsOf .}}
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _read_{{.Attr}}_variant(cls, data: Any) -> Any:
+    def _read_{{.Attr}}_variant(cls, data: Any, handler: Any) -> Any:
         """Read {{.Key}} as the member of {{.Union}} its sibling {{.ByKey}}
         names (D149), as the Go, TypeScript and Rust decoders read it."""
-        from {{.Module}} import read_variant_field
+        from {{.Module}} import validate_variant_field
 
-        return read_variant_field("{{.Union}}", data, ("{{.Key}}", "{{.Attr}}"), ("{{.ByKey}}", "{{.ByAttr}}"))
+        return validate_variant_field(cls, "{{.Union}}", data, handler, ("{{.Key}}", "{{.Attr}}"), ("{{.ByKey}}", "{{.ByAttr}}"))
 {{- end}}
 {{- range .Fields}}
 {{- if $.ReadsUnion .}}

@@ -347,6 +347,117 @@ def read_variant_field(name: str, data: Any, field: Tuple[str, str], by: Tuple[s
     return {**data, key: read_variant_value(name, _variant_by(by_value), value)}
 
 
+def _variant_line_errors(exc: Any, prefix: Tuple[Any, ...] = ()) -> list:
+    """Convert a pydantic ValidationError's entries to InitErrorDetails under prefix."""
+    from pydantic_core import InitErrorDetails, PydanticCustomError
+
+    out = []
+    for err in exc.errors(include_url=False):
+        msg = str(err.get("msg", "invalid value")).replace("{", "{" * 2).replace("}", "}" * 2)
+        err_type = str(err.get("type", "value_error"))
+        out.append(
+            InitErrorDetails(
+                type=PydanticCustomError(err_type, msg),
+                loc=prefix + tuple(err.get("loc", ())),
+                input=err.get("input"),
+            )
+        )
+    return out
+
+
+def validate_variant_field(
+    cls: Any,
+    name: str,
+    data: Any,
+    handler: Any,
+    field: Tuple[str, str],
+    by: Tuple[str, str],
+) -> Any:
+    """Validate and decode a model's variant field (D149) in a wrap validator:
+    decodes the arm named by sibling (reporting member field errors under the
+    field's wire path), and when sibling names no arm alongside other field
+    errors (such as an invalid sibling enum) reports "variant" beside them."""
+    from pydantic import ValidationError as PydanticValidationError
+    from pydantic_core import InitErrorDetails, PydanticCustomError
+
+    if not isinstance(data, dict):
+        return handler(data)
+    key, value = _variant_field_value(data, field)
+    if key is None or value is None:
+        return handler(data)
+    _, by_value = _variant_field_value(data, by)
+    by_text = _variant_by(by_value)
+    members = _UNION_MEMBERS[name]
+    index = _VARIANT_ARMS[name].get(by_text) if by_text is not None else None
+    wire_key = field[0]
+    stripped = {k: v for k, v in data.items() if k != key}
+
+    if index is not None and not isinstance(value, members):
+        member_cls = members[index]
+        member_name = _READ_UNIONS[name].members[index].type_name
+        if not isinstance(value, dict):
+            line_errors = []
+            try:
+                handler(stripped)
+            except PydanticValidationError as exc:
+                for err in _variant_line_errors(exc):
+                    if err["loc"] != (wire_key,):
+                        line_errors.append(err)
+            line_errors.append(
+                InitErrorDetails(
+                    type=PydanticCustomError("type", "expected an object"),
+                    loc=(wire_key,),
+                    input=value,
+                )
+            )
+            raise PydanticValidationError.from_exception_data(cls.__name__, line_errors)
+        try:
+            decoded = member_cls.from_dict_non_strict(value)
+            if not _reads_type(member_name, value):
+                raise ValueError(f"{name}: the payload does not read as {member_name}, which its sibling names")
+        except PydanticValidationError as member_exc:
+            line_errors = []
+            try:
+                handler(stripped)
+            except PydanticValidationError as exc:
+                for err in _variant_line_errors(exc):
+                    if err["loc"] != (wire_key,):
+                        line_errors.append(err)
+            line_errors.extend(_variant_line_errors(member_exc, (wire_key,)))
+            raise PydanticValidationError.from_exception_data(cls.__name__, line_errors)
+        return handler({**data, key: decoded})
+
+    if index is None:
+        try:
+            handler(stripped)
+        except PydanticValidationError as exc:
+            line_errors = [err for err in _variant_line_errors(exc) if err["loc"] != (wire_key,)]
+            line_errors.append(
+                InitErrorDetails(
+                    type=PydanticCustomError("variant", "holds a value its sibling names no member for"),
+                    loc=(wire_key,),
+                    input=value,
+                )
+            )
+            raise PydanticValidationError.from_exception_data(cls.__name__, line_errors)
+        try:
+            decoded = read_union_value(name, value)
+        except ValueError:
+            raise PydanticValidationError.from_exception_data(
+                cls.__name__,
+                [
+                    InitErrorDetails(
+                        type=PydanticCustomError("variant", "holds a value its sibling names no member for"),
+                        loc=(wire_key,),
+                        input=value,
+                    )
+                ],
+            )
+        return handler({**data, key: decoded})
+
+    return handler(data)
+
+
 def _construct_member(model: Any, payload: Dict[str, Any]) -> Any:
     """Build model from payload, a JSON object, without pydantic's own
     checks, its defaults filled in, so its validate_all reports every rule

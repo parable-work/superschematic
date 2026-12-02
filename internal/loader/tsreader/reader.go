@@ -226,10 +226,11 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *Sch
 		deps[dep.Name] = dep.Kind
 	}
 	in := &verify.Input{
-		Dependencies:  deps,
-		ImportSites:   w.importSites,
-		ExternalTypes: w.externalTypes,
-		ExternalEnums: w.externalEnums,
+		Dependencies:   deps,
+		ImportSites:    w.importSites,
+		ExternalTypes:  w.externalTypes,
+		ExternalEnums:  w.externalEnums,
+		ExternalUnions: w.externalUnions,
 	}
 	return schema, cfg, in, nil
 }

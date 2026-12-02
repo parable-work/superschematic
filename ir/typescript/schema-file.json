@@ -3831,56 +3831,6 @@
           "if": {
             "properties": {
               "name": {
-                "const": "Variants"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "config": {
-                "additionalProperties": false,
-                "properties": {
-                  "by": {
-                    "description": "The type's own string or enum field, by JSON key, whose value picks the type.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "field": {
-                    "description": "The type's own field the variants type, by JSON key: a Generic.JSON field, or one of a scalar whose values are JSON objects.",
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "types": {
-                    "additionalProperties": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "description": "By a value of by, the type of the schema document, besides the instance type, that field holds while by holds the value.",
-                    "maxProperties": 256,
-                    "minProperties": 1,
-                    "propertyNames": {
-                      "minLength": 1
-                    },
-                    "type": "object"
-                  }
-                },
-                "required": [
-                  "field",
-                  "by",
-                  "types"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "config"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "name": {
                 "const": "Workflow"
               }
             }
@@ -4065,7 +4015,6 @@
             "StateRules",
             "Stock",
             "Timers",
-            "Variants",
             "Workflow"
           ],
           "type": "string"

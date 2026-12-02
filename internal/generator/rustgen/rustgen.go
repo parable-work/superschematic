@@ -613,7 +613,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		return nil, err
 	}
 	output.UsesHashMap, output.UsesBTreeMap, output.UsesOrderedJSONMap = mapUse(output.Types)
-	output.UsesUnions = hasUnionFields(output.Types)
+	output.UsesUnions = hasUnionFields(output.Types) || (output.ORM != nil && output.ORM.HasVariants)
 	output.HasOptionalJSONFields = hasOptionalJSONFields(output.Types)
 	for _, t := range output.Types {
 		output.HasVariants = output.HasVariants || len(t.Variants) > 0

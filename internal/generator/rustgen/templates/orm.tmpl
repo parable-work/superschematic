@@ -111,6 +111,9 @@ use crate::unions::*;
 {{.}}
 {{- end}}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+{{- if .RowWireName}}
+#[serde(try_from = "{{.RowWireName}}")]
+{{- end}}
 pub struct {{.Type}}Row {
 {{- range .Row}}
 {{- with rustDoc .Doc 1}}
@@ -122,6 +125,47 @@ pub struct {{.Type}}Row {
     pub {{.Name}}: {{.Type}},
 {{- end}}
 }
+{{- if .RowWireName}}
+
+/// `{{.Type}}Row` as it is read: each variant field (D149) held as JSON, which
+/// `TryFrom` decodes as the member its sibling names.
+#[derive(Deserialize)]
+struct {{.RowWireName}} {
+{{- range .RowWire}}
+{{- if or .Default .Rename}}
+    #[serde({{if .Default}}default{{end}}{{if and .Default .Rename}}, {{end}}{{if .Rename}}rename = "{{escapeString .Rename}}"{{end}})]
+{{- end}}
+    {{.Name}}: {{.Type}},
+{{- end}}
+}
+
+impl TryFrom<{{.RowWireName}}> for {{.Type}}Row {
+    type Error = serde_json::Error;
+
+    fn try_from(wire: {{.RowWireName}}) -> Result<Self, Self::Error> {
+{{- range .RowVariants}}
+{{- if .Required}}
+        let {{.Field}} = {{.Union}}::from_variant(variant_by(&wire.{{.By}}).as_deref(), wire.{{.Field}})?;
+{{- else}}
+        let {{.Field}} = match wire.{{.Field}} {
+            Some(value) if !value.is_null() => Some({{.Union}}::from_variant(variant_by(&wire.{{.By}}).as_deref(), value)?),
+            _ => None,
+        };
+{{- end}}
+{{- end}}
+        Ok(Self {
+{{- $table := .}}
+{{- range .Row}}
+{{- if $table.IsRowVariant .Name}}
+            {{.Name}},
+{{- else}}
+            {{.Name}}: wire.{{.Name}},
+{{- end}}
+{{- end}}
+        })
+    }
+}
+{{- end}}
 {{- if not .ReadOnly}}
 
 /// What a create of a row of `{{.Type}}` sets; a member left unset takes its
@@ -170,6 +214,18 @@ pub struct {{.Type}}Filter {
 {{- end}}
 }
 {{end}}
+{{- if .ORM.HasVariants}}
+/// The string a variant field's sibling holds (D149), which names the
+/// field's member: an enum's value or the text itself, and None for any
+/// other value or none.
+fn variant_by<T: Serialize>(by: &T) -> Option<String> {
+    match serde_json::to_value(by) {
+        Ok(serde_json::Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+{{end -}}
 {{- range .ORM.Queries}}
 {{- $q := .}}
 {{- with .Page}}
