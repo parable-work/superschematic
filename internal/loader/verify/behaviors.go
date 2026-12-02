@@ -120,7 +120,7 @@ func checkTypeBehaviors(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool
 				r.errorf(td.Owner, "type %s: %s", td.Name, err)
 			}
 		} else if ref.Name == "Derived" && !ref.FieldAnchored() && !ref.Implements {
-			checkDerivedInputs(td, ref.Config, r)
+			checkDerivedInputs(schema, td, ref.Config, r)
 		}
 		if ref.FieldAnchored() || ref.Implements {
 			uses[id] = behavior
@@ -554,7 +554,7 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 // a deriver sends its inputs to a model outside the engine, and a secret
 // never leaves it (D74). The engine refuses the same at define; this
 // refuses it at build, before anything deploys.
-func checkDerivedInputs(td *ir.TypeDef, config json.RawMessage, r *Result) {
+func checkDerivedInputs(schema *ir.Schema, td *ir.TypeDef, config json.RawMessage, r *Result) {
 	var parsed struct {
 		Fields map[string]struct {
 			From []string `json:"from"`
@@ -563,14 +563,37 @@ func checkDerivedInputs(td *ir.TypeDef, config json.RawMessage, r *Result) {
 	if json.Unmarshal(config, &parsed) != nil {
 		return
 	}
-	secret := map[string]bool{}
-	for _, field := range td.Fields {
-		if field != nil && field.Secret {
-			secret[field.Name] = true
-			if field.JSONTag != "" {
-				secret[field.JSONTag] = true
+	isSecretField := func(t *ir.TypeDef, name string) bool {
+		for _, field := range t.Fields {
+			if field != nil && field.Secret && (field.Name == name || (field.JSONTag != "" && field.JSONTag == name)) {
+				return true
 			}
 		}
+		return false
+	}
+	isSecretInput := func(input string) bool {
+		if !strings.Contains(input, ".") {
+			return isSecretField(td, input)
+		}
+		segments := strings.Split(input, ".")
+		cur := td
+		for _, seg := range segments[:len(segments)-1] {
+			var next *ir.TypeDef
+			for _, field := range cur.Fields {
+				if field == nil || field.TypeRef.IsArray {
+					continue
+				}
+				if field.Name == seg || (field.JSONTag != "" && field.JSONTag == seg) {
+					next = schema.Types[field.TypeRef.Name]
+					break
+				}
+			}
+			if next == nil {
+				return false
+			}
+			cur = next
+		}
+		return isSecretField(cur, segments[len(segments)-1])
 	}
 	names := make([]string, 0, len(parsed.Fields))
 	for name := range parsed.Fields {
@@ -579,7 +602,7 @@ func checkDerivedInputs(td *ir.TypeDef, config json.RawMessage, r *Result) {
 	slices.Sort(names)
 	for _, name := range names {
 		for _, input := range parsed.Fields[name].From {
-			if secret[input] {
+			if isSecretInput(input) {
 				r.errorf(td.Owner, "type %s: Derived field %s is derived from %s, which is secret: a secret never goes to a model", td.Name, name, input)
 			}
 		}

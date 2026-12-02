@@ -726,7 +726,7 @@ impl<'a> Handler<'a> {
             &superschematic_rules::Answers::new(),
         ) {
             Step::Done(Outcome::Refused(refusal)) => Err(refusal),
-            Step::Done(Outcome::Changed(_)) => Ok(()),
+            Step::Done(Outcome::Changed(_)) => crate::publish::derived_own_secret_check(model),
             other => Err(Refusal::internal(format!(
                 "the define check of {} asked for {other:?}",
                 model.name

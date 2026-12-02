@@ -723,12 +723,17 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 		return nil, err
 	}
 	// A table a use reads beside its own row's (registry.BehaviorReads:
-	// Recurrence's holidays and relative target, D152) that composes no
-	// behavior is in the layout read-only, so an adapter answers the core's
-	// reads of its rows.
+	// Recurrence's holidays and relative target, D152; and Derived's
+	// linked-row input target tables, D73/#650) that composes no behavior
+	// is in the layout read-only, so an adapter answers the core's reads
+	// of its rows.
 	for _, td := range sqlutil.TableTypes(schema) {
 		for _, ref := range td.TableBehaviors() {
-			for _, name := range registry.BehaviorReads(ref.Name, ref.Config) {
+			reads := registry.BehaviorReads(ref.Name, ref.Config)
+			if ref.Name == "Derived" {
+				reads = append(reads, derivedReadTables(schema, td, ref.Config)...)
+			}
+			for _, name := range reads {
 				if layout.Types[name] != nil {
 					continue
 				}
@@ -744,6 +749,60 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	// validates requirement rows at write time (#625).
 	attachRequirementValidators(schema, layout)
 	return layout, nil
+}
+
+// derivedReadTables returns every target table reached by dotted to-one
+// relation paths in a Derived use's `from` inputs (single-hop and
+// multi-hop), in deterministic order, so BehaviorReads exposes them as
+// read-only tables in the layout when they compose no behaviors of their
+// own (D73, #650).
+func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var config struct {
+		Fields map[string]struct {
+			From []string `json:"from"`
+		} `json:"fields"`
+	}
+	if json.Unmarshal(raw, &config) != nil || len(config.Fields) == 0 {
+		return nil
+	}
+	fieldNames := make([]string, 0, len(config.Fields))
+	for name := range config.Fields {
+		fieldNames = append(fieldNames, name)
+	}
+	slices.Sort(fieldNames)
+	var out []string
+	for _, name := range fieldNames {
+		for _, input := range config.Fields[name].From {
+			if !strings.Contains(input, ".") {
+				continue
+			}
+			segments := strings.Split(input, ".")
+			cur := td
+			for _, seg := range segments[:len(segments)-1] {
+				if seg == "" || cur == nil {
+					break
+				}
+				var target string
+				for _, fd := range cur.Fields {
+					if fd != nil && !fd.Owned() && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) && fd.Name == seg {
+						target = fd.TypeRef.Name
+						break
+					}
+				}
+				if target == "" {
+					break
+				}
+				if !slices.Contains(out, target) {
+					out = append(out, target)
+				}
+				cur = schema.Types[target]
+			}
+		}
+	}
+	return out
 }
 
 // attachRequirementValidators records on each table targeted by an Approvals

@@ -1,11 +1,12 @@
 //! Derived, own fields a model outside the core fills (D73), ported from
 //! the engine's `derived.rs` with its rules and words. The config names
-//! own fields, each with the own fields it is derived from, an instruction
-//! and a model label, and optionally the states of the type's Workflow it
-//! is derived in. The core calls no model: a deriver holding the config's
-//! permission pulls what is stale (`staleDerivations`, an operation of the
-//! table as a whole), asks its model, and settles the answers
-//! (`settleDerivations`) with the hash it pulled.
+//! own fields, each with the inputs it is derived from (own fields or
+//! dotted to-one relation paths), an instruction and a model label, and
+//! optionally the states of the type's Workflow it is derived in. The core
+//! calls no model: a deriver holding the config's permission pulls what is
+//! stale (`staleDerivations`, an operation of the table as a whole), asks
+//! its model, and settles the answers (`settleDerivations`) with the hash
+//! it pulled.
 //!
 //! A derived value is an own field, typed by the table: the field's JSON
 //! Schema, which the host gives in the type's spec ([`FieldSpec`]'s
@@ -71,9 +72,9 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, ValidationIssue,
-    Veto, View,
+    key_of, Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
+    FieldSpec, GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef,
+    ValidationIssue, Veto, View,
 };
 
 use crate::declared;
@@ -133,13 +134,46 @@ const MAX_MODEL_ID: usize = 200;
 const CONFIG_KEYS: [&str; 3] = ["fields", "maxAttempts", "permission"];
 const FIELD_KEYS: [&str; 4] = ["from", "instruction", "model", "states"];
 
+/// One input a derived field reads: an own field of the row, or a field
+/// reached through one or more to-one relations (`customer.tier`,
+/// `customer.org.name`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DerivedInput {
+    /// An own field of the row (`subject`).
+    Own(String),
+    /// A field reached through one or more to-one relations, starting from
+    /// an own relation column on this type.
+    Linked {
+        /// The full declared input path (`customer.tier`).
+        path: String,
+        /// This type's own foreign-key field (`customerId`).
+        key_field: String,
+        /// The first relation's target type (`Customer`).
+        target_type: String,
+        /// Any intermediate to-one relation names after the first hop.
+        hops: Vec<String>,
+        /// The own field read on the final target type (`tier`).
+        field: String,
+    },
+}
+
+impl DerivedInput {
+    /// Whether this input reads through a to-one relation.
+    pub fn is_linked(&self) -> bool {
+        matches!(self, DerivedInput::Linked { .. })
+    }
+}
+
 /// One derived field of a Derived config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DerivedField {
     /// The own field the value is written to.
     pub name: String,
-    /// The own fields the value is derived from, in the config's order.
+    /// The own fields or dotted relation paths the value is derived from,
+    /// in the config's order.
     pub from: Vec<String>,
+    /// The parsed inputs corresponding to `from`, in the config's order.
+    pub inputs: Vec<DerivedInput>,
     /// What the model is asked.
     pub instruction: String,
     /// The label of the model, which the core only compares.
@@ -152,6 +186,13 @@ pub struct DerivedField {
     pub output: Value,
     /// The field's IR type's name, which a refusal of its value names.
     pub type_name: String,
+}
+
+impl DerivedField {
+    /// Whether any of this field's inputs reads through a relation.
+    pub fn has_linked(&self) -> bool {
+        self.inputs.iter().any(DerivedInput::is_linked)
+    }
 }
 
 /// Derived's config, with its defaults filled in.
@@ -174,11 +215,16 @@ impl DerivedConfig {
         self.fields.iter().find(|field| field.name == name)
     }
 
+    /// Whether any derived field reads an input through a relation.
+    pub fn has_linked(&self) -> bool {
+        self.fields.iter().any(DerivedField::has_linked)
+    }
+
     /// Reads a config held to the declaration's configSchema, in the schema
-    /// loader's words, and to the type: every derived field and input an
-    /// own field of the type, no field derived from itself or from another
-    /// derived field, none Constants keeps, and each field's states the
-    /// type's Workflow's.
+    /// loader's words, and to the type: every derived field an own field of
+    /// the type, each input either an own field or a dotted to-one relation
+    /// path, no field derived from itself or from another derived field,
+    /// none Constants keeps, and each field's states the type's Workflow's.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<DerivedConfig, ConfigError> {
         let issues = config_issues(raw);
         if !issues.is_empty() {
@@ -206,22 +252,9 @@ impl DerivedConfig {
                 .into());
             }
             let from = strings(entry.get("from"));
+            let mut parsed_inputs = Vec::with_capacity(from.len());
             for input in &from {
-                if input == name {
-                    return Err(format!("fields: {name} is derived from itself").into());
-                }
-                if given.contains_key(input) {
-                    return Err(format!(
-                        "fields: {name} is derived from {input}, which is derived too"
-                    )
-                    .into());
-                }
-                if !own.iter().any(|field| &field.name == input) {
-                    return Err(format!(
-                        "fields: {name} is derived from {input}, which {type_name} does not have"
-                    )
-                    .into());
-                }
+                parsed_inputs.push(parse_input(type_name, own, given, name, input)?);
             }
             let states = entry.get("states").map(|states| strings(Some(states)));
             if let Some(named) = &states {
@@ -251,6 +284,7 @@ impl DerivedConfig {
             fields.push(DerivedField {
                 name: name.to_owned(),
                 from,
+                inputs: parsed_inputs,
                 instruction: text(entry, "instruction"),
                 model: text(entry, "model"),
                 states,
@@ -268,6 +302,124 @@ impl DerivedConfig {
             status,
         })
     }
+}
+
+fn relation_names(own: &[FieldSpec]) -> String {
+    let names: Vec<&str> = own
+        .iter()
+        .filter_map(|field| field.relation.as_ref().map(|rel| rel.name.as_str()))
+        .collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn parse_input(
+    type_name: &str,
+    own: &[FieldSpec],
+    given: &Map<String, Value>,
+    name: &str,
+    input: &str,
+) -> Result<DerivedInput, ConfigError> {
+    if !input.contains('.') {
+        if input == name {
+            return Err(format!("fields: {name} is derived from itself").into());
+        }
+        if given.contains_key(input) {
+            return Err(
+                format!("fields: {name} is derived from {input}, which is derived too").into(),
+            );
+        }
+        if !own.iter().any(|field| field.name == input) {
+            return Err(format!(
+                "fields: {name} is derived from {input}, which {type_name} does not have"
+            )
+            .into());
+        }
+        return Ok(DerivedInput::Own(input.to_owned()));
+    }
+    let segments: Vec<&str> = input.split('.').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(format!(
+            "fields: {name} is derived from {input}, which is not a valid relation path"
+        )
+        .into());
+    }
+    let rel_segments = &segments[..segments.len() - 1];
+    let leaf = segments[segments.len() - 1];
+    let first = rel_segments[0];
+    let Some(rel_field) = own.iter().find(|field| {
+        field
+            .relation
+            .as_ref()
+            .is_some_and(|relation| relation.name == first)
+    }) else {
+        return Err(format!(
+            "fields: {name} is derived from {input}: {first} is not a to-one relation of {type_name} (its relations: {})",
+            relation_names(own)
+        )
+        .into());
+    };
+    let first_target = rel_field
+        .relation
+        .as_ref()
+        .map(|relation| relation.type_name.as_str())
+        .unwrap_or_default();
+    // Follow any hops that stay on this type so self-referencing paths are
+    // held to this type's own fields and derived fields at define time.
+    let mut current_type = first_target;
+    let mut stayed_on_self = true;
+    for hop in &rel_segments[1..] {
+        if current_type != type_name {
+            stayed_on_self = false;
+            break;
+        }
+        let Some(hop_field) = own.iter().find(|field| {
+            field
+                .relation
+                .as_ref()
+                .is_some_and(|relation| relation.name == *hop)
+        }) else {
+            return Err(format!(
+                "fields: {name} is derived from {input}: {hop} is not a to-one relation of {type_name} (its relations: {})",
+                relation_names(own)
+            )
+            .into());
+        };
+        current_type = hop_field
+            .relation
+            .as_ref()
+            .map(|relation| relation.type_name.as_str())
+            .unwrap_or_default();
+    }
+    if stayed_on_self && current_type == type_name {
+        if leaf == name {
+            return Err(format!(
+                "fields: {name} is derived from {input}, which cycles back to itself"
+            )
+            .into());
+        }
+        if given.contains_key(leaf) {
+            return Err(
+                format!("fields: {name} is derived from {input}, which is derived too").into(),
+            );
+        }
+        if !own.iter().any(|field| field.name == leaf) {
+            return Err(format!(
+                "fields: {name} is derived from {input}: {type_name} has no field {leaf}"
+            )
+            .into());
+        }
+    }
+    Ok(DerivedInput::Linked {
+        path: input.to_owned(),
+        key_field: rel_field.name.clone(),
+        target_type: first_target.to_owned(),
+        hops: rel_segments[1..].iter().map(|s| (*s).to_owned()).collect(),
+        field: leaf.to_owned(),
+    })
 }
 
 /// Derived: own fields a model outside the core fills.
@@ -403,8 +555,13 @@ impl Behavior for Derived {
                 _ => subject.clone(),
             }
         };
+        let config = cx.config();
         let rows = cx.sub_rows(DERIVATIONS)?;
-        for field in &cx.config().fields {
+        if config.has_linked() {
+            let fields: Vec<&DerivedField> = config.fields.iter().collect();
+            prefetch_linked(cx, &fields, &[&own])?;
+        }
+        for field in &config.fields {
             let written = !values::equal(before.get(&field.name), own.get(&field.name))
                 && !(create && !values::held(&own, &field.name));
             let by = written.then(|| writer(&field.name)).filter(|by| by != NAME);
@@ -426,6 +583,37 @@ impl Behavior for Derived {
         fields.insert(FIELDS.into(), Value::Object(fields_of(config, rows)));
         fields.insert(STALE.into(), Value::Array(stale_of(config, rows)));
         fields
+    }
+
+    // When any derived field reads inputs from linked rows, recompute stale
+    // against the linked rows' current values.
+    fn read_view(&self, view: &View<'_, DerivedConfig>) -> Hook<Map<String, Value>> {
+        let config = view.config();
+        if !config.has_linked() {
+            return Ok(Map::new());
+        }
+        let own = view.own();
+        let rows = view.sub_rows(DERIVATIONS)?;
+        let fields: Vec<&DerivedField> = config.fields.iter().collect();
+        prefetch_linked(view, &fields, &[&own])?;
+        let mut stale = Vec::new();
+        for field in &config.fields {
+            let Some(sub) = rows.iter().find(|row| row.key == field.name) else {
+                continue;
+            };
+            let effective = if field.has_linked() {
+                let live = source_hash_for(view, field, &own)?;
+                Derivation::of(sub).with_source(live)
+            } else {
+                Derivation::of(sub)
+            };
+            if effective.stale() {
+                stale.push(Value::from(field.name.as_str()));
+            }
+        }
+        let mut out = Map::new();
+        out.insert(STALE.into(), Value::Array(stale));
+        Ok(out)
     }
 }
 
@@ -453,6 +641,19 @@ impl Derivation {
         }
     }
 
+    // Reconciles the stored derivation with the live source hash computed
+    // from current inputs (including linked rows): if the hash moved since
+    // the row was last written, attempts and forced reset while keeping
+    // any human override and last settled hash.
+    fn with_source(mut self, live: Option<String>) -> Self {
+        if self.source != live {
+            self.source = live;
+            self.attempts = 0;
+            self.forced = false;
+        }
+        self
+    }
+
     fn overridden(&self) -> bool {
         self.overridden_at.is_some()
     }
@@ -476,10 +677,11 @@ impl Derivation {
 }
 
 // refresh brings one field's sub-table row in line with the row's own
-// fields: its source hash, a new one clearing the attempts, the failure and
-// rederive's force, and the override a write gives. A row first made for a
-// field the row already holds, when the use reaches a row that predates it,
-// counts as overridden by `existing`. It writes only what moved.
+// fields and linked inputs: its source hash, a new one clearing the
+// attempts, the failure and rederive's force, and the override a write
+// gives. A row first made for a field the row already holds, when the use
+// reaches a row that predates it, counts as overridden by `existing`. It
+// writes only what moved.
 fn refresh(
     cx: &Cx<'_, DerivedConfig>,
     field: &DerivedField,
@@ -488,7 +690,7 @@ fn refresh(
     by: Option<&str>,
     predates: bool,
 ) -> Hook<()> {
-    let source = source_hash(field, own);
+    let source = source_hash_for(cx, field, own)?;
     let now = cx.now();
     let Some(found) = found else {
         let overridden = by
@@ -533,12 +735,22 @@ fn refresh(
 // derivations sub-table, writing only a flag that moved.
 fn sync_flags(cx: &Cx<'_, DerivedConfig>) -> Hook<()> {
     let config = cx.config();
+    let own = cx.own();
     let rows = cx.sub_rows(DERIVATIONS)?;
+    if config.has_linked() {
+        let fields: Vec<&DerivedField> = config.fields.iter().collect();
+        prefetch_linked(cx, &fields, &[&own])?;
+    }
     let mut has_stale = false;
     let mut has_failed = false;
     for field in &config.fields {
         if let Some(sub) = rows.iter().find(|row| row.key == field.name) {
-            let held = Derivation::of(sub);
+            let held = if field.has_linked() {
+                let live = source_hash_for(cx, field, &own)?;
+                Derivation::of(sub).with_source(live)
+            } else {
+                Derivation::of(sub)
+            };
             if held.wanted(config.max_attempts) {
                 has_stale = true;
             }
@@ -602,7 +814,240 @@ fn stale_of(config: &DerivedConfig, rows: &[SubRow]) -> Vec<Value> {
         .collect()
 }
 
-// inputs is a field's inputs that hold a value, in its from's order.
+// prefetch_linked batches the host reads (target rows and, for multi-hop
+// paths, intermediate type specs) needed to resolve every linked input of
+// `fields` across `rows`, one round per hop.
+fn prefetch_linked(
+    view: &View<'_, DerivedConfig>,
+    fields: &[&DerivedField],
+    rows: &[&Map<String, Value>],
+) -> Hook<()> {
+    let linked: Vec<(&str, &str, &[String])> = fields
+        .iter()
+        .flat_map(|field| field.inputs.iter())
+        .filter_map(|input| match input {
+            DerivedInput::Linked {
+                key_field,
+                target_type,
+                hops,
+                ..
+            } => Some((key_field.as_str(), target_type.as_str(), hops.as_slice())),
+            DerivedInput::Own(_) => None,
+        })
+        .collect();
+    if linked.is_empty() || rows.is_empty() {
+        return Ok(());
+    }
+    let self_type = view.type_name();
+    let self_key = view.key();
+    let push_row = |reads: &mut Vec<ReadRequest>, type_name: &str, key: &str| {
+        if type_name == self_type && self_key == Some(key) {
+            return;
+        }
+        let req = ReadRequest::row(type_name, key);
+        if !reads.contains(&req) {
+            reads.push(req);
+        }
+    };
+    let push_spec = |reads: &mut Vec<ReadRequest>, type_name: &str| {
+        if type_name == self_type {
+            return;
+        }
+        let req = ReadRequest::spec(type_name);
+        if !reads.contains(&req) {
+            reads.push(req);
+        }
+    };
+
+    let mut reads = Vec::new();
+    let mut max_hops = 0_usize;
+    for &(key_field, target_type, hops) in &linked {
+        if !hops.is_empty() {
+            max_hops = max_hops.max(hops.len());
+            push_spec(&mut reads, target_type);
+        }
+        for own in rows {
+            if let Some(key) = own.get(key_field).and_then(key_of) {
+                push_row(&mut reads, target_type, &key);
+            }
+        }
+    }
+    if !reads.is_empty() {
+        view.read_many(&reads)?;
+    }
+
+    for step in 0..max_hops {
+        let mut next_reads = Vec::new();
+        for &(key_field, target_type, hops) in &linked {
+            if hops.len() <= step {
+                continue;
+            }
+            for own in rows {
+                let Some(mut key) = own.get(key_field).and_then(key_of) else {
+                    continue;
+                };
+                let mut current_type = target_type.to_owned();
+                let Some(mut row) = view.row_of(&current_type, &key)? else {
+                    continue;
+                };
+                let mut ok = true;
+                for hop in &hops[..step] {
+                    let Some(spec) = view.read_spec(&current_type)? else {
+                        ok = false;
+                        break;
+                    };
+                    let Some(rel_field) = spec.relation(hop) else {
+                        ok = false;
+                        break;
+                    };
+                    let Some(rel) = &rel_field.relation else {
+                        ok = false;
+                        break;
+                    };
+                    let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
+                        ok = false;
+                        break;
+                    };
+                    current_type = rel.type_name.clone();
+                    key = next_key;
+                    let Some(next_row) = view.row_of(&current_type, &key)? else {
+                        ok = false;
+                        break;
+                    };
+                    row = next_row;
+                }
+                if !ok {
+                    continue;
+                }
+                let Some(spec) = view.read_spec(&current_type)? else {
+                    continue;
+                };
+                let Some(rel_field) = spec.relation(&hops[step]) else {
+                    continue;
+                };
+                let Some(rel) = &rel_field.relation else {
+                    continue;
+                };
+                let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
+                    continue;
+                };
+                if step + 1 < hops.len() {
+                    push_spec(&mut next_reads, &rel.type_name);
+                }
+                push_row(&mut next_reads, &rel.type_name, &next_key);
+            }
+        }
+        if !next_reads.is_empty() {
+            view.read_many(&next_reads)?;
+        }
+    }
+    Ok(())
+}
+
+// resolve_linked_value follows a to-one relation chain from `own` to the
+// target row's leaf own field; None when any foreign key is null/absent,
+// any target row or spec is missing, or the leaf field holds no value.
+fn resolve_linked_value(
+    view: &View<'_, DerivedConfig>,
+    own: &Map<String, Value>,
+    key_field: &str,
+    target_type: &str,
+    hops: &[String],
+    leaf: &str,
+) -> Hook<Option<Value>> {
+    let Some(mut key) = own.get(key_field).and_then(key_of) else {
+        return Ok(None);
+    };
+    let mut current_type = target_type.to_owned();
+    let Some(mut row) = view.row_of(&current_type, &key)? else {
+        return Ok(None);
+    };
+    for hop in hops {
+        let Some(spec) = view.read_spec(&current_type)? else {
+            return Ok(None);
+        };
+        let Some(rel_field) = spec.relation(hop) else {
+            return Ok(None);
+        };
+        let Some(rel) = &rel_field.relation else {
+            return Ok(None);
+        };
+        let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
+            return Ok(None);
+        };
+        current_type = rel.type_name.clone();
+        key = next_key;
+        let Some(next_row) = view.row_of(&current_type, &key)? else {
+            return Ok(None);
+        };
+        row = next_row;
+    }
+    Ok(values::held(&row.own, leaf).then(|| row.own[leaf].clone()))
+}
+
+// resolve_inputs is a field's inputs (own and linked) that hold a value,
+// keyed by their declared `from` paths in config order.
+fn resolve_inputs(
+    view: &View<'_, DerivedConfig>,
+    field: &DerivedField,
+    own: &Map<String, Value>,
+) -> Hook<Map<String, Value>> {
+    let mut out = Map::new();
+    for input in &field.inputs {
+        match input {
+            DerivedInput::Own(name) => {
+                if values::held(own, name) {
+                    out.insert(name.clone(), own[name.as_str()].clone());
+                }
+            }
+            DerivedInput::Linked {
+                path,
+                key_field,
+                target_type,
+                hops,
+                field: leaf,
+            } => {
+                if let Some(value) =
+                    resolve_linked_value(view, own, key_field, target_type, hops, leaf)?
+                {
+                    out.insert(path.clone(), value);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+// hash_of_inputs is the hash a value is derived under: the SHA-256 of the
+// model, the instruction, the output and the inputs, as JSON.stringify
+// writes them, as the engine hashed them. Inputs that all hold nothing
+// want no value.
+fn hash_of_inputs(field: &DerivedField, input_values: &Map<String, Value>) -> Option<String> {
+    if input_values.is_empty() {
+        return None;
+    }
+    let text = stringify(&json!([
+        field.model,
+        field.instruction,
+        field.output,
+        Value::Object(input_values.clone())
+    ]));
+    let digest = Sha256::digest(text.as_bytes());
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+// source_hash_for resolves all inputs (own and linked) of `field` on `own`
+// and computes its source hash.
+fn source_hash_for(
+    view: &View<'_, DerivedConfig>,
+    field: &DerivedField,
+    own: &Map<String, Value>,
+) -> Hook<Option<String>> {
+    let input_values = resolve_inputs(view, field, own)?;
+    Ok(hash_of_inputs(field, &input_values))
+}
+
+// inputs is a field's own inputs that hold a value, in its from's order.
 fn inputs(field: &DerivedField, own: &Map<String, Value>) -> Map<String, Value> {
     field
         .from
@@ -612,23 +1057,10 @@ fn inputs(field: &DerivedField, own: &Map<String, Value>) -> Map<String, Value> 
         .collect()
 }
 
-// source_hash is the hash a value is derived under: the SHA-256 of the
-// model, the instruction, the output and the inputs, as JSON.stringify
-// writes them, as the engine hashed them. Inputs that all hold nothing
-// want no value.
+// source_hash is the hash of an own-only field's inputs.
+#[cfg(test)]
 fn source_hash(field: &DerivedField, own: &Map<String, Value>) -> Option<String> {
-    let inputs = inputs(field, own);
-    if inputs.is_empty() {
-        return None;
-    }
-    let text = stringify(&json!([
-        field.model,
-        field.instruction,
-        field.output,
-        Value::Object(inputs)
-    ]));
-    let digest = Sha256::digest(text.as_bytes());
-    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    hash_of_inputs(field, &inputs(field, own))
 }
 
 // require refuses a caller without the config's permission, in the
@@ -727,16 +1159,19 @@ fn scan<T>(
     cx: &Cx<'_, DerivedConfig>,
     flag: &str,
     request: &ListRequest,
-    pick: impl Fn(&DerivedField, &str, &Row, &SubRow) -> Option<T>,
+    prefetch: bool,
+    pick: impl Fn(&DerivedField, &str, &Row, &SubRow) -> Hook<Option<T>>,
 ) -> Hook<(Vec<T>, Option<String>)> {
     let config = cx.config();
     let (type_name, use_id) = (cx.type_name(), cx.use_id());
+    let all_fields: Vec<&DerivedField> = config.fields.iter().collect();
     let mut found: Vec<(String, String, T)> = Vec::new();
     let take = |found: &mut Vec<(String, String, T)>,
                 key: &str,
                 row: &Row,
                 rows: &[SubRow],
-                after: Option<&str>| {
+                after: Option<&str>|
+     -> Hook<()> {
         let mut passed = after.is_none();
         for field in &config.fields {
             if !passed {
@@ -746,16 +1181,20 @@ fn scan<T>(
             let Some(sub) = rows.iter().find(|sub| sub.key == field.name) else {
                 continue;
             };
-            if let Some(item) = pick(field, key, row, sub) {
+            if let Some(item) = pick(field, key, row, sub)? {
                 found.push((key.to_owned(), field.name.clone(), item));
             }
         }
+        Ok(())
     };
     let mut after = None;
     if let Some(cursor) = &request.after {
         if let Some(row) = cx.read_row(type_name, &cursor.key)? {
             let rows = cx.read_sub_rows(type_name, &cursor.key, use_id, DERIVATIONS)?;
-            take(&mut found, &cursor.key, row, rows, Some(&cursor.field));
+            if prefetch {
+                prefetch_linked(cx, &all_fields, &[&row.own])?;
+            }
+            take(&mut found, &cursor.key, row, rows, Some(&cursor.field))?;
         }
         after = Some(cursor.key.clone());
     }
@@ -769,9 +1208,119 @@ fn scan<T>(
                 .map(|keyed| ReadRequest::sub_rows(type_name, &keyed.key, use_id, DERIVATIONS))
                 .collect();
             cx.read_many(&reads)?;
+            if prefetch {
+                let owns: Vec<&Map<String, Value>> =
+                    page.rows.iter().map(|keyed| &keyed.row.own).collect();
+                prefetch_linked(cx, &all_fields, &owns)?;
+            }
             for keyed in &page.rows {
                 let rows = cx.sub_rows_of(type_name, &keyed.key, use_id, DERIVATIONS)?;
-                take(&mut found, &keyed.key, &keyed.row, &rows, None);
+                take(&mut found, &keyed.key, &keyed.row, &rows, None)?;
+            }
+        }
+        match (page.more, page.rows.last()) {
+            (true, Some(last)) => after = Some(last.key.clone()),
+            _ => break,
+        }
+    }
+    let more = found.len() > request.limit;
+    found.truncate(request.limit);
+    let next = more
+        .then(|| found.last().map(|(key, field, _)| cursor_of(key, field)))
+        .flatten();
+    Ok((found.into_iter().map(|(_, _, item)| item).collect(), next))
+}
+
+// scan_stale_linked scans every live row of the table (with its
+// derivations sub-table attached) when any candidate derived field reads
+// from linked rows, so updates on a target table surface staleness
+// immediately without requiring a write on the owning row.
+fn scan_stale_linked(
+    cx: &Cx<'_, DerivedConfig>,
+    request: &ListRequest,
+    only: Option<&str>,
+) -> Hook<(Vec<Value>, Option<String>)> {
+    let config = cx.config();
+    let (type_name, use_id) = (cx.type_name(), cx.use_id());
+    let candidates: Vec<&DerivedField> = config
+        .fields
+        .iter()
+        .filter(|field| only.is_none_or(|only| only == field.name))
+        .collect();
+    let mut found: Vec<(String, String, Value)> = Vec::new();
+    let take = |found: &mut Vec<(String, String, Value)>,
+                key: &str,
+                row: &Row,
+                rows: &[SubRow],
+                after: Option<&str>|
+     -> Hook<()> {
+        let mut passed = after.is_none();
+        for field in &config.fields {
+            if !passed {
+                passed = after == Some(field.name.as_str());
+                continue;
+            }
+            if only.is_some_and(|only| only != field.name)
+                || !in_states(field, status_on(config, row))
+            {
+                continue;
+            }
+            let Some(sub) = rows.iter().find(|sub| sub.key == field.name) else {
+                continue;
+            };
+            let input_values = resolve_inputs(cx, field, &row.own)?;
+            let live = hash_of_inputs(field, &input_values);
+            let effective = Derivation::of(sub).with_source(live);
+            if !effective.wanted(config.max_attempts) {
+                continue;
+            }
+            found.push((
+                key.to_owned(),
+                field.name.clone(),
+                json!({
+                    "id": key,
+                    "field": field.name,
+                    "sourceHash": effective.source,
+                    "attempt": effective.attempts + 1,
+                    "instruction": field.instruction,
+                    "model": field.model,
+                    "inputs": Value::Object(input_values),
+                    "output": field.output,
+                }),
+            ));
+        }
+        Ok(())
+    };
+
+    let mut after = None;
+    if let Some(cursor) = &request.after {
+        if let Some(row) = cx.read_row(type_name, &cursor.key)? {
+            let rows = cx.read_sub_rows(type_name, &cursor.key, use_id, DERIVATIONS)?;
+            if !rows.is_empty() {
+                prefetch_linked(cx, &candidates, &[&row.own])?;
+                take(&mut found, &cursor.key, row, rows, Some(&cursor.field))?;
+            }
+        }
+        after = Some(cursor.key.clone());
+    }
+    let tables = [TableRef::new(use_id, DERIVATIONS)];
+    let empty = Map::new();
+    while found.len() <= request.limit {
+        let page = cx.read_rows(type_name, &empty, &tables, after.as_deref())?;
+        if !page.rows.is_empty() {
+            let owns: Vec<&Map<String, Value>> = page
+                .rows
+                .iter()
+                .filter(|keyed| !keyed.table(use_id, DERIVATIONS).is_empty())
+                .map(|keyed| &keyed.row.own)
+                .collect();
+            prefetch_linked(cx, &candidates, &owns)?;
+            for keyed in &page.rows {
+                let rows = keyed.table(use_id, DERIVATIONS);
+                if rows.is_empty() {
+                    continue;
+                }
+                take(&mut found, &keyed.key, &keyed.row, rows, None)?;
             }
         }
         match (page.more, page.rows.last()) {
@@ -799,15 +1348,26 @@ fn stale_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> 
     let request = list_request(cx, STALE_DERIVATIONS, params)?;
     let only = params.get("field").and_then(Value::as_str);
     let config = cx.config();
-    let (items, next) = scan(cx, HAS_STALE, &request, |field, key, row, sub| {
+    if only.is_some_and(|name| config.field(name).is_none()) {
+        return Ok(page_json(Vec::new(), None));
+    }
+    let scan_all = match only {
+        Some(name) => config.field(name).is_some_and(DerivedField::has_linked),
+        None => config.has_linked(),
+    };
+    if scan_all {
+        let (items, next) = scan_stale_linked(cx, &request, only)?;
+        return Ok(page_json(items, next));
+    }
+    let (items, next) = scan(cx, HAS_STALE, &request, false, |field, key, row, sub| {
         let held = Derivation::of(sub);
         if only.is_some_and(|only| only != field.name)
             || !held.wanted(config.max_attempts)
             || !in_states(field, status_on(config, row))
         {
-            return None;
+            return Ok(None);
         }
-        Some(json!({
+        Ok(Some(json!({
             "id": key,
             "field": field.name,
             "sourceHash": held.source,
@@ -816,7 +1376,7 @@ fn stale_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> 
             "model": field.model,
             "inputs": Value::Object(inputs(field, &row.own)),
             "output": field.output,
-        }))
+        })))
     })?;
     Ok(page_json(items, next))
 }
@@ -827,20 +1387,31 @@ fn failed_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value>
     require(cx, "list")?;
     let request = list_request(cx, FAILED_DERIVATIONS, params)?;
     let config = cx.config();
-    let (items, next) = scan(cx, HAS_FAILED, &request, |field, key, _row, sub| {
-        let held = Derivation::of(sub);
-        if !held.failed(config.max_attempts) {
-            return None;
-        }
-        let mut item = Map::new();
-        item.insert("id".into(), Value::from(key));
-        item.insert("field".into(), Value::from(field.name.as_str()));
-        item.insert("attempts".into(), Value::from(held.attempts));
-        if let Some(failure) = sub.value("failure") {
-            item.insert("failure".into(), failure.clone());
-        }
-        Some(Value::Object(item))
-    })?;
+    let (items, next) = scan(
+        cx,
+        HAS_FAILED,
+        &request,
+        config.has_linked(),
+        |field, key, row, sub| {
+            let held = if field.has_linked() {
+                let live = source_hash_for(cx, field, &row.own)?;
+                Derivation::of(sub).with_source(live)
+            } else {
+                Derivation::of(sub)
+            };
+            if !held.failed(config.max_attempts) {
+                return Ok(None);
+            }
+            let mut item = Map::new();
+            item.insert("id".into(), Value::from(key));
+            item.insert("field".into(), Value::from(field.name.as_str()));
+            item.insert("attempts".into(), Value::from(held.attempts));
+            if let Some(failure) = sub.value("failure") {
+                item.insert("failure".into(), failure.clone());
+            }
+            Ok(Some(Value::Object(item)))
+        },
+    )?;
     Ok(page_json(items, next))
 }
 
@@ -911,6 +1482,17 @@ fn settle_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value>
         }
     }
     cx.read_many(&reads)?;
+    if config.has_linked() {
+        let mut loaded = Vec::new();
+        for (id, _) in &seen {
+            if let Some(row) = cx.row_of(type_name, id)? {
+                loaded.push(row.own);
+            }
+        }
+        let own_refs: Vec<&Map<String, Value>> = loaded.iter().collect();
+        let fields: Vec<&DerivedField> = config.fields.iter().collect();
+        prefetch_linked(cx, &fields, &own_refs)?;
+    }
     let mut skipped = Vec::new();
     let skip = |skipped: &mut Vec<Value>, id: &str, field: &str, reason: &str| {
         skipped.push(json!({"id": id, "field": field, "reason": reason}));
@@ -921,18 +1503,24 @@ fn settle_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value>
     for item in items {
         let (id, name) = (text_of(item, "id"), text_of(item, "field"));
         let presented = item.get("sourceHash").and_then(Value::as_str);
-        if config.field(name).is_none() {
+        let Some(field) = config.field(name) else {
             skip(&mut skipped, id, name, "not_derived");
             continue;
-        }
-        if cx.row_of(type_name, id)?.is_none() {
+        };
+        let Some(row) = cx.row_of(type_name, id)? else {
             skip(&mut skipped, id, name, "not_found");
             continue;
-        }
+        };
         let rows = cx.sub_rows_of(type_name, id, use_id, DERIVATIONS)?;
-        let Some(held) = rows.iter().find(|row| row.key == name).map(Derivation::of) else {
+        let Some(sub) = rows.iter().find(|row| row.key == name) else {
             skip(&mut skipped, id, name, "not_found");
             continue;
+        };
+        let held = if field.has_linked() {
+            let live = source_hash_for(cx, field, &row.own)?;
+            Derivation::of(sub).with_source(live)
+        } else {
+            Derivation::of(sub)
         };
         // An override outlasts a moved hash, so it is the reason given.
         if held.overridden() {
@@ -1116,19 +1704,32 @@ fn settle_refusal(refusal: &Refusal) -> Option<(String, Map<String, Value>, bool
     }
 }
 
+struct CountedAttempt {
+    name: String,
+    source: Option<String>,
+    moved: bool,
+    attempts: i64,
+    failure: Option<Value>,
+}
+
 // applyDerived writes derived values to the row's own fields, attributed to
 // Derived with each one's confidence, and settles their derivations; an
 // entry that counts an attempt (settleDerivations') counts it.
 fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
     require(cx, "apply")?;
     let config = cx.config();
+    let own = cx.own();
     let rows = cx.sub_rows(DERIVATIONS)?;
+    if config.has_linked() {
+        let fields: Vec<&DerivedField> = config.fields.iter().collect();
+        prefetch_linked(cx, &fields, &[&own])?;
+    }
     let row = row_of(cx);
     let mut patch = Map::new();
     let mut attribution = Map::new();
     let mut issues = Vec::new();
-    let mut settled: Vec<(String, Option<Value>)> = Vec::new();
-    let mut counted: Vec<(String, i64, Option<Value>)> = Vec::new();
+    let mut settled: Vec<(String, Option<String>, Option<Value>)> = Vec::new();
+    let mut counted: Vec<CountedAttempt> = Vec::new();
     for (name, item) in entries(params) {
         let Some(field) = config.field(name) else {
             return Err(cx.veto(
@@ -1136,17 +1737,28 @@ fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
                     .with_code("not_derived"),
             ));
         };
-        let held = rows
-            .iter()
-            .find(|row| row.key == name)
-            .map(Derivation::of)
-            .unwrap_or_default();
+        let (stored, held) = match rows.iter().find(|row| row.key == name) {
+            Some(sub) => {
+                let stored = Derivation::of(sub);
+                let held = if field.has_linked() {
+                    let live = source_hash_for(cx, field, &own)?;
+                    stored.clone().with_source(live)
+                } else {
+                    stored.clone()
+                };
+                (stored, held)
+            }
+            None => (Derivation::default(), Derivation::default()),
+        };
         if let Some(attempt) = item.get(ATTEMPT) {
-            counted.push((
-                name.to_owned(),
-                held.attempts + 1,
-                attempt.get("failure").cloned(),
-            ));
+            let moved = stored.source != held.source;
+            counted.push(CountedAttempt {
+                name: name.to_owned(),
+                source: held.source.clone(),
+                moved,
+                attempts: held.attempts + 1,
+                failure: attempt.get("failure").cloned(),
+            });
             continue;
         }
         if held.overridden() {
@@ -1191,7 +1803,11 @@ fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
             entry.insert("confidence".into(), confidence.clone());
         }
         attribution.insert(name.to_owned(), Value::Object(entry));
-        settled.push((name.to_owned(), item.get("confidence").cloned()));
+        settled.push((
+            name.to_owned(),
+            held.source.clone(),
+            item.get("confidence").cloned(),
+        ));
     }
     if !issues.is_empty() {
         return Err(Refusal::invalid_instance(cx.type_name(), issues).into());
@@ -1200,12 +1816,12 @@ fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
         cx.update_attributed(&Value::Object(patch), &Value::Object(attribution))?;
     }
     let subject = cx.caller().subject.clone();
-    for (name, confidence) in &settled {
+    for (name, source, confidence) in &settled {
         let model = config.field(name).map(|field| field.model.clone());
-        let held = rows.iter().find(|row| &row.key == name);
-        let source = held.and_then(|row| row.value("sourceHash")).cloned();
+        let hash = source.clone().map_or(Value::Null, Value::from);
         let mut values = Map::new();
-        values.insert("settledHash".into(), source.unwrap_or(Value::Null));
+        values.insert("sourceHash".into(), hash.clone());
+        values.insert("settledHash".into(), hash);
         values.insert("model".into(), model.map_or(Value::Null, Value::from));
         values.insert(
             "confidence".into(),
@@ -1218,18 +1834,25 @@ fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
         values.insert("forced".into(), Value::Bool(false));
         cx.update_row(DERIVATIONS, name, values)?;
     }
-    for (name, attempts, failure) in counted {
+    for attempt in counted {
         let mut values = Map::new();
-        values.insert("attempts".into(), Value::from(attempts));
-        if let Some(failure) = failure {
+        values.insert("attempts".into(), Value::from(attempt.attempts));
+        if attempt.moved {
+            values.insert(
+                "sourceHash".into(),
+                attempt.source.map_or(Value::Null, Value::from),
+            );
+            values.insert("forced".into(), Value::Bool(false));
+            values.insert("failure".into(), attempt.failure.unwrap_or(Value::Null));
+        } else if let Some(failure) = attempt.failure {
             values.insert("failure".into(), failure);
         }
-        cx.update_row(DERIVATIONS, &name, values)?;
+        cx.update_row(DERIVATIONS, &attempt.name, values)?;
     }
     sync_flags(cx)?;
     let names: Vec<Value> = settled
         .into_iter()
-        .map(|(name, _)| Value::from(name))
+        .map(|(name, _, _)| Value::from(name))
         .collect();
     Ok(json!({ "settled": names }))
 }
@@ -1257,11 +1880,17 @@ fn rederive(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
     }
     let own = cx.own();
     let rows = cx.sub_rows(DERIVATIONS)?;
+    if config.has_linked() {
+        let fields: Vec<&DerivedField> = config.fields.iter().collect();
+        prefetch_linked(cx, &fields, &[&own])?;
+    }
     for name in &names {
         let Some(field) = config.field(name) else {
             continue;
         };
+        let source = source_hash_for(cx, field, &own)?;
         let mut values = Map::new();
+        values.insert("sourceHash".into(), source.map_or(Value::Null, Value::from));
         values.insert("overriddenBy".into(), Value::Null);
         values.insert("overriddenAt".into(), Value::Null);
         values.insert("attempts".into(), Value::from(0));
@@ -1270,17 +1899,28 @@ fn rederive(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
         if rows.iter().any(|row| &row.key == name) {
             cx.update_row(DERIVATIONS, name, values)?;
         } else {
-            values.insert(
-                "sourceHash".into(),
-                source_hash(field, &own).map_or(Value::Null, Value::from),
-            );
             values.retain(|_, value| !value.is_null());
             cx.insert_row(DERIVATIONS, name, values)?;
         }
     }
     sync_flags(cx)?;
     let rows = cx.sub_rows(DERIVATIONS)?;
-    Ok(json!({ "stale": stale_of(config, &rows) }))
+    let mut stale = Vec::new();
+    for field in &config.fields {
+        let Some(sub) = rows.iter().find(|row| row.key == field.name) else {
+            continue;
+        };
+        let effective = if field.has_linked() {
+            let live = source_hash_for(cx, field, &own)?;
+            Derivation::of(sub).with_source(live)
+        } else {
+            Derivation::of(sub)
+        };
+        if effective.stale() {
+            stale.push(Value::from(field.name.as_str()));
+        }
+    }
+    Ok(json!({ "stale": stale }))
 }
 
 // row_of names the row a message is about: its type and its key.
@@ -1928,18 +2568,68 @@ fn usage_issues(at: &str, value: &Value, issues: &mut Issues) {
 
 #[cfg(test)]
 mod tests {
+    use superschematic_rules::{TypeSpec, UseSpec};
+
     use super::*;
 
     fn field() -> DerivedField {
         DerivedField {
             name: "category".to_owned(),
             from: vec!["subject".to_owned(), "body".to_owned()],
+            inputs: vec![
+                DerivedInput::Own("subject".to_owned()),
+                DerivedInput::Own("body".to_owned()),
+            ],
             instruction: "Classify the request.".to_owned(),
             model: "standard".to_owned(),
             states: None,
             output: json!({"description": "A Category value", "enum": ["billing", "bug", "other", null], "type": ["string", "null"]}),
             type_name: "Category".to_owned(),
         }
+    }
+
+    fn ticket_spec() -> TypeSpec {
+        TypeSpec::new("Ticket")
+            .with_field(FieldSpec::new("subject", "Generic.String"))
+            .with_field(FieldSpec::new("body", "Generic.String"))
+            .with_field(FieldSpec::new("category", "Generic.String"))
+            .with_field(FieldSpec::new("summary", "Generic.String"))
+            .with_field(FieldSpec::relation(
+                "customerId",
+                "Generic.UUID",
+                "customer",
+                "Customer",
+            ))
+            .with_field(FieldSpec::relation(
+                "parentId",
+                "Generic.UUID",
+                "parent",
+                "Ticket",
+            ))
+    }
+
+    fn config_with_from(from: Value) -> Value {
+        json!({
+            "permission": "deriver",
+            "fields": {
+                "category": {
+                    "from": from,
+                    "instruction": "Classify the request.",
+                    "model": "standard"
+                },
+                "summary": {
+                    "from": ["subject"],
+                    "instruction": "Summarize the request.",
+                    "model": "fast"
+                }
+            }
+        })
+    }
+
+    fn parse_on(spec: &TypeSpec, raw: &Value) -> Result<DerivedConfig, ConfigError> {
+        let with_use = spec.clone().with(UseSpec::on_type(NAME, raw.clone()));
+        let target = ConfigTarget::new(&with_use, 0);
+        DerivedConfig::parse(raw, &target)
     }
 
     fn own(value: Value) -> Map<String, Value> {
@@ -2042,5 +2732,173 @@ mod tests {
             stringify(&json!({"b": 1.0, "2": [true, null, 0.5], "a": "x\n"})),
             "{\"2\":[true,null,0.5],\"b\":1,\"a\":\"x\\n\"}"
         );
+    }
+
+    #[test]
+    fn parse_accepts_single_hop_multi_hop_and_self_relation_inputs() {
+        let spec = ticket_spec();
+        let raw = config_with_from(json!([
+            "subject",
+            "customer.tier",
+            "customer.org.region",
+            "parent.subject",
+            "parent.parent.body"
+        ]));
+        let config = parse_on(&spec, &raw).expect("linked paths parse");
+        assert!(config.has_linked());
+        let category = config.field("category").expect("category field");
+        assert!(category.has_linked());
+        assert_eq!(
+            category.inputs,
+            vec![
+                DerivedInput::Own("subject".to_owned()),
+                DerivedInput::Linked {
+                    path: "customer.tier".to_owned(),
+                    key_field: "customerId".to_owned(),
+                    target_type: "Customer".to_owned(),
+                    hops: vec![],
+                    field: "tier".to_owned(),
+                },
+                DerivedInput::Linked {
+                    path: "customer.org.region".to_owned(),
+                    key_field: "customerId".to_owned(),
+                    target_type: "Customer".to_owned(),
+                    hops: vec!["org".to_owned()],
+                    field: "region".to_owned(),
+                },
+                DerivedInput::Linked {
+                    path: "parent.subject".to_owned(),
+                    key_field: "parentId".to_owned(),
+                    target_type: "Ticket".to_owned(),
+                    hops: vec![],
+                    field: "subject".to_owned(),
+                },
+                DerivedInput::Linked {
+                    path: "parent.parent.body".to_owned(),
+                    key_field: "parentId".to_owned(),
+                    target_type: "Ticket".to_owned(),
+                    hops: vec!["parent".to_owned()],
+                    field: "body".to_owned(),
+                },
+            ]
+        );
+        assert!(!config.field("summary").expect("summary").has_linked());
+    }
+
+    #[test]
+    fn parse_refuses_invalid_linked_paths() {
+        let spec = ticket_spec();
+        let cases = [
+            (
+                ".tier",
+                "fields: category is derived from .tier, which is not a valid relation path",
+            ),
+            (
+                "customer.",
+                "fields: category is derived from customer., which is not a valid relation path",
+            ),
+            (
+                "customer..tier",
+                "fields: category is derived from customer..tier, which is not a valid relation path",
+            ),
+            (
+                "account.tier",
+                "fields: category is derived from account.tier: account is not a to-one relation of Ticket (its relations: customer, parent)",
+            ),
+            (
+                "subject.len",
+                "fields: category is derived from subject.len: subject is not a to-one relation of Ticket (its relations: customer, parent)",
+            ),
+            (
+                "customerId.tier",
+                "fields: category is derived from customerId.tier: customerId is not a to-one relation of Ticket (its relations: customer, parent)",
+            ),
+            (
+                "parent.category",
+                "fields: category is derived from parent.category, which cycles back to itself",
+            ),
+            (
+                "parent.summary",
+                "fields: category is derived from parent.summary, which is derived too",
+            ),
+            (
+                "parent.missing",
+                "fields: category is derived from parent.missing: Ticket has no field missing",
+            ),
+            (
+                "parent.bogus.subject",
+                "fields: category is derived from parent.bogus.subject: bogus is not a to-one relation of Ticket (its relations: customer, parent)",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = parse_on(&spec, &config_with_from(json!([input])))
+                .expect_err(&format!("{input} must be refused"));
+            assert_eq!(err, ConfigError::from(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn with_source_resets_attempts_and_forced_only_when_hash_moves() {
+        let base = Derivation {
+            source: Some("h1".to_owned()),
+            settled: Some("h1".to_owned()),
+            overridden_by: None,
+            overridden_at: None,
+            attempts: 3,
+            forced: true,
+        };
+        assert_eq!(base.clone().with_source(Some("h1".to_owned())), base);
+        let moved = base.clone().with_source(Some("h2".to_owned()));
+        assert_eq!(moved.source.as_deref(), Some("h2"));
+        assert_eq!(moved.settled.as_deref(), Some("h1"));
+        assert_eq!(moved.attempts, 0);
+        assert!(!moved.forced);
+        assert!(moved.wanted(3));
+        assert!(!moved.failed(3));
+
+        let overridden = Derivation {
+            overridden_by: Some("alice".to_owned()),
+            overridden_at: Some(10),
+            ..base
+        };
+        let moved_overridden = overridden.with_source(Some("h2".to_owned()));
+        assert!(moved_overridden.overridden());
+        assert!(!moved_overridden.wanted(3));
+    }
+
+    #[test]
+    fn hash_of_inputs_hashes_linked_keys_and_ignores_absent_values() {
+        let linked_field = DerivedField {
+            name: "priority".to_owned(),
+            from: vec!["subject".to_owned(), "customer.tier".to_owned()],
+            inputs: vec![
+                DerivedInput::Own("subject".to_owned()),
+                DerivedInput::Linked {
+                    path: "customer.tier".to_owned(),
+                    key_field: "customerId".to_owned(),
+                    target_type: "Customer".to_owned(),
+                    hops: vec![],
+                    field: "tier".to_owned(),
+                },
+            ],
+            instruction: "Rank priority.".to_owned(),
+            model: "standard".to_owned(),
+            states: None,
+            output: json!({"type": ["string", "null"]}),
+            type_name: "Generic.String".to_owned(),
+        };
+        let gold = hash_of_inputs(
+            &linked_field,
+            &own(json!({"subject": "Outage", "customer.tier": "gold"})),
+        );
+        let bronze = hash_of_inputs(
+            &linked_field,
+            &own(json!({"subject": "Outage", "customer.tier": "bronze"})),
+        );
+        let own_only = hash_of_inputs(&linked_field, &own(json!({"subject": "Outage"})));
+        assert!(gold.is_some());
+        assert_ne!(gold, bronze);
+        assert_ne!(gold, own_only);
+        assert_eq!(hash_of_inputs(&linked_field, &Map::new()), None);
     }
 }

@@ -822,3 +822,510 @@ fn has_stale_and_has_failed_track_the_sub_table_and_scans_use_holding() {
     ));
     assert_eq!(flags(&host, "t1"), (Some(json!(false)), Some(json!(false))));
 }
+
+fn customer_spec() -> TypeSpec {
+    TypeSpec::new("Customer")
+        .with_field(FieldSpec::new("name", "string"))
+        .with_field(FieldSpec::new("tier", "string"))
+        .with_field(FieldSpec::relation("orgId", "string", "org", "Org"))
+}
+
+fn org_spec() -> TypeSpec {
+    TypeSpec::new("Org").with_field(FieldSpec::new("region", "string"))
+}
+
+fn linked_ticket(config: Value) -> TypeSpec {
+    TypeSpec::new("Ticket")
+        .with_field(FieldSpec::new("subject", "string"))
+        .with_field(FieldSpec::new("body", "string"))
+        .with_field(FieldSpec::new("category", "Category").with_schema(category()))
+        .with_field(FieldSpec::new("summary", "string").with_schema(text()))
+        .with_field(FieldSpec::relation(
+            "customerId",
+            "string",
+            "customer",
+            "Customer",
+        ))
+        .with_field(FieldSpec::relation(
+            "parentId", "string", "parent", "Ticket",
+        ))
+        .with(UseSpec::on_type(USE, config))
+}
+
+fn view_stale(host: &mut Host, key: &str) -> Value {
+    result(host.run(
+        "Ticket",
+        &alice(),
+        T0 + 10,
+        Action::Read {
+            key: key.to_owned(),
+        },
+    ))[USE]["stale"]
+        .clone()
+}
+
+/// Linked inputs (D73, #650): a field derived from a to-one relation path
+/// receives the linked value under the declared path, settles by hash, and
+/// turns stale immediately when the linked target row updates even if the
+/// owning row is untouched.
+#[test]
+fn linked_inputs_pull_settle_and_turn_stale_when_target_row_updates() {
+    let ticket_spec = linked_ticket(json!({
+        "fields": {
+            "category": {
+                "from": ["subject", "customer.tier"],
+                "instruction": "Classify the request.",
+                "model": "standard"
+            },
+            "summary": {
+                "from": ["body"],
+                "instruction": "Summarize it in one sentence.",
+                "model": "simple"
+            }
+        },
+        "permission": "tickets.derive",
+        "maxAttempts": 2
+    }));
+    let mut host = Host::new(core(), [customer_spec(), ticket_spec]);
+    changed(host.create(
+        "Customer",
+        &alice(),
+        T0,
+        "c1",
+        json!({"name": "Acme", "tier": "enterprise"}),
+    ));
+    changed(host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "t1",
+        json!({"subject": "Outage", "body": "Everything is down.", "customerId": "c1"}),
+    ));
+
+    let pulled = stale(&mut host, json!({}));
+    assert_eq!(pulled["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        pulled["items"][0]["inputs"],
+        json!({"subject": "Outage", "customer.tier": "enterprise"})
+    );
+    assert_eq!(
+        pulled["items"][1]["inputs"],
+        json!({"body": "Everything is down."})
+    );
+    let old_cat_hash = hash_of(&pulled, "category");
+    let sum_hash = hash_of(&pulled, "summary");
+
+    // Own-only field filter still uses Holding (no full table scan).
+    host.tables.rows_read.clear();
+    let only_summary = stale(&mut host, json!({"field": "summary"}));
+    assert_eq!(only_summary["items"].as_array().map(Vec::len), Some(1));
+    assert!(host.tables.rows_read.is_empty());
+
+    let settled = settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": old_cat_hash, "value": "bug"},
+            {"id": "t1", "field": "summary", "sourceHash": sum_hash, "value": "Outage reported."}
+        ]),
+    );
+    assert_eq!(settled, json!({"settled": 2, "failed": 0, "skipped": []}));
+    assert_eq!(host.row("Ticket", "t1").own["category"], json!("bug"));
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+    assert_eq!(view_stale(&mut host, "t1"), json!([]));
+
+    // Update the linked Customer row without touching Ticket t1.
+    changed(host.update("Customer", &alice(), T0 + 5, "c1", json!({"tier": "free"})));
+    assert_eq!(view_stale(&mut host, "t1"), json!(["category"]));
+
+    let after_target_update = stale(&mut host, json!({}));
+    assert_eq!(
+        after_target_update["items"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(after_target_update["items"][0]["field"], json!("category"));
+    assert_eq!(
+        after_target_update["items"][0]["inputs"],
+        json!({"subject": "Outage", "customer.tier": "free"})
+    );
+    let new_cat_hash = hash_of(&after_target_update, "category");
+    assert_ne!(new_cat_hash, old_cat_hash);
+
+    // Settling with the old hash is skipped as moved; applyDerived also vetoes.
+    let stale_settle = settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": old_cat_hash, "value": "billing"}
+        ]),
+    );
+    assert_eq!(
+        stale_settle,
+        json!({"settled": 0, "failed": 0, "skipped": [{"id": "t1", "field": "category", "reason": "moved"}]})
+    );
+    let (code, _) = veto_of(host.invoke(
+        "Ticket",
+        &deriver(),
+        T0 + 10,
+        "t1",
+        USE,
+        "applyDerived",
+        json!({"fields": {"category": {"sourceHash": old_cat_hash, "value": "billing"}}}),
+    ));
+    assert_eq!(code, "moved");
+
+    // Settling with the new hash writes the updated value and clears staleness.
+    let fresh_settle = settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": new_cat_hash, "value": "other"}
+        ]),
+    );
+    assert_eq!(
+        fresh_settle,
+        json!({"settled": 1, "failed": 0, "skipped": []})
+    );
+    assert_eq!(host.row("Ticket", "t1").own["category"], json!("other"));
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+    assert_eq!(view_stale(&mut host, "t1"), json!([]));
+}
+
+/// Updating a linked input resets exhausted attempts (leaving
+/// failedDerivations and re-entering staleDerivations at attempt 1), while
+/// a caller's manual override still holds until rederive.
+#[test]
+fn linked_input_update_resets_exhausted_failures_and_respects_overrides() {
+    let ticket_spec = linked_ticket(json!({
+        "fields": {
+            "category": {
+                "from": ["subject", "customer.tier"],
+                "instruction": "Classify.",
+                "model": "standard"
+            }
+        },
+        "permission": "tickets.derive",
+        "maxAttempts": 2
+    }));
+    let mut host = Host::new(core(), [customer_spec(), ticket_spec]);
+    changed(host.create(
+        "Customer",
+        &alice(),
+        T0,
+        "c1",
+        json!({"tier": "enterprise"}),
+    ));
+    changed(host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "t1",
+        json!({"subject": "Outage", "customerId": "c1"}),
+    ));
+
+    let pulled = stale(&mut host, json!({}));
+    let h1 = hash_of(&pulled, "category");
+    settle(
+        &mut host,
+        json!([{"id": "t1", "field": "category", "sourceHash": h1, "failure": {"message": "first"}}]),
+    );
+    settle(
+        &mut host,
+        json!([{"id": "t1", "field": "category", "sourceHash": h1, "failure": {"message": "second"}}]),
+    );
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+    assert_eq!(
+        result(table_op(
+            &mut host,
+            &deriver(),
+            "failedDerivations",
+            json!({})
+        ))["items"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    // Linked row changes -> leaves failedDerivations, returns to staleDerivations at attempt 1.
+    changed(host.update(
+        "Customer",
+        &alice(),
+        T0 + 5,
+        "c1",
+        json!({"tier": "starter"}),
+    ));
+    assert_eq!(
+        result(table_op(
+            &mut host,
+            &deriver(),
+            "failedDerivations",
+            json!({})
+        ))["items"],
+        json!([])
+    );
+    let revived = stale(&mut host, json!({}));
+    assert_eq!(revived["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(revived["items"][0]["attempt"], json!(1));
+    let h2 = hash_of(&revived, "category");
+    // A failure on the new hash counts as attempt 1 (not 3).
+    settle(
+        &mut host,
+        json!([{"id": "t1", "field": "category", "sourceHash": h2, "failure": {"message": "retry"}}]),
+    );
+    let after_one_fail = stale(&mut host, json!({}));
+    assert_eq!(after_one_fail["items"][0]["attempt"], json!(2));
+
+    // Caller override stops derivation even when the linked target row changes again.
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 20,
+        "t1",
+        json!({"category": "billing"}),
+    ));
+    changed(host.update("Customer", &alice(), T0 + 25, "c1", json!({"tier": "vip"})));
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+    assert_eq!(view_stale(&mut host, "t1"), json!([]));
+
+    // rederive clears override and picks up the latest linked input.
+    let red = result(host.invoke(
+        "Ticket",
+        &alice(),
+        T0 + 30,
+        "t1",
+        USE,
+        "rederive",
+        json!({"fields": ["category"]}),
+    ));
+    assert_eq!(red, json!({"stale": ["category"]}));
+    let pulled = stale(&mut host, json!({}));
+    assert_eq!(
+        pulled["items"][0]["inputs"],
+        json!({"subject": "Outage", "customer.tier": "vip"})
+    );
+}
+
+/// Repointing a foreign key updates sourceHash when the target value differs,
+/// stays settled when the new target holds the same value, and clearing a
+/// nullable foreign key omits the linked input cleanly.
+#[test]
+fn repointing_or_clearing_nullable_fk_updates_source_hash_cleanly() {
+    let ticket_spec = linked_ticket(json!({
+        "fields": {
+            "category": {
+                "from": ["subject", "customer.tier"],
+                "instruction": "Classify.",
+                "model": "standard"
+            },
+            "summary": {
+                "from": ["customer.tier"],
+                "instruction": "Describe the tier.",
+                "model": "simple"
+            }
+        },
+        "permission": "tickets.derive"
+    }));
+    let mut host = Host::new(core(), [customer_spec(), ticket_spec]);
+    changed(host.create("Customer", &alice(), T0, "c1", json!({"tier": "gold"})));
+    changed(host.create("Customer", &alice(), T0, "c2", json!({"tier": "silver"})));
+    changed(host.create("Customer", &alice(), T0, "c3", json!({"tier": "silver"})));
+    changed(host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "t1",
+        json!({"subject": "Help", "customerId": "c1"}),
+    ));
+
+    let pulled = stale(&mut host, json!({}));
+    assert_eq!(pulled["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        pulled["items"][1]["inputs"],
+        json!({"customer.tier": "gold"})
+    );
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": hash_of(&pulled, "category"), "value": "billing"},
+            {"id": "t1", "field": "summary", "sourceHash": hash_of(&pulled, "summary"), "value": "Gold tier."}
+        ]),
+    );
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+
+    // Repointing c1 -> c2 (gold -> silver) makes both stale.
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 5,
+        "t1",
+        json!({"customerId": "c2"}),
+    ));
+    let pulled = stale(&mut host, json!({}));
+    assert_eq!(pulled["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        pulled["items"][0]["inputs"],
+        json!({"subject": "Help", "customer.tier": "silver"})
+    );
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": hash_of(&pulled, "category"), "value": "other"},
+            {"id": "t1", "field": "summary", "sourceHash": hash_of(&pulled, "summary"), "value": "Silver tier."}
+        ]),
+    );
+
+    // Repointing c2 -> c3 where c3 has the same tier keeps both settled.
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 10,
+        "t1",
+        json!({"customerId": "c3"}),
+    ));
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+
+    // Clearing the nullable FK drops customer.tier: category stays stale with
+    // only subject, while summary (linked-only) has no inputs so is not stale.
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 15,
+        "t1",
+        json!({"customerId": null}),
+    ));
+    let pulled = stale(&mut host, json!({}));
+    assert_eq!(pulled["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pulled["items"][0]["field"], json!("category"));
+    assert_eq!(pulled["items"][0]["inputs"], json!({"subject": "Help"}));
+    assert_eq!(view_stale(&mut host, "t1"), json!(["category"]));
+}
+
+/// Multi-hop to-one paths (customer.org.region), self-relations
+/// (parent.subject), cursor paging over linked scans, and define-time path
+/// refusals all work through the core.
+#[test]
+fn multi_hop_self_relation_paging_and_define_refusals() {
+    let ticket_spec = linked_ticket(json!({
+        "fields": {
+            "category": {
+                "from": ["customer.org.region", "parent.subject"],
+                "instruction": "Classify.",
+                "model": "standard"
+            }
+        },
+        "permission": "tickets.derive"
+    }));
+    let mut host = Host::new(core(), [org_spec(), customer_spec(), ticket_spec]);
+    changed(host.create("Org", &alice(), T0, "o1", json!({"region": "us"})));
+    changed(host.create("Customer", &alice(), T0, "c1", json!({"orgId": "o1"})));
+    changed(host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "p1",
+        json!({"subject": "Parent outage"}),
+    ));
+    changed(host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "t1",
+        json!({"customerId": "c1", "parentId": "p1"}),
+    ));
+    changed(host.create("Ticket", &alice(), T0, "t2", json!({"customerId": "c1"})));
+
+    // Paging with limit=1 walks t1 then t2 (p1 has neither customer nor parent).
+    let page1 = stale(&mut host, json!({"limit": 1}));
+    assert_eq!(page1["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(page1["items"][0]["id"], json!("t1"));
+    assert_eq!(
+        page1["items"][0]["inputs"],
+        json!({"customer.org.region": "us", "parent.subject": "Parent outage"})
+    );
+    let cursor = page1["next"].clone();
+    assert!(cursor.is_string());
+    let page2 = stale(&mut host, json!({"limit": 1, "cursor": cursor}));
+    assert_eq!(page2["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(page2["items"][0]["id"], json!("t2"));
+    assert_eq!(
+        page2["items"][0]["inputs"],
+        json!({"customer.org.region": "us"})
+    );
+    assert_eq!(page2["next"], Value::Null);
+
+    // Settle t1 and t2, then update Org o1 -> both become stale immediately.
+    let h_t1 = page1["items"][0]["sourceHash"].clone();
+    let h_t2 = page2["items"][0]["sourceHash"].clone();
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": h_t1, "value": "bug"},
+            {"id": "t2", "field": "category", "sourceHash": h_t2, "value": "bug"}
+        ]),
+    );
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+
+    changed(host.update("Org", &alice(), T0 + 5, "o1", json!({"region": "eu"})));
+    let after_org = stale(&mut host, json!({}));
+    assert_eq!(after_org["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        after_org["items"][0]["inputs"],
+        json!({"customer.org.region": "eu", "parent.subject": "Parent outage"})
+    );
+
+    // Settle again, then update parent Ticket p1 -> only t1 becomes stale.
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": after_org["items"][0]["sourceHash"], "value": "other"},
+            {"id": "t2", "field": "category", "sourceHash": after_org["items"][1]["sourceHash"], "value": "other"}
+        ]),
+    );
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 10,
+        "p1",
+        json!({"subject": "Resolved parent"}),
+    ));
+    let after_parent = stale(&mut host, json!({}));
+    assert_eq!(after_parent["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(after_parent["items"][0]["id"], json!("t1"));
+    assert_eq!(
+        after_parent["items"][0]["inputs"],
+        json!({"customer.org.region": "eu", "parent.subject": "Resolved parent"})
+    );
+
+    // Define-time refusals for bad relation paths.
+    for (bad_from, expected) in [
+        (
+            "unknown.tier",
+            "fields: category is derived from unknown.tier: unknown is not a to-one relation of Ticket (its relations: customer, parent)",
+        ),
+        (
+            "subject.tier",
+            "fields: category is derived from subject.tier: subject is not a to-one relation of Ticket (its relations: customer, parent)",
+        ),
+        (
+            "customer.",
+            "fields: category is derived from customer., which is not a valid relation path",
+        ),
+        (
+            "parent.category",
+            "fields: category is derived from parent.category, which cycles back to itself",
+        ),
+        (
+            "parent.missing",
+            "fields: category is derived from parent.missing: Ticket has no field missing",
+        ),
+    ] {
+        let bad_spec = linked_ticket(json!({
+            "fields": {
+                "category": {
+                    "from": [bad_from],
+                    "instruction": "Classify.",
+                    "model": "standard"
+                }
+            },
+            "permission": "tickets.derive"
+        }));
+        assert_eq!(rule(&core(), &bad_spec, USE), expected, "{bad_from}");
+    }
+}

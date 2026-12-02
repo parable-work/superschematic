@@ -101,6 +101,7 @@ pub struct Field {
     pub list: bool,
     pub required: bool,
     pub unique: bool,
+    pub secret: bool,
     pub relation: Option<Relation>,
     pub min_length: Option<u64>,
     pub max_length: Option<u64>,
@@ -507,6 +508,7 @@ fn read_field(
             list: false,
             required: flag("required"),
             unique: flag("unique"),
+            secret: flag("secret"),
             relation: Some(Relation {
                 name: field_name.to_owned(),
                 target,
@@ -604,6 +606,7 @@ fn read_field(
         list,
         required: flag("required"),
         unique: flag("unique"),
+        secret: flag("secret"),
         relation: None,
         min_length: count(entry.get("validateMinLength")),
         max_length: count(entry.get("validateMaxLength")),

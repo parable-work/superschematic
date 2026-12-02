@@ -183,7 +183,7 @@ pub use constants::{
 };
 pub use declarative::{is_declarative, Declarative, DeclarativeConfig};
 pub use dependencies::{BlockerRecord, Dependencies, DependenciesConfig};
-pub use derived::{Derived, DerivedConfig, DerivedField};
+pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
 pub use holds::{Holds, HoldsConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moves::StatusMove;

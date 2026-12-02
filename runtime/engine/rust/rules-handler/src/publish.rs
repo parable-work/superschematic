@@ -23,10 +23,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
-use superschematic_rules::{Code, Refusal, ValidationIssue};
+use superschematic_rules::{Code, ConfigIssue, ConfigIssueKind, Refusal, ValidationIssue};
 
 use crate::bridge;
-use crate::document::{self, Kind};
+use crate::document::{self, Kind, Model, Use};
 use crate::handler::{names_row, unpublished_target, Context, Done, Handler, HandlerStep, Reads};
 use crate::store::{StoreWrite, StoredRow, Unit};
 use crate::validate;
@@ -65,6 +65,7 @@ pub(crate) fn publish(
             }
         }
     }
+    derived_linked_check(&model, &live.models)?;
     let old = live.models.get(type_name).cloned();
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
     live.install(handler.core(), model);
@@ -389,6 +390,176 @@ pub(crate) fn publish(
 
 fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
     HandlerStep::Read(std::mem::take(&mut reads.need))
+}
+
+fn derived_rule_refusal(model: &Model, used: &Use, reason: String) -> Refusal {
+    Refusal::invalid_config(
+        &model.name,
+        vec![ConfigIssue {
+            use_id: used.id().to_owned(),
+            index: used.index,
+            behavior: "Derived".to_owned(),
+            kind: ConfigIssueKind::Rule,
+            path: "/config".to_owned(),
+            message: format!("type {}: behavior Derived config: {reason}", model.name),
+        }],
+    )
+}
+
+fn relation_names(model: &Model) -> String {
+    let names: Vec<&str> = model
+        .fields
+        .iter()
+        .filter_map(|field| field.relation.as_ref().map(|rel| rel.name.as_str()))
+        .collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Checks that no own `from` input of a Derived use is marked `secret`
+/// (D74: a secret never goes to a model).
+pub(crate) fn derived_own_secret_check(model: &Model) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Derived" {
+            continue;
+        }
+        let Some(fields) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("fields"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in fields {
+            let Some(from) = entry.get("from").and_then(Value::as_array) else {
+                continue;
+            };
+            for input in from.iter().filter_map(Value::as_str) {
+                if input.contains('.') {
+                    continue;
+                }
+                if model.field(input).is_some_and(|field| field.secret) {
+                    return Err(derived_rule_refusal(
+                        model,
+                        used,
+                        format!(
+                            "fields: {name} is derived from {input}, which is secret: a secret never goes to a model"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks cross-type linked `from` paths of any Derived use on `model`
+/// against the live published models: every intermediate hop is a to-one
+/// relation onto a published type, the leaf field exists on the target
+/// type, cycles back to the owning type's derived fields are refused, and
+/// no secret field is read.
+fn derived_linked_check(
+    model: &Model,
+    live_models: &BTreeMap<String, Model>,
+) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Derived" {
+            continue;
+        }
+        let Some(fields) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("fields"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in fields {
+            let Some(from) = entry.get("from").and_then(Value::as_array) else {
+                continue;
+            };
+            for input in from.iter().filter_map(Value::as_str) {
+                if !input.contains('.') {
+                    continue;
+                }
+                let segments: Vec<&str> = input.split('.').collect();
+                let mut cur = model;
+                for seg in &segments[..segments.len() - 1] {
+                    let Some(rel) = cur.relation(seg).and_then(|field| field.relation.as_ref())
+                    else {
+                        return Err(derived_rule_refusal(
+                            model,
+                            used,
+                            format!(
+                                "fields: {name} is derived from {input}: {seg} is not a to-one relation of {} (its relations: {})",
+                                cur.name,
+                                relation_names(cur)
+                            ),
+                        ));
+                    };
+                    cur = if rel.target == model.name {
+                        model
+                    } else if let Some(target) = live_models.get(&rel.target) {
+                        target
+                    } else {
+                        return Err(derived_rule_refusal(
+                            model,
+                            used,
+                            format!(
+                                "fields: {name} is derived from {input}: {} has no published version",
+                                rel.target
+                            ),
+                        ));
+                    };
+                }
+                let leaf = segments[segments.len() - 1];
+                if cur.name == model.name {
+                    if leaf == name {
+                        return Err(derived_rule_refusal(
+                            model,
+                            used,
+                            format!(
+                                "fields: {name} is derived from {input}, which cycles back to itself"
+                            ),
+                        ));
+                    }
+                    if fields.contains_key(leaf) {
+                        return Err(derived_rule_refusal(
+                            model,
+                            used,
+                            format!("fields: {name} is derived from {input}, which is derived too"),
+                        ));
+                    }
+                }
+                let Some(leaf_field) = cur.field(leaf) else {
+                    return Err(derived_rule_refusal(
+                        model,
+                        used,
+                        format!(
+                            "fields: {name} is derived from {input}: {} has no field {leaf}",
+                            cur.name
+                        ),
+                    ));
+                };
+                if leaf_field.secret {
+                    return Err(derived_rule_refusal(
+                        model,
+                        used,
+                        format!(
+                            "fields: {name} is derived from {input}, which is secret: a secret never goes to a model"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The refusal of a publish that stored rows no longer satisfy:
