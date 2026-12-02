@@ -612,6 +612,11 @@ type RustAPI struct {
 	// carry (D143); empty for an API whose config does not say
 	// clientVersions.
 	MinClientVersions string
+
+	// Subscriptions is the variable name of the shared SubscriptionHub passed
+	// via RouterOptions.subscriptions when this API has @subscribable GET
+	// endpoints (#696).
+	Subscriptions string
 }
 
 // RustCall is a client in an API's Deps.
@@ -730,6 +735,9 @@ func (a *RustAPI) RouterOptionsLet() string {
 		}
 		fields = append(fields, field)
 	}
+	if a.Subscriptions != "" {
+		fields = append(fields, indent+indent+"subscriptions: "+a.Subscriptions+".clone(),")
+	}
 	return indent + "let " + a.RouterOptions + " = " + a.Alias + "::RouterOptions {\n" + strings.Join(fields, "\n") + "\n" + indent + indent + ".." + a.Alias + "::RouterOptions::default()\n" + indent + "};"
 }
 
@@ -768,6 +776,12 @@ type RustDatabase struct {
 	// database's descriptor, which every API over it holds alike.
 	Store    string
 	StoreAPI string
+
+	// SubscriptionsHub and SubscriptionsListener hold the shared
+	// SubscriptionHub and its Postgres LISTEN / SQLite commit bridge when an
+	// API on this database has @subscribable GET operations (#696).
+	SubscriptionsHub      string
+	SubscriptionsListener string
 }
 
 // RustClient is an SDK client of an API called, built once for every API
@@ -1259,6 +1273,17 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		if o.HasWiring() && !bare {
 			planRustWiring(o, api, taken, stem, background)
 			if (api.WiresMcp() || api.WiresRouteGate()) && api.RouterOptions == "" {
+				api.RouterOptions = taken.take(stem + "_router_options")
+			}
+		}
+		if o.HasSubscribableEndpoints() && !background && s.App == nil && api.Database != nil {
+			if api.Database.SubscriptionsHub == "" {
+				dbStem := rustStem(api.Database.Service)
+				api.Database.SubscriptionsHub = taken.take(dbStem + "_subscriptions")
+				api.Database.SubscriptionsListener = taken.take(dbStem + "_subscription_listener")
+			}
+			api.Subscriptions = api.Database.SubscriptionsHub
+			if api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
 		}
@@ -1836,10 +1861,28 @@ func (s *RustServer) AnyCORS() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.CORS != "" })
 }
 
+// HasPostgresSubscriptions reports whether any Postgres database in the server
+// wires a dedicated LISTEN subscription listener (#696).
+func (s *RustServer) HasPostgresSubscriptions() bool {
+	return slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.SubscriptionsHub != "" })
+}
+
+// HasSQLiteSubscriptions reports whether any SQLite file in the server wires
+// an in-process SQLite subscription bridge (#696).
+func (s *RustServer) HasSQLiteSubscriptions() bool {
+	return slices.ContainsFunc(s.Files, func(d *RustDatabase) bool { return d.SubscriptionsHub != "" })
+}
+
+// HasSubscriptions reports whether the server wires any SSE subscription hub.
+func (s *RustServer) HasSubscriptions() bool {
+	return s.HasPostgresSubscriptions() || s.HasSQLiteSubscriptions()
+}
+
 // Closes reports whether main.rs closes anything once it stops serving or
-// running: a memory store (D75), or the wakes its enqueues sent (D145).
+// running: a memory store (D75), the wakes its enqueues sent (D145), or a
+// subscription listener (#696).
 func (s *RustServer) Closes() bool {
-	return len(s.MemoryStores) > 0 || s.SettlesWakes()
+	return len(s.MemoryStores) > 0 || s.SettlesWakes() || s.HasSubscriptions()
 }
 
 // SettlesWakes reports whether the entrypoint awaits the wakes its
@@ -1893,6 +1936,17 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string
@@ -1961,6 +2015,17 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
 	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
+	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	root := []string{"Shutdown"}
 	if s.SettlesWakes() {
@@ -2009,6 +2074,17 @@ func (s *RustServer) appUses(runtime string) []string {
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string

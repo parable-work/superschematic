@@ -10,8 +10,10 @@ and the generated repositories (sqliteOrm, D182) run on either alike. This
 is the package's ./node-sqlite entry.
 */
 
-export { configureSqlite, sqliteDatabaseOf, sqliteFile } from './sqlite-database.js';
+export { configureSqlite, extractSqliteDmlTables, sqliteDatabaseOf, sqliteFile } from './sqlite-database.js';
 export type { OpenSqliteOptions, SqliteDatabase, SqliteDriver, SqliteDriverStatement } from './sqlite-database.js';
+export { attachSqliteSubscriptions } from './subscribe.js';
+export type { SqliteCommitObservable } from './subscribe.js';
 export { ClaimLostError } from './queue-core.js';
 export type { EnqueueOptions, Queue, QueueClaim, QueueDefinition, QueueField, QueueStatements } from './queue-core.js';
 export { enqueueSqlite, enqueueStatement, sqliteQueue } from './queue-sqlite.js';

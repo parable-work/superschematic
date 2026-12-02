@@ -186,7 +186,13 @@ func Judge(queries []sqlutil.QueryModel, result *Result) (*Lock, []string) {
 			problems = append(problems, judgeParams(where, q, args, d.Params)...)
 			problems = append(problems, judgeColumns(where, q, d.Columns)...)
 			if entry == nil {
-				entry = &LockedQuery{Name: q.Name, Hash: Hash(q), Params: []string{}, Columns: []LockedColumn{}}
+				entry = &LockedQuery{
+					Name:    q.Name,
+					Hash:    Hash(q),
+					Params:  []string{},
+					Columns: []LockedColumn{},
+					Tables:  append([]string(nil), q.TableTypes...),
+				}
 				for _, p := range d.Params[:min(len(d.Params), len(q.Args))] {
 					entry.Params = append(entry.Params, p.Type)
 				}
@@ -300,7 +306,13 @@ func JudgeSQLite(queries []sqlutil.QueryModel, result *Result) (*Lock, []string)
 			}
 			problems = append(problems, judgeSQLiteColumns(where, q, d.Columns)...)
 			if entry == nil {
-				entry = &LockedQuery{Name: q.Name, Hash: Hash(q), Params: []string{}, Columns: []LockedColumn{}}
+				entry = &LockedQuery{
+					Name:    q.Name,
+					Hash:    Hash(q),
+					Params:  []string{},
+					Columns: []LockedColumn{},
+					Tables:  append([]string(nil), q.TableTypes...),
+				}
 				for _, a := range q.Args {
 					entry.Params = append(entry.Params, strings.ToLower(a.SQLType))
 				}

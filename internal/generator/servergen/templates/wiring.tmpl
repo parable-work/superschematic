@@ -13,8 +13,11 @@ exactly as a server does.
 {{- if anyPostgresHandle .Databases }}
 	"github.com/jackc/pgx/v5/stdlib"
 {{- end }}
-{{- if anySQLite .Databases }}
+{{- if anyPlainSQLite .Databases }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/sqlitefile"
+{{- end }}
+{{- if anySubscriptions .Databases }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/subscribe"
 {{- end }}
 {{- if anyIdempotent .APIs }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/idempotency"
@@ -108,7 +111,13 @@ exactly as a server does.
 	// {{ .Service }} lists sqlite first, so it is a SQLite file, which a
 	// migration made (D116): the ORM's repositories{{ if .Identity }}, the identity store{{ end }}{{ if .Idempotency }}, the
 	// idempotency keys{{ end }} and the pings of /readyz run on the one handle.
+{{- if .SubscriptionsHub }}
+	{{ .SubscriptionsHub }} := subscribe.NewHub()
+	defer {{ .SubscriptionsHub }}.Close()
+	{{ .Var }}SQL, err := subscribe.OpenSQLiteDatabase({{ .From }}, {{ .SubscriptionsHub }})
+{{- else }}
 	{{ .Var }}SQL, err := sqlitefile.Open({{ .From }})
+{{- end }}
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %s_URL: %w", {{ quote .Field }}, err)
 	}
@@ -147,6 +156,17 @@ exactly as a server does.
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %w", err)
 	}
+{{- if .SubscriptionsListener }}
+	// Dedicated Postgres LISTEN connection for @subscribable read operations (#696).
+	{{ .SubscriptionsHub }} := subscribe.NewHub()
+	{{ .SubscriptionsListener }}, err := subscribe.ListenPostgresConfig(ctx, {{ .Var }}Pool.Config().ConnConfig, {{ .SubscriptionsHub }}, subscribe.WithErrorHandler(func(err error) {
+		logger.Warn("postgres subscription listener error", zap.String("database", {{ quote .Service }}), zap.Error(err))
+	}))
+	if err != nil {
+		return fmt.Errorf("subscriptions of {{ .Service }}: %w", err)
+	}
+	defer func() { _ = {{ .SubscriptionsListener }}.Close() }()
+{{- end }}
 {{- if .Queues }}
 	{{ .Package }}.OnEnqueue(wakes.Enqueued)
 	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)

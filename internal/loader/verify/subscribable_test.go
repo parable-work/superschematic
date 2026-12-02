@@ -262,7 +262,7 @@ func TestCheckSubscribable(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses Go and Rust servers", func(t *testing.T) {
+	t.Run("accepts Go, Rust, and SQLite servers", func(t *testing.T) {
 		db := subscribableTestDB(true, nil)
 		op := &ir.FieldDef{
 			Name:         "listOrders",
@@ -273,13 +273,144 @@ func TestCheckSubscribable(t *testing.T) {
 			Subscribable: &ir.SubscribableConfig{Watches: []string{"Order"}},
 		}
 		api := subscribableTestAPI(op, false)
-		goRes := Run(api, Input{Database: db, GoServer: true})
-		if err := goRes.Err(); err == nil || !strings.Contains(err.Error(), "@subscribable") {
-			t.Fatalf("Go server err=%v, want @subscribable refusal", err)
+		goRes := Run(api, Input{
+			Database:         db,
+			GoServer:         true,
+			DatabaseDialects: []string{registry.SQLDialectSQLite},
+		})
+		if err := goRes.Err(); err != nil {
+			t.Fatalf("Go server unexpected err=%v", err)
 		}
-		rustRes := Run(api, Input{Database: db, RustOutput: "outputs.api.language: " + registry.LangRust})
-		if err := rustRes.Err(); err == nil || !strings.Contains(err.Error(), "@subscribable") {
-			t.Fatalf("Rust server err=%v, want @subscribable refusal", err)
+		rustRes := Run(api, Input{
+			Database:         db,
+			RustOutput:       "outputs.api.language: " + registry.LangRust,
+			DatabaseDialects: []string{registry.SQLDialectSQLite},
+		})
+		if err := rustRes.Err(); err != nil {
+			t.Fatalf("Rust server unexpected err=%v", err)
+		}
+		tsRes := Run(api, Input{
+			Database:         db,
+			TypeScriptServer: true,
+			DatabaseDialects: []string{registry.SQLDialectSQLite},
+		})
+		if err := tsRes.Err(); err != nil {
+			t.Fatalf("TypeScript SQLite server unexpected err=%v", err)
+		}
+	})
+
+	t.Run("derives watched tables from declared @query SQL and queries.lock", func(t *testing.T) {
+		db := subscribableTestDB(true, nil)
+		db.Types["OrderSummaryParams"] = &ir.TypeDef{
+			Name: "OrderSummaryParams",
+			Role: ir.RoleEmbeddedStruct,
+			Fields: []*ir.FieldDef{
+				{Name: "teamId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+			},
+		}
+		db.Types["OrderSummaryRow"] = &ir.TypeDef{
+			Name: "OrderSummaryRow",
+			Role: ir.RoleEmbeddedStruct,
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+				{Name: "teamName", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+		db.Types["OrderSummaryQuery"] = &ir.TypeDef{
+			Name: "OrderSummaryQuery",
+			Role: ir.RoleQuery,
+			Query: &ir.QueryDef{
+				Name:   "orderSummary",
+				Params: "OrderSummaryParams",
+				Row:    "OrderSummaryRow",
+				SQL:    `SELECT o.id, t.name AS team_name FROM "order" o JOIN team t ON t.id = o.team_id WHERE o.team_id = :teamId`,
+			},
+		}
+
+		// Case 1: API view with @source(OrderSummaryRow), derived from SQL scan.
+		opFromSQL := &ir.FieldDef{
+			Name:         "getOrderSummary",
+			HTTPMethod:   "GET",
+			RestPath:     "orders/summary",
+			Required:     true,
+			TypeRef:      ir.TypeRef{Name: "OrderSummaryView", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{},
+		}
+		api := ir.NewSchema("shop-api", ir.SchemaKindAPI)
+		api.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
+		api.Types["OrderSummaryView"] = &ir.TypeDef{
+			Name:   "OrderSummaryView",
+			Role:   ir.RoleAPIView,
+			Source: &ir.SourceRef{Target: "shop-db.OrderSummaryRow"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
+				{Name: "teamName", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+		api.OperationSets = []*ir.OperationSet{
+			{Name: "Reports", Operations: []*ir.FieldDef{opFromSQL}},
+		}
+		res := Run(api, Input{
+			Database:      db,
+			ExternalTypes: map[string]*ir.TypeDef{"shop-db.OrderSummaryRow": db.Types["OrderSummaryRow"]},
+			GoServer:      true,
+		})
+		if err := res.Err(); err != nil {
+			t.Fatalf("unexpected error deriving @query watches from SQL: %v", err)
+		}
+		if len(opFromSQL.Subscribable.ResolvedWatches) != 2 ||
+			opFromSQL.Subscribable.ResolvedWatches[0].Table != "Order" ||
+			opFromSQL.Subscribable.ResolvedWatches[1].Table != "Team" {
+			t.Fatalf("resolved watches from SQL = %+v, want [Order Team]", opFromSQL.Subscribable.ResolvedWatches)
+		}
+
+		// Case 2: queries.lock overrides/supplies watched tables via DatabaseQueryTables.
+		opFromLock := &ir.FieldDef{
+			Name:         "getOrderSummaryLocked",
+			HTTPMethod:   "GET",
+			RestPath:     "orders/summary-locked",
+			Required:     true,
+			TypeRef:      ir.TypeRef{Name: "OrderSummaryRow", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{},
+		}
+		apiLock := ir.NewSchema("shop-api", ir.SchemaKindAPI)
+		apiLock.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
+		apiLock.OperationSets = []*ir.OperationSet{
+			{Name: "Reports", Operations: []*ir.FieldDef{opFromLock}},
+		}
+		resLock := CheckSubscribable(apiLock, Input{
+			Database:            db,
+			DatabaseQueryTables: map[string][]string{"orderSummary": {"Order"}},
+		})
+		if err := resLock.Err(); err != nil {
+			t.Fatalf("unexpected error deriving @query watches from queries.lock: %v", err)
+		}
+		if len(opFromLock.Subscribable.ResolvedWatches) != 1 || opFromLock.Subscribable.ResolvedWatches[0].Table != "Order" {
+			t.Fatalf("resolved watches from lock = %+v, want [Order]", opFromLock.Subscribable.ResolvedWatches)
+		}
+
+		// Case 3: refuses when one of the @query's watched tables lacks @notifyChanges.
+		dbNoTeamNotify := subscribableTestDB(true, nil)
+		dbNoTeamNotify.Types["Team"].NotifyChanges = nil
+		dbNoTeamNotify.Types["OrderSummaryParams"] = db.Types["OrderSummaryParams"]
+		dbNoTeamNotify.Types["OrderSummaryRow"] = db.Types["OrderSummaryRow"]
+		dbNoTeamNotify.Types["OrderSummaryQuery"] = db.Types["OrderSummaryQuery"]
+		opMissing := &ir.FieldDef{
+			Name:         "getOrderSummaryMissing",
+			HTTPMethod:   "GET",
+			RestPath:     "orders/summary-missing",
+			Required:     true,
+			TypeRef:      ir.TypeRef{Name: "OrderSummaryRow", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{},
+		}
+		apiMissing := ir.NewSchema("shop-api", ir.SchemaKindAPI)
+		apiMissing.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
+		apiMissing.OperationSets = []*ir.OperationSet{
+			{Name: "Reports", Operations: []*ir.FieldDef{opMissing}},
+		}
+		resMissing := CheckSubscribable(apiMissing, Input{Database: dbNoTeamNotify})
+		if err := resMissing.Err(); err == nil || !strings.Contains(err.Error(), "Team") || !strings.Contains(err.Error(), "@notifyChanges") {
+			t.Fatalf("got err=%v, want Team @notifyChanges refusal", err)
 		}
 	})
 }

@@ -686,6 +686,105 @@ impl AsyncWrite for Failing {
     }
 }
 
+/// Opens a dedicated non-pooled Postgres connection (supporting both URL TLS
+/// modes and Cloud SQL Unix sockets), subscribes with `LISTEN` on `channel`,
+/// signals `ready` once `LISTEN` succeeds, and forwards notification payloads
+/// to `tx` until the connection closes or `shutdown` is cancelled.
+pub(crate) async fn listen_channel(
+    db: &Database,
+    options: &ConnectOptions,
+    channel: &str,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ready: tokio::sync::oneshot::Sender<()>,
+    shutdown: crate::CancellationToken,
+) -> Result<(), PostgresError> {
+    match db {
+        Database::Url(url) => {
+            let (rewritten, verify) = read_ssl_mode(url);
+            let config: tokio_postgres::Config = rewritten
+                .parse()
+                .map_err(|err| PostgresError::caused("the database's connection string", &err))?;
+            let tls = native_tls::TlsConnector::builder()
+                .danger_accept_invalid_certs(verify == Verify::Nothing)
+                .danger_accept_invalid_hostnames(verify != Verify::Host)
+                .build()
+                .map_err(|err| PostgresError::caused("the database's TLS", &err))?;
+            let (client, connection) = config
+                .connect(postgres_native_tls::MakeTlsConnector::new(tls))
+                .await
+                .map_err(|err| PostgresError::caused("connect postgres LISTEN", &err))?;
+            drive_listen_connection(client, connection, channel, tx, ready, shutdown).await
+        }
+        Database::CloudSql(cloud_sql) => {
+            let mut config = cloud_sql_config(cloud_sql, options)?;
+            let connector = cloud_sql_connect(cloud_sql, options);
+            let token = connector.access_token().await.map_err(|err| {
+                PostgresError::new(format!(
+                    "Cloud SQL instance {}: an access token from the metadata server: {err}",
+                    cloud_sql.instance
+                ))
+            })?;
+            config.password(token);
+            let (client, connection) = config
+                .connect(NoTls)
+                .await
+                .map_err(|err| PostgresError::caused("connect Cloud SQL LISTEN", &err))?;
+            drive_listen_connection(client, connection, channel, tx, ready, shutdown).await
+        }
+    }
+}
+
+async fn drive_listen_connection<S, T>(
+    client: tokio_postgres::Client,
+    mut connection: tokio_postgres::Connection<S, T>,
+    channel: &str,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ready: tokio::sync::oneshot::Sender<()>,
+    shutdown: crate::CancellationToken,
+) -> Result<(), PostgresError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let driver = tokio::spawn(async move {
+        loop {
+            match std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                Some(Ok(tokio_postgres::AsyncMessage::Notification(n))) => {
+                    let _ = tx.send(n.payload().to_owned());
+                }
+                Some(Ok(_)) => {}
+                Some(Err(err)) => {
+                    return Err(PostgresError::caused("postgres LISTEN connection", &err));
+                }
+                None => return Ok(()),
+            }
+        }
+    });
+
+    let abort_driver = driver.abort_handle();
+    let quoted = channel.replace('"', "\"\"");
+    if let Err(err) = client.batch_execute(&format!("LISTEN \"{quoted}\"")).await {
+        abort_driver.abort();
+        return Err(PostgresError::caused("postgres LISTEN command", &err));
+    }
+    let _ = ready.send(());
+
+    tokio::select! {
+        () = shutdown.cancelled() => {
+            drop(client);
+            abort_driver.abort();
+            Ok(())
+        }
+        res = driver => {
+            drop(client);
+            match res {
+                Ok(inner) => inner,
+                Err(_) => Ok(()),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,9 @@ pub struct RouterOptions {
     /// EnvConfig reads it from `MIN_CLIENT_VERSIONS` for an API whose
     /// config says `clientVersions`.
     pub min_client_versions: crate::client_version::Minimums,
+    /// Shared SSE subscription hub for `@subscribable` GET routes (#696), fed
+    /// by Postgres `LISTEN` or SQLite commit bridges.
+    pub subscriptions: crate::subscribe::SubscriptionHub,
 }
 
 impl fmt::Debug for RouterOptions {
@@ -80,6 +83,7 @@ impl fmt::Debug for RouterOptions {
             .field("mcp", &self.mcp)
             .field("route_gate", &self.route_gate.as_ref().map(|_| ".."))
             .field("min_client_versions", &self.min_client_versions)
+            .field("subscriptions", &self.subscriptions)
             .finish()
     }
 }
@@ -99,6 +103,7 @@ impl PartialEq for RouterOptions {
             && self.transport == other.transport
             && self.mcp == other.mcp
             && self.min_client_versions == other.min_client_versions
+            && self.subscriptions == other.subscriptions
     }
 }
 
@@ -115,6 +120,7 @@ impl Default for RouterOptions {
             mcp: EndpointOptions::default(),
             route_gate: None,
             min_client_versions: crate::client_version::Minimums::default(),
+            subscriptions: crate::subscribe::SubscriptionHub::new(),
         }
     }
 }

@@ -157,6 +157,10 @@ type EndpointInfo struct {
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
 	Autonomy *ir.OperationAutonomy
+
+	// Subscribable is the operation's @subscribable configuration (#696), nil
+	// when undeclared.
+	Subscribable *ir.SubscribableConfig
 }
 
 // PageInfo is a paged operation's @paginated (D60) as the crate renders it.
@@ -1395,6 +1399,7 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 		OperationID:        endpoint.HandlerName,
 		IdentityOperation:  endpoint.IdentityOperation,
 		Autonomy:           autonomy,
+		Subscribable:       endpoint.Subscribable,
 	}
 }
 

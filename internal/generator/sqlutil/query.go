@@ -579,6 +579,13 @@ type QueryModel struct {
 	// view reads join them (D95).
 	Tables []string
 
+	// TableTypes are the sorted, deduplicated DB schema table type names
+	// (e.g. "LineItem", "Order") read by the query's FROM/JOIN clauses,
+	// expanding any referenced projection views to their underlying DB
+	// tables. Recorded in queries.lock so @subscribable operations backed
+	// by a declared @query derive their watched tables automatically (#696).
+	TableTypes []string
+
 	// ViewNotNull are the columns of the projections' views the SQL names
 	// that are never null, as view.column: each a required field of its
 	// projection, whether it reads a source column or a projection
@@ -766,8 +773,10 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 		shapes[t.Name] = t.Name + "(" + strings.Join(columns, ", ") + ")"
 	}
 	tableNames := map[string]string{}
+	sqlToType := map[string]string{}
 	for _, t := range tables {
 		tableNames[t.Type] = t.Name
+		sqlToType[t.Name] = t.Type
 	}
 	for _, td := range schema.Projections() {
 		def := td.Projection
@@ -827,9 +836,73 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 			name(identifier)
 		}
 		sort.Strings(q.Tables)
+		q.TableTypes = watchedTableTypesOf(scan, sqlToType, reads)
 		out = append(out, q)
 	}
 	return out, nil
+}
+
+// watchedTableTypesOf resolves the DB table schema type names referenced by
+// scan.TableRefs (FROM/JOIN/UPDATE targets), expanding projection view names
+// to their underlying DB tables, sorted and deduplicated (#696).
+func watchedTableTypesOf(scan QueryScan, sqlToType map[string]string, viewReads map[string][]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	addSQL := func(sqlName string) {
+		if typ, ok := sqlToType[sqlName]; ok && !seen[typ] {
+			seen[typ] = true
+			out = append(out, typ)
+		}
+	}
+	for _, ref := range scan.TableRefs {
+		if _, ok := sqlToType[ref.Name]; ok {
+			addSQL(ref.Name)
+			continue
+		}
+		if underlying, ok := viewReads[ref.Name]; ok {
+			for _, u := range underlying {
+				addSQL(u)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// QueryTableTypes returns the sorted, deduplicated DB schema table type names
+// read by the declared @query type td in schema (expanding referenced
+// projection views to their underlying DB tables) (#696).
+func QueryTableTypes(schema *ir.Schema, td *ir.TypeDef) ([]string, error) {
+	if schema == nil || td == nil || td.Query == nil {
+		return nil, nil
+	}
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		return nil, err
+	}
+	tableNames := make(map[string]string, len(tables))
+	sqlToType := make(map[string]string, len(tables))
+	for _, t := range tables {
+		tableNames[t.Type] = t.Name
+		sqlToType[t.Name] = t.Type
+	}
+	viewReads := map[string][]string{}
+	for _, ptd := range schema.Projections() {
+		def := ptd.Projection
+		if def == nil {
+			continue
+		}
+		for _, typ := range append([]string{def.Source}, joinTypes(def)...) {
+			if name := tableNames[typ]; name != "" && !slices.Contains(viewReads[def.Name], name) {
+				viewReads[def.Name] = append(viewReads[def.Name], name)
+			}
+		}
+	}
+	scan, err := ScanQuery(td.Query.SQL)
+	if err != nil {
+		return nil, err
+	}
+	return watchedTableTypesOf(scan, sqlToType, viewReads), nil
 }
 
 func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, sqlTypes map[string]string, enums, unions map[string]bool) (QueryModel, error) {

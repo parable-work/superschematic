@@ -62,8 +62,11 @@ type SDKOutput struct {
 	// HasPagedEndpoints gates page.py, its Page model, and the export of
 	// Page from __init__.py, for an operation that pages (D60).
 	HasPagedEndpoints bool
-	Timestamp         string
-	Version           string
+	// HasSubscribableEndpoints gates SubscribeOptions and SyncHTTPClient.subscribe
+	// for @subscribable GET read operations (#696).
+	HasSubscribableEndpoints bool
+	Timestamp                string
+	Version                  string
 }
 
 // NamespaceInfo represents a namespace with its endpoints for the Python SDK.
@@ -120,6 +123,9 @@ type NamespaceInfo struct {
 	// HasPagedEndpoints gates the imports of Page, Iterator and SDKError and
 	// the _coerce_page helper, for an operation that pages (D60).
 	HasPagedEndpoints bool
+	// HasSubscribableEndpoints gates Iterator and SubscribeOptions imports
+	// for @subscribable operations (#696).
+	HasSubscribableEndpoints bool
 	// HasIdempotentEndpoints gates the import of uuid, for the key a
 	// method of an @idempotent operation makes (D140).
 	HasIdempotentEndpoints bool
@@ -269,6 +275,11 @@ type EndpointInfo struct {
 	Paged         bool
 	ItemTypeHint  string
 	AllMethodName string
+
+	// Subscribable carries @subscribable configuration (#696) and
+	// SubscribeMethodName is subscribe_<method>.
+	Subscribable        bool
+	SubscribeMethodName string
 }
 
 // PathParam represents a URL path parameter mapped to a Python identifier.
@@ -583,6 +594,10 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 			namespace.HasPagedEndpoints = true
 			output.HasPagedEndpoints = true
 		}
+		if converted.Subscribable {
+			namespace.HasSubscribableEndpoints = true
+			output.HasSubscribableEndpoints = true
+		}
 		if converted.Idempotent {
 			namespace.HasIdempotentEndpoints = true
 		}
@@ -886,6 +901,10 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		converted.ItemTypeHint = pythonPageItemType(endpoint)
 		converted.OutputTypeHint = "Page[" + converted.ItemTypeHint + "]"
 		converted.AllMethodName = converted.MethodName + "_all"
+	}
+	if endpoint.Subscribable != nil {
+		converted.Subscribable = true
+		converted.SubscribeMethodName = "subscribe_" + converted.MethodName
 	}
 
 	return converted

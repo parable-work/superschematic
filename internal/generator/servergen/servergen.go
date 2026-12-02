@@ -639,6 +639,11 @@ type API struct {
 	MCP                  bool
 	MCPConfirmationKey   string
 	MCPConfirmationStore *MemoryStore
+
+	// Subscriptions is the variable of the subscribe.Hub passed as
+	// Config.Subscriptions when this API serves @subscribable operations
+	// (#696). Empty when none or for a background entrypoint.
+	Subscriptions string
 }
 
 // ConfigDB is the database passed to Config.DB and the API's identity store:
@@ -755,6 +760,14 @@ type Database struct {
 	// stackconfig.Database directly via stackconfig.LoadDatabase(Field) rather
 	// than from an API's EnvConfig (used for the stack's search database, #740).
 	LoadFromEnv bool
+
+	// SubscriptionsHub and SubscriptionsListener are the subscribe.Hub and
+	// Postgres LISTEN listener variables created when at least one served API
+	// on this database has @subscribable operations (#696). For SQLite
+	// databases, SubscriptionsHub is populated and SubscriptionsListener is
+	// empty (in-process SQLite commit hooks feed SubscriptionsHub).
+	SubscriptionsHub      string
+	SubscriptionsListener string
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -1134,6 +1147,15 @@ func Plan(in Input) (*Server, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @idempotent operations keep their keys in its database (D140), and it has no database", in.Stack, in.Server, o.SchemaName)
 			}
 			api.Database.Idempotency = true
+		}
+		if o.HasSubscribableEndpoints() && !s.Background() && api.Database != nil {
+			if api.Database.SubscriptionsHub == "" {
+				api.Database.SubscriptionsHub = taken.take(varStem(api.Database.Service) + "Subscriptions")
+				if !api.Database.SQLite {
+					api.Database.SubscriptionsListener = taken.take(varStem(api.Database.Service) + "SubscriptionListener")
+				}
+			}
+			api.Subscriptions = api.Database.SubscriptionsHub
 		}
 		if api.Identity {
 			d := api.ConfigDB()
@@ -1910,6 +1932,12 @@ func templateFuncs() template.FuncMap {
 		},
 		"anySQLite": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SQLite })
+		},
+		"anyPlainSQLite": func(databases []*Database) bool {
+			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SQLite && d.SubscriptionsHub == "" })
+		},
+		"anySubscriptions": func(databases []*Database) bool {
+			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SubscriptionsHub != "" })
 		},
 		"anyPostgresHandle": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return !d.SQLite && (d.Identity || d.Idempotency) })

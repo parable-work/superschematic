@@ -1,0 +1,312 @@
+package {{.PackageName}}
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"{{.ModulePath}}/runtime"
+)
+
+const (
+	defaultSubscribeRetryDelay    = 250 * time.Millisecond
+	defaultSubscribeMaxRetryDelay = 10 * time.Second
+)
+
+// DoSubscribe opens an SSE subscription stream for a @subscribable GET
+// endpoint (#696), calling onData for each `data` frame payload until the
+// caller returns false, ctx is cancelled, or a terminal error occurs.
+// Automatically reconnects with Last-Event-ID on `event: reconnect` and
+// transient network/5xx errors with exponential backoff.
+func (c *HTTPClient) DoSubscribe(
+	ctx context.Context,
+	path string,
+	query url.Values,
+	opts *runtime.SubscribeOptions,
+	onData func(raw []byte) bool,
+) error {
+	var lastEventID string
+	retryDelay := defaultSubscribeRetryDelay
+	maxRetryDelay := defaultSubscribeMaxRetryDelay
+	var extraHeaders http.Header
+	if opts != nil {
+		lastEventID = opts.LastEventID
+		if opts.RetryDelay > 0 {
+			retryDelay = opts.RetryDelay
+		}
+		if opts.MaxRetryDelay > 0 {
+			maxRetryDelay = opts.MaxRetryDelay
+		}
+		extraHeaders = opts.Headers
+	}
+	if maxRetryDelay < retryDelay {
+		maxRetryDelay = retryDelay
+	}
+
+	requestURL := c.requestURL(path, query)
+	backoff := retryDelay
+	alreadyRetriedAuth := false
+	serviceRetried := false
+	freshServiceToken := false
+
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+		if err != nil {
+			return fmt.Errorf("create subscribe request: %w", err)
+		}
+		req.Header.Set("Accept", "text/event-stream, application/problem+json")
+		req.Header.Set("Cache-Control", "no-cache")
+		if lastEventID != "" {
+			req.Header.Set("Last-Event-ID", lastEventID)
+		}
+		if c.clientVersion != "" {
+			req.Header.Set("X-Client-Version", c.clientVersion)
+		}
+		for k, vals := range extraHeaders {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+
+		if err := c.applyAuth(ctx, req); err != nil {
+			return err
+		}
+		if err := c.applyServiceCredential(ctx, req, freshServiceToken); err != nil {
+			return err
+		}
+		freshServiceToken = false
+		if interceptor := c.config.RequestInterceptor; interceptor != nil {
+			if err := interceptor(ctx, req); err != nil {
+				return fmt.Errorf("request interceptor: %w", err)
+			}
+		}
+
+		resp, err := c.sendStream(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !waitSubscribeBackoff(ctx, backoff) {
+				return nil
+			}
+			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			continue
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized {
+			responseHeaders := resp.Header.Clone()
+			responseBody, readErr := c.readResponseBody(resp)
+			if readErr != nil {
+				return readErr
+			}
+			if problemCode(responseBody) == "service_unauthorized" {
+				if !serviceRetried && c.serviceTokenSource() != nil {
+					serviceRetried = true
+					freshServiceToken = true
+					continue
+				}
+			} else if !alreadyRetriedAuth && c.refreshTokenProvider() != nil {
+				if _, refreshErr := c.refreshAuthToken(ctx); refreshErr != nil {
+					return &AuthenticationError{APIError: &APIError{
+						Message:    "authentication failed",
+						StatusCode: http.StatusUnauthorized,
+						Body:       []byte(refreshErr.Error()),
+					}}
+				}
+				alreadyRetriedAuth = true
+				continue
+			}
+			return decodeError(resp.StatusCode, responseBody, responseHeaders)
+		}
+
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			responseHeaders := resp.Header.Clone()
+			responseBody, readErr := c.readResponseBody(resp)
+			if readErr != nil {
+				return readErr
+			}
+			return decodeError(resp.StatusCode, responseBody, responseHeaders)
+		}
+
+		if resp.StatusCode >= 500 {
+			discardBody(resp)
+			if !waitSubscribeBackoff(ctx, backoff) {
+				return nil
+			}
+			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			continue
+		}
+
+		gotCT := resp.Header.Get("Content-Type")
+		if mediaType, _, parseErr := mime.ParseMediaType(gotCT); parseErr != nil || mediaType != "text/event-stream" {
+			_ = resp.Body.Close()
+			return fmt.Errorf("%w: want text/event-stream, got %q (status %d)", ErrStreamContentType, gotCT, resp.StatusCode)
+		}
+
+		alreadyRetriedAuth = false
+		serviceRetried = false
+
+		outcome, err := readSSEStream(resp.Body, resp.Header, &lastEventID, &backoff, retryDelay, onData)
+		_ = resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		switch outcome {
+		case sseStopped:
+			return nil
+		case sseReconnectImmediate:
+			backoff = retryDelay
+			continue
+		case sseDisconnected:
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !waitSubscribeBackoff(ctx, backoff) {
+				return nil
+			}
+			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			continue
+		}
+	}
+}
+
+type sseReadOutcome int
+
+const (
+	sseStopped sseReadOutcome = iota
+	sseReconnectImmediate
+	sseDisconnected
+)
+
+func readSSEStream(
+	body io.Reader,
+	headers http.Header,
+	lastEventID *string,
+	backoff *time.Duration,
+	initialBackoff time.Duration,
+	onData func(raw []byte) bool,
+) (sseReadOutcome, error) {
+	reader := bufio.NewReader(body)
+	var (
+		frameID    string
+		frameEvent string
+		dataLines  []string
+		hasFields  bool
+	)
+
+	dispatch := func() (sseReadOutcome, bool, error) {
+		if !hasFields {
+			return sseStopped, false, nil
+		}
+		ev := frameEvent
+		id := frameID
+		data := strings.Join(dataLines, "\n")
+		frameID = ""
+		frameEvent = ""
+		dataLines = dataLines[:0]
+		hasFields = false
+
+		if id != "" {
+			*lastEventID = id
+		}
+		if ev == "" {
+			ev = "message"
+		}
+		switch ev {
+		case "data", "message":
+			*backoff = initialBackoff
+			if !onData([]byte(data)) {
+				return sseStopped, true, nil
+			}
+			return sseStopped, false, nil
+		case "reconnect":
+			*backoff = initialBackoff
+			return sseReconnectImmediate, true, nil
+		case "error":
+			status := http.StatusInternalServerError
+			var parsed struct {
+				Status  int    `json:"status"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(data), &parsed) == nil && parsed.Status > 0 {
+				status = parsed.Status
+			}
+			return sseStopped, true, decodeError(status, []byte(data), headers)
+		default:
+			return sseStopped, false, nil
+		}
+	}
+
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return sseDisconnected, nil
+		}
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "" {
+			outcome, done, dispErr := dispatch()
+			if done || dispErr != nil {
+				return outcome, dispErr
+			}
+		} else if !strings.HasPrefix(trimmed, ":") {
+			field, value, hasColon := strings.Cut(trimmed, ":")
+			if hasColon && strings.HasPrefix(value, " ") {
+				value = value[1:]
+			}
+			switch field {
+			case "id":
+				if !strings.ContainsRune(value, '\x00') {
+					frameID = value
+					hasFields = true
+				}
+			case "event":
+				frameEvent = value
+				hasFields = true
+			case "data":
+				dataLines = append(dataLines, value)
+				hasFields = true
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			if hasFields {
+				outcome, done, dispErr := dispatch()
+				if done || dispErr != nil {
+					return outcome, dispErr
+				}
+			}
+			return sseDisconnected, nil
+		}
+	}
+}
+
+func waitSubscribeBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func nextSubscribeBackoff(current, max time.Duration) time.Duration {
+	next := current * 2
+	if next > max || next <= 0 {
+		return max
+	}
+	return next
+}

@@ -177,6 +177,34 @@ export function createSubscriptionHub(): SubscriptionHub {
   };
 }
 
+/**
+ * Minimal observable interface implemented by in-process SQLite databases
+ * (openSqlite / openNodeSqlite) for SSE subscription notifications (#696).
+ */
+export interface SqliteCommitObservable {
+  onCommit(listener: (tables: readonly string[]) => void): () => void;
+}
+
+/**
+ * Bridges committed writes on an in-process SQLite database into a
+ * SubscriptionHub without importing any Node/Bun built-ins (Workers-safe).
+ * Returns an unsubscribe function.
+ */
+export function attachSqliteSubscriptions(
+  db: SqliteCommitObservable,
+  hub: SubscriptionHub
+): () => void {
+  return db.onCommit(tables => {
+    if (tables.length === 0 || tables.includes('*')) {
+      hub.notifyAll();
+      return;
+    }
+    for (const table of tables) {
+      hub.notify({ table, key: '' });
+    }
+  });
+}
+
 /** Reports whether the request Accept header asks for text/event-stream. */
 export function acceptsEventStream(headers: Headers): boolean {
   const accept = headers.get('accept');
@@ -235,7 +263,8 @@ export function matchesWatch(
   }
   if (watch.key) {
     const expectedKey = pathParams[watch.key];
-    if (expectedKey !== undefined && notice.key !== expectedKey) {
+    // An empty notice.key acts as a conservative table-level invalidation (e.g., SQLite commits).
+    if (expectedKey !== undefined && notice.key !== '' && notice.key !== expectedKey) {
       return false;
     }
   }

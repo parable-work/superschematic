@@ -147,6 +147,10 @@ type SDKOutput struct {
 	// (@paginated, D60); runtime/runtime.go then carries PageRequest, Page
 	// and AllItems, and namespaces/validation.go pageLimitErrors.
 	HasPagedEndpoints bool
+	// HasSubscribableEndpoints reports whether an endpoint carries
+	// @subscribable (#696); the SDK then defines SubscribeOptions and
+	// DoSubscribe for SSE live subscriptions.
+	HasSubscribableEndpoints bool
 	// HasSortedEndpoints reports whether a paged endpoint takes a sort
 	// (SortBy, D60 amended), which the README's paged lists then name.
 	HasSortedEndpoints bool
@@ -339,6 +343,11 @@ type EndpointInfo struct {
 	Page          *apigen.PageInfo
 	ItemGoType    string
 	AllMethodName string
+
+	// Subscribable carries the endpoint's @subscribable configuration (#696)
+	// and SubscribeMethodName is the generated Subscribe<Method> iterator name.
+	Subscribable        *ir.SubscribableConfig
+	SubscribeMethodName string
 }
 
 // PathParam represents a path parameter.
@@ -667,6 +676,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
 		}
+		if converted.Subscribable != nil {
+			output.HasSubscribableEndpoints = true
+		}
 		if converted.Sort != nil {
 			output.HasSortedEndpoints = true
 		}
@@ -850,6 +862,11 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		binaryStreamContentType = ep.BinaryStream.ContentType
 	}
 
+	var subscribeMethodName string
+	if ep.Subscribable != nil {
+		subscribeMethodName = "Subscribe" + methodName
+	}
+
 	return EndpointInfo{
 		MethodName:              methodName,
 		HTTPMethod:              strings.ToUpper(sdkHTTPMethod),
@@ -873,25 +890,27 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		ScalarInputStructName:   nsPrefix + methodName + "Input",
 		QueryStructName:         nsPrefix + methodName + "QueryParams",
 		// The query struct holds the query parameters, the sort (D60) and the filter (D106).
-		HasQueryParams:   len(queryParams) > 0 || ep.Filter != nil || ep.Sort != nil,
-		Description:      ep.Description,
-		Encrypted:        ep.Encrypted,
-		HasEncryptedBody: hasEncryptedBody,
-		HasFileUpload:    ep.HasFileUpload,
-		FileUploadFields: fileUploadFields,
-		FilesStructName:  nsPrefix + methodName + "Files",
-		Filter:           ep.Filter,
-		FilterStructName: filterStructName(ep.Filter, nsPrefix+methodName),
-		FilterGoName:     filterGoName(ep.Filter),
-		FilterFields:     filterFields(ep.Filter, scalarSymbols),
-		Sort:             ep.Sort,
-		SortTypeName:     sortTypeName(ep.Sort, nsPrefix+methodName),
-		SortTermTypeName: sortTermTypeName(ep.Sort, nsPrefix+methodName),
-		SortGoName:       sortGoName(ep.Sort),
-		SortTerms:        sortTerms(ep.Sort, nsPrefix+methodName),
-		Page:             ep.Page,
-		ItemGoType:       itemGoType,
-		AllMethodName:    allMethodName,
+		HasQueryParams:      len(queryParams) > 0 || ep.Filter != nil || ep.Sort != nil,
+		Description:         ep.Description,
+		Encrypted:           ep.Encrypted,
+		HasEncryptedBody:    hasEncryptedBody,
+		HasFileUpload:       ep.HasFileUpload,
+		FileUploadFields:    fileUploadFields,
+		FilesStructName:     nsPrefix + methodName + "Files",
+		Filter:              ep.Filter,
+		FilterStructName:    filterStructName(ep.Filter, nsPrefix+methodName),
+		FilterGoName:        filterGoName(ep.Filter),
+		FilterFields:        filterFields(ep.Filter, scalarSymbols),
+		Sort:                ep.Sort,
+		SortTypeName:        sortTypeName(ep.Sort, nsPrefix+methodName),
+		SortTermTypeName:    sortTermTypeName(ep.Sort, nsPrefix+methodName),
+		SortGoName:          sortGoName(ep.Sort),
+		SortTerms:           sortTerms(ep.Sort, nsPrefix+methodName),
+		Page:                ep.Page,
+		ItemGoType:          itemGoType,
+		AllMethodName:       allMethodName,
+		Subscribable:        ep.Subscribable,
+		SubscribeMethodName: subscribeMethodName,
 	}
 }
 
@@ -1077,6 +1096,11 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	if err := generateFile(renderer, "client.tmpl", filepath.Join(outputDir, "client.go"), output, customFuncs); err != nil {
 		return fmt.Errorf("failed to generate client.go: %w", err)
 	}
+	if output.HasSubscribableEndpoints {
+		if err := generateFile(renderer, "subscribe.tmpl", filepath.Join(outputDir, "subscribe.go"), output, customFuncs); err != nil {
+			return fmt.Errorf("failed to generate subscribe.go: %w", err)
+		}
+	}
 	if err := generateFile(renderer, "sdk.tmpl", filepath.Join(outputDir, "sdk.go"), output, customFuncs); err != nil {
 		return fmt.Errorf("failed to generate sdk.go: %w", err)
 	}
@@ -1106,8 +1130,8 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 			NeedsStrings:     needsStrings,
 			NeedsRegexp:      needsRegexp,
 			NeedsFilterparse: needsFilterparse,
-			NeedsJSON:        needsFilterparse || namespaceSorts(ns),
-			NeedsIter:        namespacePages(ns),
+			NeedsJSON:        needsFilterparse || namespaceSorts(ns) || namespaceSubscribable(ns),
+			NeedsIter:        namespacePages(ns) || namespaceSubscribable(ns),
 		}
 		namespacePath := filepath.Join(outputDir, "namespaces", strings.ToLower(ns.Name)+".go")
 		if err := generateFile(renderer, "namespace.tmpl", namespacePath, namespaceOutput, customFuncs); err != nil {
@@ -1466,8 +1490,22 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 			needsURL = true
 			needsRuntime = true
 		}
+		if ep.Subscribable != nil {
+			needsFmt = true
+			needsRuntime = true
+		}
 	}
 	return
+}
+
+// namespaceSubscribable reports whether any endpoint in ns carries @subscribable (#696).
+func namespaceSubscribable(ns NamespaceInfo) bool {
+	for _, ep := range ns.AllEndpoints() {
+		if ep.Subscribable != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // namespaceSorts reports whether an endpoint of the namespace takes a typed

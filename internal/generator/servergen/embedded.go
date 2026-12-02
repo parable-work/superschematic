@@ -401,20 +401,42 @@ func (a *EmbeddedAPI) WorkerDepsLet() string { return a.DepsLet(a.WorkerDeps) }
 // EmbeddedLet is the expression open returns: the binary's APIs, and its
 // workers when it has any, as rustfmt lays the struct out.
 func (c *EmbeddedCrate) EmbeddedLet() string {
-	if len(c.Workers) == 0 {
+	var fields []string
+	fields = append(fields, "apis")
+	if len(c.Workers) > 0 {
+		vars := make([]string, len(c.Workers))
+		for i, w := range c.Workers {
+			vars[i] = w.Var
+		}
+		const indent = "        "
+		list := "workers: vec![" + strings.Join(vars, ", ") + "]"
+		if len(strings.Join(vars, ", "))+len("vec![]") > rustChainWidth || len(indent+list+",") > rustWidth {
+			list = "workers: vec![\n" + indent + "    " + strings.Join(vars, ",\n"+indent+"    ") + ",\n" + indent + "]"
+		}
+		fields = append(fields, list)
+	}
+	if c.HasSQLiteSubscriptions() {
+		var hubs, bridges []string
+		for _, f := range c.Files {
+			if f.SubscriptionsHub != "" {
+				hubs = append(hubs, f.SubscriptionsHub)
+				bridges = append(bridges, f.SubscriptionsListener)
+			}
+		}
+		fields = append(fields,
+			"subscription_hubs: vec!["+strings.Join(hubs, ", ")+"]",
+			"subscription_bridges: vec!["+strings.Join(bridges, ", ")+"]",
+		)
+	}
+	if len(fields) == 1 {
 		return "    Ok(Embedded { apis })"
 	}
-	vars := make([]string, len(c.Workers))
-	for i, w := range c.Workers {
-		vars[i] = w.Var
-	}
 	const indent = "        "
-	list := indent + "workers: vec![" + strings.Join(vars, ", ") + "],"
-	// rustfmt keeps an array on one line while it takes sixty columns.
-	if len(strings.Join(vars, ", "))+len("vec![]") > rustChainWidth || len(list) > rustWidth {
-		list = indent + "workers: vec![\n" + indent + "    " + strings.Join(vars, ",\n"+indent+"    ") + ",\n" + indent + "],"
+	var lines []string
+	for _, f := range fields {
+		lines = append(lines, indent+f+",")
 	}
-	return "    Ok(Embedded {\n" + indent + "apis,\n" + list + "\n    })"
+	return "    Ok(Embedded {\n" + strings.Join(lines, "\n") + "\n    })"
 }
 
 // EmbeddedCall is a client in an API's Deps.
@@ -793,11 +815,20 @@ func (c *EmbeddedCrate) planEmbeddedManifest(in EmbeddedInput) error {
 		return fmt.Errorf("stack %s: environment %s: %w", in.Stack, in.Environment, err)
 	}
 	var deps []CargoDependency
+	hasTower := false
 	for _, d := range c.Dependencies {
-		// The library dispatches by path itself, with no tower.
-		if d.Name != "tower" {
-			deps = append(deps, d)
+		// The library dispatches by path itself, with no tower, unless an API
+		// has @subscribable SSE endpoints served via axum::Router::oneshot.
+		if d.Name == "tower" {
+			if !c.HasSQLiteSubscriptions() {
+				continue
+			}
+			hasTower = true
 		}
+		deps = append(deps, d)
+	}
+	if c.HasSQLiteSubscriptions() && !hasTower {
+		deps = append(deps, CargoDependency{"tower", `{ version = "` + rustTowerVersion + `", features = ["util"] }`})
 	}
 	deps = append(deps, CargoDependency{EmbeddedMigrateCrate, "{ path = " + quoteToml(rel) + " }"})
 	// The registry crates stay first, then the path crates by name.
@@ -933,6 +964,9 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if len(c.Workers) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "DrainOptions", "Drained", "SqliteWorker", "Wake"}))
 	}
+	if c.HasSQLiteSubscriptions() {
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", []string{"spawn_sqlite_subscription_bridge", "SqliteSubscriptionBridge", "SubscriptionHub"}))
+	}
 	var root []string
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {
 		root = append(root, "block_on")
@@ -1018,10 +1052,18 @@ func (a *EmbeddedAPI) HoldCall() string {
 // minimum client versions (D75, D93, D116, D143), and with the defaults
 // otherwise.
 func (a *EmbeddedAPI) ApiLet() string {
-	if a.RouterOptions != "" {
-		return rustLetCall(a.Router, a.Alias+"::Api::with", "", a.Implementations, a.RouterOptions)
+	implArg := a.Implementations
+	optsArg := a.RouterOptions
+	if a.Subscriptions != "" {
+		implArg = a.Implementations + ".clone()"
+		if optsArg != "" {
+			optsArg = a.RouterOptions + ".clone()"
+		}
 	}
-	return rustLetCall(a.Router, a.Alias+"::Api::new", "", a.Implementations)
+	if optsArg != "" {
+		return rustLetCall(a.Router, a.Alias+"::Api::with", "", implArg, optsArg)
+	}
+	return rustLetCall(a.Router, a.Alias+"::Api::new", "", implArg)
 }
 
 // ServiceAuthenticatorLets are the statements that build the API's service

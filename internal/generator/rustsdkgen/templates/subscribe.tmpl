@@ -1,0 +1,379 @@
+use std::marker::PhantomData;
+use std::time::Duration;
+
+use reqwest::header::{HeaderMap, CONTENT_TYPE};
+use serde::de::DeserializeOwned;
+
+use crate::client::HttpClient;
+use crate::errors::SDKError;
+use crate::runtime::RequestOptions;
+
+const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(250);
+const DEFAULT_MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
+
+/// Options for a `@subscribable` SSE stream (#696).
+#[derive(Clone, Default)]
+pub struct SubscribeOptions {
+    /// Initial `Last-Event-ID` header sent on the first connection so the
+    /// server skips an unchanged initial frame and resumes sequence numbering.
+    pub last_event_id: Option<String>,
+    /// Initial reconnect backoff delay after a transient drop or 5xx response
+    /// (default: 250ms).
+    pub retry_delay: Option<Duration>,
+    /// Maximum exponential reconnect backoff delay (default: 10s).
+    pub max_retry_delay: Option<Duration>,
+    /// Optional per-request options (forwarded user, request hook, etc.).
+    pub request_options: Option<RequestOptions>,
+}
+
+/// Async stream of typed updates for a `@subscribable` GET operation (#696).
+///
+/// Reconnects automatically with `Last-Event-ID` on `event: reconnect` and
+/// transient 5xx/network drops. Drop the stream to close the HTTP connection.
+pub struct SubscriptionStream<T> {
+    client: HttpClient,
+    path: String,
+    query: Vec<(String, String)>,
+    last_event_id: Option<String>,
+    retry_delay: Duration,
+    max_retry_delay: Duration,
+    backoff: Duration,
+    request_options: Option<RequestOptions>,
+    response: Option<reqwest::Response>,
+    response_headers: HeaderMap,
+    raw_buffer: Vec<u8>,
+    frame_id: Option<String>,
+    frame_event: Option<String>,
+    data_lines: Vec<String>,
+    has_fields: bool,
+    done: bool,
+    _marker: PhantomData<T>,
+}
+
+impl<T> SubscriptionStream<T> {
+    pub(crate) fn new(
+        client: HttpClient,
+        path: String,
+        query: Vec<(String, String)>,
+        options: Option<SubscribeOptions>,
+    ) -> Self {
+        let opts = options.unwrap_or_default();
+        let retry_delay = opts.retry_delay.unwrap_or(DEFAULT_RETRY_DELAY);
+        let max_retry_delay = opts
+            .max_retry_delay
+            .unwrap_or(DEFAULT_MAX_RETRY_DELAY)
+            .max(retry_delay);
+        Self {
+            client,
+            path,
+            query,
+            last_event_id: opts.last_event_id,
+            retry_delay,
+            max_retry_delay,
+            backoff: retry_delay,
+            request_options: opts.request_options,
+            response: None,
+            response_headers: HeaderMap::new(),
+            raw_buffer: Vec::new(),
+            frame_id: None,
+            frame_event: None,
+            data_lines: Vec::new(),
+            has_fields: false,
+            done: false,
+            _marker: PhantomData,
+        }
+    }
+
+    /// The most recent SSE `id:` received on this stream, if any.
+    pub fn last_event_id(&self) -> Option<&str> {
+        self.last_event_id.as_deref()
+    }
+
+    fn reset_parser(&mut self) {
+        self.raw_buffer.clear();
+        self.frame_id = None;
+        self.frame_event = None;
+        self.data_lines.clear();
+        self.has_fields = false;
+    }
+
+    fn bump_backoff(&mut self) -> Duration {
+        let wait = self.backoff;
+        self.backoff = self.backoff.saturating_mul(2).min(self.max_retry_delay);
+        wait
+    }
+}
+
+enum FrameAction<T> {
+    Continue,
+    Yield(Result<T, SDKError>),
+    ReconnectImmediate,
+}
+
+impl<T: DeserializeOwned> SubscriptionStream<T> {
+    /// Returns the next changed view value, or a terminal `SDKError`.
+    /// Returns `None` once the stream has terminated after an error.
+    pub async fn next(&mut self) -> Option<Result<T, SDKError>> {
+        if self.done {
+            return None;
+        }
+        loop {
+            if self.response.is_none() {
+                match self.connect().await {
+                    Ok(()) => {}
+                    Err(err) => {
+                        self.done = true;
+                        return Some(Err(err));
+                    }
+                }
+            }
+
+            if let Some(action) = self.drain_buffered_lines() {
+                match action {
+                    FrameAction::Yield(item) => {
+                        if item.is_err() {
+                            self.done = true;
+                            self.response = None;
+                        }
+                        return Some(item);
+                    }
+                    FrameAction::ReconnectImmediate => {
+                        self.response = None;
+                        self.reset_parser();
+                        self.backoff = self.retry_delay;
+                        continue;
+                    }
+                    FrameAction::Continue => {}
+                }
+            }
+
+            let chunk = match self.response.as_mut() {
+                Some(resp) => resp.chunk().await,
+                None => continue,
+            };
+            match chunk {
+                Ok(Some(bytes)) => {
+                    self.raw_buffer.extend_from_slice(&bytes);
+                }
+                Ok(None) => {
+                    if let Some(action) = self.flush_eof_frame() {
+                        match action {
+                            FrameAction::Yield(item) => {
+                                if item.is_err() {
+                                    self.done = true;
+                                }
+                                self.response = None;
+                                self.reset_parser();
+                                return Some(item);
+                            }
+                            FrameAction::ReconnectImmediate => {
+                                self.response = None;
+                                self.reset_parser();
+                                self.backoff = self.retry_delay;
+                                continue;
+                            }
+                            FrameAction::Continue => {}
+                        }
+                    }
+                    self.response = None;
+                    self.reset_parser();
+                    let wait = self.bump_backoff();
+                    tokio::time::sleep(wait).await;
+                }
+                Err(_) => {
+                    self.response = None;
+                    self.reset_parser();
+                    let wait = self.bump_backoff();
+                    tokio::time::sleep(wait).await;
+                }
+            }
+        }
+    }
+
+    async fn connect(&mut self) -> Result<(), SDKError> {
+        let mut user_refreshed = false;
+        let mut service_retried = false;
+        let mut fresh_service_token = false;
+
+        loop {
+            let resp = match self
+                .client
+                .open_subscription_response(
+                    &self.path,
+                    &self.query,
+                    self.last_event_id.as_deref(),
+                    self.request_options.as_ref(),
+                    fresh_service_token,
+                )
+                .await
+            {
+                Ok(resp) => resp,
+                Err(SDKError::Network(_)) => {
+                    let wait = self.bump_backoff();
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            fresh_service_token = false;
+
+            let status = resp.status();
+            let headers = resp.headers().clone();
+
+            if status.is_success() {
+                let received = headers
+                    .get(CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let media_type = received
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if media_type != "text/event-stream" {
+                    let display = if received.is_empty() {
+                        "no content type"
+                    } else {
+                        received.as_str()
+                    };
+                    return Err(SDKError::contract(format!(
+                        "SDK contract error: expected text/event-stream in subscription response, got {display}"
+                    )));
+                }
+                self.response_headers = headers;
+                self.response = Some(resp);
+                self.reset_parser();
+                return Ok(());
+            }
+
+            let body = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                && self
+                    .client
+                    .try_refresh_subscription_auth(
+                        status,
+                        &body,
+                        &mut user_refreshed,
+                        &mut service_retried,
+                        &mut fresh_service_token,
+                        self.request_options.as_ref(),
+                    )
+                    .await?
+            {
+                continue;
+            }
+            if status.is_server_error() {
+                let wait = self.bump_backoff();
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            return Err(SDKError::api(status.as_u16(), &headers, &body));
+        }
+    }
+
+    fn drain_buffered_lines(&mut self) -> Option<FrameAction<T>> {
+        while let Some(newline_pos) = self.raw_buffer.iter().position(|&b| b == b'\n') {
+            let mut raw_line: Vec<u8> = self.raw_buffer.drain(..=newline_pos).collect();
+            raw_line.pop(); // remove trailing '\n'
+            if raw_line.last() == Some(&b'\r') {
+                raw_line.pop();
+            }
+            if raw_line.is_empty() {
+                if self.has_fields {
+                    return Some(self.dispatch_frame());
+                }
+                continue;
+            }
+            let line = String::from_utf8_lossy(&raw_line);
+            self.parse_line(&line);
+        }
+        None
+    }
+
+    fn flush_eof_frame(&mut self) -> Option<FrameAction<T>> {
+        if !self.raw_buffer.is_empty() {
+            let mut trailing = std::mem::take(&mut self.raw_buffer);
+            if trailing.last() == Some(&b'\r') {
+                trailing.pop();
+            }
+            if !trailing.is_empty() {
+                let line = String::from_utf8_lossy(&trailing);
+                self.parse_line(&line);
+            }
+        }
+        if self.has_fields {
+            return Some(self.dispatch_frame());
+        }
+        None
+    }
+
+    fn parse_line(&mut self, line: &str) {
+        if line.starts_with(':') {
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "id" => {
+                if !value.contains('\0') {
+                    self.frame_id = Some(value.to_owned());
+                    self.has_fields = true;
+                }
+            }
+            "event" => {
+                self.frame_event = Some(value.to_owned());
+                self.has_fields = true;
+            }
+            "data" => {
+                self.data_lines.push(value.to_owned());
+                self.has_fields = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_frame(&mut self) -> FrameAction<T> {
+        let ev = self.frame_event.take().unwrap_or_else(|| "message".to_owned());
+        let id = self.frame_id.take();
+        let data = self.data_lines.join("\n");
+        self.data_lines.clear();
+        self.has_fields = false;
+
+        if let Some(id) = id {
+            if !id.is_empty() {
+                self.last_event_id = Some(id);
+            }
+        }
+        match ev.as_str() {
+            "data" | "message" => {
+                self.backoff = self.retry_delay;
+                match serde_json::from_str::<T>(&data) {
+                    Ok(value) => FrameAction::Yield(Ok(value)),
+                    Err(err) => FrameAction::Yield(Err(SDKError::Json(err))),
+                }
+            }
+            "reconnect" => {
+                self.backoff = self.retry_delay;
+                FrameAction::ReconnectImmediate
+            }
+            "error" => {
+                let mut status: u16 = 500;
+                if let Ok(serde_json::Value::Object(map)) =
+                    serde_json::from_str::<serde_json::Value>(&data)
+                {
+                    if let Some(s) = map.get("status").and_then(serde_json::Value::as_u64) {
+                        if s > 0 && s <= u64::from(u16::MAX) {
+                            status = s as u16;
+                        }
+                    }
+                }
+                FrameAction::Yield(Err(SDKError::api(status, &self.response_headers, &data)))
+            }
+            _ => FrameAction::Continue,
+        }
+    }
+}

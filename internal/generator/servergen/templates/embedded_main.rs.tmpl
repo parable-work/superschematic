@@ -38,6 +38,9 @@ use axum::http::header::CONTENT_LENGTH;
 use axum::response::Response;
 use axum::Router;
 use {{ .Runtime }}::logging::{self, tracing};
+{{- if .HasSQLiteSubscriptions }}
+use {{ .Runtime }}::subscribe::accepts_event_stream;
+{{- end }}
 use {{ .Runtime }}::telemetry::{self, Defaults};
 use {{ .Runtime }}::{error_response, ApiError{{ if .Workers }}, Shutdown{{ end }}};
 use tokio::signal::unix::{signal, Signal, SignalKind};
@@ -211,7 +214,11 @@ async fn run(address: SocketAddr, data: PathBuf) -> Result<(), Failure> {
         let embedded = Arc::clone(&served);
         async move { answer(&embedded, request).await }
     });
+{{- if .HasSQLiteSubscriptions }}
+    let stopped = serve(address, app, Arc::clone(&embedded)).await;
+{{- else }}
     let stopped = serve(address, app).await;
+{{- end }}
 {{- if .Workers }}
     // The workers claim no more, and their running drains have their
     // grace.
@@ -234,6 +241,16 @@ async fn run(address: SocketAddr, data: PathBuf) -> Result<(), Failure> {
 /// Reads a request's body, up to the matched route's limit, and answers it
 /// through the library.
 async fn answer(embedded: &Embedded, request: Request) -> Response {
+{{- if .HasSQLiteSubscriptions }}
+    if accepts_event_stream(request.headers()) {
+        if let Some(response) = embedded.handle_stream(request).await {
+            return response;
+        }
+        return error_response(ApiError::not_found(
+            "No subscribable API is served under this path",
+        ));
+    }
+{{- end }}
     let (parts, body) = request.into_parts();
     let limit = environment::body_limit(&parts.method, parts.uri.path());
     let declared_too_large = parts
@@ -283,7 +300,11 @@ impl Signals {
 /// Serves `app` on `address` until SIGTERM or SIGINT. Then it stops
 /// taking connections and gives the requests in flight SHUTDOWN_TIMEOUT
 /// to finish. A second signal ends the process at once.
+{{- if .HasSQLiteSubscriptions }}
+async fn serve(address: SocketAddr, app: Router, embedded: Arc<Embedded>) -> Result<(), Failure> {
+{{- else }}
 async fn serve(address: SocketAddr, app: Router) -> Result<(), Failure> {
+{{- end }}
     let mut signals = Signals::new()?;
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -305,6 +326,9 @@ async fn serve(address: SocketAddr, app: Router) -> Result<(), Failure> {
         served = &mut server => return Err(format!("serve on {address}: {}", stopped_early(served)).into()),
         (name, _) = signals.next() => name,
     };
+{{- if .HasSQLiteSubscriptions }}
+    embedded.close_subscriptions();
+{{- end }}
     tracing::info!(signal = name, "shutting down");
     let _ = stop.send(());
     tokio::select! {

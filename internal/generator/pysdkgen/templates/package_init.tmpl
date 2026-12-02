@@ -13,6 +13,9 @@ from .client import (
     FilePart,
     PublicEncryptionKey,
     ServiceCredential,
+{{- if .HasSubscribableEndpoints}}
+    SubscribeOptions,
+{{- end}}
 {{- if .HasUnsetArgs}}
     UNSET,
     Unset,
@@ -54,6 +57,9 @@ __all__ = [
     "NetworkError",
 {{- if .HasPagedEndpoints}}
     "Page",
+{{- end}}
+{{- if .HasSubscribableEndpoints}}
+    "SubscribeOptions",
 {{- end}}
 {{- if .HasUnsetArgs}}
     "UNSET",

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -617,6 +618,9 @@ func TestFinerOuterJoinAndSQLiteAndPagedSortJudge(t *testing.T) {
 	if len(problems) != 0 || len(lock.Queries) != 1 {
 		t.Fatalf("JudgeSQLite good: lock=%+v problems=%v", lock, problems)
 	}
+	if !slices.Equal(lock.Queries[0].Tables, []string{"Item"}) {
+		t.Fatalf("JudgeSQLite lock Tables = %v, want [Item]", lock.Queries[0].Tables)
+	}
 	badDescs := append([]Description(nil), goodDescs...)
 	badDescs[0] = Description{ID: sqDoc.Statements[0].ID, Columns: []Column{{Name: "id"}, {Name: "extra"}}}
 	badDescs[1] = Description{ID: sqDoc.Statements[1].ID, Error: "no such column: bad"}
@@ -631,5 +635,54 @@ func TestFinerOuterJoinAndSQLiteAndPagedSortJudge(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("JudgeSQLite problems missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestLockedQueryWatchedTables(t *testing.T) {
+	schema, byName := fixture(t)
+	_ = schema
+
+	// budgets reads category alone; transactionList joins line, account, and category.
+	budgets := byName["budgets"]
+	if !slices.Equal(budgets.TableTypes, []string{"Category"}) {
+		t.Fatalf("budgets.TableTypes = %v, want [Category]", budgets.TableTypes)
+	}
+	txList := byName["transactionList"]
+	if !slices.Equal(txList.TableTypes, []string{"Account", "Category", "LineItem"}) {
+		t.Fatalf("transactionList.TableTypes = %v, want [Account Category LineItem]", txList.TableTypes)
+	}
+
+	// Judge records Tables in queries.lock and round-trips cleanly through WriteLock/ReadLock.
+	desc := Description{
+		ID:     "budgets/0",
+		Params: []Type{{Type: "uuid", Name: "uuid"}},
+		Columns: []Column{
+			{Name: "id", Type: Type{Type: "uuid", Name: "uuid"}, Table: "category", Column: "id", NotNull: true},
+			{Name: "name", Type: Type{Type: "character varying(80)", Name: "varchar"}, Table: "category", Column: "name", NotNull: true},
+			{Name: "budget", Type: Type{Type: "numeric(12,2)", Name: "numeric"}, Table: "category", Column: "budget"},
+			{Name: "budget_since", Type: Type{Type: "date", Name: "date"}, Table: "category", Column: "budget_since"},
+			{Name: "parent_id", Type: Type{Type: "uuid", Name: "uuid"}, Table: "category", Column: "parent_id"},
+		},
+	}
+	lock, problems := Judge([]sqlutil.QueryModel{budgets}, &Result{Version: DescribeVersion, Statements: []Description{desc}})
+	if len(problems) != 0 {
+		t.Fatalf("Judge problems: %v", problems)
+	}
+	if len(lock.Queries) != 1 || !slices.Equal(lock.Queries[0].Tables, []string{"Category"}) {
+		t.Fatalf("lock.Queries = %+v, want Tables=[Category]", lock.Queries)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, LockFile)
+	if err := WriteLock(path, lock); err != nil {
+		t.Fatalf("WriteLock: %v", err)
+	}
+	readBack, err := ReadLock(path)
+	if err != nil {
+		t.Fatalf("ReadLock: %v", err)
+	}
+	tablesMap := QueryTablesMap(readBack)
+	if !slices.Equal(tablesMap["budgets"], []string{"Category"}) {
+		t.Fatalf("QueryTablesMap = %+v, want budgets:[Category]", tablesMap)
 	}
 }

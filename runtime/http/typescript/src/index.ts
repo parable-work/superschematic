@@ -410,6 +410,7 @@ export {
   DEFAULT_MIN_INTERVAL_MS,
   SUBSCRIPTION_NOTIFY_CHANNEL,
   acceptsEventStream,
+  attachSqliteSubscriptions,
   canonicalJson,
   createSubscriptionHub,
   formatSseEvent,
@@ -423,6 +424,7 @@ export {
 export type {
   OperationSubscribable,
   ServeSubscriptionParams,
+  SqliteCommitObservable,
   SubscriptionErrorEvent,
   SubscriptionHub,
   SubscriptionNotice,

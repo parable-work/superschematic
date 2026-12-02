@@ -84,6 +84,9 @@ use std::time::{Duration, SystemTime};
 use axum::body::Bytes;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, HOST, IF_NONE_MATCH};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, Uri};
+{{- if .HasSQLiteSubscriptions }}
+use tower::ServiceExt;
+{{- end }}
 {{- range .LibUses }}
 {{ . }}
 {{- end }}
@@ -194,6 +197,9 @@ pub struct Options {
 struct Apis {
 {{- range .Wired }}
     {{ .Slot }}: RwLock<Option<{{ .Alias }}::Api>>,
+{{- if .Subscriptions }}
+    {{ .Slot }}_router: RwLock<Option<axum::Router>>,
+{{- end }}
 {{- end }}
 }
 
@@ -228,6 +234,10 @@ pub struct Embedded {
     apis: Arc<Apis>,
 {{- if .Workers }}
     workers: Vec<Worker>,
+{{- end }}
+{{- if .HasSQLiteSubscriptions }}
+    subscription_hubs: Vec<SubscriptionHub>,
+    subscription_bridges: Vec<SqliteSubscriptionBridge>,
 {{- end }}
 }
 {{- if .Workers }}
@@ -379,6 +389,31 @@ impl Embedded {
         }
         site(&request)
     }
+{{- if .HasSQLiteSubscriptions }}
+
+    /// Answers a streaming SSE request (`Accept: text/event-stream`) directly
+    /// through the matched subscribable API's Axum router without buffering (#696).
+    pub async fn handle_stream(&self, request: axum::extract::Request) -> Option<axum::response::Response> {
+{{- range .Wired }}
+{{- if .Subscriptions }}
+        if under(request.uri().path(), {{ .Path }}) {
+            let router = held(&self.apis.{{ .Slot }}_router)?;
+            let inner_req = inner_stream(request, {{ .Path }});
+            return router.oneshot(inner_req).await.ok();
+        }
+{{- end }}
+{{- end }}
+        None
+    }
+
+    /// Closes all active SSE subscription hubs so open streams emit
+    /// `event: reconnect` and terminate before HTTP drain (#696).
+    pub fn close_subscriptions(&self) {
+        for hub in &self.subscription_hubs {
+            hub.close();
+        }
+    }
+{{- end }}
 {{- if .Workers }}
 
     /// The environment's workers, by name.
@@ -390,8 +425,17 @@ impl Embedded {
     /// Lets go of every API, and with them their files: a request after
     /// it is answered 503.{{ if .Workers }} A host stops its workers' loops first.{{ end }}
     pub fn close(self) {
+{{- if .HasSQLiteSubscriptions }}
+        for hub in &self.subscription_hubs {
+            hub.close();
+        }
+        drop(self.subscription_bridges);
+{{- end }}
 {{- range .Wired }}
         hold(&self.apis.{{ .Slot }}, None);
+{{- if .Subscriptions }}
+        hold(&self.apis.{{ .Slot }}_router, None);
+{{- end }}
 {{- end }}
     }
 }
@@ -467,6 +511,15 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     let {{ .Store }}: Arc<dyn Store> = Arc::new(
         {{ .StoreAPI }}::identity::store_on_file(&{{ .Var }})
             .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+    );
+{{- end }}
+{{- if .SubscriptionsHub }}
+
+    // In-process SQLite commit bridge for @subscribable read operations (#696).
+    let {{ .SubscriptionsHub }} = SubscriptionHub::new();
+    let {{ .SubscriptionsListener }} = spawn_sqlite_subscription_bridge(
+        Arc::clone({{ .Var }}.wake()),
+        {{ .SubscriptionsHub }}.clone(),
     );
 {{- end }}
 {{- end }}
@@ -547,6 +600,10 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 {{- end }}
 {{ .ApiLet }}
 {{ .HoldCall }}
+{{- if .Subscriptions }}
+    let {{ .Slot }}_stream_router = {{ .Alias }}::build_router_with({{ .Implementations }}, {{ .RouterOptionsExpr }});
+    hold(&apis.{{ .Slot }}_router, Some({{ .Slot }}_stream_router));
+{{- end }}
 {{- end }}
 
 {{- range .Wired }}
@@ -753,6 +810,22 @@ fn inner(request: Request<Bytes>, base: &str) -> Request<Bytes> {
     }
     Request::from_parts(parts, body)
 }
+{{- if .HasSQLiteSubscriptions }}
+
+fn inner_stream(request: axum::extract::Request, base: &str) -> axum::extract::Request {
+    let (mut parts, body) = request.into_parts();
+    let path = parts.uri.path().strip_prefix(base).unwrap_or("/");
+    let path = if path.is_empty() { "/" } else { path };
+    let target = match parts.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
+    if let Ok(uri) = target.parse::<Uri>() {
+        parts.uri = uri;
+    }
+    axum::extract::Request::from_parts(parts, body)
+}
+{{- end }}
 
 /// A whole response of `status` holding `body`.
 fn answer(status: StatusCode, content_type: &'static str, body: &'static [u8]) -> Response<Bytes> {

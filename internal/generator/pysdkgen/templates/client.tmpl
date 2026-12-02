@@ -8,6 +8,9 @@ import json
 import logging
 import os
 import re
+{{- if .HasSubscribableEndpoints}}
+import threading
+{{- end}}
 import time
 import uuid
 from dataclasses import asdict, dataclass, is_dataclass
@@ -135,6 +138,18 @@ class BinaryStream:
 
     def __exit__(self, *_exc: Any) -> None:
         self.close()
+{{- if .HasSubscribableEndpoints}}
+
+
+@dataclass(slots=True)
+class SubscribeOptions:
+    """Configuration for a @subscribable SSE stream (#696)."""
+
+    last_event_id: str | None = None
+    retry_delay_seconds: float = 0.25
+    max_retry_delay_seconds: float = 10.0
+    stop_event: threading.Event | None = None
+{{- end}}
 
 
 def filename_of(disposition: str | None) -> str | None:
@@ -1198,3 +1213,219 @@ class SyncHTTPClient:
         if is_dataclass(value):
             return asdict(value)
         raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+{{- if .HasSubscribableEndpoints}}
+
+    def subscribe(
+        self,
+        *,
+        path: str,
+        query_params: Mapping[str, Any] | None = None,
+        requires_auth: bool = False,
+        timeout_seconds: float | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        options: SubscribeOptions | None = None,
+    ) -> Iterator[Any]:
+        """Open an SSE stream for a @subscribable GET operation (#696).
+
+        Yields decoded JSON payloads on every changed `data` event, reconnecting
+        automatically with Last-Event-ID on `event: reconnect` and transient
+        5xx/network errors. Raises typed SDK exceptions on 4xx or `event: error`.
+        """
+        last_event_id = options.last_event_id if options is not None else None
+        retry_delay = max(0.001, options.retry_delay_seconds if options is not None else 0.25)
+        max_retry_delay = max(retry_delay, options.max_retry_delay_seconds if options is not None else 10.0)
+        stop_event = options.stop_event if options is not None else None
+
+        backoff = retry_delay
+        already_retried_auth = False
+        service_retried = False
+        fresh_service_token = False
+
+        def _stopped() -> bool:
+            return stop_event is not None and stop_event.is_set()
+
+        def _sleep(delay: float) -> bool:
+            if stop_event is not None:
+                return not stop_event.wait(delay)
+            time.sleep(delay)
+            return True
+
+        while not _stopped():
+            req_headers = dict(extra_headers or {})
+            req_headers["Accept"] = "text/event-stream, application/problem+json"
+            req_headers["Cache-Control"] = "no-cache"
+            if last_event_id:
+                req_headers["Last-Event-ID"] = last_event_id
+
+            headers = self._build_headers(
+                requires_auth=requires_auth,
+                extra_headers=req_headers,
+                fresh_service_token=fresh_service_token,
+            )
+            fresh_service_token = False
+
+            request_context = self._apply_request_interceptor(
+                RequestContext(
+                    method="GET",
+                    path=path,
+                    headers=headers,
+                    body=None,
+                    query_params=dict(query_params or {}),
+                ),
+            )
+            url = self._build_url(request_context.path, request_context.query_params)
+            req = request.Request(url=url, data=None, headers=request_context.headers, method="GET")
+
+            try:
+                response = request.urlopen(req, timeout=timeout_seconds)
+            except error.HTTPError as err:
+                payload = self._decode_error_payload(err)
+                message = self._extract_error_message(payload) or str(err.reason or "Request failed")
+                code = self._extract_error_code(payload)
+                request_id = self._extract_request_id(payload, err.headers)
+                if err.code == 401:
+                    if (
+                        self._problem_code(payload) == "service_unauthorized"
+                        and not service_retried
+                        and self._service_credential is not None
+                    ):
+                        service_retried = True
+                        fresh_service_token = True
+                        continue
+                    if not already_retried_auth and self._auth_token_refresher is not None:
+                        self._refresh_auth_token()
+                        already_retried_auth = True
+                        continue
+                    raise AuthenticationError(message, err.code, payload, code=code, request_id=request_id) from err
+                if err.code == 403:
+                    raise AuthorizationError(message, err.code, payload, code=code, request_id=request_id) from err
+                if err.code == 429:
+                    retry_after_header = err.headers.get("Retry-After") if err.headers is not None else None
+                    retry_after = self._parse_retry_after_header(retry_after_header)
+                    raise RateLimitError(
+                        message, retry_after=retry_after, payload=payload, code=code, request_id=request_id
+                    ) from err
+                if err.code == 426 and code == "client_too_old":
+                    raise ClientTooOldError(
+                        message,
+                        details=payload.get("details") if isinstance(payload, dict) else None,
+                        payload=payload,
+                        request_id=request_id,
+                    ) from err
+                if err.code >= 500:
+                    if not _sleep(backoff):
+                        return
+                    backoff = min(backoff * 2.0, max_retry_delay)
+                    continue
+                raise APIError(message, err.code, payload, code=code, request_id=request_id) from err
+            except (error.URLError, http.client.RemoteDisconnected, OSError):
+                if _stopped():
+                    return
+                if not _sleep(backoff):
+                    return
+                backoff = min(backoff * 2.0, max_retry_delay)
+                continue
+
+            if response.headers.get_content_type() != "text/event-stream":
+                received = response.headers.get("Content-Type") or "no content type"
+                response.close()
+                raise SDKError(
+                    f"SDK contract error: expected text/event-stream in subscription response, got {received}",
+                )
+
+            already_retried_auth = False
+            service_retried = False
+            reconnect_immediately = False
+
+            try:
+                frame_id: str | None = None
+                frame_event: str | None = None
+                data_lines: list[str] = []
+                has_fields = False
+
+                while not _stopped():
+                    raw_line = response.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line == "":
+                        if not has_fields:
+                            continue
+                        ev = frame_event or "message"
+                        ev_id = frame_id
+                        data = "\n".join(data_lines)
+                        frame_id = None
+                        frame_event = None
+                        data_lines.clear()
+                        has_fields = False
+
+                        if ev_id:
+                            last_event_id = ev_id
+                        if ev in ("data", "message"):
+                            backoff = retry_delay
+                            yield json.loads(data) if data else None
+                        elif ev == "reconnect":
+                            backoff = retry_delay
+                            reconnect_immediately = True
+                            break
+                        elif ev == "error":
+                            err_payload: Any = None
+                            try:
+                                err_payload = json.loads(data) if data else {}
+                            except json.JSONDecodeError:
+                                err_payload = {"message": data}
+                            status_code = 500
+                            err_code: str | None = None
+                            err_message = "Subscription failed"
+                            if isinstance(err_payload, dict):
+                                raw_status = err_payload.get("status")
+                                if isinstance(raw_status, int) and raw_status > 0:
+                                    status_code = raw_status
+                                raw_code = err_payload.get("code")
+                                if isinstance(raw_code, str) and raw_code:
+                                    err_code = raw_code
+                                raw_msg = err_payload.get("message") or err_payload.get("detail")
+                                if isinstance(raw_msg, str) and raw_msg:
+                                    err_message = raw_msg
+                            if status_code == 401:
+                                raise AuthenticationError(err_message, status_code, err_payload, code=err_code)
+                            if status_code == 403:
+                                raise AuthorizationError(err_message, status_code, err_payload, code=err_code)
+                            if status_code == 429:
+                                raise RateLimitError(err_message, payload=err_payload, code=err_code)
+                            raise APIError(err_message, status_code, err_payload, code=err_code)
+                        continue
+
+                    if line.startswith(":"):
+                        continue
+                    if ":" in line:
+                        field, value = line.split(":", 1)
+                        if value.startswith(" "):
+                            value = value[1:]
+                    else:
+                        field, value = line, ""
+
+                    if field == "id":
+                        if "\x00" not in value:
+                            frame_id = value
+                            has_fields = True
+                    elif field == "event":
+                        frame_event = value
+                        has_fields = True
+                    elif field == "data":
+                        data_lines.append(value)
+                        has_fields = True
+            except (http.client.HTTPException, OSError):
+                if _stopped():
+                    return
+            finally:
+                response.close()
+
+            if _stopped():
+                return
+            if reconnect_immediately:
+                continue
+            if not _sleep(backoff):
+                return
+            backoff = min(backoff * 2.0, max_retry_delay)
+{{- end}}
