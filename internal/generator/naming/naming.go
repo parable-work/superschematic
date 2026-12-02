@@ -415,6 +415,15 @@ type SQLConfig struct {
 	// StateGuardRefused is the message the Postgres guard raises for a
 	// move the machine does not list, with the same placeholders.
 	StateGuardRefused string `toml:"state_guard_refused"`
+	// ProjectionTimestamptz is "utc" (default) or "naive": the Arrow type
+	// a projection's Arrow schema and docs give a TIMESTAMPTZ column.
+	// "utc" is Timestamp(Microsecond, "UTC"), which keeps the column
+	// apart from a TIMESTAMP one, Timestamp(Microsecond) without a zone.
+	// "naive" gives it no zone either: the column's UTC wall clock, for
+	// a reader that holds every date-time as one physical type or cannot
+	// read a zoned timestamp. The view and its column are the same under
+	// either value.
+	ProjectionTimestamptz string `toml:"projection_timestamptz"`
 }
 
 // The values the [sql] keys take, and the placeholder of the guard
@@ -424,6 +433,8 @@ const (
 	SQLOff               = "off"
 	SQLNowDeclared       = "declared"
 	SQLNowRequired       = "required"
+	SQLTimestamptzUTC    = "utc"
+	SQLTimestamptzNaive  = "naive"
 	SQLGuardColumn       = "{column}"
 	DefaultGuardTerminal = "{column} is terminal at %: it cannot move to %"
 	DefaultGuardRefused  = "{column} cannot move from % to %"
@@ -438,6 +449,9 @@ func (c SQLConfig) check() error {
 	}
 	if c.NowDefaults != "" && c.NowDefaults != SQLNowDeclared && c.NowDefaults != SQLNowRequired {
 		return fmt.Errorf("sql.now_defaults is %q: use %q or %q", c.NowDefaults, SQLNowDeclared, SQLNowRequired)
+	}
+	if c.ProjectionTimestamptz != "" && c.ProjectionTimestamptz != SQLTimestamptzUTC && c.ProjectionTimestamptz != SQLTimestamptzNaive {
+		return fmt.Errorf("sql.projection_timestamptz is %q: use %q or %q", c.ProjectionTimestamptz, SQLTimestamptzUTC, SQLTimestamptzNaive)
 	}
 	for _, kv := range [][2]string{{"state_guard_terminal", c.StateGuardTerminal}, {"state_guard_refused", c.StateGuardRefused}} {
 		if kv[1] == "" {
@@ -1020,11 +1034,12 @@ func Default() Naming {
 		TypeComments:   TypeCommentsAttached,
 		PrivateRemarks: PrivateRemarksKeep,
 		SQL: SQLConfig{
-			ColumnChecks:       SQLOn,
-			ColumnDefaults:     SQLOn,
-			NowDefaults:        SQLNowDeclared,
-			StateGuardTerminal: DefaultGuardTerminal,
-			StateGuardRefused:  DefaultGuardRefused,
+			ColumnChecks:          SQLOn,
+			ColumnDefaults:        SQLOn,
+			NowDefaults:           SQLNowDeclared,
+			StateGuardTerminal:    DefaultGuardTerminal,
+			StateGuardRefused:     DefaultGuardRefused,
+			ProjectionTimestamptz: SQLTimestamptzUTC,
 		},
 		Go:         defaultGoConfig(),
 		Rust:       defaultRustConfig(),
@@ -1098,6 +1113,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.SQL.NowDefaults, d.SQL.NowDefaults)
 	fill(&n.SQL.StateGuardTerminal, d.SQL.StateGuardTerminal)
 	fill(&n.SQL.StateGuardRefused, d.SQL.StateGuardRefused)
+	fill(&n.SQL.ProjectionTimestamptz, d.SQL.ProjectionTimestamptz)
 	n.Go.fill(d.Go, fill)
 	n.Rust.fill(d.Rust, fill)
 	n.TypeScript.fill(d.TypeScript, fill)

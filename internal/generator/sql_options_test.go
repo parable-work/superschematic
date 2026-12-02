@@ -47,9 +47,17 @@ func TestSQLOptions(t *testing.T) {
 		StateGuardTerminal: "{column} stays at % and not %", StateGuardRefused: "{column} goes from % only, not to %",
 	}
 	opts := SQLOptions(cfg, outputs, deps, names)
+	assert.False(t, opts.NaiveProjectionTimestamps)
 	assert.Equal(t, sqlutil.DDLPolicy{NoColumnChecks: true, NoColumnDefaults: true, NowOnEveryRequiredTime: true}, opts.DDL)
 	assert.Equal(t, "{column} stays at % and not %", opts.StateGuardTerminal)
 	assert.Equal(t, "{column} goes from % only, not to %", opts.StateGuardRefused)
+
+	// projection_timestamptz = "naive" reaches the projections' Arrow
+	// types; "utc", written out, is the default.
+	names.SQL.ProjectionTimestamptz = naming.SQLTimestamptzNaive
+	assert.True(t, SQLOptions(cfg, outputs, deps, names).NaiveProjectionTimestamps)
+	names.SQL.ProjectionTimestamptz = naming.SQLTimestamptzUTC
+	assert.False(t, SQLOptions(cfg, outputs, deps, names).NaiveProjectionTimestamps)
 
 	// A zero naming is the defaults, as a build's is.
 	opts = SQLOptions(&schemaconfig.SchemaConfig{Name: "shop-db"}, nil, nil, naming.Naming{})
@@ -58,4 +66,5 @@ func TestSQLOptions(t *testing.T) {
 	assert.Equal(t, sqlutil.DDLPolicy{}, opts.DDL)
 	assert.Empty(t, opts.ViewOwner)
 	assert.Empty(t, opts.SourceSchema)
+	assert.False(t, opts.NaiveProjectionTimestamps)
 }

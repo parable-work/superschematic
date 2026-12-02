@@ -282,27 +282,96 @@ func TestSettingCast(t *testing.T) {
 	}
 }
 
+// TestNaiveProjectionTimestamps: with NaiveProjectionTimestamps
+// (sql.projection_timestamptz = "naive") the Arrow schema and the docs of
+// the fixture's projection give its TIMESTAMPTZ column no zone, and are
+// the default's files in every other byte. The DDL and the migration pair
+// are the default's: the view and its column do not change.
+func TestNaiveProjectionTimestamps(t *testing.T) {
+	schema := loadProjectionFixture(t)
+	write := func(naive bool) (dir string, view ProjectionView) {
+		t.Helper()
+		output, err := Generate(schema, Options{
+			SchemaName:                "fixture-projection",
+			Clock:                     codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+			NaiveProjectionTimestamps: naive,
+		})
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		dir = t.TempDir()
+		if err := WriteDDL(output, dir); err != nil {
+			t.Fatalf("write ddl: %v", err)
+		}
+		if err := WriteProjections(schema, output, dir, filepath.Join(dir, "migrations")); err != nil {
+			t.Fatalf("write projections: %v", err)
+		}
+		return dir, output.Projections[0]
+	}
+	read := func(dir string, rel ...string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(append([]string{dir}, rel...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	zoned, view := write(false)
+	naive, _ := write(true)
+
+	arrow := read(zoned, ProjectionsSubdir, "app.preferences.arrow.json")
+	const zonedType = "\"Timestamp\": [\n          \"Microsecond\",\n          \"UTC\"\n        ]"
+	const naiveType = "\"Timestamp\": [\n          \"Microsecond\",\n          null\n        ]"
+	if strings.Count(arrow, zonedType) != 1 {
+		t.Fatalf("the default Arrow schema does not hold one zoned timestamp:\n%s", arrow)
+	}
+	if got, want := read(naive, ProjectionsSubdir, "app.preferences.arrow.json"), strings.Replace(arrow, zonedType, naiveType, 1); got != want {
+		t.Errorf("naive Arrow schema:\n%s\nwant the default's with the zone null:\n%s", got, want)
+	}
+	docs := read(zoned, ProjectionsSubdir, "app.preferences.docs.json")
+	const zonedDoc = `"arrowType": "{\"Timestamp\":[\"Microsecond\",\"UTC\"]}"`
+	const naiveDoc = `"arrowType": "{\"Timestamp\":[\"Microsecond\",null]}"`
+	if strings.Count(docs, zonedDoc) != 1 {
+		t.Fatalf("the default docs do not hold one zoned timestamp:\n%s", docs)
+	}
+	if got, want := read(naive, ProjectionsSubdir, "app.preferences.docs.json"), strings.Replace(docs, zonedDoc, naiveDoc, 1); got != want {
+		t.Errorf("naive docs:\n%s\nwant the default's with the zone null:\n%s", got, want)
+	}
+	for _, rel := range [][]string{{"create.sql"}, {"drop.sql"}, {"migrations", view.UpFileName}, {"migrations", view.DownFileName}} {
+		if read(naive, rel...) != read(zoned, rel...) {
+			t.Errorf("%s differs under naive timestamps", filepath.Join(rel...))
+		}
+	}
+}
+
 func TestArrowDataType(t *testing.T) {
 	for sqlType, want := range map[string]string{
 		"UUID": `"Utf8"`, "CITEXT": `"Utf8"`, "VARCHAR(80)": `"Utf8"`, "JSONB": `"Utf8"`, "LTREE": `"Utf8"`,
 		"BIGINT": `"Int64"`, "INTEGER": `"Int32"`, "SMALLINT": `"Int16"`, "BOOLEAN": `"Boolean"`,
 		"DOUBLE PRECISION": `"Float64"`, "REAL": `"Float32"`, "DATE": `"Date32"`, "BYTEA": `"Binary"`,
-		"TIMESTAMPTZ": `{"Timestamp":["Microsecond","UTC"]}`,
-		"TIMESTAMP":   `{"Timestamp":["Microsecond",null]}`,
-		"TIME":        `{"Time64":"Microsecond"}`,
-		"CITEXT[]":    `{"List":{"data_type":"Utf8","dict_id":0,"dict_is_ordered":false,"metadata":{},"name":"item","nullable":true}}`,
+		"TIMESTAMPTZ":   `{"Timestamp":["Microsecond","UTC"]}`,
+		"TIMESTAMP":     `{"Timestamp":["Microsecond",null]}`,
+		"TIME":          `{"Time64":"Microsecond"}`,
+		"CITEXT[]":      `{"List":{"data_type":"Utf8","dict_id":0,"dict_is_ordered":false,"metadata":{},"name":"item","nullable":true}}`,
+		"TIMESTAMPTZ[]": `{"List":{"data_type":{"Timestamp":["Microsecond","UTC"]},"dict_id":0,"dict_is_ordered":false,"metadata":{},"name":"item","nullable":true}}`,
 	} {
-		v, err := arrowDataType(sqlType)
-		if err != nil {
-			t.Errorf("arrowDataType(%s): %v", sqlType, err)
-			continue
-		}
-		got, _ := json.Marshal(v)
-		if string(got) != want {
-			t.Errorf("arrowDataType(%s) = %s, want %s", sqlType, got, want)
+		// Under sql.projection_timestamptz = "naive" a TIMESTAMPTZ column
+		// and the items of a TIMESTAMPTZ[] one carry no zone; every other
+		// type is the same.
+		wantNaive := strings.ReplaceAll(want, `"UTC"`, `null`)
+		for naive, want := range map[bool]string{false: want, true: wantNaive} {
+			v, err := arrowDataType(sqlType, naive)
+			if err != nil {
+				t.Errorf("arrowDataType(%s, %t): %v", sqlType, naive, err)
+				continue
+			}
+			got, _ := json.Marshal(v)
+			if string(got) != want {
+				t.Errorf("arrowDataType(%s, %t) = %s, want %s", sqlType, naive, got, want)
+			}
 		}
 	}
-	if _, err := arrowDataType("POINT"); err == nil {
+	if _, err := arrowDataType("POINT", false); err == nil {
 		t.Error("an unmapped SQL type must be refused, not guessed")
 	}
 }

@@ -902,6 +902,31 @@ Default: `{column} cannot move from % to %`
 The message the Postgres guard raises for a move the machine does not
 list, with the placeholders of `sql.state_guard_terminal`.
 
+### `sql.projection_timestamptz`
+
+Default: `utc`
+
+The Arrow type a [projection](/superschematic/reference/projections/)
+gives a `TIMESTAMPTZ` column, in its `<relation>.arrow.json` and as the
+`arrowType` of its `<relation>.docs.json`.
+
+`utc` is `Timestamp(Microsecond, "UTC")`, which keeps the column apart
+from a `TIMESTAMP` one, `Timestamp(Microsecond, None)`.
+
+`naive` gives a `TIMESTAMPTZ` column `Timestamp(Microsecond, None)` too,
+and the items of a `TIMESTAMPTZ[]` column with it: the value is the
+instant's UTC wall clock. A project whose readers hold every date-time
+as one physical Arrow type, or whose client cannot read a zoned
+timestamp, sets it.
+
+```toml
+[sql]
+projection_timestamptz = "naive"
+```
+
+The view, its column and the column's metadata are the same under
+either value. Any other value fails the load.
+
 ## `[go]`
 
 Shapes of the generated Go types and ORM. The defaults are the core's

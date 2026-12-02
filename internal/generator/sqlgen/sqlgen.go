@@ -368,6 +368,12 @@ type Options struct {
 	// value. Empty means the core's messages.
 	StateGuardTerminal string
 	StateGuardRefused  string
+
+	// NaiveProjectionTimestamps gives a projection's TIMESTAMPTZ column
+	// the Arrow type Timestamp(Microsecond) without a zone (the naming
+	// file's sql.projection_timestamptz = "naive"). False gives it the
+	// zone "UTC".
+	NaiveProjectionTimestamps bool
 }
 
 // plainIdentifierPattern constrains Options.ViewOwner to a plain role name
@@ -624,7 +630,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	projections, err := buildProjections(schema, opts.Dependencies, tableMap, scalarMapping)
+	projections, err := buildProjections(schema, opts.Dependencies, tableMap, scalarMapping, opts.NaiveProjectionTimestamps)
 
 	if err != nil {
 		return nil, err

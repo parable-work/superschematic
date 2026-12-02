@@ -180,10 +180,10 @@ func enumSerializedValues(enum *ir.EnumDef) []string {
 // anything it still cannot render (a column it cannot find, a setting it
 // cannot cast, an unsafe name) rather than emitting a view that is wrong,
 // because a data-form IR can reach the generator without a load.
-func buildProjections(schema *ir.Schema, deps map[string]*ir.Schema, tableMap map[string]*Table, scalarMapping map[string]string) ([]ProjectionView, error) {
+func buildProjections(schema *ir.Schema, deps map[string]*ir.Schema, tableMap map[string]*Table, scalarMapping map[string]string, naiveTimestamps bool) ([]ProjectionView, error) {
 	var views []ProjectionView
 	for _, td := range schema.Projections() {
-		view, err := buildProjection(schema, deps, td, tableMap, scalarMapping)
+		view, err := buildProjection(schema, deps, td, tableMap, scalarMapping, naiveTimestamps)
 		if err != nil {
 			return nil, fmt.Errorf("projection %s: %w", td.Name, err)
 		}
@@ -268,7 +268,7 @@ func (a *projectionAliases) functionExpr(name string, refs []string) (string, er
 	return fmt.Sprintf(`"%s"."%s"(%s)`, schemaName, function, strings.Join(args, ", ")), nil
 }
 
-func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeDef, tableMap map[string]*Table, scalarMapping map[string]string) (ProjectionView, error) {
+func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeDef, tableMap map[string]*Table, scalarMapping map[string]string, naiveTimestamps bool) (ProjectionView, error) {
 	def := td.Projection
 	if def == nil {
 		return ProjectionView{}, fmt.Errorf("no @projection declaration")
@@ -397,7 +397,7 @@ func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeD
 			nullable = nullable || col.Nullable || viaLeftJoin
 		}
 		colType := sqlutil.ColumnType(schema, fd, scalarMapping)
-		arrow, err := arrowDataType(colType)
+		arrow, err := arrowDataType(colType, naiveTimestamps)
 		if err != nil {
 			return view, fmt.Errorf("column %s: %w", name, err)
 		}
@@ -728,9 +728,12 @@ func literalSQL(lit *ir.ProjectionLiteral) (string, error) {
 
 // arrowDataType maps a generated SQL column type to the serde form of an
 // Arrow DataType, the shape arrow-rs's arrow_schema::Schema deserializes.
-// Strings, UUIDs and JSON travel as Utf8. A type with no mapping is refused
-// rather than guessed.
-func arrowDataType(sqlType string) (any, error) {
+// Strings, UUIDs and JSON travel as Utf8. A TIMESTAMPTZ column carries the
+// zone "UTC", which keeps it apart from a TIMESTAMP one; with
+// naiveTimestamps (sql.projection_timestamptz = "naive") it carries none,
+// and so do the items of a TIMESTAMPTZ[] column. A type with no mapping is
+// refused rather than guessed.
+func arrowDataType(sqlType string, naiveTimestamps bool) (any, error) {
 	isArray := strings.HasSuffix(sqlType, "[]")
 	base := strings.ToUpper(strings.TrimSuffix(sqlType, "[]"))
 	var inner any
@@ -750,8 +753,10 @@ func arrowDataType(sqlType string) (any, error) {
 		inner = "Float32"
 	case base == "BOOLEAN":
 		inner = "Boolean"
-	case base == "TIMESTAMPTZ":
+	case base == "TIMESTAMPTZ" && !naiveTimestamps:
 		inner = map[string]any{"Timestamp": []any{"Microsecond", "UTC"}}
+	case base == "TIMESTAMPTZ":
+		inner = map[string]any{"Timestamp": []any{"Microsecond", nil}}
 	case base == "TIMESTAMP":
 		inner = map[string]any{"Timestamp": []any{"Microsecond", nil}}
 	case base == "DATE":

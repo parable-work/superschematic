@@ -12,7 +12,8 @@ import (
 // SQLOptions returns the sqlgen options a build passes for the DB service
 // cfg configures: its name, its declared dependencies (deps, keyed by
 // service name), outputs.sql.viewOwner and sourceSchema, and the naming's
-// metadata key prefix, history actor setting and [sql] table. The clock is
+// metadata key prefix, history actor setting and [sql] table, its
+// projection_timestamptz included. The clock is
 // left to the caller.
 // `migrate plan` resolves models with the same options, so a plan and
 // create.sql agree.
@@ -28,5 +29,7 @@ func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps 
 		DDL:                 sqlutil.DDLPolicyOf(n),
 		StateGuardTerminal:  n.SQL.StateGuardTerminal,
 		StateGuardRefused:   n.SQL.StateGuardRefused,
+
+		NaiveProjectionTimestamps: n.SQL.ProjectionTimestamptz == naming.SQLTimestamptzNaive,
 	}
 }
