@@ -22,7 +22,7 @@ go get example.com/schemas/types/go/fixture-fenced-db
 ```go
 import types "example.com/schemas/types/go/fixture-fenced-db"
 
-decoded, err := types.SomeTypeFromJSON(data) // strict: rejects unknown fields
+decoded, err := types.SomeTypeFromJSON(data) // strict: rejects unknown fields at any depth
 if err != nil {
 	// handle decode error
 }

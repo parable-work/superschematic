@@ -545,9 +545,11 @@ mode serves.
 By default the decoders are lenient about keys a type does not declare, in
 the way each language usually is:
 
-- Go: `FeedItemFromJSON` and `FeedItemFromJSONNonStrict` skip an unknown
-  key, as `encoding/json` does; a server refuses one at the top level of
-  an input body.
+- Go: `FeedItemFromJSON`, `FeedItemFromYAML` and `FeedItemFromMapStrict`
+  refuse an unknown key at any depth and name its path;
+  `FeedItemFromJSONNonStrict` and `json.Unmarshal` skip one, as
+  `encoding/json` does; a server refuses one at the top level of an input
+  body.
 - TypeScript: `parseFeedItemJson` refuses one and `parseFeedItemJsonNonStrict`
   skips it.
 - Python: the pydantic models skip unknown keys.
@@ -599,7 +601,9 @@ export abstract class PlaidError {
 
 - Go: `UnmarshalJSON` keeps only the declared keys before it decodes, so
   `PlaidErrorFromJSON` drops `display_message`, and `Error_Code`, which
-  `encoding/json` would read into `error_code`.
+  `encoding/json` would read into `error_code`. The strict decoders, which
+  refuse an undeclared key at any depth, drop these wherever the type is
+  nested, and still refuse one of an ordinary type nested in it.
 - TypeScript: `parsePlaidErrorJson` and its siblings drop the keys, and so
   does `parsePlaidErrorFromJSON`, which reads the type where it is nested.
 - Python: the pydantic model skips them, as it does for any type.

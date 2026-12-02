@@ -5,11 +5,14 @@ package types
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go.yaml.in/yaml/v3"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -128,8 +131,246 @@ func fromMapValueStrict(target any, value map[string]any) error {
 	if err := decoder.Decode(target); err != nil {
 		return err
 	}
+	// A generated UnmarshalJSON decodes with json.Unmarshal, so the
+	// decoder's DisallowUnknownFields ends at the first generated type. The
+	// decoded value says which fields exist at every depth.
+	if err := rejectUnknownFields(data, reflect.ValueOf(target), ""); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// undeclaredKeyPolicy is implemented by every type this package generates.
+// dropsUndeclaredKeys reports whether the type's decoding drops a key it
+// does not declare (@allowUnknownFields, D87); the strict decoders refuse
+// such a key of any other type.
+type undeclaredKeyPolicy interface {
+	dropsUndeclaredKeys() bool
+}
+
+// strictMapDecoder is implemented by every generated type, a type of
+// another generated package among them, which checks its own keys through
+// its FromMapStrict.
+type strictMapDecoder interface {
+	JSONFieldNames() []string
+	FromMapStrict(value map[string]any) error
+}
+
+var (
+	undeclaredKeyPolicyType = reflect.TypeFor[undeclaredKeyPolicy]()
+	strictMapDecoderType    = reflect.TypeFor[strictMapDecoder]()
+	jsonUnmarshalerType     = reflect.TypeFor[json.Unmarshaler]()
+)
+
+// unknownFieldError is the error the strict decoders return for a key that
+// no field reads, at path, such as "policies[1].extra".
+type unknownFieldError struct {
+	path string
+}
+
+func (e *unknownFieldError) Error() string {
+	return fmt.Sprintf("json: unknown field %q", e.path)
+}
+
+// UnknownFieldPath is the path of the key. A generated type that holds a
+// type of this package reads it to name the key from its own root.
+func (e *unknownFieldError) UnknownFieldPath() string {
+	return e.path
+}
+
+// unknownFieldFacts is what the walk needs to know about one struct type.
+type unknownFieldFacts struct {
+	// names lists the JSON names of the type's wire fields in field order,
+	// an untagged embedded struct's fields promoted; indexes maps each to
+	// the field's index.
+	names   []string
+	indexes map[string][]int
+	// dropsUndeclared reports that the type is @allowUnknownFields.
+	dropsUndeclared bool
+}
+
+var unknownFieldFactsCache sync.Map // reflect.Type -> *unknownFieldFacts
+
+// rejectUnknownFields reports the first object key in data, at any depth,
+// that the value decoded from data has no field for. It walks the decoded
+// value beside the JSON, so a union field is checked against the member its
+// wrapper chose and an InputField against its value. Keys match fields as
+// encoding/json matches them: by the JSON name, then without regard to
+// case. A key of an @allowUnknownFields type that the type does not declare
+// as spelled was dropped and is not refused (D87); its declared fields are
+// walked. A type of another generated package checks its keys through its
+// own FromMapStrict. A value that decodes itself and is no generated type,
+// such as a scalar, a timestamp or Generic.JSON, ends the walk.
+func rejectUnknownFields(data []byte, v reflect.Value, path string) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() {
+		return nil
+	}
+	t := v.Type()
+	if t.Kind() == reflect.Struct && strings.HasPrefix(t.Name(), "InputField[") {
+		return rejectUnknownFields(trimmed, v.FieldByName("Value"), path)
+	}
+	local := reflect.PointerTo(t).Implements(undeclaredKeyPolicyType)
+	if !local && reflect.PointerTo(t).Implements(strictMapDecoderType) {
+		return rejectUnknownFieldsOf(trimmed, t, path)
+	}
+	if !local && (t.Implements(jsonUnmarshalerType) || reflect.PointerTo(t).Implements(jsonUnmarshalerType)) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return nil
+		}
+		facts := unknownFieldFactsOf(t)
+		for _, key := range sortedKeys(object) {
+			child := unknownFieldPath(path, key)
+			index, ok := facts.indexes[key]
+			if !ok && !facts.dropsUndeclared {
+				for _, name := range facts.names {
+					if strings.EqualFold(name, key) {
+						index, ok = facts.indexes[name], true
+						break
+					}
+				}
+			}
+			if !ok {
+				if facts.dropsUndeclared {
+					continue
+				}
+				return &unknownFieldError{path: child}
+			}
+			field, err := v.FieldByIndexErr(index)
+			if err != nil {
+				continue
+			}
+			if err := rejectUnknownFields(object[key], field, child); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return nil
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil
+		}
+		for i := 0; i < len(items) && i < v.Len(); i++ {
+			if err := rejectUnknownFields(items[i], v.Index(i), fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return nil
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return nil
+		}
+		for _, key := range sortedKeys(object) {
+			entry := v.MapIndex(reflect.ValueOf(key).Convert(t.Key()))
+			if !entry.IsValid() {
+				continue
+			}
+			if err := rejectUnknownFields(object[key], entry, unknownFieldPath(path, key)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// rejectUnknownFieldsOf checks the object in data with the FromMapStrict of
+// t, a type of another generated package, and names a key it refuses from
+// path. Numbers stay as written, so the type decodes the value it decoded
+// before.
+func rejectUnknownFieldsOf(data []byte, t reflect.Type, path string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil {
+		return nil
+	}
+	err := reflect.New(t).Interface().(strictMapDecoder).FromMapStrict(object)
+	var unknown interface{ UnknownFieldPath() string }
+	if errors.As(err, &unknown) {
+		return &unknownFieldError{path: unknownFieldPath(path, unknown.UnknownFieldPath())}
+	}
+	return err
+}
+
+func unknownFieldFactsOf(t reflect.Type) *unknownFieldFacts {
+	if cached, ok := unknownFieldFactsCache.Load(t); ok {
+		return cached.(*unknownFieldFacts)
+	}
+	facts := &unknownFieldFacts{indexes: map[string][]int{}}
+	if reflect.PointerTo(t).Implements(undeclaredKeyPolicyType) {
+		facts.dropsUndeclared = reflect.New(t).Interface().(undeclaredKeyPolicy).dropsUndeclaredKeys()
+	}
+	collectUnknownFieldFacts(t, nil, facts)
+	cached, _ := unknownFieldFactsCache.LoadOrStore(t, facts)
+	return cached.(*unknownFieldFacts)
+}
+
+func collectUnknownFieldFacts(t reflect.Type, prefix []int, facts *unknownFieldFacts) {
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		tag := sf.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		index := append(append([]int(nil), prefix...), i)
+		if sf.Anonymous && name == "" {
+			embedded := sf.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				collectUnknownFieldFacts(embedded, index, facts)
+				continue
+			}
+		}
+		if !sf.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = sf.Name
+		}
+		if _, taken := facts.indexes[name]; !taken {
+			facts.indexes[name] = index
+			facts.names = append(facts.names, name)
+		}
+	}
+}
+
+func sortedKeys(object map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func unknownFieldPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
 }
 
 func mapFromJSONValue(data []byte) (map[string]any, error) {
@@ -743,6 +984,12 @@ func (*Auditable) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt"}
 }
 
+// dropsUndeclaredKeys reports that Auditable is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Auditable) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in Auditable
 func (t *Auditable) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -1083,6 +1330,12 @@ func (t *Checkout) MaskSecrets() *Checkout {
 // generated server does.
 func (*Checkout) JSONFieldNames() []string {
 	return []string{"id", "customer", "lines", "counter", "pickupAt", "address", "holdsState", "holdsTotal", "paymentsDue", "paymentsAuthorized", "paymentsCaptured", "paymentsRefunded", "paymentsOutstanding", "paymentsOverpaid", "paymentsCurrency", "paymentsState", "status", "statusEnteredAt", "numberSeq", "number", "_version"}
+}
+
+// dropsUndeclaredKeys reports that Checkout is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Checkout) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Checkout
@@ -1495,6 +1748,12 @@ func (*CheckoutAddress) JSONFieldNames() []string {
 	return []string{"recipient", "line1", "line2", "city", "postcode", "country"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutAddress is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutAddress) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutAddress
 func (t *CheckoutAddress) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -1813,6 +2072,12 @@ func (*CheckoutChange) JSONFieldNames() []string {
 	return []string{"rowKey", "write", "at", "before", "after"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutChange is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutChange) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutChange
 func (t *CheckoutChange) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -2090,6 +2355,12 @@ func (t *CheckoutDeadline) MaskSecrets() *CheckoutDeadline {
 // generated server does.
 func (*CheckoutDeadline) JSONFieldNames() []string {
 	return []string{"rowKey", "useId", "name", "at", "payload"}
+}
+
+// dropsUndeclaredKeys reports that CheckoutDeadline is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutDeadline) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CheckoutDeadline
@@ -2407,6 +2678,12 @@ func (*CheckoutHoldsItems) JSONFieldNames() []string {
 	return []string{"checkout", "key", "hold", "item", "supplySchema", "supplyId", "quantity", "startMs", "endMs", "state", "unitPrice", "currency", "takenAt"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutHoldsItems is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutHoldsItems) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutHoldsItems
 func (t *CheckoutHoldsItems) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -2707,6 +2984,12 @@ func (*CheckoutLine) JSONFieldNames() []string {
 	return []string{"inventoryId", "quantity"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutLine is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutLine) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutLine
 func (t *CheckoutLine) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -2973,6 +3256,12 @@ func (t *CheckoutNumberCounts) MaskSecrets() *CheckoutNumberCounts {
 // generated server does.
 func (*CheckoutNumberCounts) JSONFieldNames() []string {
 	return []string{"scope", "last", "counting", "_version"}
+}
+
+// dropsUndeclaredKeys reports that CheckoutNumberCounts is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutNumberCounts) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CheckoutNumberCounts
@@ -3265,6 +3554,12 @@ func (t *CheckoutPaymentsActions) MaskSecrets() *CheckoutPaymentsActions {
 // generated server does.
 func (*CheckoutPaymentsActions) JSONFieldNames() []string {
 	return []string{"checkout", "action", "seq", "kind", "attempt", "refund", "provider", "amount", "currency", "at", "doneAt"}
+}
+
+// dropsUndeclaredKeys reports that CheckoutPaymentsActions is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutPaymentsActions) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CheckoutPaymentsActions
@@ -3614,6 +3909,12 @@ func (t *CheckoutPaymentsAttempts) MaskSecrets() *CheckoutPaymentsAttempts {
 // generated server does.
 func (*CheckoutPaymentsAttempts) JSONFieldNames() []string {
 	return []string{"checkout", "attempt", "seq", "idempotencyKey", "provider", "providerRef", "amount", "currency", "due", "status", "authorized", "captured", "brand", "last4", "returnUrl", "openedAt", "updatedAt"}
+}
+
+// dropsUndeclaredKeys reports that CheckoutPaymentsAttempts is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutPaymentsAttempts) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CheckoutPaymentsAttempts
@@ -3981,6 +4282,12 @@ func (*CheckoutPaymentsEvents) JSONFieldNames() []string {
 	return []string{"event", "provider", "eventId", "rowKey", "kind", "amount", "currency", "at", "attempt", "providerRef", "refund", "applied", "metadata", "recordedAt", "_version"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutPaymentsEvents is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutPaymentsEvents) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutPaymentsEvents
 func (t *CheckoutPaymentsEvents) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -4304,6 +4611,12 @@ func (t *CheckoutPaymentsIssues) MaskSecrets() *CheckoutPaymentsIssues {
 // generated server does.
 func (*CheckoutPaymentsIssues) JSONFieldNames() []string {
 	return []string{"checkout", "refund", "seq", "ofSchema", "ofId", "idempotencyKey", "amount", "currency", "status", "refunded", "enteredAt", "at", "updatedAt"}
+}
+
+// dropsUndeclaredKeys reports that CheckoutPaymentsIssues is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutPaymentsIssues) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CheckoutPaymentsIssues
@@ -4665,6 +4978,12 @@ func (*CheckoutPaymentsRefunds) JSONFieldNames() []string {
 	return []string{"checkout", "refund", "seq", "idempotencyKey", "attempt", "provider", "amount", "currency", "reason", "status", "refunded", "originSchema", "originId", "at", "updatedAt"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutPaymentsRefunds is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutPaymentsRefunds) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutPaymentsRefunds
 func (t *CheckoutPaymentsRefunds) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -4987,6 +5306,12 @@ func (*CheckoutTimersDeadlines) JSONFieldNames() []string {
 	return []string{"checkout", "name", "baseAt", "armedFrom", "dueAt", "fired", "firedAt", "outcome"}
 }
 
+// dropsUndeclaredKeys reports that CheckoutTimersDeadlines is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CheckoutTimersDeadlines) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CheckoutTimersDeadlines
 func (t *CheckoutTimersDeadlines) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -5268,6 +5593,12 @@ func (t *CollectionPoint) MaskSecrets() *CollectionPoint {
 // generated server does.
 func (*CollectionPoint) JSONFieldNames() []string {
 	return []string{"id", "name", "_version"}
+}
+
+// dropsUndeclaredKeys reports that CollectionPoint is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CollectionPoint) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CollectionPoint
@@ -5574,6 +5905,12 @@ func (t *CollectionPointCalendarBookings) MaskSecrets() *CollectionPointCalendar
 // generated server does.
 func (*CollectionPointCalendarBookings) JSONFieldNames() []string {
 	return []string{"collectionPoint", "record", "holderSchema", "holderId", "hold", "item", "startMs", "endMs", "state", "unitPrice", "currency", "at", "retired"}
+}
+
+// dropsUndeclaredKeys reports that CollectionPointCalendarBookings is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CollectionPointCalendarBookings) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in CollectionPointCalendarBookings
@@ -5894,6 +6231,12 @@ func (*CollectionPointCalendarClosures) JSONFieldNames() []string {
 	return []string{"collectionPoint", "closure", "startMs", "endMs", "reason", "by", "at"}
 }
 
+// dropsUndeclaredKeys reports that CollectionPointCalendarClosures is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CollectionPointCalendarClosures) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CollectionPointCalendarClosures
 func (t *CollectionPointCalendarClosures) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -6178,6 +6521,12 @@ func (*CollectionPointCalendarSettings) JSONFieldNames() []string {
 	return []string{"collectionPoint", "name", "value"}
 }
 
+// dropsUndeclaredKeys reports that CollectionPointCalendarSettings is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*CollectionPointCalendarSettings) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in CollectionPointCalendarSettings
 func (t *CollectionPointCalendarSettings) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -6457,6 +6806,12 @@ func (t *Inventory) MaskSecrets() *Inventory {
 // generated server does.
 func (*Inventory) JSONFieldNames() []string {
 	return []string{"id", "sku", "priceCents", "reorderAt", "stockOnHand", "stockHeld", "_version"}
+}
+
+// dropsUndeclaredKeys reports that Inventory is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Inventory) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Inventory
@@ -6794,6 +7149,12 @@ func (*InventoryStockHolds) JSONFieldNames() []string {
 	return []string{"inventory", "record", "holderSchema", "holderId", "hold", "item", "quantity", "state", "unitPrice", "currency", "at", "retired"}
 }
 
+// dropsUndeclaredKeys reports that InventoryStockHolds is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*InventoryStockHolds) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in InventoryStockHolds
 func (t *InventoryStockHolds) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -7127,6 +7488,12 @@ func (*InventoryStockMovements) JSONFieldNames() []string {
 	return []string{"inventory", "seq", "kind", "delta", "onHand", "reason", "reference", "holderSchema", "holderId", "hold", "item", "actor", "at"}
 }
 
+// dropsUndeclaredKeys reports that InventoryStockMovements is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*InventoryStockMovements) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in InventoryStockMovements
 func (t *InventoryStockMovements) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -7448,6 +7815,12 @@ func (t *OAuthClient) MaskSecrets() *OAuthClient {
 // generated server does.
 func (*OAuthClient) JSONFieldNames() []string {
 	return []string{"id", "clientId", "kind", "name", "uri", "redirectUris", "createdAt", "refreshedAt", "freshUntil", "lastUsedAt"}
+}
+
+// dropsUndeclaredKeys reports that OAuthClient is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthClient) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in OAuthClient
@@ -7806,6 +8179,12 @@ func (*OAuthCode) JSONFieldNames() []string {
 	return []string{"id", "client", "user", "grant", "redirectUri", "codeChallenge", "state", "scope", "resource", "nonce", "codeHash", "createdAt", "expiresAt", "usedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthCode is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthCode) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthCode
 func (t *OAuthCode) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -8159,6 +8538,12 @@ func (*OAuthGrant) JSONFieldNames() []string {
 	return []string{"id", "user", "client", "permissions", "resource", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthGrant is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthGrant) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthGrant
 func (t *OAuthGrant) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -8482,6 +8867,12 @@ func (t *OAuthToken) MaskSecrets() *OAuthToken {
 // generated server does.
 func (*OAuthToken) JSONFieldNames() []string {
 	return []string{"id", "grant", "kind", "tokenHash", "createdAt", "expiresAt", "usedAt", "revokedAt"}
+}
+
+// dropsUndeclaredKeys reports that OAuthToken is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthToken) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in OAuthToken
@@ -8846,6 +9237,12 @@ func (*Order) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "customer", "status", "placedAt", "shippingAddress", "cancelReason", "checkoutId", "totalCents", "lines"}
 }
 
+// dropsUndeclaredKeys reports that Order is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Order) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in Order
 func (t *Order) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -9189,6 +9586,12 @@ func (*OrderLine) JSONFieldNames() []string {
 	return []string{"id", "order", "product", "quantity", "unitPriceCents"}
 }
 
+// dropsUndeclaredKeys reports that OrderLine is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OrderLine) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OrderLine
 func (t *OrderLine) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -9450,6 +9853,12 @@ func (t *OrderPlaced) MaskSecrets() *OrderPlaced {
 // generated server does.
 func (*OrderPlaced) JSONFieldNames() []string {
 	return []string{"orderId"}
+}
+
+// dropsUndeclaredKeys reports that OrderPlaced is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OrderPlaced) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in OrderPlaced
@@ -9733,6 +10142,12 @@ func (t *Product) MaskSecrets() *Product {
 // generated server does.
 func (*Product) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "sku", "name", "priceCents", "inStock", "imageObject"}
+}
+
+// dropsUndeclaredKeys reports that Product is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Product) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Product
@@ -10088,6 +10503,12 @@ func (t *Refund) MaskSecrets() *Refund {
 // generated server does.
 func (*Refund) JSONFieldNames() []string {
 	return []string{"id", "checkout", "amountCents", "reason", "createdBy", "paymentsDue", "paymentsAuthorized", "paymentsCaptured", "paymentsRefunded", "paymentsOutstanding", "paymentsOverpaid", "paymentsCurrency", "paymentsState", "status", "statusEnteredAt", "numberSeq", "number", "_version"}
+}
+
+// dropsUndeclaredKeys reports that Refund is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Refund) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Refund
@@ -10502,6 +10923,12 @@ func (*RefundApprovalsSignOffs) JSONFieldNames() []string {
 	return []string{"refund", "number", "state", "subject", "kind", "actingFor", "actingForKind", "agent", "signedInAt", "userVerified", "held", "values", "note", "at", "consumedAt"}
 }
 
+// dropsUndeclaredKeys reports that RefundApprovalsSignOffs is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundApprovalsSignOffs) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in RefundApprovalsSignOffs
 func (t *RefundApprovalsSignOffs) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -10798,6 +11225,12 @@ func (*RefundNumberCounts) JSONFieldNames() []string {
 	return []string{"scope", "last", "counting", "_version"}
 }
 
+// dropsUndeclaredKeys reports that RefundNumberCounts is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundNumberCounts) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in RefundNumberCounts
 func (t *RefundNumberCounts) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -11088,6 +11521,12 @@ func (t *RefundPaymentsActions) MaskSecrets() *RefundPaymentsActions {
 // generated server does.
 func (*RefundPaymentsActions) JSONFieldNames() []string {
 	return []string{"refundRow", "action", "seq", "kind", "attempt", "refund", "provider", "amount", "currency", "at", "doneAt"}
+}
+
+// dropsUndeclaredKeys reports that RefundPaymentsActions is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundPaymentsActions) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in RefundPaymentsActions
@@ -11437,6 +11876,12 @@ func (t *RefundPaymentsAttempts) MaskSecrets() *RefundPaymentsAttempts {
 // generated server does.
 func (*RefundPaymentsAttempts) JSONFieldNames() []string {
 	return []string{"refund", "attempt", "seq", "idempotencyKey", "provider", "providerRef", "amount", "currency", "due", "status", "authorized", "captured", "brand", "last4", "returnUrl", "openedAt", "updatedAt"}
+}
+
+// dropsUndeclaredKeys reports that RefundPaymentsAttempts is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundPaymentsAttempts) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in RefundPaymentsAttempts
@@ -11804,6 +12249,12 @@ func (*RefundPaymentsEvents) JSONFieldNames() []string {
 	return []string{"event", "provider", "eventId", "rowKey", "kind", "amount", "currency", "at", "attempt", "providerRef", "refund", "applied", "metadata", "recordedAt", "_version"}
 }
 
+// dropsUndeclaredKeys reports that RefundPaymentsEvents is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundPaymentsEvents) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in RefundPaymentsEvents
 func (t *RefundPaymentsEvents) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -12127,6 +12578,12 @@ func (t *RefundPaymentsIssues) MaskSecrets() *RefundPaymentsIssues {
 // generated server does.
 func (*RefundPaymentsIssues) JSONFieldNames() []string {
 	return []string{"refundRow", "refund", "seq", "ofSchema", "ofId", "idempotencyKey", "amount", "currency", "status", "refunded", "enteredAt", "at", "updatedAt"}
+}
+
+// dropsUndeclaredKeys reports that RefundPaymentsIssues is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundPaymentsIssues) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in RefundPaymentsIssues
@@ -12488,6 +12945,12 @@ func (*RefundPaymentsRefunds) JSONFieldNames() []string {
 	return []string{"refundRow", "refund", "seq", "idempotencyKey", "attempt", "provider", "amount", "currency", "reason", "status", "refunded", "originSchema", "originId", "at", "updatedAt"}
 }
 
+// dropsUndeclaredKeys reports that RefundPaymentsRefunds is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RefundPaymentsRefunds) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in RefundPaymentsRefunds
 func (t *RefundPaymentsRefunds) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -12833,6 +13296,12 @@ func (*RestockRequest) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "product", "status", "quantity", "openProductId", "orderedAt"}
 }
 
+// dropsUndeclaredKeys reports that RestockRequest is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*RestockRequest) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in RestockRequest
 func (t *RestockRequest) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -13169,6 +13638,12 @@ func (*Review) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "product", "author", "rating", "title", "body", "deletedAt", "deletedBy"}
 }
 
+// dropsUndeclaredKeys reports that Review is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Review) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in Review
 func (t *Review) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -13502,6 +13977,12 @@ func (*Role) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "name", "permissions"}
 }
 
+// dropsUndeclaredKeys reports that Role is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Role) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in Role
 func (t *Role) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -13786,6 +14267,12 @@ func (t *Session) MaskSecrets() *Session {
 // generated server does.
 func (*Session) JSONFieldNames() []string {
 	return []string{"id", "user", "tokenHash", "createdAt", "expiresAt", "lastSeenAt", "revokedAt"}
+}
+
+// dropsUndeclaredKeys reports that Session is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Session) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Session
@@ -14087,6 +14574,12 @@ func (t *ShippingAddress) MaskSecrets() *ShippingAddress {
 // generated server does.
 func (*ShippingAddress) JSONFieldNames() []string {
 	return []string{"recipient", "line1", "line2", "city", "postcode", "country", "phone"}
+}
+
+// dropsUndeclaredKeys reports that ShippingAddress is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*ShippingAddress) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in ShippingAddress
@@ -14411,6 +14904,12 @@ func (*StockLow) JSONFieldNames() []string {
 	return []string{"productId", "quantity", "threshold"}
 }
 
+// dropsUndeclaredKeys reports that StockLow is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*StockLow) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in StockLow
 func (t *StockLow) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -14723,6 +15222,12 @@ func (t *Ticket) MaskSecrets() *Ticket {
 // generated server does.
 func (*Ticket) JSONFieldNames() []string {
 	return []string{"id", "customer", "subject", "body", "orderId", "category", "priority", "summary", "derivedHasStale", "derivedHasFailed", "provenanceInReview", "status", "statusEnteredAt", "_version"}
+}
+
+// dropsUndeclaredKeys reports that Ticket is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Ticket) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Ticket
@@ -15061,6 +15566,12 @@ func (*TicketChange) JSONFieldNames() []string {
 	return []string{"rowKey", "write", "at", "before", "after"}
 }
 
+// dropsUndeclaredKeys reports that TicketChange is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*TicketChange) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in TicketChange
 func (t *TicketChange) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -15373,6 +15884,12 @@ func (t *TicketDerivedDerivations) MaskSecrets() *TicketDerivedDerivations {
 // generated server does.
 func (*TicketDerivedDerivations) JSONFieldNames() []string {
 	return []string{"ticket", "field", "sourceHash", "settledHash", "model", "confidence", "settledAt", "settledBy", "overriddenBy", "overriddenAt", "attempts", "failure", "forced"}
+}
+
+// dropsUndeclaredKeys reports that TicketDerivedDerivations is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*TicketDerivedDerivations) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in TicketDerivedDerivations
@@ -15721,6 +16238,12 @@ func (*TicketProvenanceRecords) JSONFieldNames() []string {
 	return []string{"ticket", "field", "source", "bySubject", "forSubject", "writtenAt", "confidence", "review", "reviewedBy", "reviewedAt"}
 }
 
+// dropsUndeclaredKeys reports that TicketProvenanceRecords is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*TicketProvenanceRecords) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in TicketProvenanceRecords
 func (t *TicketProvenanceRecords) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -16007,6 +16530,12 @@ func (t *User) MaskSecrets() *User {
 // generated server does.
 func (*User) JSONFieldNames() []string {
 	return []string{"createdAt", "updatedAt", "id", "email", "name"}
+}
+
+// dropsUndeclaredKeys reports that User is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*User) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in User
@@ -16330,6 +16859,12 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 // generated server does.
 func (*UserApiKey) JSONFieldNames() []string {
 	return []string{"id", "user", "name", "tokenHash", "tokenHint", "permissions", "allowedOrigins", "allowedAddresses", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
+}
+
+// dropsUndeclaredKeys reports that UserApiKey is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserApiKey) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in UserApiKey
@@ -16662,6 +17197,12 @@ func (*UserCredential) JSONFieldNames() []string {
 	return []string{"id", "user", "passwordHash", "passwordChangedAt", "disabledAt", "pendingAt"}
 }
 
+// dropsUndeclaredKeys reports that UserCredential is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserCredential) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in UserCredential
 func (t *UserCredential) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -16952,6 +17493,12 @@ func (t *UserRoleGrant) MaskSecrets() *UserRoleGrant {
 // generated server does.
 func (*UserRoleGrant) JSONFieldNames() []string {
 	return []string{"id", "user", "role", "grantedAt"}
+}
+
+// dropsUndeclaredKeys reports that UserRoleGrant is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserRoleGrant) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in UserRoleGrant

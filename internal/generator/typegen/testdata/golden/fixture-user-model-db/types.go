@@ -5,11 +5,14 @@ package types
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go.yaml.in/yaml/v3"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -128,8 +131,246 @@ func fromMapValueStrict(target any, value map[string]any) error {
 	if err := decoder.Decode(target); err != nil {
 		return err
 	}
+	// A generated UnmarshalJSON decodes with json.Unmarshal, so the
+	// decoder's DisallowUnknownFields ends at the first generated type. The
+	// decoded value says which fields exist at every depth.
+	if err := rejectUnknownFields(data, reflect.ValueOf(target), ""); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// undeclaredKeyPolicy is implemented by every type this package generates.
+// dropsUndeclaredKeys reports whether the type's decoding drops a key it
+// does not declare (@allowUnknownFields, D87); the strict decoders refuse
+// such a key of any other type.
+type undeclaredKeyPolicy interface {
+	dropsUndeclaredKeys() bool
+}
+
+// strictMapDecoder is implemented by every generated type, a type of
+// another generated package among them, which checks its own keys through
+// its FromMapStrict.
+type strictMapDecoder interface {
+	JSONFieldNames() []string
+	FromMapStrict(value map[string]any) error
+}
+
+var (
+	undeclaredKeyPolicyType = reflect.TypeFor[undeclaredKeyPolicy]()
+	strictMapDecoderType    = reflect.TypeFor[strictMapDecoder]()
+	jsonUnmarshalerType     = reflect.TypeFor[json.Unmarshaler]()
+)
+
+// unknownFieldError is the error the strict decoders return for a key that
+// no field reads, at path, such as "policies[1].extra".
+type unknownFieldError struct {
+	path string
+}
+
+func (e *unknownFieldError) Error() string {
+	return fmt.Sprintf("json: unknown field %q", e.path)
+}
+
+// UnknownFieldPath is the path of the key. A generated type that holds a
+// type of this package reads it to name the key from its own root.
+func (e *unknownFieldError) UnknownFieldPath() string {
+	return e.path
+}
+
+// unknownFieldFacts is what the walk needs to know about one struct type.
+type unknownFieldFacts struct {
+	// names lists the JSON names of the type's wire fields in field order,
+	// an untagged embedded struct's fields promoted; indexes maps each to
+	// the field's index.
+	names   []string
+	indexes map[string][]int
+	// dropsUndeclared reports that the type is @allowUnknownFields.
+	dropsUndeclared bool
+}
+
+var unknownFieldFactsCache sync.Map // reflect.Type -> *unknownFieldFacts
+
+// rejectUnknownFields reports the first object key in data, at any depth,
+// that the value decoded from data has no field for. It walks the decoded
+// value beside the JSON, so a union field is checked against the member its
+// wrapper chose and an InputField against its value. Keys match fields as
+// encoding/json matches them: by the JSON name, then without regard to
+// case. A key of an @allowUnknownFields type that the type does not declare
+// as spelled was dropped and is not refused (D87); its declared fields are
+// walked. A type of another generated package checks its keys through its
+// own FromMapStrict. A value that decodes itself and is no generated type,
+// such as a scalar, a timestamp or Generic.JSON, ends the walk.
+func rejectUnknownFields(data []byte, v reflect.Value, path string) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() {
+		return nil
+	}
+	t := v.Type()
+	if t.Kind() == reflect.Struct && strings.HasPrefix(t.Name(), "InputField[") {
+		return rejectUnknownFields(trimmed, v.FieldByName("Value"), path)
+	}
+	local := reflect.PointerTo(t).Implements(undeclaredKeyPolicyType)
+	if !local && reflect.PointerTo(t).Implements(strictMapDecoderType) {
+		return rejectUnknownFieldsOf(trimmed, t, path)
+	}
+	if !local && (t.Implements(jsonUnmarshalerType) || reflect.PointerTo(t).Implements(jsonUnmarshalerType)) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return nil
+		}
+		facts := unknownFieldFactsOf(t)
+		for _, key := range sortedKeys(object) {
+			child := unknownFieldPath(path, key)
+			index, ok := facts.indexes[key]
+			if !ok && !facts.dropsUndeclared {
+				for _, name := range facts.names {
+					if strings.EqualFold(name, key) {
+						index, ok = facts.indexes[name], true
+						break
+					}
+				}
+			}
+			if !ok {
+				if facts.dropsUndeclared {
+					continue
+				}
+				return &unknownFieldError{path: child}
+			}
+			field, err := v.FieldByIndexErr(index)
+			if err != nil {
+				continue
+			}
+			if err := rejectUnknownFields(object[key], field, child); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return nil
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil
+		}
+		for i := 0; i < len(items) && i < v.Len(); i++ {
+			if err := rejectUnknownFields(items[i], v.Index(i), fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return nil
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &object); err != nil {
+			return nil
+		}
+		for _, key := range sortedKeys(object) {
+			entry := v.MapIndex(reflect.ValueOf(key).Convert(t.Key()))
+			if !entry.IsValid() {
+				continue
+			}
+			if err := rejectUnknownFields(object[key], entry, unknownFieldPath(path, key)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// rejectUnknownFieldsOf checks the object in data with the FromMapStrict of
+// t, a type of another generated package, and names a key it refuses from
+// path. Numbers stay as written, so the type decodes the value it decoded
+// before.
+func rejectUnknownFieldsOf(data []byte, t reflect.Type, path string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil {
+		return nil
+	}
+	err := reflect.New(t).Interface().(strictMapDecoder).FromMapStrict(object)
+	var unknown interface{ UnknownFieldPath() string }
+	if errors.As(err, &unknown) {
+		return &unknownFieldError{path: unknownFieldPath(path, unknown.UnknownFieldPath())}
+	}
+	return err
+}
+
+func unknownFieldFactsOf(t reflect.Type) *unknownFieldFacts {
+	if cached, ok := unknownFieldFactsCache.Load(t); ok {
+		return cached.(*unknownFieldFacts)
+	}
+	facts := &unknownFieldFacts{indexes: map[string][]int{}}
+	if reflect.PointerTo(t).Implements(undeclaredKeyPolicyType) {
+		facts.dropsUndeclared = reflect.New(t).Interface().(undeclaredKeyPolicy).dropsUndeclaredKeys()
+	}
+	collectUnknownFieldFacts(t, nil, facts)
+	cached, _ := unknownFieldFactsCache.LoadOrStore(t, facts)
+	return cached.(*unknownFieldFacts)
+}
+
+func collectUnknownFieldFacts(t reflect.Type, prefix []int, facts *unknownFieldFacts) {
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		tag := sf.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		index := append(append([]int(nil), prefix...), i)
+		if sf.Anonymous && name == "" {
+			embedded := sf.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				collectUnknownFieldFacts(embedded, index, facts)
+				continue
+			}
+		}
+		if !sf.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = sf.Name
+		}
+		if _, taken := facts.indexes[name]; !taken {
+			facts.indexes[name] = index
+			facts.names = append(facts.names, name)
+		}
+	}
+}
+
+func sortedKeys(object map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func unknownFieldPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
 }
 
 func mapFromJSONValue(data []byte) (map[string]any, error) {
@@ -584,6 +825,12 @@ func (*OAuthClient) JSONFieldNames() []string {
 	return []string{"id", "clientId", "kind", "name", "uri", "redirectUris", "createdAt", "refreshedAt", "freshUntil", "lastUsedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthClient is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthClient) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthClient
 func (t *OAuthClient) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -940,6 +1187,12 @@ func (*OAuthCode) JSONFieldNames() []string {
 	return []string{"id", "client", "user", "grant", "redirectUri", "codeChallenge", "state", "scope", "resource", "nonce", "codeHash", "createdAt", "expiresAt", "usedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthCode is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthCode) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthCode
 func (t *OAuthCode) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -1293,6 +1546,12 @@ func (*OAuthGrant) JSONFieldNames() []string {
 	return []string{"id", "user", "client", "permissions", "resource", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthGrant is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthGrant) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthGrant
 func (t *OAuthGrant) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -1618,6 +1877,12 @@ func (*OAuthToken) JSONFieldNames() []string {
 	return []string{"id", "grant", "kind", "tokenHash", "createdAt", "expiresAt", "usedAt", "revokedAt"}
 }
 
+// dropsUndeclaredKeys reports that OAuthToken is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*OAuthToken) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in OAuthToken
 func (t *OAuthToken) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -1916,6 +2181,12 @@ func (*Role) JSONFieldNames() []string {
 	return []string{"id", "name", "permissions"}
 }
 
+// dropsUndeclaredKeys reports that Role is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Role) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in Role
 func (t *Role) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -2194,6 +2465,12 @@ func (t *Session) MaskSecrets() *Session {
 // generated server does.
 func (*Session) JSONFieldNames() []string {
 	return []string{"id", "user", "tokenHash", "createdAt", "expiresAt", "lastSeenAt", "revokedAt"}
+}
+
+// dropsUndeclaredKeys reports that Session is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*Session) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in Session
@@ -2477,6 +2754,12 @@ func (t *User) MaskSecrets() *User {
 // generated server does.
 func (*User) JSONFieldNames() []string {
 	return []string{"id", "email", "displayName", "createdAt"}
+}
+
+// dropsUndeclaredKeys reports that User is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*User) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in User
@@ -2791,6 +3074,12 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 // generated server does.
 func (*UserApiKey) JSONFieldNames() []string {
 	return []string{"id", "user", "name", "tokenHash", "tokenHint", "permissions", "allowedOrigins", "allowedAddresses", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
+}
+
+// dropsUndeclaredKeys reports that UserApiKey is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserApiKey) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in UserApiKey
@@ -3123,6 +3412,12 @@ func (*UserCredential) JSONFieldNames() []string {
 	return []string{"id", "user", "passwordHash", "passwordChangedAt", "disabledAt", "pendingAt"}
 }
 
+// dropsUndeclaredKeys reports that UserCredential is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserCredential) dropsUndeclaredKeys() bool {
+	return false
+}
+
 // Validate validates all fields in UserCredential
 func (t *UserCredential) Validate() ValidationErrors {
 	errors := NewValidationErrors()
@@ -3413,6 +3708,12 @@ func (t *UserRoleGrant) MaskSecrets() *UserRoleGrant {
 // generated server does.
 func (*UserRoleGrant) JSONFieldNames() []string {
 	return []string{"id", "user", "role", "grantedAt"}
+}
+
+// dropsUndeclaredKeys reports that UserRoleGrant is not @allowUnknownFields:
+// the strict decoders refuse a key it does not declare, at any depth.
+func (*UserRoleGrant) dropsUndeclaredKeys() bool {
+	return false
 }
 
 // Validate validates all fields in UserRoleGrant

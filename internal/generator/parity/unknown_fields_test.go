@@ -38,10 +38,11 @@ func unknownFieldsSchema(t *testing.T) *ir.Schema {
 
 // The payloads every language's decoders of Hook run (D87). accepted holds
 // an undeclared key at the root and in Detail, a key that differs from a
-// declared one in case alone at both levels, and one in Ordinary, whose
-// decoders ignore it as before: each decoder reads item_id "a" and
-// detail.code "X", and what it decodes holds no undeclared key of Hook or
-// Detail. refused breaks a declared key's type at the root and in Detail.
+// declared one in case alone at both levels, and one in Ordinary, which the
+// Go strict decoders refuse and every other decoder ignores as before: each
+// decoder reads item_id "a" and detail.code "X", and what it decodes holds
+// no undeclared key of Hook or Detail. refused breaks a declared key's type
+// at the root and in Detail.
 const (
 	acceptedHook = `{"item_id":"a","environment":"sandbox","Item_Id":"b","detail":{"code":"X","Code":"Y","message":"m"},"ordinary":{"name":"n","future":true}}`
 	refusedHooks = `[{"item_id":7,"environment":"sandbox"},{"item_id":"a","detail":{"code":1,"message":"m"}},{"item_id":"a","detail":"X"},[]]`
@@ -51,7 +52,9 @@ const (
 // and Rust decoders generated for an @allowUnknownFields contract over the
 // same payloads (D87). Each strict decoder accepts the keys the type does
 // not declare and drops them, a key that differs in case among them, and
-// still refuses a declared key of the wrong type. The servers decode an
+// still refuses a declared key of the wrong type. The Go strict decoders
+// refuse the undeclared key of Ordinary, which is no @allowUnknownFields
+// type, nested in Hook, and accept the payload without it. The servers decode an
 // input through these decoders, which their own tests run
 // (apigen's TestWebhookRoutesDropUndeclaredKeys, tsrestgen's
 // TestGeneratedWebhooksRouter, rustrestgen's
@@ -92,7 +95,7 @@ func TestAllowUnknownFieldsGeneratedDecoders(t *testing.T) {
 		if err := typegen.WriteTypes(out, dir); err != nil {
 			t.Fatal(err)
 		}
-		write(t, dir, "lenient_test.go", fmt.Sprintf(`package %s
+		write(t, dir, "lenient_test.go", fmt.Sprintf(`package %[1]s
 
 import (
 	"encoding/json"
@@ -106,8 +109,15 @@ func TestDecodeHook(t *testing.T) {
 		err := json.Unmarshal(data, &hook)
 		return &hook, err
 	}
+	if _, err := HookFromJSON([]byte(%[2]q)); err == nil || !strings.Contains(err.Error(), %[3]q) {
+		t.Fatalf("FromJSON accepted Ordinary's undeclared key: %%v", err)
+	}
 	for name, decode := range map[string]func([]byte) (*Hook, error){"FromJSON": HookFromJSON, "FromJSONNonStrict": HookFromJSONNonStrict, "Unmarshal": unmarshal} {
-		hook, err := decode([]byte(%q))
+		accepted := %[2]q
+		if name == "FromJSON" {
+			accepted = strings.Replace(accepted, %[4]q, "", 1)
+		}
+		hook, err := decode([]byte(accepted))
 		if err != nil {
 			t.Fatalf("%%s refused the accepted payload: %%v", name, err)
 		}
@@ -116,12 +126,12 @@ func TestDecodeHook(t *testing.T) {
 		}
 		encoded, _ := json.Marshal(hook)
 		for _, key := range []string{"environment", "Item_Id", "Code", "message"} {
-			if strings.Contains(string(encoded), %q+key+%q) {
+			if strings.Contains(string(encoded), %[5]q+key+%[5]q) {
 				t.Fatalf("%%s kept %%s: %%s", name, key, encoded)
 			}
 		}
 		var refused []json.RawMessage
-		if err := json.Unmarshal([]byte(%q), &refused); err != nil {
+		if err := json.Unmarshal([]byte(%[6]q), &refused); err != nil {
 			t.Fatal(err)
 		}
 		for _, payload := range refused {
@@ -132,7 +142,7 @@ func TestDecodeHook(t *testing.T) {
 		}
 	}
 }
-`, out.PackageName, acceptedHook, `"`, `"`, refusedHooks))
+`, out.PackageName, acceptedHook, `json: unknown field "ordinary.future"`, `,"future":true`, `"`, refusedHooks))
 		tidy := exec.Command("go", "mod", "tidy")
 		tidy.Dir = dir
 		if output, err := tidy.CombinedOutput(); err != nil {
