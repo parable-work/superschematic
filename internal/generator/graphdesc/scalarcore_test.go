@@ -24,6 +24,7 @@ func TestCanonicalValuesAreTheScalarCoresCanonicalForm(t *testing.T) {
 		"uuid":     "Identity.UUID",
 		"dateTime": "Temporal.DateTime",
 		"duration": "Temporal.Duration",
+		"decimal":  "Generic.Decimal",
 	} {
 		text, err := os.ReadFile(filepath.Join("..", "..", "..", "runtime", "versiongraph", "testdata", "canonical", class+".json"))
 		if err != nil {
@@ -44,7 +45,11 @@ func TestCanonicalValuesAreTheScalarCoresCanonicalForm(t *testing.T) {
 			if c.Canonical == "" || c.Canonical == "null" {
 				continue
 			}
-			canonical, rendered := stringsOf(t, c.Canonical), stringsOf(t, c.Postgres)
+			canonical := stringsOf(t, c.Canonical)
+			var rendered []string
+			if class == "uuid" {
+				rendered = stringsOf(t, c.Postgres)
+			}
 			for i, value := range canonical {
 				got, err := scalarlib.Parse(scalar, value)
 				if class == "dateTime" && value < "1000" {

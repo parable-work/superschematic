@@ -75,7 +75,7 @@ export interface RowField {
   readonly int64?: boolean;
   /** The column, or each element, is a NUMERIC, a Generic.Decimal's canonical text in the row (D84): 1.50 reads as 1.5. */
   readonly numeric?: boolean;
-  /** The column is pgvector's vector(n), a list of numbers in the row, written as its text, [0.5,-1] (D84). */
+  /** The column, or each element of its list, is pgvector's vector(n), a list of numbers in the row, written as its text, [0.5,-1] (D84). */
   readonly vector?: boolean;
   /** The column is a POINT, a location {lat, lon} in the row. */
   readonly point?: boolean;
@@ -205,9 +205,8 @@ export function decodeValue(value: unknown, codec: ValueCodec): unknown {
   if (codec.json) return value;
   // A TEXT column's JSON is decoded once, as a queue's claim decodes it.
   if (codec.jsonText) return decodeJSONText(value);
-  if (codec.vector) return decodeVector(value);
   if (codec.list) {
-    // A list of a type pg does not know, such as citext[], arrives as its
+    // A list of a type pg does not know, such as citext[] or vector(n)[], arrives as its
     // text, and on SQLite every list as its JSON array's text (D182).
     const elements = typeof value === 'string' ? (value.startsWith('[') ? JSON.parse(value) : parseArray(value)) : value;
     if (!Array.isArray(elements)) throw new Error(`${JSON.stringify(value)} is no list`);
@@ -217,6 +216,7 @@ export function decodeValue(value: unknown, codec: ValueCodec): unknown {
 }
 
 function decodeScalar(value: unknown, codec: ValueCodec): unknown {
+  if (codec.vector) return decodeVector(value);
   if (codec.point) return decodePoint(value);
   if (codec.interval) return decodeInterval(value);
   if (codec.uuid) return uuidFromDb(value);
@@ -227,7 +227,7 @@ function decodeScalar(value: unknown, codec: ValueCodec): unknown {
     }
     return parseInt8(String(value));
   }
-  if (codec.numeric) return canonicalDecimal(typeof value === 'string' ? value : String(value));
+  if (codec.numeric) return decimalText(value);
   if (codec.date) return value instanceof Date ? localDate(value) : String(value).slice(0, 10);
   if (codec.localDateTime) return value instanceof Date ? localDateTimeOfDate(value) : localDateTimeText(String(value));
   if (codec.timestamp) return value instanceof Date ? value : timestampOf(String(value));
@@ -249,8 +249,41 @@ export function canonicalDecimal(text: string): string {
   }
 }
 
+/** A finite JS number formatted as a canonical Generic.Decimal without scientific notation. */
+function numberDecimalText(n: number): string {
+  if (!Number.isFinite(n)) {
+    throw new RangeError(`the NUMERIC ${String(n)} is no Generic.Decimal, which holds a finite decimal alone`);
+  }
+  const raw = String(n);
+  if (!/[eE]/u.test(raw)) return canonicalDecimal(raw);
+  const negative = raw.startsWith('-');
+  const unsigned = negative ? raw.slice(1) : raw;
+  const [mantissa = '', expStr = '0'] = unsigned.split(/[eE]/u);
+  const exp = Number.parseInt(expStr, 10);
+  const [whole = '', frac = ''] = mantissa.split('.');
+  const digits = whole + frac;
+  const dot = whole.length + exp;
+  let plain: string;
+  if (dot <= 0) {
+    plain = `0.${'0'.repeat(-dot)}${digits}`;
+  } else if (dot >= digits.length) {
+    plain = `${digits}${'0'.repeat(dot - digits.length)}`;
+  } else {
+    plain = `${digits.slice(0, dot)}.${digits.slice(dot)}`;
+  }
+  return canonicalDecimal(negative ? `-${plain}` : plain);
+}
+
+/** A string, finite number or bigint formatted as a Generic.Decimal's canonical text. */
+export function decimalText(value: unknown): string {
+  if (typeof value === 'string') return canonicalDecimal(value);
+  if (typeof value === 'number') return numberDecimalText(value);
+  if (typeof value === 'bigint') return canonicalDecimal(value.toString());
+  throw new Error(`${JSON.stringify(value)} is no decimal`);
+}
+
 /** A vector(n)'s text, [0.5,-1], or the list pg made of it, as its numbers. */
-function decodeVector(value: unknown): number[] {
+export function decodeVector(value: unknown): number[] {
   if (Array.isArray(value)) return value.map(Number);
   const text = String(value).trim();
   if (!text.startsWith('[') || !text.endsWith(']')) throw new Error(`${JSON.stringify(value)} is no vector`);
@@ -359,12 +392,15 @@ export function encodeParam(value: unknown, codec: ValueCodec): unknown {
     return JSON.stringify(value);
   }
   if (value === null) return null;
-  if (codec.vector) return vectorText(value);
-  if (codec.list && Array.isArray(value)) return value.map(element => (element === null || element === undefined ? null : encodeScalar(element, codec)));
+  if (codec.list) {
+    if (Array.isArray(value)) return value.map(element => (element === null || element === undefined ? null : encodeScalar(element, codec)));
+    if (codec.vector) throw new Error(`${JSON.stringify(value)} is no list`);
+  }
   return encodeScalar(value, codec);
 }
 
 function encodeScalar(value: unknown, codec: ValueCodec): unknown {
+  if (codec.vector) return vectorText(value);
   if (codec.point) return pointText(value);
   if (codec.interval) return intervalText(value);
   if (codec.uuid) return uuidToDb(value);

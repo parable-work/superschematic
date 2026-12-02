@@ -1451,4 +1451,53 @@ mod tests {
         assert!(key_columns("Key (lower(code))=(k1) already exists.").is_empty());
         assert!(key_columns("").is_empty());
     }
+
+    #[test]
+    fn vector_array_round_trips_through_postgres_codec() {
+        use tokio_postgres::types::Kind;
+
+        let elem_ty = Type::new(
+            "vector".to_owned(),
+            16_385,
+            Kind::Simple,
+            "public".to_owned(),
+        );
+        let array_ty = Type::new(
+            "_vector".to_owned(),
+            16_386,
+            Kind::Array(elem_ty.clone()),
+            "public".to_owned(),
+        );
+
+        let vectors = serde_json::json!([[0.5, -1.0], [1.25, 2.0]]);
+        assert_eq!(
+            param_text(&vectors, &array_ty, false).expect("encode vector[]"),
+            Some("{\"[0.5,-1]\",\"[1.25,2]\"}".to_owned())
+        );
+
+        let pg_vec = |vals: &[f32]| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(4 + vals.len() * 4);
+            buf.extend_from_slice(&(vals.len() as u16).to_be_bytes());
+            buf.extend_from_slice(&0u16.to_be_bytes());
+            for v in vals {
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+            buf
+        };
+        let e1 = pg_vec(&[0.5, -1.0]);
+        let e2 = pg_vec(&[1.25, 2.0]);
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1i32.to_be_bytes()); // ndim
+        raw.extend_from_slice(&0i32.to_be_bytes()); // has_null
+        raw.extend_from_slice(&elem_ty.oid().to_be_bytes());
+        raw.extend_from_slice(&2i32.to_be_bytes()); // dim len
+        raw.extend_from_slice(&1i32.to_be_bytes()); // lbound
+        raw.extend_from_slice(&(e1.len() as i32).to_be_bytes());
+        raw.extend_from_slice(&e1);
+        raw.extend_from_slice(&(e2.len() as i32).to_be_bytes());
+        raw.extend_from_slice(&e2);
+
+        let Cell(decoded) = Cell::from_sql(&array_ty, &raw).expect("decode binary vector[]");
+        assert_eq!(decoded, vectors);
+    }
 }

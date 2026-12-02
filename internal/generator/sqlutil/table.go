@@ -230,8 +230,9 @@ type ColumnClass struct {
 	// INTERVAL, or each element of an INTERVAL[].
 	Point    bool
 	Interval bool
-	// Vector is a vector(n) column, an Embedding.Vector with dimensions
-	// (D84), which both ORMs bind and read as pgvector's text, [1,2,3].
+	// Vector is a vector(n) column, or each element of a vector(n)[] column,
+	// an Embedding.Vector with dimensions (D84), which both ORMs bind and read
+	// as pgvector's text, [1,2,3].
 	// Decimal is a NUMERIC column, or each element of a NUMERIC[], a
 	// Generic.Decimal whose text reads back canonical.
 	Vector  bool
@@ -277,7 +278,7 @@ func ClassifyColumn(f *ir.FieldDef, schema *ir.Schema, scalar ScalarClass, isSca
 		JSON:              f.JsonField || ref.IsMap || ref.IsArrayOfArrays || jsonPayload || explicitJSONNull || isUnion,
 		Point:             stored && strings.EqualFold(scalar.SQLType, "POINT"),
 		Interval:          stored && strings.EqualFold(scalar.SQLType, "INTERVAL"),
-		Vector:            stored && !ref.IsArray && ref.Name == ir.VectorScalarName && f.ValidateDimensions != nil,
+		Vector:            stored && ref.Name == ir.VectorScalarName && f.ValidateDimensions != nil,
 		Decimal:           stored && strings.EqualFold(scalar.SQLType, "NUMERIC"),
 		AnyJSON:           isScalar && traits.IsAnyJSON,
 		Enum:              isEnum,
@@ -1204,12 +1205,12 @@ func sortableColumn(c ColumnModel, sortValue bool) bool {
 		(c.Audit == "" || c.Audit == AuditCreatedAt || c.Audit == AuditUpdatedAt)
 }
 
-// VectorColumns are the table's vector(n) columns (ColumnClass.Vector), in
-// column order: the fields nearest finds neighbours by (D84).
+// VectorColumns are the table's single vector(n) columns (ColumnClass.Vector
+// without List), in column order: the fields nearest finds neighbours by (D84).
 func (t *TableModel) VectorColumns() []ColumnModel {
 	var out []ColumnModel
 	for _, c := range t.Columns {
-		if c.Class.Vector {
+		if c.Class.Vector && !c.IsArray() {
 			out = append(out, c)
 		}
 	}

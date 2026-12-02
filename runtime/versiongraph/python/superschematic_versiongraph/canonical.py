@@ -43,6 +43,8 @@ ELEMENT_CLASSES: Tuple[str, ...] = (
     "duration",
     "enum",
     "json",
+    "decimal",
+    "vector",
 )
 """The element classes. A column's class is one of them, a list of one
 (``uuid[]``) or a list of lists (``uuid[][]``)."""
@@ -103,6 +105,7 @@ def _boolean_rule(value: Any) -> str:
 
 _integer_pattern = re.compile(r"-?(0|[1-9][0-9]*)")
 _number_pattern = re.compile(r"(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?")
+_decimal_pattern = re.compile(r"([+-]?)([0-9]+)(?:\.([0-9]+))?")
 
 
 def _integer_rule(value: Any) -> str:
@@ -155,6 +158,56 @@ def _number_rule(value: Any) -> str:
     if k > 1:
         mantissa += "." + digits[1:]
     return f"{sign}{mantissa}e{exponent_sign}{e}"
+
+
+def _decimal_rule(value: Any) -> str:
+    """An exact decimal in plain notation as a JSON string: an optional `-`
+    (never `+`, never `-0`), no leading zeros except a single `0`, and no
+    trailing fraction zeros. Reads a JSON string (the schema runtime's form)
+    or a plain JSON number (`to_jsonb` of `NUMERIC`)."""
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, JsonNumber):
+        text = value.text
+    else:
+        raise _Refused(f"{_describe(value)} is not a decimal")
+    m = _decimal_pattern.fullmatch(text)
+    if m is None:
+        raise _Refused(f"{write_string(text)} is not a decimal")
+    negative = m.group(1) == "-"
+    whole = m.group(2).lstrip("0") or "0"
+    frac = (m.group(3) or "").rstrip("0")
+    if whole == "0" and frac == "":
+        return '"0"'
+    sign = "-" if negative else ""
+    if frac == "":
+        return f'"{sign}{whole}"'
+    return f'"{sign}{whole}.{frac}"'
+
+
+def _vector_rule(value: Any) -> str:
+    """A vector of finite numbers in the schema runtime's JSON array form
+    (`[0.5,-1,2]`), each element formatted by `_number_rule`. Reads a JSON
+    array of numbers or pgvector's text string (`"[0.5,-1,2]"`)."""
+    if isinstance(value, list):
+        items = value
+    elif isinstance(value, str):
+        try:
+            decoded = loads(value)
+        except ValueError:
+            raise _Refused(f"{write_string(value)} is not a vector") from None
+        if not isinstance(decoded, list):
+            raise _Refused(f"{write_string(value)} is not a vector")
+        items = decoded
+    else:
+        raise _Refused(f"{_describe(value)} is not a vector")
+    out: List[str] = []
+    for i, item in enumerate(items):
+        try:
+            out.append(_number_rule(item))
+        except _Refused as refused:
+            raise _Refused(f"element {i}: {refused}") from None
+    return "[" + ",".join(out) + "]"
 
 
 def _json_rule(value: Any) -> str:
@@ -612,6 +665,8 @@ _RULES: Dict[str, _Rule] = {
     "duration": _duration_rule,
     "enum": _string_rule,
     "json": _json_rule,
+    "decimal": _decimal_rule,
+    "vector": _vector_rule,
 }
 
 
@@ -722,15 +777,23 @@ def _interval_argument(duration: str) -> str:
 
 def postgres_input(value_class: str, value: Any) -> str:
     """A canonical value of a class as the JSON jsonb_populate_record reads
-    into its column: a UUID, or a list of them, hyphenated, and a duration,
-    or a list of them, as interval text. A json column and a list of lists
-    are JSONB and keep the canonical JSON; every other class is already what
-    Postgres reads."""
+    into its column: a UUID, or a list of them, hyphenated; a duration, or a
+    list of them, as interval text; and a vector, or a list of them, as
+    pgvector text ("[0.5,-1,2]"). A json column and a list of lists are JSONB
+    and keep the canonical JSON; every other class is already what Postgres
+    reads."""
     normalized = canonical_of(value_class, value)
     if value_class.endswith("[][]"):
         return normalized
     depth = 1 if value_class.endswith("[]") else 0
     element = value_class[:-2] if depth else value_class
+    if element == "vector":
+        if normalized == "null":
+            return normalized
+        if depth == 0:
+            return write_string(normalized)
+        parsed = loads(normalized)
+        return "[" + ",".join(write_string(canonical_of("vector", item)) for item in parsed) + "]"
     convert: Optional[Callable[[str], str]] = None
     if element == "uuid":
         convert = uuid_hyphenated

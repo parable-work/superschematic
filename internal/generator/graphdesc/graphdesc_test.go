@@ -38,11 +38,26 @@ var sqlClasses = map[string][]string{
 	"BOOLEAN":          {graphdesc.ClassBoolean},
 	"BIGINT":           {graphdesc.ClassInteger},
 	"DOUBLE PRECISION": {graphdesc.ClassNumber},
+	"NUMERIC":          {graphdesc.ClassDecimal, graphdesc.ClassNumber},
 	"TIMESTAMPTZ":      {graphdesc.ClassDateTime},
 	"DATE":             {graphdesc.ClassDate},
 	"TIME":             {graphdesc.ClassTime},
 	"INTERVAL":         {graphdesc.ClassDuration},
 	"JSONB":            {graphdesc.ClassJSON},
+}
+
+func sqlAllowsClass(sqlType, class string) bool {
+	if contains(sqlClasses[sqlType], class) {
+		return true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	if strings.HasPrefix(upper, "NUMERIC(") || strings.HasPrefix(upper, "DECIMAL(") {
+		return class == graphdesc.ClassDecimal || class == graphdesc.ClassNumber
+	}
+	if sqlutil.IsVectorType(sqlType) {
+		return class == graphdesc.ClassVector
+	}
+	return false
 }
 
 // TestDescriptorNamesTheGeneratedTables checks the descriptor of the
@@ -256,12 +271,12 @@ func checkAgainstDDL(t *testing.T, schema *ir.Schema) {
 					t.Errorf("kind %s column %s: %s is stored as %s, want JSONB", kind.Kind, column, class, sqlType)
 				}
 			case strings.HasSuffix(class, "[]"):
-				native := strings.HasSuffix(sqlType, "[]") && contains(sqlClasses[strings.TrimSuffix(sqlType, "[]")], element)
+				native := strings.HasSuffix(sqlType, "[]") && sqlAllowsClass(strings.TrimSuffix(sqlType, "[]"), element)
 				if !native && sqlType != "JSONB" {
 					t.Errorf("kind %s column %s: %s is stored as %s", kind.Kind, column, class, sqlType)
 				}
 			default:
-				if !contains(sqlClasses[sqlType], class) {
+				if !sqlAllowsClass(sqlType, class) {
 					t.Errorf("kind %s column %s: %s is stored as %s", kind.Kind, column, class, sqlType)
 				}
 			}
@@ -575,23 +590,28 @@ func TestValueClassOfEachKindOfField(t *testing.T) {
 			"PointInput": {Name: "PointInput", Fields: []*ir.FieldDef{{Name: "x", TypeRef: ir.TypeRef{Name: "number"}}}},
 		},
 		Scalars: map[string]*ir.ScalarDef{
-			"Serial":  {Name: "Serial", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"sql": "BIGINT", "json_schema": "integer"}},
-			"Weight":  {Name: "Weight", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "number"}},
-			"Checked": {Name: "Checked", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "boolean", "sql": "BOOLEAN"}},
-			"Ratio":   {Name: "Ratio", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "number"}},
-			"Handle":  {Name: "Handle", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "CITEXT"}},
-			"Address": {Name: "Address", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INET"}},
-			"Code":    {Name: "Code", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "VARCHAR(12)"}},
-			"Blob":    {Name: "Blob", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": ir.JSONSchemaAnyType, "sql": "TEXT"}},
-			"Price":   {Name: "Price", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "NUMERIC(10,2)"}},
-			"Rate":    {Name: "Rate", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "DECIMAL"}},
-			"Count":   {Name: "Count", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "integer", "sql": "INTEGER"}},
-			"Rank":    {Name: "Rank", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "integer", "sql": "SMALLINT"}},
-			"Gauge":   {Name: "Gauge", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "REAL"}},
-			"Tally":   {Name: "Tally", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"sql": "INT"}},
-			"Payload": {Name: "Payload", LanguagePrimitive: ir.LanguageObject, Primitive: "Object", TypeMappings: map[string]string{"sql": "TEXT"}},
+			"Serial":           {Name: "Serial", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"sql": "BIGINT", "json_schema": "integer"}},
+			"Weight":           {Name: "Weight", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "number"}},
+			"Checked":          {Name: "Checked", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "boolean", "sql": "BOOLEAN"}},
+			"Ratio":            {Name: "Ratio", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "number"}},
+			"Handle":           {Name: "Handle", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "CITEXT"}},
+			"Address":          {Name: "Address", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INET"}},
+			"Code":             {Name: "Code", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "VARCHAR(12)"}},
+			"Blob":             {Name: "Blob", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": ir.JSONSchemaAnyType, "sql": "TEXT"}},
+			"Price":            {Name: "Price", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "NUMERIC(10,2)"}},
+			"Rate":             {Name: "Rate", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "DECIMAL"}},
+			"Count":            {Name: "Count", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "integer", "sql": "INTEGER"}},
+			"Rank":             {Name: "Rank", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"json_schema": "integer", "sql": "SMALLINT"}},
+			"Gauge":            {Name: "Gauge", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"json_schema": "number", "sql": "REAL"}},
+			"Tally":            {Name: "Tally", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int", TypeMappings: map[string]string{"sql": "INT"}},
+			"Payload":          {Name: "Payload", LanguagePrimitive: ir.LanguageObject, Primitive: "Object", TypeMappings: map[string]string{"sql": "TEXT"}},
+			"Generic.Decimal":  {Name: "Generic.Decimal", LanguagePrimitive: ir.LanguageString, Primitive: "String", TypeMappings: map[string]string{"json_schema": "string", "sql": "NUMERIC"}},
+			"Embedding.Vector": {Name: "Embedding.Vector", LanguagePrimitive: ir.LanguageString, Primitive: "String", TypeMappings: map[string]string{"json_schema": ir.JSONSchemaArrayType}},
 		},
 	}
+	dims := 3
+	prec := 10
+	scale := 2
 	for _, tc := range []struct {
 		name string
 		fd   *ir.FieldDef
@@ -614,6 +634,12 @@ func TestValueClassOfEachKindOfField(t *testing.T) {
 		{"JSON scalar list of lists", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Blob", IsArray: true, IsArrayOfArrays: true}}, graphdesc.ClassJSON + "[][]"},
 		{"NUMERIC(10,2)", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Price"}}, graphdesc.ClassNumber},
 		{"DECIMAL", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Rate"}}, graphdesc.ClassNumber},
+		{"Generic.Decimal", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}}, graphdesc.ClassDecimal},
+		{"Generic.Decimal(10,2)", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}, ValueRules: ir.ValueRules{ValidatePrecision: &prec, ValidateScale: &scale}}, graphdesc.ClassDecimal},
+		{"Generic.Decimal list", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true}}, graphdesc.ClassDecimal + "[]"},
+		{"Generic.Decimal list of lists", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true, IsArrayOfArrays: true}}, graphdesc.ClassDecimal + "[][]"},
+		{"Embedding.Vector(3)", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}}, graphdesc.ClassVector},
+		{"Embedding.Vector(3) list", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Embedding.Vector", IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}}, graphdesc.ClassVector + "[]"},
 		{"INTEGER", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Count"}}, graphdesc.ClassInteger},
 		{"SMALLINT", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Rank"}}, graphdesc.ClassInteger},
 		{"REAL", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Gauge"}}, graphdesc.ClassNumber},

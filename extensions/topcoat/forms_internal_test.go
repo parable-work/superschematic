@@ -236,13 +236,15 @@ func ptr(text string) *string { return &text }
 // is a field as minor units, digits alone (D44, amended).
 func TestAnAmountIsReadByItsCurrency(t *testing.T) {
 	zero := int64(0)
+	negMin := int64(-9007199254740991)
 	integer := map[string]string{"json_schema": "integer"}
 	text := map[string]string{"json_schema": "string"}
 	schema := &ir.Schema{
 		Scalars: map[string]*ir.ScalarDef{
-			moneyScalar:     {Name: moneyScalar, TypeMappings: integer, Minimum: &zero},
-			"Generic.Int64": {Name: "Generic.Int64", TypeMappings: integer},
-			currencyScalar:  {Name: currencyScalar, TypeMappings: text},
+			moneyScalar:       {Name: moneyScalar, TypeMappings: integer, Minimum: &zero},
+			signedMoneyScalar: {Name: signedMoneyScalar, TypeMappings: integer, Minimum: &negMin},
+			"Generic.Int64":   {Name: "Generic.Int64", TypeMappings: integer},
+			currencyScalar:    {Name: currencyScalar, TypeMappings: text},
 		},
 		Types: map[string]*ir.TypeDef{
 			"Input": {Name: "Input", Fields: []*ir.FieldDef{
@@ -250,6 +252,8 @@ func TestAnAmountIsReadByItsCurrency(t *testing.T) {
 				{Name: "refund", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "GBP"}}},
 				{Name: "tip", TypeRef: ir.TypeRef{Name: moneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "JPY"}}},
 				{Name: "extra", TypeRef: ir.TypeRef{Name: moneyScalar}},
+				{Name: "adjustment", TypeRef: ir.TypeRef{Name: signedMoneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "EUR"}}},
+				{Name: "delta", TypeRef: ir.TypeRef{Name: signedMoneyScalar}},
 				{Name: "currency", TypeRef: ir.TypeRef{Name: currencyScalar}},
 				{Name: "count", TypeRef: ir.TypeRef{Name: "Generic.Int64"}},
 			}},
@@ -276,6 +280,10 @@ func TestAnAmountIsReadByItsCurrency(t *testing.T) {
 			want.read, want.currency = "money_jpy", "JPY"
 		case "extra":
 			want.read, want.choosable = "minor_amount", true
+		case "adjustment":
+			want.read, want.currency, want.signed = "signed_money_eur", "EUR", true
+		case "delta":
+			want.read, want.choosable = "minor_amount", true
 		case "currency":
 			want.read, want.choosable = "text", true
 		case "count":
@@ -290,7 +298,7 @@ func TestAnAmountIsReadByItsCurrency(t *testing.T) {
 	for _, currency := range c.FormCurrencies() {
 		readers = append(readers, fmt.Sprintf("%s %s %t", currency.Read, currency.Code, currency.Signed))
 	}
-	if got, want := strings.Join(readers, ", "), "money_gbp GBP false, money_jpy JPY false, signed_money_gbp GBP true"; got != want {
+	if got, want := strings.Join(readers, ", "), "money_gbp GBP false, money_jpy JPY false, signed_money_eur EUR true, signed_money_gbp GBP true"; got != want {
 		t.Errorf("FormCurrencies: %s, want %s", got, want)
 	}
 }

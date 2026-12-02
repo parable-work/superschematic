@@ -105,6 +105,10 @@ type NamespaceInfo struct {
 	// _query_list_item helpers of the namespace class, and their Enum
 	// import, for a list query parameter.
 	HasQueryLists bool
+	// HasDigitArgRules gates the _validate_digit_rules helper of the
+	// namespace class, for decimal precision/scale and vector dimensions
+	// on operation arguments (D84).
+	HasDigitArgRules bool
 	// HasPathParams gates the path_segment import, for an endpoint whose
 	// path takes a value.
 	HasPathParams bool
@@ -368,6 +372,8 @@ type ScalarArg struct {
 	// element is validated as PyElementType.
 	IsArrayOfArrays bool
 
+	ir.ValueRules
+
 	// IsMap marks a map body argument (apigen.Param.IsMap), typed
 	// dict[str, T], or dict[str, list[T]] with IsArray, as the Go route
 	// decodes it (bodyargs.Map, bodyargs.MapOfLists). It is sent as a JSON
@@ -563,10 +569,16 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 				importsByNamespace[namespaceName][arg.valueType()] = struct{}{}
 				jsonTypesByNamespace[namespaceName][arg.valueType()] = struct{}{}
 			}
+			if arg.ValidatePrecision != nil || arg.ValidateDimensions != nil {
+				namespace.HasDigitArgRules = true
+			}
 		}
 		for _, param := range converted.QueryParams {
 			if param.IsArray {
 				namespace.HasQueryLists = true
+			}
+			if param.ValidatePrecision != nil || param.ValidateDimensions != nil {
+				namespace.HasDigitArgRules = true
 			}
 		}
 		if converted.PathIsFString {
@@ -782,6 +794,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 			IsArray:          arg.IsArray,
 			IsArrayOfArrays:  arg.IsArrayOfArrays,
 			IsMap:            arg.IsMap,
+			ValueRules:       arg.ValueRules,
 			KeepsNull:        keepsNull[arg.Name],
 			IsAnyJSON:        isAnyJSON,
 			IsStructuredJSON: isStructuredJSON,

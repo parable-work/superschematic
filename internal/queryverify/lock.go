@@ -203,13 +203,14 @@ func CheckLock(serviceDir string, schema *ir.Schema) error {
 		strings.Join(stale, "; "), serviceDir, path)
 }
 
-// NeedsVectors reports whether a table of schema has a vector column, whose
-// create.sql needs pgvector's image (D84).
+// NeedsVectors reports whether a table or queue of schema has a vector column,
+// whose create.sql needs pgvector's image (D84).
 func NeedsVectors(schema *ir.Schema) bool {
 	scalarTypes := sqlutil.ScalarSQLTypes(schema)
-	for _, td := range sqlutil.TableTypes(schema) {
+	for _, td := range append(sqlutil.TableTypes(schema), schema.Queues()...) {
 		for _, fd := range td.Fields {
-			if sqlutil.IsVectorType(sqlutil.ColumnType(schema, fd, scalarTypes)) {
+			col := sqlutil.ColumnType(schema, fd, scalarTypes)
+			if sqlutil.IsVectorType(col) || sqlutil.IsVectorArrayType(col) {
 				return true
 			}
 		}

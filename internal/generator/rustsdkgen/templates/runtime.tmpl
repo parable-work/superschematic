@@ -1304,3 +1304,36 @@ impl<'a, T> Pager<'a, T> {
     }
 }
 {{- end}}
+{{- if .HasDecimalArgRules}}
+
+/// Checks a `Generic.Decimal`'s canonical integer and fractional digit counts (D84).
+pub fn check_decimal_digits(
+    name: &str,
+    text: &str,
+    integer_digits: usize,
+    scale: usize,
+) -> Result<(), SDKError> {
+    let trimmed = text.trim();
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return Ok(()),
+        None => (unsigned, ""),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(fraction) {
+        return Ok(());
+    }
+    if whole.trim_start_matches('0').len() > integer_digits {
+        return Err(SDKError::config(format!(
+            "{name} must have at most {integer_digits} digits before the decimal point"
+        )));
+    }
+    if fraction.trim_end_matches('0').len() > scale {
+        return Err(SDKError::config(format!(
+            "{name} must have at most {scale} digits after the decimal point"
+        )));
+    }
+    Ok(())
+}
+{{- end}}

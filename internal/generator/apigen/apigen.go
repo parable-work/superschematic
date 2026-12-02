@@ -722,6 +722,23 @@ func (o *APIOutput) HasBodyArgs() bool {
 		if len(endpoint.BodyArgs) > 0 || len(endpoint.QueryListArgs) > 0 || endpoint.HasInput || endpoint.Filter != nil {
 			return true
 		}
+		for _, p := range endpoint.PathParams {
+			if p.ValidatePrecision != nil {
+				return true
+			}
+		}
+		for _, p := range endpoint.ArgQueryParams() {
+			if p.ValidatePrecision != nil {
+				return true
+			}
+		}
+		if endpoint.Method == "GET" {
+			for _, p := range endpoint.ScalarArgs {
+				if p.ValidatePrecision != nil {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -854,7 +871,7 @@ func (e EndpointInfo) handlerUsesTypes() bool {
 // types.ValidationError.
 func (p Param) queryParamUsesTypes() bool {
 	switch {
-	case p.IsArray, strings.HasPrefix(p.GoType, "types."):
+	case p.IsArray, strings.HasPrefix(p.GoType, "types."), p.HasDecimal(), p.HasDimensions():
 		return true
 	case p.IsInt, p.IsFloat:
 		return p.HasRange()

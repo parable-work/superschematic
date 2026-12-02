@@ -216,6 +216,54 @@ func TestQueueDefaultNowDescriptorAndEnqueueStruct(t *testing.T) {
 	}
 }
 
+// TestQueuesDecimalsAndVectorsMatchTypeScript checks that queues.rs marks
+// numeric, vector and dimensions identically to queues.ts and refuses vectors
+// on SQLite while keeping decimals on SQLite.
+func TestQueuesDecimalsAndVectorsMatchTypeScript(t *testing.T) {
+	dims := 3
+	schema := ir.NewSchema("vec-queue-db", ir.SchemaKindDB)
+	schema.Scalars["Generic.Decimal"] = &ir.ScalarDef{Name: "Generic.Decimal", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
+	schema.Scalars["Embedding.Vector"] = &ir.ScalarDef{Name: "Embedding.Vector", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "array"}}
+	schema.Types["PriceQuoted"] = &ir.TypeDef{
+		Name:  "PriceQuoted",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "rate", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}, Required: true},
+			{Name: "tiers", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true}},
+		},
+	}
+	schema.Types["EmbedJob"] = &ir.TypeDef{
+		Name:  "EmbedJob",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "embedding", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, Required: true, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+			{Name: "chunks", TypeRef: ir.TypeRef{Name: "Embedding.Vector", IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+		},
+	}
+
+	queues, err := RustQueues(schema, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := typeScriptDefinitions(t, schema)
+	if len(queues) != 2 || len(defs) != 2 {
+		t.Fatalf("queues=%d defs=%d, want 2", len(queues), len(defs))
+	}
+	for _, q := range queues {
+		if !reflect.DeepEqual(descriptorOf(t, q), defs[q.Name]) {
+			t.Errorf("queue %s: queues.rs differs from queues.ts:\nrust=%#v\nts=%#v", q.Name, descriptorOf(t, q), defs[q.Name])
+		}
+		if q.Name == "PriceQuoted" && q.Descriptor.SQLiteStatements == nil {
+			t.Errorf("PriceQuoted should carry SQLite statements")
+		}
+		if q.Name == "EmbedJob" && (q.Descriptor.SQLiteStatements != nil || !strings.Contains(q.SQLiteUnsupported, "VECTOR")) {
+			t.Errorf("EmbedJob SQLite = (%v, %q), want VECTOR refusal", q.Descriptor.SQLiteStatements, q.SQLiteUnsupported)
+		}
+	}
+}
+
 // descriptorOf is the descriptor q's constant holds, read as JSON from its
 // raw string literal.
 func descriptorOf(t *testing.T, q QueueInfo) any {

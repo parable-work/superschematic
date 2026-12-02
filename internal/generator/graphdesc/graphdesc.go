@@ -293,6 +293,8 @@ const (
 	ClassDuration = "duration"
 	ClassEnum     = "enum"
 	ClassJSON     = "json"
+	ClassDecimal  = "decimal"
+	ClassVector   = "vector"
 )
 
 // ValueClass is the value class of the column that holds fd, from the SQL
@@ -345,6 +347,11 @@ func valueClass(schema *ir.Schema, fd *ir.FieldDef, sqlTypes map[string]string) 
 	lists := strings.Repeat("[]", ref.ArrayDepth())
 	if inJSONB && holds == ClassJSON {
 		return ClassJSON + lists, nil
+	}
+	if !inJSONB {
+		if colClass := classOf(holds, strings.TrimSuffix(column, "[]")); colClass != "" {
+			class = colClass
+		}
 	}
 	if class == "" {
 		return "", fmt.Errorf("%s holds a JSON %s but is stored as %s, which no value class reads",
@@ -435,8 +442,14 @@ func classOf(holds, sqlType string) string {
 			return ClassTime
 		case sqlType == "INTERVAL":
 			return ClassDuration
+		case strings.HasPrefix(sqlType, "NUMERIC"), strings.HasPrefix(sqlType, "DECIMAL"):
+			return ClassDecimal
 		case isTextType(sqlType):
 			return ClassString
+		}
+	case ClassJSON:
+		if sqlType == "VECTOR" || sqlutil.IsVectorType(sqlType) {
+			return ClassVector
 		}
 	case ClassEnum:
 		if sqlType == "TEXT" {

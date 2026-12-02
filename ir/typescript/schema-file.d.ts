@@ -68,6 +68,7 @@ export interface ArgumentDef {
   search?: boolean;
   sort?: string[];
   typeRef: TypeRef;
+  validateDimensions?: number;
   validateListMax?: number;
   validateListMin?: number;
   validateMax?: number;
@@ -75,6 +76,8 @@ export interface ArgumentDef {
   validateMin?: number;
   validateMinLength?: number;
   validatePattern?: string;
+  validatePrecision?: number;
+  validateScale?: number;
 }
 
 export interface AttachmentsDef {

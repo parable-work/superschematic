@@ -207,3 +207,69 @@ func TestQueueDefaultNowTypeAndField(t *testing.T) {
 		}
 	}
 }
+
+// TestQueuesDecimalsAndVectors checks that queues.ts emits numeric, vector and
+// dimensions marks, supports decimals on SQLite, and refuses vectors on SQLite.
+func TestQueuesDecimalsAndVectors(t *testing.T) {
+	dims := 3
+	schema := ir.NewSchema("vec-queue-db", ir.SchemaKindDB)
+	schema.Scalars["Generic.Decimal"] = &ir.ScalarDef{Name: "Generic.Decimal", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
+	schema.Scalars["Embedding.Vector"] = &ir.ScalarDef{Name: "Embedding.Vector", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": "array"}}
+	schema.Types["PriceQuoted"] = &ir.TypeDef{
+		Name:  "PriceQuoted",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "rate", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}, Required: true},
+			{Name: "tiers", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true}},
+		},
+	}
+	schema.Types["EmbedJob"] = &ir.TypeDef{
+		Name:  "EmbedJob",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "embedding", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, Required: true, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+			{Name: "chunks", TypeRef: ir.TypeRef{Name: "Embedding.Vector", IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+		},
+	}
+
+	queues, err := TypeScriptQueues(schema, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]QueueInfo, len(queues))
+	for _, q := range queues {
+		byName[q.Name] = q
+	}
+	if q := byName["PriceQuoted"]; q.SQLiteStatements == nil || q.SQLiteUnsupported != "" {
+		t.Errorf("PriceQuoted SQLite = (%v, %q), want supported", q.SQLiteStatements, q.SQLiteUnsupported)
+	}
+	if q := byName["EmbedJob"]; q.SQLiteStatements != nil || !strings.Contains(q.SQLiteUnsupported, "VECTOR") {
+		t.Errorf("EmbedJob SQLite = (%v, %q), want VECTOR refusal", q.SQLiteStatements, q.SQLiteUnsupported)
+	}
+
+	output, err := Generate(schema, Options{SchemaName: "vec-queue-db", SQLite: true, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteTypes(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(dir, QueuesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{ name: "rate", column: "rate", numeric: true }`,
+		`{ name: "tiers", column: "tiers", list: true, numeric: true }`,
+		`{ name: "embedding", column: "embedding", vector: true, dimensions: 3 }`,
+		`{ name: "chunks", column: "chunks", list: true, vector: true, dimensions: 3 }`,
+		`Queue EmbedJob has no statements on SQLite: its field embedding is a VECTOR column`,
+	} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("queues.ts lacks %q:\n%s", want, text)
+		}
+	}
+}

@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "name": "numeric drops trailing zeros",
+      "class": "decimal",
+      "sql": "1.50::numeric",
+      "postgres": "1.50",
+      "canonical": "\"1.5\""
+    },
+    {
+      "name": "wide numeric keeps every digit",
+      "class": "decimal",
+      "sql": "12345678901234567890.1234567890::numeric",
+      "postgres": "12345678901234567890.1234567890",
+      "canonical": "\"12345678901234567890.123456789\""
+    },
+    {
+      "name": "negative",
+      "class": "decimal",
+      "sql": "(-2.25)::numeric",
+      "postgres": "-2.25",
+      "canonical": "\"-2.25\""
+    },
+    {
+      "name": "zero with trailing zeros",
+      "class": "decimal",
+      "sql": "0.000::numeric",
+      "postgres": "0.000",
+      "canonical": "\"0\""
+    },
+    {
+      "name": "large numeric stays plain notation",
+      "class": "decimal",
+      "sql": "100000000000000000000000::numeric",
+      "postgres": "100000000000000000000000",
+      "canonical": "\"100000000000000000000000\""
+    },
+    {
+      "name": "small numeric stays plain notation",
+      "class": "decimal",
+      "sql": "0.00000001::numeric",
+      "postgres": "0.00000001",
+      "canonical": "\"0.00000001\""
+    },
+    {
+      "name": "stored string drops plus and leading zeros",
+      "class": "decimal",
+      "sql": "'\"+007.50\"'::jsonb",
+      "postgres": "\"+007.50\"",
+      "canonical": "\"7.5\""
+    },
+    {
+      "name": "negative zero string is zero",
+      "class": "decimal",
+      "sql": "'\"-0.00\"'::jsonb",
+      "postgres": "\"-0.00\"",
+      "canonical": "\"0\""
+    },
+    {
+      "name": "null",
+      "class": "decimal",
+      "sql": "NULL::numeric",
+      "postgres": "null",
+      "canonical": "null"
+    },
+    {
+      "name": "list",
+      "class": "decimal[]",
+      "sql": "ARRAY[1.50, 0.000, -2.25]::numeric[]",
+      "postgres": "[1.50, 0.000, -2.25]",
+      "canonical": "[\"1.5\",\"0\",\"-2.25\"]"
+    },
+    {
+      "name": "list of lists stored as strings",
+      "class": "decimal[][]",
+      "sql": "'[[\"1.50\", \"000\"], [\"-0.00\"]]'::jsonb",
+      "postgres": "[[\"1.50\", \"000\"], [\"-0.00\"]]",
+      "canonical": "[[\"1.5\",\"0\"],[\"0\"]]"
+    },
+    {
+      "name": "refuses NaN",
+      "class": "decimal",
+      "sql": "'NaN'::numeric",
+      "postgres": "\"NaN\"",
+      "error": "NaN is not a decimal"
+    },
+    {
+      "name": "refuses Infinity",
+      "class": "decimal",
+      "sql": "'Infinity'::numeric",
+      "postgres": "\"Infinity\"",
+      "error": "Infinity is not a decimal"
+    },
+    {
+      "name": "refuses scientific notation",
+      "class": "decimal",
+      "sql": "'\"1e5\"'::jsonb",
+      "postgres": "\"1e5\"",
+      "error": "exponents are refused"
+    }
+  ]
+}

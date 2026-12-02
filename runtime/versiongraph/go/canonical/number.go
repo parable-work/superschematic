@@ -11,6 +11,7 @@ import (
 var (
 	integerPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
 	numberPattern  = regexp.MustCompile(`^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$`)
+	decimalPattern = regexp.MustCompile(`^([+-]?)([0-9]+)(?:\.([0-9]+))?$`)
 )
 
 // integerRule keeps an integer's digits exactly, however wide: an optional
@@ -85,4 +86,78 @@ func numberRule(value any) (string, error) {
 		mantissa += "." + digits[1:]
 	}
 	return sign + mantissa + "e" + exponentSign + strconv.FormatInt(e, 10), nil
+}
+
+// decimalRule writes an exact decimal in plain notation as a JSON string: an
+// optional minus (never +, never -0), no leading zeros except a single 0, and
+// no trailing fraction zeros. It reads a JSON string (the schema runtime's
+// form) or a plain JSON number (to_jsonb of NUMERIC).
+func decimalRule(value any) (string, error) {
+	var text string
+	switch v := value.(type) {
+	case string:
+		text = v
+	case json.Number:
+		text = v.String()
+	default:
+		return "", fmt.Errorf("%s is not a decimal", describe(value))
+	}
+	m := decimalPattern.FindStringSubmatch(text)
+	if m == nil {
+		return "", fmt.Errorf("%q is not a decimal", text)
+	}
+	negative := m[1] == "-"
+	whole := strings.TrimLeft(m[2], "0")
+	if whole == "" {
+		whole = "0"
+	}
+	frac := strings.TrimRight(m[3], "0")
+	if whole == "0" && frac == "" {
+		return `"0"`, nil
+	}
+	sign := ""
+	if negative {
+		sign = "-"
+	}
+	if frac == "" {
+		return `"` + sign + whole + `"`, nil
+	}
+	return `"` + sign + whole + "." + frac + `"`, nil
+}
+
+// vectorRule writes a vector of finite numbers in the schema runtime's JSON
+// array form ([0.5,-1,2]), each element formatted by numberRule. It reads a
+// JSON array of numbers or pgvector's text string ("[0.5,-1,2]").
+func vectorRule(value any) (string, error) {
+	var items []any
+	switch v := value.(type) {
+	case []any:
+		items = v
+	case string:
+		decoded, err := decode(json.RawMessage(v))
+		if err != nil {
+			return "", fmt.Errorf("%q is not a vector", v)
+		}
+		list, ok := decoded.([]any)
+		if !ok {
+			return "", fmt.Errorf("%q is not a vector", v)
+		}
+		items = list
+	default:
+		return "", fmt.Errorf("%s is not a vector", describe(value))
+	}
+	var buf strings.Builder
+	buf.WriteByte('[')
+	for i, item := range items {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		num, err := numberRule(item)
+		if err != nil {
+			return "", fmt.Errorf("element %d: %w", i, err)
+		}
+		buf.WriteString(num)
+	}
+	buf.WriteByte(']')
+	return buf.String(), nil
 }

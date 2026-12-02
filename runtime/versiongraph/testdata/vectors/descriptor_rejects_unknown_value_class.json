@@ -64,7 +64,7 @@
             "id": "uuid",
             "name": "string",
             "position": "integer",
-            "quantity": "decimal",
+            "quantity": "point",
             "recipe_id": "uuid",
             "ref": "uuid",
             "step_key": "uuid",
@@ -146,7 +146,7 @@
   "expect": {
     "error": {
       "code": "invalid_descriptor",
-      "message": "descriptor: unknown value class \"decimal\", expected one of `string`, `integer`, `number`, `boolean`, `uuid`, `dateTime`, `date`, `time`, `duration`, `enum`, `json` (each also as a list, with [], or a list of lists, with [][])"
+      "message": "descriptor: unknown value class \"point\", expected one of `string`, `integer`, `number`, `boolean`, `uuid`, `dateTime`, `date`, `time`, `duration`, `enum`, `json`, `decimal`, `vector` (each also as a list, with [], or a list of lists, with [][])"
     }
   }
 }

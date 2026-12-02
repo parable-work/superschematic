@@ -36,6 +36,8 @@ const (
 	Duration = "duration"
 	Enum     = "enum"
 	JSON     = "json"
+	Decimal  = "decimal"
+	Vector   = "vector"
 )
 
 // Error is a value its class's rule refuses, or a row that does not fit its
@@ -75,6 +77,8 @@ var rules = map[string]rule{
 	Duration: durationRule,
 	Enum:     stringRule,
 	JSON:     jsonRule,
+	Decimal:  decimalRule,
+	Vector:   vectorRule,
 }
 
 // parseClass splits a class into its element rule and list depth.

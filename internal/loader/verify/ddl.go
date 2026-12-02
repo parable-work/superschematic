@@ -123,14 +123,19 @@ func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.T
 	}
 }
 
-// checkVectorColumns holds a table's Embedding.Vector fields to the column
-// pgvector stores (D84): a single vector with dimensions, vector(n). A
-// vector without dimensions has no column type, and a list of vectors no
-// column a vector index or nearest reads; JSON holds either, as JsonField<T>
-// or in a @jsonField type.
+// checkVectorColumns holds a table's or queue's Embedding.Vector fields to the
+// columns pgvector stores (D84): a single vector with dimensions, vector(n), or
+// a 1D list of vectors with dimensions, vector(n)[]. A vector without
+// dimensions has no column type; JSON holds it as JsonField<T> or in a
+// @jsonField type.
 func checkVectorColumns(schema *ir.Schema, r *Result) {
 	scalarTypes := sqlutil.ScalarSQLTypes(schema)
-	for _, td := range sqlutil.TableTypes(schema) {
+	seen := make(map[string]bool)
+	for _, td := range append(sqlutil.TableTypes(schema), schema.Queues()...) {
+		if seen[td.Name] {
+			continue
+		}
+		seen[td.Name] = true
 		for _, fd := range td.Fields {
 			// An Encrypted<T> vector is refused as one (D85): Encrypted<T>
 			// seals text alone.
@@ -140,32 +145,9 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 			column := sqlutil.ColumnType(schema, fd, scalarTypes)
 			switch {
 			case column == "JSONB":
-			case fd.TypeRef.IsArray:
-				r.errorf(td.Owner, "%s.%s is a list of %s, which no column holds: keep each vector in a row of its own, or the list as JSON (JsonField<%s[]>)", td.Name, fd.Name, ir.VectorScalarName, ir.VectorScalarName)
-			case !isVectorColumn(column):
+			case isVectorColumn(column), sqlutil.IsVectorArrayType(column):
+			default:
 				r.errorf(td.Owner, "%s.%s is an %s with no dimensions, so its column has no type: declare them, Validate<%s, { dimensions: 1024 }>, a vector(1024) column", td.Name, fd.Name, ir.VectorScalarName, ir.VectorScalarName)
-			}
-		}
-	}
-}
-
-// checkQueueMessageScalars refuses a queue message field of
-// Generic.Decimal or Embedding.Vector (D84): the Rust queue codec reads a
-// NUMERIC column as a JSON number, which a decimal's JSON text is not, and
-// no queue codec reads a vector column. A message carries the row's key, or
-// the decimal's text as a string, instead.
-func checkQueueMessageScalars(schema *ir.Schema, r *Result) {
-	for _, name := range sortedTypeNames(schema.Types) {
-		td := schema.Types[name]
-		if td.Queue == nil {
-			continue
-		}
-		for _, fd := range td.Fields {
-			switch fd.TypeRef.Name {
-			case ir.DecimalScalarName:
-				r.errorf(td.Owner, "%s.%s is a %s, which a queue's message does not carry yet: carry its text as a string, or the key of the row that holds it; support follows", td.Name, fd.Name, ir.DecimalScalarName)
-			case ir.VectorScalarName:
-				r.errorf(td.Owner, "%s.%s is an %s, which a queue's message does not carry: carry the key of the row that holds it", td.Name, fd.Name, ir.VectorScalarName)
 			}
 		}
 	}

@@ -407,11 +407,13 @@ func compositeLiteralString(value any) string {
 	}
 }
 
+var decimalDefaultPattern = regexp.MustCompile(`^[+-]?([0-9]+)(?:\.([0-9]+))?$`)
+
 // validateCompositeFieldConstraints applies a field's own rules to a value
 // that validateCompositeValue has already type-checked. For a list, listMin
 // and listMax bound the list (the outer list of T[][]), and the length,
-// pattern and range rules apply to every innermost element, as every
-// validator applies them (D12, amended).
+// pattern, range, decimal-digit and dimension rules apply to every innermost
+// element, as every validator applies them (D12, amended; D84).
 func validateCompositeFieldConstraints(rules ir.ValueRules, ref ir.TypeRef, value any, path string) error {
 	if ref.IsArray {
 		items, ok := value.([]any)
@@ -453,6 +455,28 @@ func validateCompositeFieldConstraints(rules ir.ValueRules, ref ir.TypeRef, valu
 			if !pattern.MatchString(text) {
 				return fmt.Errorf("%s does not match its validation pattern", path)
 			}
+		}
+		if rules.ValidatePrecision != nil {
+			if m := decimalDefaultPattern.FindStringSubmatch(strings.TrimSpace(text)); m != nil {
+				scale := rules.DecimalScale()
+				integerDigits := *rules.ValidatePrecision - scale
+				if len(strings.TrimLeft(m[1], "0")) > integerDigits {
+					return fmt.Errorf("%s must have at most %d digits before the decimal point", path, integerDigits)
+				}
+				if len(strings.TrimRight(m[2], "0")) > scale {
+					return fmt.Errorf("%s must have at most %d digits after the decimal point", path, scale)
+				}
+			}
+		}
+	}
+	if rules.ValidateDimensions != nil {
+		vector := value
+		if text, ok := value.(string); ok && text != "" {
+			vector = nil
+			_ = json.Unmarshal([]byte(text), &vector)
+		}
+		if items, ok := vector.([]any); ok && len(items) != *rules.ValidateDimensions {
+			return fmt.Errorf("%s must have exactly %d dimensions", path, *rules.ValidateDimensions)
 		}
 	}
 	if number, ok := value.(json.Number); ok {

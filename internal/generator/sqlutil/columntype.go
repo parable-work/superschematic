@@ -108,12 +108,21 @@ func VectorType(dimensions int) string {
 // IsVectorType reports whether a column type is pgvector's vector(n), a
 // single vector: the type the vector index methods and nearest read.
 func IsVectorType(columnType string) bool {
-	return strings.HasPrefix(strings.ToLower(columnType), "vector(") && !strings.HasSuffix(columnType, "]")
+	lower := strings.ToLower(columnType)
+	return strings.HasPrefix(lower, "vector(") && strings.HasSuffix(lower, ")")
 }
 
-// VectorDimensions is n of a vector(n) column type, or 0 for another type.
+// IsVectorArrayType reports whether a column type is pgvector's vector(n)[],
+// a 1D list of vectors of fixed dimensions (D84).
+func IsVectorArrayType(columnType string) bool {
+	lower := strings.ToLower(columnType)
+	return strings.HasPrefix(lower, "vector(") && strings.HasSuffix(lower, ")[]")
+}
+
+// VectorDimensions is n of a vector(n) or vector(n)[] column type, or 0 for
+// another type.
 func VectorDimensions(columnType string) int {
-	if !IsVectorType(columnType) {
+	if !IsVectorType(columnType) && !IsVectorArrayType(columnType) {
 		return 0
 	}
 	var n int

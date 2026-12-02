@@ -96,16 +96,20 @@ type ORMOutput struct {
 	// of durations to and from []time.Duration.
 	HasIntervalLists bool
 
-	// HasVectors is true when a table has a vector(n) column (D84); it
-	// writes nearest.go, the vector's text form and each such
-	// repository's Nearest. HasVectorHistory and HasDecimalHistory are true
-	// when a versioned table has a vector or a NUMERIC column, whose
-	// to_jsonb text and number utils.go's history helpers read.
-	// HasDecimalFilters is true when a table has a single NUMERIC column,
-	// whose filter is a DecimalFilter. NearestMetrics are the metrics
-	// Nearest orders by, sqlutil's, and DefaultNearestK the rows it reads
-	// unless told.
+	// HasVectors is true when a table, queue or projection has a vector(n) or
+	// vector(n)[] column (D84); it writes nearest.go, the vector's text form
+	// and, when HasNearest is true (a table has a single vector(n) column),
+	// each such repository's Nearest. HasVectorLists is true when any table,
+	// queue or projection has a vector(n)[] column. HasVectorHistory and
+	// HasDecimalHistory are true when a versioned table has a vector or a
+	// NUMERIC column, whose to_jsonb text and number utils.go's history
+	// helpers read. HasDecimalFilters is true when a table has a single
+	// NUMERIC column, whose filter is a DecimalFilter. NearestMetrics are the
+	// metrics Nearest orders by, sqlutil's, and DefaultNearestK the rows it
+	// reads unless told.
 	HasVectors         bool
+	HasNearest         bool
+	HasVectorLists     bool
 	HasVectorHistory   bool
 	HasDecimalHistory  bool
 	HasDecimalFilters  bool
@@ -705,6 +709,7 @@ type Field struct {
 	IsInterval       bool // single scalar stored as INTERVAL (Temporal.Duration): values convert through time.Duration, whole microseconds
 	IsIntervalList   bool // list of a scalar stored as INTERVAL, a native INTERVAL[] column: values convert through []time.Duration
 	IsVector         bool // an Embedding.Vector stored as vector(n) (D84): values cross as pgvector's text, [1,2,3], which pgx sends and reads for a type it does not know
+	IsVectorList     bool // a list of Embedding.Vector stored as vector(n)[] (D84): values cross as a Postgres text array of pgvector texts, {"[1,2]","[3,4]"}
 	IsDecimal        bool // a scalar stored as NUMERIC (Generic.Decimal, D84), or each element of a NUMERIC[]: superscalar's GenericDecimal binds and scans its canonical text
 	Dimensions       int  // a vector's dimensions, from its vector(n) column; 0 for any other field
 	IsUUIDLike       bool
@@ -992,7 +997,7 @@ func (f Field) NativeGenericJSONList() bool {
 // (GeoPointListCopy). An INTERVAL[] is scanned into []*time.Duration
 // (ListElementScanType).
 func (f Field) ScansElementPointers() bool {
-	return f.NativeList() && !f.IsGenericJSONList && !f.IsGeoPointList
+	return f.NativeList() && !f.IsGenericJSONList && !f.IsGeoPointList && !f.IsVectorList
 }
 
 // ListElementScanType is the Go type of the element pointers a native list
@@ -1409,7 +1414,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	hasElementPointerLists := false
 	hasIntervalLists := false
 	hasIntervalHistory := false
-	hasVectors, hasVectorHistory, hasDecimalHistory, hasDecimalFilters, hasUUIDListFilters := false, false, false, false, false
+	hasVectors, hasNearest, hasVectorLists, hasVectorHistory, hasDecimalHistory, hasDecimalFilters, hasUUIDListFilters := false, false, false, false, false, false, false
 	hasSearch := false
 	hasEncryptedFields := false
 	for _, p := range projections {
@@ -1480,7 +1485,13 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if field.IsDecimal && !field.IsArray {
 				hasDecimalFilters = true
 			}
-			if field.IsVector && repo.Versioned {
+			if field.IsVector || field.IsVectorList {
+				hasVectors = true
+			}
+			if field.IsVectorList {
+				hasVectorLists = true
+			}
+			if (field.IsVector || field.IsVectorList) && repo.Versioned {
 				hasVectorHistory = true
 			}
 			if field.IsDecimal && repo.Versioned {
@@ -1488,6 +1499,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			}
 		}
 		if len(repo.VectorFields) > 0 {
+			hasNearest = true
 			hasVectors = true
 		}
 	}
@@ -1498,6 +1510,12 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			}
 			if field.FilterKind == sqlutil.FilterUUIDList {
 				hasUUIDListFilters = true
+			}
+			if field.IsVector || field.IsVectorList {
+				hasVectors = true
+			}
+			if field.IsVectorList {
+				hasVectorLists = true
 			}
 		}
 	}
@@ -1543,6 +1561,8 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		Queues:                   queues,
 		HasSearch:                hasSearch,
 		HasVectors:               hasVectors,
+		HasNearest:               hasNearest,
+		HasVectorLists:           hasVectorLists,
 		HasVectorHistory:         hasVectorHistory,
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
@@ -2134,7 +2154,8 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		IsGeoPointList:            class.Point && isArray,
 		IsInterval:                class.Interval && !isArray,
 		IsIntervalList:            class.Interval && isArray,
-		IsVector:                  class.Vector,
+		IsVector:                  class.Vector && !isArray,
+		IsVectorList:              class.Vector && isArray,
 		IsDecimal:                 class.Decimal,
 		Dimensions:                sqlutil.VectorDimensions(sqlutil.ColumnType(schema, fieldDef, sqlutil.ScalarSQLTypes(schema))),
 		IsUUIDLike:                class.UUIDLike,

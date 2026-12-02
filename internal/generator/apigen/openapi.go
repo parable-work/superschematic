@@ -296,6 +296,7 @@ func queryParamOpenAPISchema(param Param, scalarExamples, scalarDescriptions, sc
 		minLength: param.ValidateMinLength, maxLength: param.ValidateMaxLength,
 		pattern: param.ValidatePattern,
 		listMin: param.ValidateListMin, listMax: param.ValidateListMax,
+		dimensions: param.ValidateDimensions,
 	}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 }
 
@@ -501,6 +502,7 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 					minLength: arg.ValidateMinLength, maxLength: arg.ValidateMaxLength,
 					pattern: arg.ValidatePattern,
 					listMin: arg.ValidateListMin, listMax: arg.ValidateListMax,
+					dimensions: arg.ValidateDimensions,
 				}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 				openAPIParameterKeys(property, arg, keys)
 				properties[arg.Name] = property

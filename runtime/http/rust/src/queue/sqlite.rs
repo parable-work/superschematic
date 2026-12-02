@@ -48,6 +48,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::canonical_decimal;
 use super::duration::{format_duration, parse_duration};
 use super::{
     conflict_of, unset, Claim, QueueDefinition, QueueError, QueueField, QueueStatements,
@@ -178,9 +179,13 @@ where
                 None => continue,
             },
         };
-        let column = column_value(&value, field).map_err(|err| {
-            QueueError::Failed(format!("{}: field {}: {err}", context(), field.name))
-        })?;
+        let column = column_value_with(
+            &value,
+            field,
+            queue.field_is_numeric(&field.name),
+            queue.field_is_vector(&field.name),
+        )
+        .map_err(|err| QueueError::Failed(format!("{}: field {}: {err}", context(), field.name)))?;
         columns.push(field.column.as_str());
         values.push(column);
         placeholders.push(format!("?{}", values.len()));
@@ -692,11 +697,12 @@ fn claim_of<M: DeserializeOwned>(
     let mut members = Map::new();
     for (i, field) in definition.fields.iter().enumerate() {
         let column = row.get_ref(3 + i).map_err(ClaimRead::Sql)?;
-        let value = member_value(column, field).map_err(|err| ClaimRead::Unreadable {
-            id: id.clone(),
-            token: token.clone(),
-            reason: format!("message {id} of {table}: field {}: {err}", field.name),
-        })?;
+        let value = member_value_with(column, field, definition.field_is_numeric(&field.name))
+            .map_err(|err| ClaimRead::Unreadable {
+                id: id.clone(),
+                token: token.clone(),
+                reason: format!("message {id} of {table}: field {}: {err}", field.name),
+            })?;
         if let Some(value) = value {
             members.insert(field.name.clone(), value);
         }
@@ -726,11 +732,23 @@ fn claim_of<M: DeserializeOwned>(
 
 /// What a member a message sets writes to its column on SQLite.
 pub(crate) fn column_value(value: &Value, field: &QueueField) -> Result<SqlValue, String> {
+    column_value_with(value, field, false, false)
+}
+
+fn column_value_with(
+    value: &Value,
+    field: &QueueField,
+    numeric: bool,
+    vector: bool,
+) -> Result<SqlValue, String> {
     if field.json {
         return Ok(SqlValue::Text(value.to_string()));
     }
     if field.point {
         return Err("SQLite has no storage for a location".to_string());
+    }
+    if vector {
+        return Err("SQLite has no storage for a vector".to_string());
     }
     if field.list {
         let Value::Array(elements) = value else {
@@ -738,11 +756,14 @@ pub(crate) fn column_value(value: &Value, field: &QueueField) -> Result<SqlValue
         };
         let mut out = Vec::with_capacity(elements.len());
         for (i, element) in elements.iter().enumerate() {
-            out.push(element_value(element, field).map_err(|err| format!("element {i}: {err}"))?);
+            out.push(
+                element_value(element, field, numeric)
+                    .map_err(|err| format!("element {i}: {err}"))?,
+            );
         }
         return Ok(SqlValue::Text(Value::Array(out).to_string()));
     }
-    Ok(match element_value(value, field)? {
+    Ok(match element_value(value, field, numeric)? {
         Value::Null => SqlValue::Null,
         Value::Bool(b) => SqlValue::Integer(i64::from(b)),
         Value::Number(number) => match (number.as_i64(), number.as_f64()) {
@@ -756,9 +777,17 @@ pub(crate) fn column_value(value: &Value, field: &QueueField) -> Result<SqlValue
 }
 
 /// A value, or an element of a list, as SQLite holds it: a UUID's lowercase
-/// hyphenated text, a timestamp in UTC, a duration's canonical text, or the
-/// value.
-fn element_value(value: &Value, field: &QueueField) -> Result<Value, String> {
+/// hyphenated text, a timestamp in UTC, a duration's canonical text, a
+/// decimal's canonical text, or the value.
+fn element_value(value: &Value, field: &QueueField, numeric: bool) -> Result<Value, String> {
+    if numeric {
+        return match value {
+            Value::Null => Ok(Value::Null),
+            Value::String(text) => canonical_decimal(text).map(Value::String),
+            Value::Number(number) => canonical_decimal(&number.to_string()).map(Value::String),
+            other => Err(format!("{other} is no decimal")),
+        };
+    }
     match value {
         Value::String(text) if field.uuid => parse_uuid(text)
             .map(|uuid| Value::String(uuid.hyphenated().to_string()))
@@ -774,11 +803,19 @@ fn element_value(value: &Value, field: &QueueField) -> Result<Value, String> {
 }
 
 /// A column's value as the message's member: the JSON a JSON column or a
-/// list holds, a boolean, a duration's canonical text, or the value; `None`
-/// for NULL.
+/// list holds, a boolean, a duration's canonical text, a decimal's canonical
+/// text, or the value; `None` for NULL.
 pub(crate) fn member_value(
     column: ValueRef<'_>,
     field: &QueueField,
+) -> Result<Option<Value>, String> {
+    member_value_with(column, field, false)
+}
+
+fn member_value_with(
+    column: ValueRef<'_>,
+    field: &QueueField,
+    numeric: bool,
 ) -> Result<Option<Value>, String> {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|err| err.to_string());
     Ok(Some(match column {
@@ -802,6 +839,27 @@ pub(crate) fn member_value(
                 } else {
                     value
                 }
+            } else if !field.json && field.list && numeric {
+                if let Value::Array(elements) = value {
+                    let mut out = Vec::with_capacity(elements.len());
+                    for (i, element) in elements.into_iter().enumerate() {
+                        out.push(match element {
+                            Value::Null => Value::Null,
+                            Value::String(text) => Value::String(
+                                canonical_decimal(&text)
+                                    .map_err(|err| format!("element {i}: {err}"))?,
+                            ),
+                            Value::Number(number) => Value::String(
+                                canonical_decimal(&number.to_string())
+                                    .map_err(|err| format!("element {i}: {err}"))?,
+                            ),
+                            other => return Err(format!("element {i}: {other} is no decimal")),
+                        });
+                    }
+                    Value::Array(out)
+                } else {
+                    value
+                }
             } else {
                 value
             }
@@ -812,6 +870,15 @@ pub(crate) fn member_value(
         ValueRef::Text(bytes) if field.interval => {
             Value::String(format_duration(parse_duration(&text(bytes)?)?))
         }
+        ValueRef::Integer(i) if numeric => Value::String(i.to_string()),
+        ValueRef::Real(f) if numeric => {
+            if !f.is_finite() {
+                return Err(format!("{f} is no decimal"));
+            }
+            Value::String(canonical_decimal(&format!("{f}"))?)
+        }
+        ValueRef::Text(bytes) if numeric => Value::String(canonical_decimal(&text(bytes)?)?),
+        _ if numeric => return Err("the column holds no decimal".to_string()),
         ValueRef::Integer(i) => Value::from(i),
         ValueRef::Real(f) => serde_json::Number::from_f64(f)
             .map(Value::Number)
@@ -1029,5 +1096,47 @@ mod tests {
             &field("list interval")
         )
         .is_err());
+    }
+
+    #[test]
+    fn numeric_canonicalizes_and_vectors_are_refused_on_sqlite() {
+        // Generic.Decimal canonicalizes on SQLite, and vectors are refused (#662).
+        assert_eq!(
+            column_value_with(&Value::from("007.50"), &field(""), true, false).unwrap(),
+            SqlValue::Text("7.5".into())
+        );
+        assert_eq!(
+            column_value_with(
+                &serde_json::json!(["01.20", "-0.00"]),
+                &field("list"),
+                true,
+                false
+            )
+            .unwrap(),
+            SqlValue::Text(r#"["1.2","0"]"#.into())
+        );
+        assert!(column_value_with(&Value::from("NaN"), &field(""), true, false).is_err());
+        assert!(column_value_with(&serde_json::json!([1, 2, 3]), &field(""), false, true).is_err());
+        assert_eq!(
+            member_value_with(ValueRef::Real(12.5), &field(""), true).unwrap(),
+            Some(Value::from("12.5"))
+        );
+        assert_eq!(
+            member_value_with(ValueRef::Integer(42), &field(""), true).unwrap(),
+            Some(Value::from("42"))
+        );
+        assert_eq!(
+            member_value_with(ValueRef::Text(b"007.50"), &field(""), true).unwrap(),
+            Some(Value::from("7.5"))
+        );
+        assert_eq!(
+            member_value_with(
+                ValueRef::Text(br#"["01.20","-0.00"]"#),
+                &field("list"),
+                true
+            )
+            .unwrap(),
+            Some(serde_json::json!(["1.2", "0"]))
+        );
     }
 }

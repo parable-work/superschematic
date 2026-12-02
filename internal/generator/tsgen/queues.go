@@ -120,6 +120,15 @@ type QueueFieldInfo struct {
 	UUID      bool
 	Timestamp bool
 	Boolean   bool
+
+	// Numeric is a NUMERIC or NUMERIC[] column (Generic.Decimal), whose
+	// value crosses as canonical decimal text.
+	Numeric bool
+
+	// Vector is a pgvector vector(n) or vector(n)[] column (Embedding.Vector),
+	// of Dimensions numbers, which crosses as pgvector's text, [0.5,-1].
+	Vector     bool
+	Dimensions int
 }
 
 // QueuesEntry is the entry of a types package that exports its queues, as
@@ -163,7 +172,7 @@ func TypeScriptQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 			if unsupported != "" && q.Unsupported == "" {
 				q.Unsupported = fmt.Sprintf("field %s %s", f.Name, unsupported)
 			}
-			if refusal := sqliteQueueRefusal(field, sqlTypes[f.TypeRef.Name]); refusal != "" && q.SQLiteUnsupported == "" {
+			if refusal := sqliteQueueRefusal(field, sqlutil.ColumnType(schema, f, sqlTypes)); refusal != "" && q.SQLiteUnsupported == "" {
 				q.SQLiteUnsupported = fmt.Sprintf("field %s %s", f.Name, refusal)
 			}
 			q.Fields = append(q.Fields, field)
@@ -206,8 +215,14 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if field.List && anyJSON {
 		return field, "is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type"
 	}
+	colType := sqlutil.ColumnType(schema, f, sqlTypes)
 	field.Point = !field.JSON && sqlType == "POINT"
 	field.Interval = !field.JSON && sqlType == "INTERVAL"
+	field.Numeric = !field.JSON && (sqlType == "NUMERIC" || sqlType == "DECIMAL")
+	field.Vector = !field.JSON && (sqlutil.IsVectorType(colType) || sqlutil.IsVectorArrayType(colType))
+	if field.Vector {
+		field.Dimensions = sqlutil.VectorDimensions(colType)
+	}
 	if !field.JSON {
 		kind := sqlutil.QueueKindOf(sqlType)
 		field.UUID = kind == sqlutil.QueueKindUUID

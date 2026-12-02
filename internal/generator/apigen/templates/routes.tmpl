@@ -980,6 +980,19 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 		{{- else }}
 		{{ .GoName }} := {{ .GoType }}({{ .GoName }}Str)
 		{{- end }}
+		{{- if .ValidatePrecision }}
+		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
+			if broken.Validator == "precision" {
+				broken.Validator = "{{ validatorName "precision" }}"
+			} else if broken.Validator == "scale" {
+				broken.Validator = "{{ validatorName "scale" }}"
+			}
+			validationErrors := types.NewValidationErrors()
+			validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{broken})
+			RespondValidationErrors(w, r, validationErrors)
+			return
+		}
+		{{- end }}
 		{{- end }}
 		{{- end }}
 
@@ -1176,6 +1189,35 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 			validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{ {Validator: "{{ validatorName "pattern" }}", Message: "invalid format"}})
 			RespondValidationErrors(w, r, validationErrors)
 			return
+		}
+		{{- end }}
+		{{- end }}
+		{{- if .ValidatePrecision }}
+		{{- if .Required }}
+		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
+			if broken.Validator == "precision" {
+				broken.Validator = "{{ validatorName "precision" }}"
+			} else if broken.Validator == "scale" {
+				broken.Validator = "{{ validatorName "scale" }}"
+			}
+			validationErrors := types.NewValidationErrors()
+			validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{broken})
+			RespondValidationErrors(w, r, validationErrors)
+			return
+		}
+		{{- else }}
+		if {{ .GoName }} != nil {
+			if broken, ok := bodyargs.CheckDecimalDigits(string(*{{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
+				if broken.Validator == "precision" {
+					broken.Validator = "{{ validatorName "precision" }}"
+				} else if broken.Validator == "scale" {
+					broken.Validator = "{{ validatorName "scale" }}"
+				}
+				validationErrors := types.NewValidationErrors()
+				validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{broken})
+				RespondValidationErrors(w, r, validationErrors)
+				return
+			}
 		}
 		{{- end }}
 		{{- end }}
@@ -1657,6 +1699,19 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 				return
 			}
 		}
+		{{- if .ValidatePrecision }}
+		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
+			if broken.Validator == "precision" {
+				broken.Validator = "{{ validatorName "precision" }}"
+			} else if broken.Validator == "scale" {
+				broken.Validator = "{{ validatorName "scale" }}"
+			}
+			validationErrors := types.NewValidationErrors()
+			validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{broken})
+			RespondValidationErrors(w, r, validationErrors)
+			return
+		}
+		{{- end }}
 		{{- else }}
 		var {{ .GoName }} {{ .GoType }}
 		if {{ .GoName }}Str := parseStringQueryParamPtr(r, "{{ .Name }}"); {{ .GoName }}Str != nil {
@@ -1693,6 +1748,19 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 					return
 				}
 			}
+			{{- if .ValidatePrecision }}
+			if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
+				if broken.Validator == "precision" {
+					broken.Validator = "{{ validatorName "precision" }}"
+				} else if broken.Validator == "scale" {
+					broken.Validator = "{{ validatorName "scale" }}"
+				}
+				validationErrors := types.NewValidationErrors()
+				validationErrors.SetFieldErrors("{{ .Name }}", []types.ValidationError{broken})
+				RespondValidationErrors(w, r, validationErrors)
+				return
+			}
+			{{- end }}
 		}
 		{{- end }}
 		{{- end }}

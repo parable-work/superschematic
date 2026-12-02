@@ -156,6 +156,16 @@ type QueueField struct {
 	UUID      bool `json:"uuid,omitempty"`
 	Timestamp bool `json:"timestamp,omitempty"`
 	Boolean   bool `json:"boolean,omitempty"`
+
+	// Numeric marks a column, or each element of a list, that holds a
+	// NUMERIC decimal (Generic.Decimal), whose value crosses as canonical
+	// decimal text.
+	Numeric bool `json:"numeric,omitempty"`
+
+	// Vector marks a column, or each element of a list, that holds
+	// pgvector's vector(n) (Embedding.Vector), of Dimensions numbers.
+	Vector     bool `json:"vector,omitempty"`
+	Dimensions int  `json:"dimensions,omitempty"`
 }
 
 // QueueStatements are a queue's statements on Postgres
@@ -262,7 +272,7 @@ func RustQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 				q.Unsupported = fmt.Sprintf("field %s %s", f.Name, unsupported)
 			}
 			if !field.JSON && q.SQLiteUnsupported == "" {
-				if refusal := sqlutil.SQLiteQueueRefusal(sqlTypes[f.TypeRef.Name]); refusal != "" {
+				if refusal := sqlutil.SQLiteQueueRefusal(sqlutil.ColumnType(schema, f, sqlTypes)); refusal != "" {
 					q.SQLiteUnsupported = fmt.Sprintf("field %s %s", f.Name, refusal)
 				}
 			}
@@ -316,8 +326,14 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if field.List && anyJSON {
 		return field, "is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type"
 	}
+	colType := sqlutil.ColumnType(schema, f, sqlTypes)
 	field.Point = !field.JSON && sqlType == "POINT"
 	field.Interval = !field.JSON && sqlType == "INTERVAL"
+	field.Numeric = !field.JSON && (sqlType == "NUMERIC" || sqlType == "DECIMAL")
+	field.Vector = !field.JSON && (sqlutil.IsVectorType(colType) || sqlutil.IsVectorArrayType(colType))
+	if field.Vector {
+		field.Dimensions = sqlutil.VectorDimensions(colType)
+	}
 	if !field.JSON {
 		kind := sqlutil.QueueKindOf(sqlType)
 		field.UUID = kind == sqlutil.QueueKindUUID

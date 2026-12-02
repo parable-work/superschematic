@@ -379,9 +379,10 @@ type ToolScalarArg struct {
 	IsArray         bool
 	IsArrayOfArrays bool
 	IsMap           bool
-	Reference       *apigen.Reference
-	Search          bool
-	Description     string
+	ir.ValueRules
+	Reference   *apigen.Reference
+	Search      bool
+	Description string
 }
 
 // ToolQueryArg is one query parameter as a tool argument: its type,
@@ -513,7 +514,8 @@ func BuildParametersSchema(
 		prop := FieldToJSONSchemaProperty(apigen.Param{
 			Name: arg.Name, Type: arg.Type, Required: arg.Required,
 			IsArray: arg.IsArray, IsArrayOfArrays: arg.IsArrayOfArrays, IsMap: arg.IsMap,
-			Reference: arg.Reference, Search: arg.Search, Description: arg.Description,
+			ValueRules: arg.ValueRules,
+			Reference:  arg.Reference, Search: arg.Search, Description: arg.Description,
 		}, scalars, inputTypeFields, inputTypeUnions, inputTypeEnums, nil)
 		key := paramKeyFn(arg.Name, arg.TSName)
 		schema.Properties[key] = prop
@@ -799,6 +801,10 @@ func applyFieldValidation(property *JSONSchemaProperty, field apigen.Param) {
 	}
 	if field.ValidateListMax != nil {
 		property.MaxItems = field.ValidateListMax
+	}
+	if field.ValidateDimensions != nil {
+		property.MinItems = field.ValidateDimensions
+		property.MaxItems = field.ValidateDimensions
 	}
 	if field.ValidatePattern != "" {
 		property.Pattern = field.ValidatePattern

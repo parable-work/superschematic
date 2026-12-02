@@ -12,6 +12,7 @@ import {
   type QueueDefinition,
 } from './queue-core.js';
 import { servePostgresClaims, type QueuePool, type QueueQueryable } from './queue-orm.js';
+import { decimalText, decodeVector, numericText, PG_TYPES } from './pgcodec.js';
 import { localDateTimeText, parseArray, parseInterval, parsePoint } from './pgtext.js';
 
 export { ClaimLostError, formatDuration, parseDuration } from './queue-core.js';
@@ -222,6 +223,24 @@ function claimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readon
     // A UUID column's hyphenated text is handed on as base62, the form the
     // TypeScript types hold a UUID in everywhere else.
     if (field.uuid && !field.json) value = messageUUID(value, field.list);
+    if (field.numeric && !field.json) {
+      try {
+        value = field.list && Array.isArray(value)
+          ? value.map(element => (element === null ? null : decimalText(element)))
+          : decimalText(value);
+      } catch (error) {
+        throw new Error(`message ${String(id)} of ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
+      }
+    }
+    if (field.vector && !field.json) {
+      try {
+        value = field.list && Array.isArray(value)
+          ? value.map(element => (element === null ? null : decodeVector(element)))
+          : decodeVector(value);
+      } catch (error) {
+        throw new Error(`message ${String(id)} of ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
+      }
+    }
     message[field.name] = value;
   });
   const traceparent = row[3 + queue.fields.length];
@@ -259,6 +278,8 @@ const overrides: Readonly<Record<number, (value: string) => unknown>> = {
   1115: value => parseArray(value).map(element => (element === null ? null : localDateTimeText(element))),
   1186: value => formatDuration(parseInterval(value)),
   1187: value => parseArray(value).map(element => (element === null ? null : formatDuration(parseInterval(element)))),
+  [PG_TYPES.numeric]: numericText,
+  [PG_TYPES.numericArray]: value => parseArray(value).map(element => (element === null ? null : numericText(element))),
 };
 
 const queueTypes = {

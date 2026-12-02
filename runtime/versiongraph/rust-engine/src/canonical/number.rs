@@ -13,6 +13,8 @@ static NUMBER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$")
         .expect("number pattern")
 });
+static DECIMAL_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([+-]?)([0-9]+)(?:\.([0-9]+))?$").expect("decimal pattern"));
 
 /// Keeps an integer's digits exactly, however wide: an optional minus and no
 /// leading zeros. A fraction or an exponent is refused. -0 needs no rule:
@@ -85,4 +87,62 @@ pub(super) fn number_rule(value: &Value) -> Result<String, String> {
         mantissa.push_str(&digits[1..]);
     }
     Ok(format!("{sign}{mantissa}e{exponent_sign}{}", e.abs()))
+}
+
+/// Writes an exact decimal in plain notation as a JSON string: an optional `-`
+/// (never `+`, never `-0`), no leading zeros except a single `0`, and no
+/// trailing fraction zeros. Reads a JSON string (the schema runtime's form) or
+/// a plain JSON number (`to_jsonb` of `NUMERIC`).
+pub(super) fn decimal_rule(value: &Value) -> Result<String, String> {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(format!("{} is not a decimal", describe(value))),
+    };
+    let Some(m) = DECIMAL_PATTERN.captures(&text) else {
+        return Err(format!("{text:?} is not a decimal"));
+    };
+    let negative = &m[1] == "-";
+    let whole_raw = &m[2];
+    let frac_raw = m.get(3).map_or("", |f| f.as_str());
+    let whole = whole_raw.trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let frac = frac_raw.trim_end_matches('0');
+    if whole == "0" && frac.is_empty() {
+        return Ok("\"0\"".to_owned());
+    }
+    let sign = if negative { "-" } else { "" };
+    if frac.is_empty() {
+        return Ok(format!("\"{sign}{whole}\""));
+    }
+    Ok(format!("\"{sign}{whole}.{frac}\""))
+}
+
+/// Writes a vector of finite numbers in the schema runtime's JSON array form
+/// (`[0.5,-1,2]`), each element formatted by [`number_rule`]. Reads a JSON
+/// array of numbers or pgvector's text string (`"[0.5,-1,2]"`).
+pub(super) fn vector_rule(value: &Value) -> Result<String, String> {
+    let decoded_string: Value;
+    let items = match value {
+        Value::Array(list) => list,
+        Value::String(s) => {
+            decoded_string =
+                serde_json::from_str(s).map_err(|_| format!("{s:?} is not a vector"))?;
+            match &decoded_string {
+                Value::Array(list) => list,
+                _ => return Err(format!("{s:?} is not a vector")),
+            }
+        }
+        _ => return Err(format!("{} is not a vector", describe(value))),
+    };
+    let mut out = String::from("[");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let num = number_rule(item).map_err(|e| format!("element {i}: {e}"))?;
+        out.push_str(&num);
+    }
+    out.push(']');
+    Ok(out)
 }

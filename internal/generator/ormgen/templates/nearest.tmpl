@@ -3,13 +3,15 @@
 package orm
 
 import (
+{{- if .HasNearest }}
 	"context"
+{{- end }}
 	"fmt"
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	types "{{ .TypesModule }}"
+{{ if .HasNearest }}	"github.com/jackc/pgx/v5"
+{{ end }}	types "{{ .TypesModule }}"
 )
 
 // A vector(n) column holds an Embedding.Vector (D84). pgx knows no vector
@@ -17,6 +19,7 @@ import (
 // a string as text for a type it does not know, and hands a column of one
 // to a sql.Scanner as text. Nearest reads the rows whose vector is nearest
 // another, by a metric each vector index serves one of.
+{{- if .HasNearest }}
 
 // VectorMetric is a metric Nearest orders rows by.
 type VectorMetric string
@@ -101,6 +104,7 @@ func vectorSettings(efSearch int, iterativeScan VectorIterativeScan, maxScanTupl
 	}
 	return fmt.Sprintf({{ goRawString .NearestSettingsStatement }}, strings.Join(calls, ", ")), values, nil
 }
+{{- end }}
 
 // vectorText writes v in pgvector's text form, each number the shortest
 // text that reads back as the same float32.
@@ -192,6 +196,119 @@ func (s vectorPtrScanner) Scan(src any) error {
 	*s.dst = &v
 	return nil
 }
+{{- if .HasVectorLists }}
+
+// vectorListValue is vs as a statement binds it for a vector(n)[] column: a
+// Postgres array literal of pgvector texts, {"[0.5,-1]","[1,2]"}, or SQL NULL
+// for a nil list.
+func vectorListValue(vs []types.EmbeddingVector) any {
+	if vs == nil {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, v := range vs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		b.WriteString(vectorText(v))
+		b.WriteByte('"')
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
+// parseVectorArrayText reads a 1D Postgres text array of pgvector texts,
+// refusing a NULL element at field[i].
+func parseVectorArrayText(field, text string) ([]types.EmbeddingVector, error) {
+	trimmed := strings.TrimSpace(text)
+	inner, ok := strings.CutPrefix(trimmed, "{")
+	if inner, ok = strings.CutSuffix(inner, "}"); !ok {
+		return nil, fmt.Errorf("%q is no vector array", text)
+	}
+	if inner == "" {
+		return []types.EmbeddingVector{}, nil
+	}
+	var out []types.EmbeddingVector
+	for i := 0; ; {
+		if i >= len(inner) {
+			return nil, fmt.Errorf("%q is no vector array", text)
+		}
+		idx := len(out)
+		var elem string
+		quoted := false
+		if inner[i] == '"' {
+			quoted = true
+			i++
+			var b strings.Builder
+			closed := false
+			for i < len(inner) {
+				if inner[i] == '\\' && i+1 < len(inner) {
+					i++
+					b.WriteByte(inner[i])
+					i++
+					continue
+				}
+				if inner[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				b.WriteByte(inner[i])
+				i++
+			}
+			if !closed {
+				return nil, fmt.Errorf("%q is no vector array", text)
+			}
+			elem = b.String()
+		} else {
+			start := i
+			for i < len(inner) && inner[i] != ',' {
+				i++
+			}
+			elem = inner[start:i]
+		}
+		if !quoted && strings.EqualFold(elem, "NULL") {
+			return nil, fmt.Errorf("%s[%d]: null element", field, idx)
+		}
+		v, err := parseVectorText(elem)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", field, idx, err)
+		}
+		out = append(out, v)
+		if i == len(inner) {
+			break
+		}
+		if inner[i] != ',' {
+			return nil, fmt.Errorf("%q is no vector array", text)
+		}
+		i++
+	}
+	return out, nil
+}
+
+// vectorListScanner scans a vector(n)[] column into a []types.EmbeddingVector
+// field, leaving nil for SQL NULL and refusing a NULL element.
+type vectorListScanner struct {
+	field string
+	dst   *[]types.EmbeddingVector
+}
+
+func (s vectorListScanner) Scan(src any) error {
+	text, ok, err := vectorSource(src)
+	if err != nil || !ok {
+		*s.dst = nil
+		return err
+	}
+	vs, err := parseVectorArrayText(s.field, text)
+	if err != nil {
+		return err
+	}
+	*s.dst = vs
+	return nil
+}
+{{- end }}
 {{- range .Repositories }}
 {{- if .VectorFields }}
 {{- $repo := . }}

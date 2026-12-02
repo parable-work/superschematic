@@ -201,7 +201,7 @@ const noPgvector = "the convergence Postgres has no pgvector; TestVectorPlansOnP
 // numbers and an HNSW index over it by cosine distance (D84).
 func addProductEmbedding(s *ir.Schema, dimensions int) {
 	s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
-	addField(s, "Product", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValidateDimensions: &dimensions})
+	addField(s, "Product", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dimensions}})
 	m, ef := 16, 64
 	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"embedding"}, Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
 }
@@ -210,7 +210,7 @@ func addProductEmbedding(s *ir.Schema, dimensions int) {
 // precision and scale, NUMERIC(p,s), or NUMERIC without them (D84).
 func addProductRate(s *ir.Schema, precision, scale *int) {
 	s.Scalars[ir.DecimalScalarName] = &ir.ScalarDef{Name: ir.DecimalScalarName, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
-	addField(s, "Product", &ir.FieldDef{Name: "rate", TypeRef: ir.TypeRef{Name: ir.DecimalScalarName}, ValidatePrecision: precision, ValidateScale: scale})
+	addField(s, "Product", &ir.FieldDef{Name: "rate", TypeRef: ir.TypeRef{Name: ir.DecimalScalarName}, ValueRules: ir.ValueRules{ValidatePrecision: precision, ValidateScale: scale}})
 }
 
 func typeNamed(s *ir.Schema, name string) *ir.TypeDef {

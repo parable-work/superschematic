@@ -615,7 +615,7 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 		var temp{{ toGoName $f.Name }} []*{{ $f.ListElementScanType }}
 {{- else if $f.IsGeoPointList }}
 		var temp{{ toGoName $f.Name }} []pgtype.Point
-{{- else if $f.IsVector }}
+{{- else if or $f.IsVector $f.IsVectorList }}
 {{- else if $f.IsGeoPoint }}
 		var temp{{ toGoName $f.Name }} pgtype.Point
 {{- else if and $f.IsInterval $f.IsNullableScalar }}
@@ -638,6 +638,8 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 &temp{{ toGoName $f.Name }},
 {{- else if $f.IsGeoPointList -}}
 &temp{{ toGoName $f.Name }},
+{{- else if $f.IsVectorList -}}
+vectorListScanner{field: {{ printf "%q" $f.Name }}, dst: &result.{{ toGoName $f.Name }}},
 {{- else if $f.IsVector -}}
 {{ if $f.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $f.Name }}},
 {{- else if $f.IsGeoPoint -}}
@@ -683,7 +685,7 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 		if err := {{ $f.GeoPointListCopy (printf "temp%s" (toGoName $f.Name)) (printf "&result.%s" (toGoName $f.Name)) }}; err != nil {
 			return nil, fmt.Errorf("failed to decode field {{ $f.Name }}: %w", err)
 		}
-{{- else if $f.IsVector }}
+{{- else if or $f.IsVector $f.IsVectorList }}
 {{- else if $f.IsGeoPoint }}
 		if temp{{ toGoName $f.Name }}.Valid {
 			{{- if $f.IsNullableScalar }}

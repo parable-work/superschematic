@@ -172,7 +172,14 @@ const (
 	rulePattern
 	ruleMin
 	ruleMax
+	rulePrecision
+	ruleScale
+	ruleDimensions
 )
+
+// decimalText is a Generic.Decimal's text, trimmed: an optional sign, the
+// digits before the point and those after it.
+var decimalText = regexp.MustCompile(`^[+-]?([0-9]+)(?:\.([0-9]+))?$`)
 
 // rule is one value constraint. A pattern Go cannot compile (pattern is
 // nil) accepts no value, as the generated validators treat it.
@@ -260,6 +267,42 @@ func Min(v float64) Option {
 // Max is the greatest value of a number ("max").
 func Max(v float64) Option {
 	return func(a *Arg) { a.rules = append(a.rules, rule{kind: ruleMax, bound: v}) }
+}
+
+// Precision is the greatest number of digits before the decimal point of a
+// Generic.Decimal's canonical form ("precision").
+func Precision(integerDigits int) Option {
+	return func(a *Arg) { a.rules = append(a.rules, rule{kind: rulePrecision, length: integerDigits}) }
+}
+
+// Scale is the greatest number of digits after the decimal point of a
+// Generic.Decimal's canonical form ("scale").
+func Scale(scale int) Option {
+	return func(a *Arg) { a.rules = append(a.rules, rule{kind: ruleScale, length: scale}) }
+}
+
+// Dimensions is the exact number of elements of an Embedding.Vector array
+// ("dimensions").
+func Dimensions(n int) Option {
+	return func(a *Arg) { a.rules = append(a.rules, rule{kind: ruleDimensions, length: n}) }
+}
+
+// CheckDecimalDigits checks a Generic.Decimal's canonical integer and
+// fractional digit counts (D84), returning the first violated rule. Strings
+// that do not match decimal syntax return ok=true so the scalar's own
+// validator reports the parse failure.
+func CheckDecimalDigits(s string, integerDigits, scale int) (validate.ValidationError, bool) {
+	m := decimalText.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return validate.ValidationError{}, true
+	}
+	if len(strings.TrimLeft(m[1], "0")) > integerDigits {
+		return validate.ValidationError{Validator: "precision", Message: fmt.Sprintf("must have at most %d digits before the decimal point", integerDigits)}, false
+	}
+	if len(strings.TrimRight(m[2], "0")) > scale {
+		return validate.ValidationError{Validator: "scale", Message: fmt.Sprintf("must have at most %d digits after the decimal point", scale)}, false
+	}
+	return validate.ValidationError{}, true
 }
 
 // CheckJSON checks each value's own JSON text with check, once the value
@@ -592,6 +635,21 @@ func decode[T any](errs validate.ValidationErrors, arg *Arg, path string, raw js
 			errs.AddFieldError(path, "type", arg.kind.typeMessage())
 			return
 		}
+	case Array:
+		if err := json.Unmarshal(raw, target); err != nil {
+			errs.AddFieldError(path, "type", "does not match the declared type")
+			return
+		}
+		if !validateOwn(errs, path, target) {
+			return
+		}
+		var elements []json.RawMessage
+		if json.Unmarshal(raw, &elements) == nil {
+			if broken, ok := arg.checkArray(len(elements)); !ok {
+				errs.SetFieldErrors(path, []validate.ValidationError{broken})
+			}
+		}
+		return
 	default:
 		if err := json.Unmarshal(raw, target); err != nil {
 			// An object the decoder refused for strings its enums lack is
@@ -619,8 +677,8 @@ func decode[T any](errs validate.ValidationErrors, arg *Arg, path string, raw js
 	validateOwn(errs, path, target)
 }
 
-// checkString applies the length and pattern rules in order and returns the
-// first one s breaks.
+// checkString applies the length, pattern and decimal-digit rules in order and
+// returns the first one s breaks.
 func (a *Arg) checkString(s string) (validate.ValidationError, bool) {
 	for _, r := range a.rules {
 		switch r.kind {
@@ -636,6 +694,25 @@ func (a *Arg) checkString(s string) (validate.ValidationError, bool) {
 			if r.pattern == nil || !r.pattern.MatchString(s) {
 				return validate.ValidationError{Validator: "pattern", Message: "invalid format"}, false
 			}
+		case rulePrecision:
+			if m := decimalText.FindStringSubmatch(strings.TrimSpace(s)); m != nil && len(strings.TrimLeft(m[1], "0")) > r.length {
+				return validate.ValidationError{Validator: "precision", Message: fmt.Sprintf("must have at most %d digits before the decimal point", r.length)}, false
+			}
+		case ruleScale:
+			if m := decimalText.FindStringSubmatch(strings.TrimSpace(s)); m != nil && len(strings.TrimRight(m[2], "0")) > r.length {
+				return validate.ValidationError{Validator: "scale", Message: fmt.Sprintf("must have at most %d digits after the decimal point", r.length)}, false
+			}
+		}
+	}
+	return validate.ValidationError{}, true
+}
+
+// checkArray applies dimension rules in order and returns the first one n
+// breaks.
+func (a *Arg) checkArray(n int) (validate.ValidationError, bool) {
+	for _, r := range a.rules {
+		if r.kind == ruleDimensions && n != r.length {
+			return validate.ValidationError{Validator: "dimensions", Message: fmt.Sprintf("must have exactly %d dimensions", r.length)}, false
 		}
 	}
 	return validate.ValidationError{}, true
@@ -682,21 +759,25 @@ func scalarErrorValidator(err error) string {
 // one: a scalar's or an enum's Validate, whose errors are recorded at path,
 // or an object's, whose field errors nest under path. target is a pointer,
 // so an object type, whose Validate has a pointer receiver, qualifies.
-func validateOwn(errs validate.ValidationErrors, path string, target any) {
+// Reports whether the value passed its own validation.
+func validateOwn(errs validate.ValidationErrors, path string, target any) bool {
 	switch validator := target.(type) {
 	case interface {
 		Validate() (bool, []validate.ValidationError)
 	}:
 		if valid, own := validator.Validate(); !valid {
 			errs.SetFieldErrors(path, own)
+			return false
 		}
 	case interface {
 		Validate() validate.ValidationErrors
 	}:
 		if nested := validator.Validate(); nested.HasErrors() {
 			errs.AddNestedError(path, nested)
+			return false
 		}
 	}
+	return true
 }
 
 // present returns the raw value of key, or nil when it is absent or null.

@@ -590,7 +590,7 @@ type FieldDef struct {
 	PlatformDefault string `json:"platformDefault,omitempty" yaml:"platformDefault,omitempty"`
 
 	// ValueRules are the field's Validate rules: min, max, minLength,
-	// maxLength, listMin, listMax and pattern.
+	// maxLength, listMin, listMax, pattern, precision, scale and dimensions.
 	ValueRules `yaml:",inline"`
 
 	// ValidateUploadMaxBytes is the largest multipart upload, in bytes, the
@@ -606,19 +606,6 @@ type FieldDef struct {
 	// type; nil for every other field. A field of a file-upload scalar
 	// takes the scalar's FileUpload instead.
 	FileUpload *FileUploadConfig `json:"fileUpload,omitempty" yaml:"fileUpload,omitempty"`
-
-	// ValidatePrecision and ValidateScale bound a Generic.Decimal field
-	// (Validate<Generic.Decimal, { precision, scale }>, D84): its value has at
-	// most ValidateScale digits after the point and at most precision minus
-	// scale before it, and a DB column of it is NUMERIC(p,s). The scale is 0
-	// unless set, and needs a precision. Nil means unbounded.
-	ValidatePrecision *int `json:"validatePrecision,omitempty" yaml:"validatePrecision,omitempty"`
-	ValidateScale     *int `json:"validateScale,omitempty" yaml:"validateScale,omitempty"`
-
-	// ValidateDimensions is the length of every value of an Embedding.Vector
-	// field (Validate<Embedding.Vector, { dimensions }>, D84), and a DB
-	// column of it is vector(n). Nil means any length.
-	ValidateDimensions *int `json:"validateDimensions,omitempty" yaml:"validateDimensions,omitempty"`
 
 	// Arguments lists field arguments (primarily used for operation fields).
 	Arguments []*ArgumentDef `json:"arguments,omitempty" yaml:"arguments,omitempty"`
@@ -1122,7 +1109,7 @@ type ArgumentDef struct {
 	Default *string `json:"default,omitempty" yaml:"default,omitempty"`
 
 	// ValueRules are the argument's Validate rules: min, max, minLength,
-	// maxLength, listMin, listMax and pattern.
+	// maxLength, listMin, listMax, pattern, precision, scale and dimensions.
 	ValueRules `yaml:",inline"`
 
 	// IsQuery indicates this argument should be a URL query parameter instead

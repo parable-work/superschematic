@@ -69,6 +69,8 @@ ElementClass = Literal[
     "duration",
     "enum",
     "json",
+    "decimal",
+    "vector",
 ]
 """The class of one value: what the schema runtime's JSON for a field's type distinguishes."""
 
@@ -106,6 +108,12 @@ ValueClass = Literal[
     "json",
     "json[]",
     "json[][]",
+    "decimal",
+    "decimal[]",
+    "decimal[][]",
+    "vector",
+    "vector[]",
+    "vector[][]",
 ]
 """A column's value class: an element class, a list of one (``[]``) or a list
 of lists (``[][]``). A storage adapter normalizes the column by it

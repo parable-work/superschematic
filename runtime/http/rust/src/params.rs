@@ -181,6 +181,9 @@ pub struct ParamSpec {
     pub list_min: Option<usize>,
     pub list_max: Option<usize>,
     pub pattern: Option<&'static Pattern>,
+    pub precision: Option<usize>,
+    pub scale: Option<usize>,
+    pub dimensions: Option<usize>,
     /// The constraints of the parameter's scalar type, checked on every
     /// value before the argument's own.
     pub scalar: Option<ScalarConstraints>,
@@ -212,6 +215,9 @@ impl ParamSpec {
             list_min: None,
             list_max: None,
             pattern: None,
+            precision: None,
+            scale: None,
+            dimensions: None,
             scalar: None,
             check: None,
             parse: None,
@@ -295,6 +301,24 @@ impl ParamSpec {
     #[must_use]
     pub const fn pattern(mut self, pattern: &'static Pattern) -> Self {
         self.pattern = Some(pattern);
+        self
+    }
+
+    #[must_use]
+    pub const fn precision(mut self, precision: usize) -> Self {
+        self.precision = Some(precision);
+        self
+    }
+
+    #[must_use]
+    pub const fn scale(mut self, scale: usize) -> Self {
+        self.scale = Some(scale);
+        self
+    }
+
+    #[must_use]
+    pub const fn dimensions(mut self, dimensions: usize) -> Self {
+        self.dimensions = Some(dimensions);
         self
     }
 
@@ -563,7 +587,13 @@ fn decode_scalar(
             path,
         ),
         ParamKind::Date => parsed_scalar(location, spec, raw.trim(), EXPECTED_DATE, path),
-        ParamKind::Decimal => parsed_scalar(location, spec, raw.trim(), EXPECTED_DECIMAL, path),
+        ParamKind::Decimal => {
+            let value = parsed_scalar(location, spec, raw.trim(), EXPECTED_DECIMAL, path)?;
+            if let Some(text) = value.as_str() {
+                check_decimal_digits(location, spec, text, path)?;
+            }
+            Ok(value)
+        }
         ParamKind::Enum => {
             if spec.enum_values.contains(&raw) {
                 Ok(Value::from(raw))
@@ -726,6 +756,63 @@ fn check_string(
             path,
             "pattern",
             "does not match the required pattern",
+        ));
+    }
+    check_decimal_digits(location, spec, value, path)?;
+    Ok(())
+}
+
+/// The digits of a Generic.Decimal's canonical form (D84): before the point
+/// without leading zeros, and after it without trailing zeros.
+fn decimal_digits(text: &str) -> Option<(usize, usize)> {
+    let trimmed = text.trim();
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return None,
+        None => (unsigned, ""),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    Some((
+        whole.trim_start_matches('0').len(),
+        fraction.trim_end_matches('0').len(),
+    ))
+}
+
+/// Checks precision and scale on a decimal string value (D84).
+fn check_decimal_digits(
+    location: ParamLocation,
+    spec: &ParamSpec,
+    value: &str,
+    path: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(precision) = spec.precision else {
+        return Ok(());
+    };
+    let Some((whole, fraction)) = decimal_digits(value) else {
+        return Ok(());
+    };
+    let scale = spec.scale.unwrap_or(0);
+    let integer_digits = precision.saturating_sub(scale);
+    if whole > integer_digits {
+        return Err(refuse_at(
+            location,
+            spec,
+            path,
+            "precision",
+            &format!("must have at most {integer_digits} digits before the decimal point"),
+        ));
+    }
+    if fraction > scale {
+        return Err(refuse_at(
+            location,
+            spec,
+            path,
+            "scale",
+            &format!("must have at most {scale} digits after the decimal point"),
         ));
     }
     Ok(())
@@ -954,8 +1041,21 @@ fn decode_json_value(
             "type",
             "expected an object",
         )),
-        ParamKind::JsonArray if item.is_array() => Ok(item.clone()),
-        ParamKind::JsonArray => Err(refuse_at(location, spec, path, "type", "expected an array")),
+        ParamKind::JsonArray => {
+            let Value::Array(items) = item else {
+                return Err(refuse_at(location, spec, path, "type", "expected an array"));
+            };
+            if let Some(dimensions) = spec.dimensions.filter(|d| items.len() != *d) {
+                return Err(refuse_at(
+                    location,
+                    spec,
+                    path,
+                    "dimensions",
+                    &format!("must have exactly {dimensions} dimensions"),
+                ));
+            }
+            Ok(item.clone())
+        }
         ParamKind::Integer => {
             let Value::Number(number) = item else {
                 return Err(refuse_at(
@@ -1598,5 +1698,44 @@ mod tests {
         for bad in ["", "-", "01", "+1", "1.", ".5", "1e", "0x1", "NaN", "1 "] {
             assert!(!is_json_number(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn decimal_digits_and_vector_dimensions_rules() {
+        static RATE: ParamSpec = ParamSpec::new("rate", ParamKind::String)
+            .required()
+            .precision(5)
+            .scale(2);
+        assert_eq!(
+            RATE.body::<String>(Some(&body(json!({"rate": "+000123.4500"}))))
+                .unwrap(),
+            "+000123.4500"
+        );
+        let details = refusal(RATE.body::<String>(Some(&body(json!({"rate": "1234.50"})))));
+        assert_eq!(
+            details["errors"],
+            json!([{"validator": "precision", "message": "must have at most 3 digits before the decimal point"}])
+        );
+        let details = refusal(RATE.body::<String>(Some(&body(json!({"rate": "12.345"})))));
+        assert_eq!(
+            details["errors"],
+            json!([{"validator": "scale", "message": "must have at most 2 digits after the decimal point"}])
+        );
+
+        static EMBEDDING: ParamSpec = ParamSpec::new("embedding", ParamKind::JsonArray)
+            .required()
+            .dimensions(3);
+        assert_eq!(
+            EMBEDDING
+                .body::<Vec<f32>>(Some(&body(json!({"embedding": [1.0, 2.0, 3.0]}))))
+                .unwrap(),
+            vec![1.0, 2.0, 3.0]
+        );
+        let details =
+            refusal(EMBEDDING.body::<Vec<f32>>(Some(&body(json!({"embedding": [1.0, 2.0]})))));
+        assert_eq!(
+            details["errors"],
+            json!([{"validator": "dimensions", "message": "must have exactly 3 dimensions"}])
+        );
     }
 }

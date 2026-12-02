@@ -46,6 +46,9 @@ type SDKOutput struct {
 	// ChecksQueryListItems reports whether a list query parameter's items
 	// are sent as text; src/runtime.rs then carries check_query_list_item.
 	ChecksQueryListItems bool
+	// HasDecimalArgRules reports whether an endpoint argument declares
+	// precision/scale rules; src/runtime.rs then carries check_decimal_digits.
+	HasDecimalArgRules bool
 	// HasPathParams reports whether an endpoint's path takes a value;
 	// src/runtime.rs then carries path_segment, which encodes it.
 	HasPathParams bool
@@ -420,7 +423,7 @@ func (arg ScalarArg) NeedsGeneratedValidation() bool {
 		return false
 	}
 	if arg.IsArray {
-		return arg.HasList()
+		return arg.HasList() || arg.HasDecimal() || arg.HasDimensions()
 	}
 	return arg.Any()
 }
@@ -514,9 +517,17 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 			// for the operation (D103).
 			converted.MethodName = toRustMethodName(codegen.ToSnakeCase(marker.Operation))
 		}
+		for _, arg := range converted.ScalarArgs {
+			if arg.ValidatePrecision != nil {
+				output.HasDecimalArgRules = true
+			}
+		}
 		for _, param := range converted.QueryParams {
 			if param.ItemIsText {
 				output.ChecksQueryListItems = true
+			}
+			if param.ValidatePrecision != nil {
+				output.HasDecimalArgRules = true
 			}
 		}
 		if converted.ValidatesMapValues {

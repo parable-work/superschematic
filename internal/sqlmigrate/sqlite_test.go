@@ -103,7 +103,7 @@ func refusedSchemas(t *testing.T) []struct {
 		{"vector", shop(func(s *ir.Schema) {
 			s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
 			dimensions := 3
-			addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValidateDimensions: &dimensions})
+			addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dimensions}})
 		}), `column label.embedding (Label.embedding) is vector(3), an Embedding.Vector, which the sqlite dialect has no storage for: build the service for postgres alone (outputs.sql.dialects: ["postgres"])`},
 	}
 }

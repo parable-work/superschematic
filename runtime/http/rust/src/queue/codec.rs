@@ -35,6 +35,7 @@ use bytes::BytesMut;
 use serde_json::Value;
 use tokio_postgres::types::{to_sql_checked, Format, FromSql, IsNull, Kind, ToSql, Type};
 
+use super::canonical_decimal;
 use super::duration::{format_duration, parse_duration};
 use crate::uuid62::parse_uuid;
 
@@ -91,6 +92,18 @@ pub(crate) fn is_json(ty: &Type) -> bool {
 /// JSON text when `json` says the column holds JSON, or `ty` is a JSON
 /// type.
 pub(crate) fn param_text(value: &Value, ty: &Type, json: bool) -> Result<Option<String>, String> {
+    param_text_for(value, ty, json, false, false)
+}
+
+/// Like [`param_text`], with queue field marks for canonical `NUMERIC`
+/// decimals (`numeric`) and pgvector `vector(n)` values (`vector`).
+pub(crate) fn param_text_for(
+    value: &Value,
+    ty: &Type,
+    json: bool,
+    numeric_field: bool,
+    vector_field: bool,
+) -> Result<Option<String>, String> {
     if value.is_null() {
         return Ok(None);
     }
@@ -100,12 +113,40 @@ pub(crate) fn param_text(value: &Value, ty: &Type, json: bool) -> Result<Option<
             .map_err(|err| err.to_string());
     }
     match ty.kind() {
-        Kind::Array(element) => array_literal(value, element).map(Some),
-        Kind::Domain(base) => param_text(value, base, false),
+        Kind::Array(element) => {
+            array_literal(value, element, numeric_field, vector_field).map(Some)
+        }
+        Kind::Domain(base) => param_text_for(value, base, false, numeric_field, vector_field),
         _ if *ty == Type::POINT => point_text(value).map(Some),
         _ if *ty == Type::INTERVAL => interval_text(value).map(Some),
+        _ if vector_field || ty.name() == "vector" => vector_text(value).map(Some),
+        _ if numeric_field => decimal_param_text(value).map(Some),
         _ => Ok(Some(scalar_text(value, ty))),
     }
+}
+
+/// A finite decimal value as canonical plain decimal text for a `NUMERIC` parameter.
+fn decimal_param_text(value: &Value) -> Result<String, String> {
+    match value {
+        Value::String(text) => canonical_decimal(text),
+        Value::Number(number) => canonical_decimal(&number.to_string()),
+        other => Err(format!("{other} is no decimal")),
+    }
+}
+
+/// A list of finite numbers in pgvector's text form, `[0.5,-1]`.
+pub(crate) fn vector_text(value: &Value) -> Result<String, String> {
+    let Value::Array(elements) = value else {
+        return Err(format!("{value} is no vector, a list of numbers"));
+    };
+    let mut parts = Vec::with_capacity(elements.len());
+    for elem in elements {
+        let Some(n) = elem.as_f64().filter(|n| n.is_finite()) else {
+            return Err(format!("{value} is no vector, a list of finite numbers"));
+        };
+        parts.push(n.to_string());
+    }
+    Ok(format!("[{}]", parts.join(",")))
 }
 
 /// A location, `{lat, lon}`, as the text of a `POINT`, `(x,y)`: x is the
@@ -176,7 +217,12 @@ fn scalar_text(value: &Value, ty: &Type) -> String {
 
 /// A list as a one-dimensional Postgres array literal of `element`s: each
 /// element quoted, a quote or backslash in it escaped, and null `NULL`.
-fn array_literal(value: &Value, element: &Type) -> Result<String, String> {
+fn array_literal(
+    value: &Value,
+    element: &Type,
+    numeric_field: bool,
+    vector_field: bool,
+) -> Result<String, String> {
     let Value::Array(items) = value else {
         return Err(format!("{value} is no list, which the column holds"));
     };
@@ -185,7 +231,7 @@ fn array_literal(value: &Value, element: &Type) -> Result<String, String> {
         if i > 0 {
             out.push(',');
         }
-        let Some(text) = param_text(item, element, false)? else {
+        let Some(text) = param_text_for(item, element, false, numeric_field, vector_field)? else {
             out.push_str("NULL");
             continue;
         };
@@ -217,6 +263,79 @@ impl<'a> FromSql<'a> for Column {
     }
 }
 
+/// A `NUMERIC` (or `NUMERIC[]`) column decoded as canonical decimal string
+/// text (`Generic.Decimal`), matching `orm::postgres` rather than decoding
+/// `NUMERIC` as a JSON number.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DecimalColumn(pub(crate) Value);
+
+impl<'a> FromSql<'a> for DecimalColumn {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, BoxError> {
+        decode_decimal(ty, raw).map(DecimalColumn)
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+fn decode_decimal(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
+    match ty.kind() {
+        Kind::Array(_) => {
+            let elements = Vec::<Option<DecimalColumn>>::from_sql(ty, raw)?;
+            return Ok(Value::Array(
+                elements
+                    .into_iter()
+                    .map(|element| element.map_or(Value::Null, |DecimalColumn(value)| value))
+                    .collect(),
+            ));
+        }
+        Kind::Domain(base) => return decode_decimal(base, raw),
+        _ => {}
+    }
+    if *ty == Type::NUMERIC {
+        let text = numeric(raw)?;
+        return canonical_decimal(&text)
+            .map(Value::String)
+            .map_err(Into::into);
+    }
+    decode(ty, raw)
+}
+
+/// A pgvector `vector(n)` in its text form (`[0.5,-1]`) or binary form
+/// (`u16 dim`, `u16 unused == 0`, `dim` big-endian `f32` values) as a JSON
+/// array of finite numbers.
+pub(crate) fn decode_vector(raw: &[u8]) -> Result<Value, BoxError> {
+    if let Ok(text) = std::str::from_utf8(raw) {
+        let trimmed = text.trim();
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let inner = inner.trim();
+            if inner.is_empty() {
+                return Ok(Value::Array(Vec::new()));
+            }
+            let mut out = Vec::new();
+            for part in inner.split(',') {
+                let n: f64 = part.trim().parse()?;
+                out.push(float(n)?);
+            }
+            return Ok(Value::Array(out));
+        }
+    }
+    if raw.len() >= 4 {
+        let dim = usize::from(u16::from_be_bytes([raw[0], raw[1]]));
+        let unused = u16::from_be_bytes([raw[2], raw[3]]);
+        if unused == 0 && raw.len() == 4 + dim * 4 {
+            let mut out = Vec::with_capacity(dim);
+            for chunk in raw[4..].as_chunks::<4>().0 {
+                let n = f64::from(f32::from_be_bytes(*chunk));
+                out.push(float(n)?);
+            }
+            return Ok(Value::Array(out));
+        }
+    }
+    Err("a column of type vector holding no pgvector value".into())
+}
+
 fn decode(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
     match ty.kind() {
         Kind::Array(_) => {
@@ -234,6 +353,9 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
     }
     if ty.name() == "citext" {
         return Ok(Value::from(std::str::from_utf8(raw)?));
+    }
+    if ty.name() == "vector" {
+        return decode_vector(raw);
     }
     if let Some(value) = decode_number(ty, raw)? {
         return Ok(value);
@@ -861,5 +983,120 @@ mod tests {
             &array_bytes(&Type::INTERVAL, &[Some(vec![0; 12])])
         )
         .is_err());
+    }
+
+    fn vector_bytes(values: &[f32]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(4 + values.len() * 4);
+        raw.extend_from_slice(&u16::try_from(values.len()).unwrap().to_be_bytes());
+        raw.extend_from_slice(&0_u16.to_be_bytes());
+        for v in values {
+            raw.extend_from_slice(&v.to_be_bytes());
+        }
+        raw
+    }
+
+    #[test]
+    fn numeric_fields_decode_as_canonical_decimal_strings() {
+        assert_eq!(
+            param_text_for(&json!("007.50"), &Type::NUMERIC, false, true, false)
+                .unwrap()
+                .as_deref(),
+            Some("7.5")
+        );
+        assert_eq!(
+            param_text_for(
+                &json!(["01.20", "-0.00", null]),
+                &Type::NUMERIC_ARRAY,
+                false,
+                true,
+                false
+            )
+            .unwrap()
+            .as_deref(),
+            Some(r#"{"1.2","0",NULL}"#)
+        );
+        assert!(param_text_for(&json!("NaN"), &Type::NUMERIC, false, true, false).is_err());
+
+        let raw_12_30 = numeric_bytes(0, 0, 2, &[12, 3000]);
+        let raw_neg_zero = numeric_bytes(0, 0x4000, 2, &[]);
+        let raw_nan = numeric_bytes(0, 0xC000, 0, &[]);
+        assert_eq!(
+            decode_decimal(&Type::NUMERIC, &raw_12_30).unwrap(),
+            json!("12.3")
+        );
+        assert_eq!(
+            decode_decimal(&Type::NUMERIC, &raw_neg_zero).unwrap(),
+            json!("0")
+        );
+        assert!(decode_decimal(&Type::NUMERIC, &raw_nan).is_err());
+
+        let raw_arr = array_bytes(&Type::NUMERIC, &[Some(raw_12_30), None, Some(raw_neg_zero)]);
+        assert_eq!(
+            decode_decimal(&Type::NUMERIC_ARRAY, &raw_arr).unwrap(),
+            json!(["12.3", null, "0"])
+        );
+    }
+
+    #[test]
+    fn vectors_and_vector_arrays_encode_and_decode_text_and_binary() {
+        let vector_ty = Type::new("vector".into(), 99_901, Kind::Simple, "public".into());
+        let vector_array_ty = Type::new(
+            "_vector".into(),
+            99_902,
+            Kind::Array(vector_ty.clone()),
+            "public".into(),
+        );
+
+        assert_eq!(
+            param_text(&json!([0.5, -1, 2]), &vector_ty, false)
+                .unwrap()
+                .as_deref(),
+            Some("[0.5,-1,2]")
+        );
+        assert_eq!(
+            param_text(&json!([[0.5, -1], [1, 2]]), &vector_array_ty, false)
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"[0.5,-1]","[1,2]"}"#)
+        );
+        assert_eq!(
+            param_text(&json!([]), &vector_array_ty, false)
+                .unwrap()
+                .as_deref(),
+            Some("{}")
+        );
+        assert!(param_text(&json!("[0.5,-1]"), &vector_ty, false).is_err());
+        assert!(param_text(&json!([0.5, "x"]), &vector_ty, false).is_err());
+
+        // Text and binary pgvector decode.
+        assert_eq!(
+            decode(&vector_ty, b"[0.5,-1,2]").unwrap(),
+            json!([0.5, -1.0, 2.0])
+        );
+        assert_eq!(decode(&vector_ty, b"[]").unwrap(), json!([]));
+        assert_eq!(
+            decode(&vector_ty, &vector_bytes(&[0.5, -1.0, 2.0])).unwrap(),
+            json!([0.5, -1.0, 2.0])
+        );
+        assert!(decode(&vector_ty, &vector_bytes(&[f32::NAN])).is_err());
+        assert!(decode(&vector_ty, &[0, 1, 0, 1, 0, 0, 0, 0]).is_err());
+
+        // Binary _vector (vector(n)[]) array decode.
+        let raw_arr = array_bytes(
+            &vector_ty,
+            &[
+                Some(vector_bytes(&[0.5, -1.0])),
+                None,
+                Some(vector_bytes(&[1.0, 2.0])),
+            ],
+        );
+        assert_eq!(
+            decode(&vector_array_ty, &raw_arr).unwrap(),
+            json!([[0.5, -1.0], null, [1.0, 2.0]])
+        );
+        assert_eq!(
+            decode(&vector_array_ty, &array_bytes(&vector_ty, &[])).unwrap(),
+            json!([])
+        );
     }
 }

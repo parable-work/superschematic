@@ -187,6 +187,16 @@ describe('decodeRow', () => {
     expect(encodeParam(null, { vector: true })).toBeNull();
     expect(() => encodeParam([1, Number.NaN], { vector: true })).toThrow('finite numbers');
     expect(() => encodeParam('[1,2]', { vector: true })).toThrow('no vector');
+    // vector(n)[] column array encode and decode (#662).
+    const vectorArray: RowField[] = [{ name: 'chunks', column: 'chunks', vector: true, list: true }];
+    expect(decodeRow({ chunks: '{"[0.5,-1]","[1,2]"}' }, vectorArray)).toEqual({ chunks: [[0.5, -1], [1, 2]] });
+    expect(decodeRow({ chunks: '{[1],[2]}' }, vectorArray)).toEqual({ chunks: [[1], [2]] });
+    expect(decodeRow({ chunks: '{}' }, vectorArray)).toEqual({ chunks: [] });
+    expect(decodeRow({ chunks: null }, vectorArray)).toEqual({ chunks: null });
+    expect(encodeParam([[0.5, -1], [1, 2]], { vector: true, list: true })).toEqual(['[0.5,-1]', '[1,2]']);
+    expect(encodeParam([], { vector: true, list: true })).toEqual([]);
+    expect(encodeParam(null, { vector: true, list: true })).toBeNull();
+    expect(() => encodeParam('[1,2]', { vector: true, list: true })).toThrow('no list');
   });
 });
 

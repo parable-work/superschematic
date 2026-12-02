@@ -181,7 +181,9 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 			if !s.isResolvable(cfg, arg.TypeRef.Name) {
 				errs = append(errs, fmt.Errorf("%s.%s argument %q references unknown type %q", td.Name, f.Name, arg.Name, arg.TypeRef.Name))
 			}
-			errs = append(errs, validateArrayOfArrays(fmt.Sprintf("%s.%s argument %q", td.Name, f.Name, arg.Name), arg.TypeRef)...)
+			where := fmt.Sprintf("%s.%s argument %q", td.Name, f.Name, arg.Name)
+			errs = append(errs, validateArrayOfArrays(where, arg.TypeRef)...)
+			errs = append(errs, validateArgDigitRules(where, arg)...)
 		}
 	}
 	if err := ValidateTypeDisplay(td.Display); err != nil {
@@ -218,7 +220,9 @@ func (s *Schema) validateOperationSet(cfg *validateConfig, set *OperationSet) []
 			if !s.isResolvable(cfg, arg.TypeRef.Name) {
 				errs = append(errs, fmt.Errorf("%s.%s argument %q references unknown type %q", set.Name, op.Name, arg.Name, arg.TypeRef.Name))
 			}
-			errs = append(errs, validateArrayOfArrays(fmt.Sprintf("%s.%s argument %q", set.Name, op.Name, arg.Name), arg.TypeRef)...)
+			where := fmt.Sprintf("%s.%s argument %q", set.Name, op.Name, arg.Name)
+			errs = append(errs, validateArrayOfArrays(where, arg.TypeRef)...)
+			errs = append(errs, validateArgDigitRules(where, arg)...)
 		}
 		if err := ValidateOperationPage(set.Name+"."+op.Name, op); err != nil {
 			errs = append(errs, err.(interface{ Unwrap() []error }).Unwrap()...)

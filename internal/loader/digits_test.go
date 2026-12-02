@@ -99,15 +99,19 @@ func TestVerifyDigitRulesJSON(t *testing.T) {
 	}
 }
 
-// TestVerifyVectorColumnsJSON: a table's Embedding.Vector needs dimensions,
-// and a list of them is no column, while JSON holds either (D84).
+// TestVerifyVectorColumnsJSON: a table's Embedding.Vector (single or 1D list)
+// needs dimensions, while JSON holds either; hnsw/ivfflat indexes are still
+// refused on vector(n)[] arrays (D84).
 func TestVerifyVectorColumnsJSON(t *testing.T) {
 	dir := writeService(t, map[string]string{
 		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
 		"src/doc.schema.json": `{"scalars": {"Embedding.Vector": {"name": "Embedding.Vector", "languagePrimitive": "string"}},
-		"types": {"Doc": {"name": "Doc", "role": "DBTable", "fields": [
+		"types": {"Doc": {"name": "Doc", "role": "DBTable",
+		"indexes": [{"keys": ["many"], "method": "hnsw", "ops": "vector_cosine_ops"}],
+		"fields": [
 			{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
 			{"name": "bare", "typeRef": {"name": "Embedding.Vector"}, "required": true},
+			{"name": "bareMany", "typeRef": {"name": "Embedding.Vector", "isArray": true}},
 			{"name": "many", "typeRef": {"name": "Embedding.Vector", "isArray": true}, "validateDimensions": 3},
 			{"name": "kept", "typeRef": {"name": "Embedding.Vector", "isArray": true}, "jsonField": true},
 			{"name": "loose", "typeRef": {"name": "Embedding.Vector"}, "jsonField": true}
@@ -119,15 +123,16 @@ func TestVerifyVectorColumnsJSON(t *testing.T) {
 	}
 	for _, want := range []string{
 		`Doc.bare is an Embedding.Vector with no dimensions, so its column has no type: declare them, Validate<Embedding.Vector, { dimensions: 1024 }>, a vector(1024) column`,
-		`Doc.many is a list of Embedding.Vector, which no column holds`,
+		`Doc.bareMany is an Embedding.Vector with no dimensions, so its column has no type: declare them, Validate<Embedding.Vector, { dimensions: 1024 }>, a vector(1024) column`,
+		`Doc: @index(["many"]) uses the hnsw method, which indexes a vector column, and Doc.many is vector(3)[]`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q is missing %q", err.Error(), want)
 		}
 	}
-	for _, field := range []string{"Doc.kept", "Doc.loose"} {
+	for _, field := range []string{"Doc.kept", "Doc.loose", "Doc.many is an Embedding.Vector"} {
 		if strings.Contains(err.Error(), field) {
-			t.Errorf("error %q refuses %s, which JSON holds", err.Error(), field)
+			t.Errorf("error %q unexpectedly refuses %s", err.Error(), field)
 		}
 	}
 }
@@ -174,28 +179,101 @@ func fieldNamed(fields []*ir.FieldDef, name string) *ir.FieldDef {
 	return nil
 }
 
-// TestVerifyQueueMessageScalarsJSON: a queue's message carries no
-// Generic.Decimal and no Embedding.Vector, which its codecs do not read
-// alike yet (D84).
+// TestVerifyQueueMessageScalarsJSON: a queue's message carries Generic.Decimal
+// and Embedding.Vector (single or 1D list) when Embedding.Vector declares
+// dimensions (or is JsonField<T>), and refuses Embedding.Vector without
+// dimensions (D84).
 func TestVerifyQueueMessageScalarsJSON(t *testing.T) {
-	dir := writeService(t, map[string]string{
+	validDir := writeService(t, map[string]string{
 		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
 		"src/jobs.schema.json": `{"scalars": {"Generic.Decimal": {"name": "Generic.Decimal", "languagePrimitive": "string"}, "Embedding.Vector": {"name": "Embedding.Vector", "languagePrimitive": "string"}},
-		"types": {"Embed": {"name": "Embed", "role": "DBTable", "queue": {}, "fields": [
+		"types": {"Embed": {"name": "Embed", "role": "EmbeddedStruct", "queue": {}, "fields": [
 			{"name": "rate", "typeRef": {"name": "Generic.Decimal"}, "required": true},
-			{"name": "vector", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3}
+			{"name": "rates", "typeRef": {"name": "Generic.Decimal", "isArray": true}},
+			{"name": "vector", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3},
+			{"name": "vectors", "typeRef": {"name": "Embedding.Vector", "isArray": true}, "validateDimensions": 3},
+			{"name": "loose", "typeRef": {"name": "Embedding.Vector"}, "jsonField": true}
 		]}}}`,
 	})
-	_, err := LoadService(dir)
+	if _, err := LoadService(validDir); err != nil {
+		t.Fatalf("expected decimal/vector queue to load, got %v", err)
+	}
+
+	invalidDir := writeService(t, map[string]string{
+		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
+		"src/jobs.schema.json": `{"scalars": {"Embedding.Vector": {"name": "Embedding.Vector", "languagePrimitive": "string"}},
+		"types": {"Embed": {"name": "Embed", "role": "EmbeddedStruct", "queue": {}, "fields": [
+			{"name": "bare", "typeRef": {"name": "Embedding.Vector"}},
+			{"name": "bareMany", "typeRef": {"name": "Embedding.Vector", "isArray": true}}
+		]}}}`,
+	})
+	_, err := LoadService(invalidDir)
 	if err == nil {
-		t.Fatal("expected schema errors")
+		t.Fatal("expected schema errors for queue vector without dimensions")
 	}
 	for _, want := range []string{
-		`Embed.rate is a Generic.Decimal, which a queue's message does not carry yet: carry its text as a string, or the key of the row that holds it; support follows`,
-		`Embed.vector is an Embedding.Vector, which a queue's message does not carry: carry the key of the row that holds it`,
+		`Embed.bare is an Embedding.Vector with no dimensions`,
+		`Embed.bareMany is an Embedding.Vector with no dimensions`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q is missing %q", err.Error(), want)
 		}
+	}
+}
+
+// TestOperationArgumentDigitRulesTS checks that Validate precision/scale and
+// dimensions load on operation arguments in TypeScript schemas and that
+// invalid defaults on those arguments fail the load.
+func TestOperationArgumentDigitRulesTS(t *testing.T) {
+	dir := writeService(t, map[string]string{
+		"schema.config.yaml": "name: digits-api\nkind: API\noutputs: {}\n",
+		"tsconfig.json":      viewTSConfig(t),
+		"src/digits.schema.ts": `import { Default, Validate } from '@superschematic/schema';
+import { Authenticated, HttpMethod, QueryParam, rest } from '@superschematic/api';
+import { Embedding, Generic } from 'superscalar';
+
+export class Ledger extends Authenticated {
+  @rest(HttpMethod.POST, '/quote')
+  quote(
+    rate: Validate<Default<Generic.Decimal, '12.34'>, { precision: 5, scale: 2 }>,
+    embedding: Validate<Embedding.Vector, { dimensions: 3 }>,
+    minRate: QueryParam<Validate<Generic.Decimal, { precision: 6, scale: 2 }>>,
+  ): string { throw 0; }
+}
+`,
+	})
+	schema, err := LoadService(dir)
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	op := schema.OperationSets[0].Operations[0]
+	if got := op.Arguments[0]; got.ValidatePrecision == nil || *got.ValidatePrecision != 5 || got.ValidateScale == nil || *got.ValidateScale != 2 {
+		t.Errorf("rate arg rules = %+v", got.ValueRules)
+	}
+	if got := op.Arguments[1]; got.ValidateDimensions == nil || *got.ValidateDimensions != 3 {
+		t.Errorf("embedding arg rules = %+v", got.ValueRules)
+	}
+	if got := op.Arguments[2]; !got.IsQuery || got.ValidatePrecision == nil || *got.ValidatePrecision != 6 || got.ValidateScale == nil || *got.ValidateScale != 2 {
+		t.Errorf("minRate arg rules = %+v", got.ValueRules)
+	}
+
+	// Default value exceeding scale must fail load.
+	badDir := writeService(t, map[string]string{
+		"schema.config.yaml": "name: bad-digits-api\nkind: API\noutputs: {}\n",
+		"tsconfig.json":      viewTSConfig(t),
+		"src/digits.schema.ts": `import { Default, Validate } from '@superschematic/schema';
+import { Authenticated, HttpMethod, rest } from '@superschematic/api';
+import { Generic } from 'superscalar';
+
+export class Ledger extends Authenticated {
+  @rest(HttpMethod.POST, '/quote')
+  quote(
+    rate: Validate<Default<Generic.Decimal, '12.345'>, { precision: 5, scale: 2 }>,
+  ): string { throw 0; }
+}
+`,
+	})
+	if _, err := LoadService(badDir); err == nil || !strings.Contains(err.Error(), "must have at most 2 digits after the decimal point") {
+		t.Errorf("bad default err = %v, want scale failure", err)
 	}
 }

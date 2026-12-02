@@ -265,12 +265,22 @@ func argRuleOptions(arg Param, kind string) []string {
 		if arg.ValidatePattern != "" {
 			options = append(options, "bodyargs.Pattern("+goStringLiteral(arg.ValidatePattern)+")")
 		}
+		if arg.ValidatePrecision != nil {
+			options = append(options,
+				fmt.Sprintf("bodyargs.Precision(%d)", arg.DecimalIntegerDigits()),
+				fmt.Sprintf("bodyargs.Scale(%d)", arg.DecimalScale()),
+			)
+		}
 	case "Integer", "Number":
 		if arg.ValidateMin != nil {
 			options = append(options, "bodyargs.Min("+strconv.FormatFloat(*arg.ValidateMin, 'g', -1, 64)+")")
 		}
 		if arg.ValidateMax != nil {
 			options = append(options, "bodyargs.Max("+strconv.FormatFloat(*arg.ValidateMax, 'g', -1, 64)+")")
+		}
+	case "Array":
+		if arg.ValidateDimensions != nil {
+			options = append(options, fmt.Sprintf("bodyargs.Dimensions(%d)", *arg.ValidateDimensions))
 		}
 	}
 	return options

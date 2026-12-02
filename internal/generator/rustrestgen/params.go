@@ -454,6 +454,12 @@ func (b *builder) paramAs(p apigen.Param, place paramPlace, prefix string, parse
 	if p.ValidatePattern != "" {
 		spec = append(spec, ".pattern(&"+b.pattern(info.Spec+"_PATTERN", p.ValidatePattern)+")")
 	}
+	if p.ValidatePrecision != nil {
+		spec = append(spec, fmt.Sprintf(".precision(%d).scale(%d)", *p.ValidatePrecision, p.DecimalScale()))
+	}
+	if p.ValidateDimensions != nil {
+		spec = append(spec, fmt.Sprintf(".dimensions(%d)", *p.ValidateDimensions))
+	}
 	if isScalar {
 		if constraints := b.scalarConstraints(scalar, p.Type, kind); constraints != "" {
 			spec = append(spec, ".scalar("+constraints+")")

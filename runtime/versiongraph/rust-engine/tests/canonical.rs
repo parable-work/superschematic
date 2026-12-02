@@ -177,6 +177,8 @@ fn every_class_has_vectors() {
         canonical::DATE_TIME,
         canonical::DURATION,
         canonical::JSON,
+        canonical::DECIMAL,
+        canonical::VECTOR,
     ] {
         assert!(
             seen.contains(format!("{element}[][]").as_str()),

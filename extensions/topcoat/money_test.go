@@ -8,6 +8,7 @@ import (
 
 	"github.com/parable-work/superschematic/extensions/topcoat"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // formsWithoutViewsOutputs are fixture-forms-api's outputs with its
@@ -56,4 +57,166 @@ fn money_text_is_reachable_without_components() {
     assert_eq!(money_text(123456, "GBP"), "GBP 1,234.56");
 }
 `, crateOptions{outputs: formsWithoutViewsOutputs()})
+}
+
+// TestSignedMoneyImplicitCurrencyAndForms builds a service with
+// Finance.SignedMoney fields: implicit single Finance.Currency sibling renders
+// with money_text and reads via minor_amount; literal @display currency reads
+// via signed_money_<code>; and missing or ambiguous currencies log
+// Finance.SignedMoney in the build log.
+func TestSignedMoneyImplicitCurrencyAndForms(t *testing.T) {
+	const service = "fixture-signed-money-api"
+	dir := filepath.Join(t.TempDir(), service)
+	files := map[string]string{
+		"schema.config.yaml": "name: " + service + "\nkind: API\noutputs: {}\n",
+		"src/ledger.schema.yaml": `name: ` + service + `
+kind: API
+scalars:
+  Finance.SignedMoney:
+    name: Finance.SignedMoney
+    languagePrimitive: number
+  Finance.Currency:
+    name: Finance.Currency
+    languagePrimitive: string
+types:
+  LedgerEntry:
+    name: LedgerEntry
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: amount
+        typeRef: { name: Finance.SignedMoney }
+        required: true
+      - name: currency
+        typeRef: { name: Finance.Currency }
+        required: true
+  BareEntry:
+    name: BareEntry
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: amount
+        typeRef: { name: Finance.SignedMoney }
+        required: true
+  TransferEntry:
+    name: TransferEntry
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: amount
+        typeRef: { name: Finance.SignedMoney }
+        required: true
+      - name: fromCurrency
+        typeRef: { name: Finance.Currency }
+        required: true
+      - name: toCurrency
+        typeRef: { name: Finance.Currency }
+        required: true
+  AdjustmentInput:
+    name: AdjustmentInput
+    role: APIInput
+    fields:
+      - name: delta
+        typeRef: { name: Finance.SignedMoney }
+        required: true
+      - name: currency
+        typeRef: { name: Finance.Currency }
+        required: true
+      - name: fixedGbp
+        typeRef: { name: Finance.SignedMoney }
+        display: { currency: GBP }
+operationSets:
+  - name: Ledger
+    operations:
+      - name: listEntries
+        typeRef: { name: LedgerEntry, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: entries
+      - name: getBare
+        typeRef: { name: BareEntry }
+        required: true
+        httpMethod: GET
+        restPath: bare
+      - name: getTransfer
+        typeRef: { name: TransferEntry }
+        required: true
+        httpMethod: GET
+        restPath: transfer
+      - name: postAdjustment
+        typeRef: { name: LedgerEntry }
+        required: true
+        httpMethod: POST
+        restPath: adjustments
+        arguments:
+          - name: input
+            typeRef: { name: AdjustmentInput }
+            required: true
+`,
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := testpaths.TempDir(t)
+	var log strings.Builder
+	if _, err := buildDir(t, registry.DefaultNaming(), dir, root, rustOutputs(), &log); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	src := filepath.Join(topcoat.Dir(root, service), "src")
+	viewsBytes, err := os.ReadFile(filepath.Join(src, "views.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := string(viewsBytes)
+	for _, want := range []string{
+		"pub fn money_text(amount: i64, currency: &str) -> String {",
+		"(money_text(record.amount, &currency_code))",
+	} {
+		if !strings.Contains(views, want) {
+			t.Errorf("views.rs lacks %q:\n%s", want, views)
+		}
+	}
+
+	formsBytes, err := os.ReadFile(filepath.Join(src, "forms.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := string(formsBytes)
+	for _, want := range []string{
+		"fn minor_amount(value: Option<&str>) -> Read {",
+		"fn signed_money_gbp(value: Option<&str>) -> Read {",
+		`minor_amount(self.delta.as_deref())`,
+		`signed_money_gbp(self.fixed_gbp.as_deref())`,
+		`decimal_pattern("GBP", true)`,
+	} {
+		if !strings.Contains(forms, want) {
+			t.Errorf("forms.rs lacks %q:\n%s", want, forms)
+		}
+	}
+
+	gotLog := log.String()
+	for _, want := range []string{
+		"  - topcoat: BareEntry.amount shows as a number: it is Finance.SignedMoney, and names no currency: @display({ currency }) gives it one\n",
+		"  - topcoat: TransferEntry.amount shows as a number: it is Finance.SignedMoney, and its type has 2 Finance.Currency fields (fromCurrency, toCurrency): @display({ currency: { field } }) names one\n",
+	} {
+		if !strings.Contains(gotLog, want) {
+			t.Errorf("build log lacks %q:\n%s", want, gotLog)
+		}
+	}
+	if strings.Contains(gotLog, "LedgerEntry.amount") {
+		t.Errorf("LedgerEntry.amount should infer currency without logging:\n%s", gotLog)
+	}
 }

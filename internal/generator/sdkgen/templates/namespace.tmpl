@@ -626,6 +626,24 @@ export class {{.ClassName}} {
         if (!valid && fieldErrors) {
           elemErrors.push(...fieldErrors);
         }
+        {{- if .ValidatePrecision}}
+        if (typeof elem === 'string') {
+          const decimalMatch = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/.exec(elem.trim());
+          if (decimalMatch) {
+            if (decimalMatch[1].replace(/^0+/, '').length > {{.DecimalIntegerDigits}}) {
+              elemErrors.push({ validator: 'precision', message: 'must have at most {{.DecimalIntegerDigits}} digits before the decimal point' });
+            }
+            if ((decimalMatch[2] ?? '').replace(/0+$/, '').length > {{.DecimalScale}}) {
+              elemErrors.push({ validator: 'scale', message: 'must have at most {{.DecimalScale}} digits after the decimal point' });
+            }
+          }
+        }
+        {{- end}}
+        {{- if .ValidateDimensions}}
+        if (Array.isArray(elem) && elem.length !== {{.ValidateDimensions}}) {
+          elemErrors.push({ validator: 'dimensions', message: 'must have exactly {{.ValidateDimensions}} dimensions' });
+        }
+        {{- end}}
       }
       if (elemErrors.length > 0) {
         setFieldErrors(errors, "{{joinCamelCase .Name}}", elemErrors);
@@ -639,16 +657,66 @@ export class {{.ClassName}} {
     {{- else if .Required}}
     {
       const [valid, fieldErrors] = {{.Validator}}(scalarInput.{{joinCamelCase .Name}});
+      {{- if or .ValidatePrecision .ValidateDimensions}}
+      const argErrors: { validator: string; message: string }[] = !valid && fieldErrors ? [...fieldErrors] : [];
+      {{- if .ValidatePrecision}}
+      if (typeof scalarInput.{{joinCamelCase .Name}} === 'string') {
+        const decimalMatch = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/.exec(scalarInput.{{joinCamelCase .Name}}.trim());
+        if (decimalMatch) {
+          if (decimalMatch[1].replace(/^0+/, '').length > {{.DecimalIntegerDigits}}) {
+            argErrors.push({ validator: 'precision', message: 'must have at most {{.DecimalIntegerDigits}} digits before the decimal point' });
+          }
+          if ((decimalMatch[2] ?? '').replace(/0+$/, '').length > {{.DecimalScale}}) {
+            argErrors.push({ validator: 'scale', message: 'must have at most {{.DecimalScale}} digits after the decimal point' });
+          }
+        }
+      }
+      {{- end}}
+      {{- if .ValidateDimensions}}
+      if (Array.isArray(scalarInput.{{joinCamelCase .Name}}) && scalarInput.{{joinCamelCase .Name}}.length !== {{.ValidateDimensions}}) {
+        argErrors.push({ validator: 'dimensions', message: 'must have exactly {{.ValidateDimensions}} dimensions' });
+      }
+      {{- end}}
+      if (argErrors.length > 0) {
+        setFieldErrors(errors, "{{joinCamelCase .Name}}", argErrors);
+      }
+      {{- else}}
       if (!valid && fieldErrors) {
         setFieldErrors(errors, "{{joinCamelCase .Name}}", fieldErrors);
       }
+      {{- end}}
     }
     {{- else}}
     {
       const [valid, fieldErrors] = {{.Validator}}(scalarInput.{{joinCamelCase .Name}});
+      {{- if or .ValidatePrecision .ValidateDimensions}}
+      const argErrors: { validator: string; message: string }[] = !valid && fieldErrors ? [...fieldErrors] : [];
+      {{- if .ValidatePrecision}}
+      if (typeof scalarInput.{{joinCamelCase .Name}} === 'string') {
+        const decimalMatch = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/.exec(scalarInput.{{joinCamelCase .Name}}.trim());
+        if (decimalMatch) {
+          if (decimalMatch[1].replace(/^0+/, '').length > {{.DecimalIntegerDigits}}) {
+            argErrors.push({ validator: 'precision', message: 'must have at most {{.DecimalIntegerDigits}} digits before the decimal point' });
+          }
+          if ((decimalMatch[2] ?? '').replace(/0+$/, '').length > {{.DecimalScale}}) {
+            argErrors.push({ validator: 'scale', message: 'must have at most {{.DecimalScale}} digits after the decimal point' });
+          }
+        }
+      }
+      {{- end}}
+      {{- if .ValidateDimensions}}
+      if (Array.isArray(scalarInput.{{joinCamelCase .Name}}) && scalarInput.{{joinCamelCase .Name}}.length !== {{.ValidateDimensions}}) {
+        argErrors.push({ validator: 'dimensions', message: 'must have exactly {{.ValidateDimensions}} dimensions' });
+      }
+      {{- end}}
+      if (argErrors.length > 0) {
+        setFieldErrors(errors, "{{joinCamelCase .Name}}", argErrors);
+      }
+      {{- else}}
       if (!valid && fieldErrors) {
         setFieldErrors(errors, "{{joinCamelCase .Name}}", fieldErrors);
       }
+      {{- end}}
     }
     {{- end}}
     {{- end}}
@@ -730,6 +798,18 @@ export class {{.ClassName}} {
             setFieldErrors(queryParamErrors, itemPath, [{ validator: 'pattern', message: `{{.Name}}[${index}] has an invalid format.` }]);
           {{- end}}
           }
+          {{- if .ValidatePrecision}}
+          {
+            const decimalMatch = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/.exec(itemText.trim());
+            if (decimalMatch) {
+              if (decimalMatch[1].replace(/^0+/, '').length > {{.DecimalIntegerDigits}}) {
+                setFieldErrors(queryParamErrors, itemPath, [{ validator: 'precision', message: 'must have at most {{.DecimalIntegerDigits}} digits before the decimal point' }]);
+              } else if ((decimalMatch[2] ?? '').replace(/0+$/, '').length > {{.DecimalScale}}) {
+                setFieldErrors(queryParamErrors, itemPath, [{ validator: 'scale', message: 'must have at most {{.DecimalScale}} digits after the decimal point' }]);
+              }
+            }
+          }
+          {{- end}}
           {{- else}}
           const itemNumber = Number(item);
           if (Number.isNaN(itemNumber)) {
@@ -800,6 +880,19 @@ export class {{.ClassName}} {
           }
         } catch {
           {{.TSName}}Errors.push({ validator: 'pattern', message: '{{.Name}} has an invalid format.' });
+        }
+      }
+      {{- end}}
+      {{- if .ValidatePrecision}}
+      if (typeof {{.TSName}}Value === 'string') {
+        const decimalMatch = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/.exec({{.TSName}}Value.trim());
+        if (decimalMatch) {
+          if (decimalMatch[1].replace(/^0+/, '').length > {{.DecimalIntegerDigits}}) {
+            {{.TSName}}Errors.push({ validator: 'precision', message: 'must have at most {{.DecimalIntegerDigits}} digits before the decimal point' });
+          }
+          if ((decimalMatch[2] ?? '').replace(/0+$/, '').length > {{.DecimalScale}}) {
+            {{.TSName}}Errors.push({ validator: 'scale', message: 'must have at most {{.DecimalScale}} digits after the decimal point' });
+          }
         }
       }
       {{- end}}

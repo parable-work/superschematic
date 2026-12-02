@@ -66,9 +66,10 @@ type sqliteQueueField struct {
 	// defaultNow is a Default<T, "now"> field (D88), whose empty or zero
 	// time value leaves the column to the database's clock.
 	defaultNow bool
-	// uuid, timestamp, boolean and interval mark a column, or each element
-	// of a list, that holds a UUID, a timestamp, a boolean or a duration.
-	uuid, timestamp, boolean, interval bool
+	// uuid, timestamp, boolean, interval and numeric mark a column, or each
+	// element of a list, that holds a UUID, a timestamp, a boolean, a duration
+	// or a NUMERIC decimal.
+	uuid, timestamp, boolean, interval, numeric bool
 }
 
 // sqliteQueueTable is a queue's table on SQLite, its arguments, its fields
@@ -406,6 +407,8 @@ func sqliteElement(value any, f sqliteQueueField) (any, error) {
 			return nil, err
 		}
 		return canonicalDuration(d), nil
+	case f.numeric:
+		return sqliteCanonicalDecimal(value)
 	case f.boolean:
 		if _, ok := value.(bool); !ok {
 			return nil, fmt.Errorf("%v is no boolean", value)
@@ -414,9 +417,29 @@ func sqliteElement(value any, f sqliteQueueField) (any, error) {
 	return value, nil
 }
 
+// sqliteCanonicalDecimal validates and canonicalizes a decimal value for a
+// NUMERIC column on SQLite.
+func sqliteCanonicalDecimal(value any) (string, error) {
+	var raw string
+	switch v := value.(type) {
+	case string:
+		raw = v
+	case json.Number:
+		raw = v.String()
+	case int64:
+		raw = strconv.FormatInt(v, 10)
+	case float64:
+		raw = strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return "", fmt.Errorf("%v is no decimal", value)
+	}
+	return scalars.ParseGenericDecimal(raw)
+}
+
 // sqliteMemberValue is a column's value as the member of the message's
 // JSON: a JSON value or list as the JSON its text holds, a boolean as true
-// or false, nil for NULL, and any other as SQLite holds it.
+// or false, a decimal as its canonical text, nil for NULL, and any other as
+// SQLite holds it.
 func sqliteMemberValue(column any, f sqliteQueueField) (any, error) {
 	if column == nil {
 		return nil, nil
@@ -425,10 +448,35 @@ func sqliteMemberValue(column any, f sqliteQueueField) (any, error) {
 		column = string(raw)
 	}
 	switch {
-	case f.json || f.list:
+	case f.json:
 		text, ok := column.(string)
 		if !ok || !json.Valid([]byte(text)) {
 			return nil, fmt.Errorf("the column holds no JSON: %v", column)
+		}
+		return json.RawMessage(text), nil
+	case f.list:
+		text, ok := column.(string)
+		if !ok || !json.Valid([]byte(text)) {
+			return nil, fmt.Errorf("the column holds no JSON: %v", column)
+		}
+		if f.numeric {
+			dec := json.NewDecoder(strings.NewReader(text))
+			dec.UseNumber()
+			var elements []any
+			if err := dec.Decode(&elements); err != nil {
+				return nil, fmt.Errorf("the column holds no JSON list: %w", err)
+			}
+			for i, element := range elements {
+				if element == nil {
+					continue
+				}
+				canonical, err := sqliteCanonicalDecimal(element)
+				if err != nil {
+					return nil, fmt.Errorf("element %d: %w", i, err)
+				}
+				elements[i] = canonical
+			}
+			return elements, nil
 		}
 		return json.RawMessage(text), nil
 	case f.boolean:
@@ -439,6 +487,8 @@ func sqliteMemberValue(column any, f sqliteQueueField) (any, error) {
 			return v, nil
 		}
 		return nil, fmt.Errorf("the column holds no boolean: %v", column)
+	case f.numeric:
+		return sqliteCanonicalDecimal(column)
 	}
 	return column, nil
 }

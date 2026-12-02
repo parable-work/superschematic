@@ -2330,6 +2330,12 @@ func (b *builder) param(p apigen.Param, place paramPlace) (ParamInfo, error) {
 	if p.ValidatePattern != "" {
 		fields = append(fields, "pattern: "+tsString(p.ValidatePattern))
 	}
+	if p.ValidatePrecision != nil {
+		fields = append(fields, fmt.Sprintf("precision: %d", *p.ValidatePrecision), fmt.Sprintf("scale: %d", p.DecimalScale()))
+	}
+	if p.ValidateDimensions != nil {
+		fields = append(fields, fmt.Sprintf("dimensions: %d", *p.ValidateDimensions))
+	}
 	if valueParser != "" {
 		fields = append(fields, "parse: "+valueParser)
 	}

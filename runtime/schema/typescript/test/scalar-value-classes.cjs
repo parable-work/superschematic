@@ -11,7 +11,7 @@ const { BUILTIN_SCALARS, BUILTIN_SCALAR_VALUE_CLASSES } = require('../dist/runti
 
 // The classes a single value of a scalar can have (D19): every class but
 // enum, which only an enum's field has.
-const CLASSES = new Set(['string', 'integer', 'number', 'boolean', 'uuid', 'dateTime', 'date', 'time', 'duration', 'json']);
+const CLASSES = new Set(['string', 'integer', 'number', 'boolean', 'uuid', 'dateTime', 'date', 'time', 'duration', 'json', 'decimal', 'vector']);
 
 let failures = 0;
 

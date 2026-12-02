@@ -427,6 +427,18 @@ pub struct {{.FilesStructName}} {
             return Err(SDKError::config("{{.Name}} must contain at most {{.ValidateListMax}} items"));
         }
 {{- end}}
+{{- if .ValidatePrecision}}
+        for item in &input.{{.RustName}} {
+            runtime::check_decimal_digits("{{.Name}}", &item.to_string(), {{.DecimalIntegerDigits}}, {{.DecimalScale}})?;
+        }
+{{- end}}
+{{- if .ValidateDimensions}}
+        for item in &input.{{.RustName}} {
+            if item.len() != {{.ValidateDimensions}} {
+                return Err(SDKError::config("each {{.Name}} item must have exactly {{.ValidateDimensions}} dimensions"));
+            }
+        }
+{{- end}}
 {{- else}}
         if let Some(values) = &input.{{.RustName}} {
 {{- if .ValidateListMin}}
@@ -439,6 +451,18 @@ pub struct {{.FilesStructName}} {
                 return Err(SDKError::config("{{.Name}} must contain at most {{.ValidateListMax}} items"));
             }
 {{- end}}
+{{- if .ValidatePrecision}}
+            for item in values {
+                runtime::check_decimal_digits("{{.Name}}", &item.to_string(), {{.DecimalIntegerDigits}}, {{.DecimalScale}})?;
+            }
+{{- end}}
+{{- if .ValidateDimensions}}
+            for item in values {
+                if item.len() != {{.ValidateDimensions}} {
+                    return Err(SDKError::config("each {{.Name}} item must have exactly {{.ValidateDimensions}} dimensions"));
+                }
+            }
+{{- end}}
         }
 {{- end}}
 {{- else}}
@@ -447,7 +471,7 @@ pub struct {{.FilesStructName}} {
 {{- else}}
         if let Some(scalar_arg_value) = &input.{{.RustName}} {
 {{- end}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
         let scalar_arg_text = scalar_arg_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -480,6 +504,14 @@ pub struct {{.FilesStructName}} {
             .map_err(|err| SDKError::config(format!("invalid validation pattern for {{.Name}}: {}", err)))?;
         if !scalar_arg_pattern.is_match(&scalar_arg_text) {
             return Err(SDKError::config("{{.Name}} has an invalid format"));
+        }
+{{- end}}
+{{- if .ValidatePrecision}}
+        runtime::check_decimal_digits("{{.Name}}", &scalar_arg_text, {{.DecimalIntegerDigits}}, {{.DecimalScale}})?;
+{{- end}}
+{{- if .ValidateDimensions}}
+        if scalar_arg_value.len() != {{.ValidateDimensions}} {
+            return Err(SDKError::config("{{.Name}} must have exactly {{.ValidateDimensions}} dimensions"));
         }
 {{- end}}
 {{- if .ValidateListMin}}
@@ -880,6 +912,9 @@ that is never null, and more filters than a request may hold. */}}
                     return Err(SDKError::config("each {{.Name}} item has an invalid format"));
                 }
 {{- end}}
+{{- if .ValidatePrecision}}
+                runtime::check_decimal_digits("{{.Name}}", &query_param_item_text, {{.DecimalIntegerDigits}}, {{.DecimalScale}})?;
+{{- end}}
             }
 {{- end}}
 {{- if .ChecksListMin}}
@@ -896,7 +931,7 @@ that is never null, and more filters than a request may hold. */}}
             let query_param_text = query_param_value.iter().map(|value| value.to_string()).collect::<Vec<_>>().join(",");
             query_params.push(("{{.Name}}".to_string(), query_param_text));
 {{- else}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
             let query_param_text = query_param_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -930,6 +965,9 @@ that is never null, and more filters than a request may hold. */}}
             if !query_param_pattern.is_match(&query_param_text) {
                 return Err(SDKError::config("{{.Name}} has an invalid format"));
             }
+{{- end}}
+{{- if .ValidatePrecision}}
+            runtime::check_decimal_digits("{{.Name}}", &query_param_text, {{.DecimalIntegerDigits}}, {{.DecimalScale}})?;
 {{- end}}
 {{- if .ValidateListMin}}
             let query_param_items = query_param_text.split(',').filter(|item| !item.is_empty()).count();

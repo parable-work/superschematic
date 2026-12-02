@@ -683,6 +683,38 @@ class {{.ClassName}}:
 
         if field_errors:
             raise ValidationError({field_name: field_errors})
+{{- if .Namespace.HasDigitArgRules}}
+
+    @staticmethod
+    def _validate_digit_rules(
+        value: Any,
+        field_name: str,
+        *,
+        integer_digits: int | None = None,
+        scale: int | None = None,
+        dimensions: int | None = None,
+    ) -> None:
+        field_errors: list[dict[str, str]] = []
+        if integer_digits is not None and isinstance(value, str):
+            match = re.match(r"^[+-]?([0-9]+)(?:\.([0-9]+))?$", value.strip())
+            if match is not None:
+                whole = match.group(1).lstrip("0")
+                frac = (match.group(2) or "").rstrip("0")
+                if len(whole) > integer_digits:
+                    field_errors.append(
+                        {"validator": "precision", "message": f"must have at most {integer_digits} digits before the decimal point"},
+                    )
+                if scale is not None and len(frac) > scale:
+                    field_errors.append(
+                        {"validator": "scale", "message": f"must have at most {scale} digits after the decimal point"},
+                    )
+        if dimensions is not None and isinstance(value, (list, tuple)) and len(value) != dimensions:
+            field_errors.append(
+                {"validator": "dimensions", "message": f"must have exactly {dimensions} dimensions"},
+            )
+        if field_errors:
+            raise ValidationError({field_name: field_errors})
+{{- end}}
 {{- if .Namespace.HasQueryLists}}
 
     @staticmethod
@@ -823,10 +855,18 @@ class {{.ClassName}}:
                 {"{{.PyName}}": [{"validator": "required", "message": "{{.Name}} is required"}]},
             )
         self._validate_query_list({{template "queryListArgs" .}})
+{{- if .ValidatePrecision}}
+        for _index, _elem in enumerate({{.PyName}}):
+            self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]", integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}})
+{{- end}}
         query_params["{{.Name}}"] = self._query_list_value({{.PyName}})
 {{- else}}
         if {{.PyName}} is not None:
             self._validate_query_list({{template "queryListArgs" .}})
+{{- if .ValidatePrecision}}
+            for _index, _elem in enumerate({{.PyName}}):
+                self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]", integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}})
+{{- end}}
             if {{.PyName}}:
                 query_params["{{.Name}}"] = self._query_list_value({{.PyName}})
 {{- end}}
@@ -848,6 +888,14 @@ class {{.ClassName}}:
             {{- if .ValidateListMax}} list_max={{.ValidateListMax}},{{- end}}
         )
 {{- end}}
+{{- if or .ValidatePrecision .ValidateDimensions}}
+        self._validate_digit_rules(
+            {{.PyName}},
+            "{{.PyName}}",
+            {{- if .ValidatePrecision}} integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}},{{- end}}
+            {{- if .ValidateDimensions}} dimensions={{.ValidateDimensions}},{{- end}}
+        )
+{{- end}}
         query_params["{{.Name}}"] = {{.PyName}}
 {{- else}}
         if {{.PyName}}{{if not .EmptyIsAbsent}} is not None{{end}}:
@@ -862,6 +910,14 @@ class {{.ClassName}}:
                 {{- if .ValidatePattern}} pattern={{printf "%q" (pythonPattern .ValidatePattern)}},{{- end}}
                 {{- if .ValidateListMin}} list_min={{.ValidateListMin}},{{- end}}
                 {{- if .ValidateListMax}} list_max={{.ValidateListMax}},{{- end}}
+            )
+{{- end}}
+{{- if or .ValidatePrecision .ValidateDimensions}}
+            self._validate_digit_rules(
+                {{.PyName}},
+                "{{.PyName}}",
+                {{- if .ValidatePrecision}} integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}},{{- end}}
+                {{- if .ValidateDimensions}} dimensions={{.ValidateDimensions}},{{- end}}
             )
 {{- end}}
             query_params["{{.Name}}"] = {{.PyName}}
@@ -983,17 +1039,29 @@ class {{.ClassName}}:
             )
         for _index, _elem in enumerate({{.PyName}}):
             self._validate_scalar_argument(_elem, "{{.PyElementType}}", f"{{.PyName}}[{_index}]")
+{{- if or .ValidatePrecision .ValidateDimensions}}
+            self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- else}}
         if {{.PyName}} is not None:
             for _index, _elem in enumerate({{.PyName}}):
                 self._validate_scalar_argument(_elem, "{{.PyElementType}}", f"{{.PyName}}[{_index}]")
+{{- if or .ValidatePrecision .ValidateDimensions}}
+                self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- end}}
 {{- else}}
 {{- if .Required}}
         self._validate_scalar_argument({{.PyName}}, "{{.PyType}}", "{{.PyName}}")
+{{- if or .ValidatePrecision .ValidateDimensions}}
+        self._validate_digit_rules({{.PyName}}, "{{.PyName}}"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- else}}
         if {{.PyName}} is not None:
             self._validate_scalar_argument({{.PyName}}, "{{.PyType}}", "{{.PyName}}")
+{{- if or .ValidatePrecision .ValidateDimensions}}
+            self._validate_digit_rules({{.PyName}}, "{{.PyName}}"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- end}}
 {{- end}}
 {{- end}}
@@ -1126,12 +1194,20 @@ array it holds, and an object is sent by wire name as its type reads it.
             self._validate_scalar_argument(_elem, "{{.PyElementType}}", f"{{.PyName}}[{_index}]")
             for _index, _elem in enumerate({{.PyName}})
         ]
+{{- if or .ValidatePrecision .ValidateDimensions}}
+        for _index, _elem in enumerate(payload["{{.Name}}"]):
+            self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- else}}
         if {{.PyName}} is not None:
             payload["{{.Name}}"] = [
                 self._validate_scalar_argument(_elem, "{{.PyElementType}}", f"{{.PyName}}[{_index}]")
                 for _index, _elem in enumerate({{.PyName}})
             ]
+{{- if or .ValidatePrecision .ValidateDimensions}}
+            for _index, _elem in enumerate(payload["{{.Name}}"]):
+                self._validate_digit_rules(_elem, f"{{.PyName}}[{_index}]"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- end}}
 {{- else}}
 {{- if .Required}}
@@ -1140,6 +1216,9 @@ array it holds, and an object is sent by wire name as its type reads it.
             "{{.PyType}}",
             "{{.PyName}}",
         )
+{{- if or .ValidatePrecision .ValidateDimensions}}
+        self._validate_digit_rules(payload["{{.Name}}"], "{{.PyName}}"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- else if .KeepsNull}}
         if {{.PyName}} is None:
             payload["{{.Name}}"] = None
@@ -1156,6 +1235,9 @@ array it holds, and an object is sent by wire name as its type reads it.
                 "{{.PyType}}",
                 "{{.PyName}}",
             )
+{{- if or .ValidatePrecision .ValidateDimensions}}
+            self._validate_digit_rules(payload["{{.Name}}"], "{{.PyName}}"{{if .ValidatePrecision}}, integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}}{{end}}{{if .ValidateDimensions}}, dimensions={{.ValidateDimensions}}{{end}})
+{{- end}}
 {{- end}}
 {{- end}}
 {{- end}}

@@ -5,7 +5,7 @@ import (
 	"errors"
 {{- end}}
 	"fmt"
-{{- if .ChecksQueryListItems}}
+{{- if or .ChecksQueryListItems .HasDecimalArgRules}}
 	"strings"
 {{- end}}
 
@@ -175,5 +175,36 @@ func filterError(err error) error {
 	validationErrors := types.NewValidationErrors()
 	validationErrors.AddFieldError(refused.Parameter, refused.Validator, refused.Reason)
 	return NewValidationError(validationErrors)
+}
+{{- end}}
+{{- if .HasDecimalArgRules}}
+
+// checkDecimalDigits checks a Generic.Decimal's canonical integer and
+// fractional digit counts (D84) at path.
+func checkDecimalDigits(validationErrors types.ValidationErrors, path, text string, integerDigits, scale int) {
+	text = strings.TrimSpace(text)
+	if text != "" && (text[0] == '+' || text[0] == '-') {
+		text = text[1:]
+	}
+	whole, fraction, hasPoint := strings.Cut(text, ".")
+	if whole == "" || (hasPoint && fraction == "") || strings.Trim(whole, "0123456789") != "" || strings.Trim(fraction, "0123456789") != "" {
+		return
+	}
+	if len(strings.TrimLeft(whole, "0")) > integerDigits {
+		validationErrors.AddFieldError(path, "precision", fmt.Sprintf("must have at most %d digits before the decimal point", integerDigits))
+	}
+	if len(strings.TrimRight(fraction, "0")) > scale {
+		validationErrors.AddFieldError(path, "scale", fmt.Sprintf("must have at most %d digits after the decimal point", scale))
+	}
+}
+{{- end}}
+{{- if .HasVectorArgRules}}
+
+// checkVectorDimensions checks an Embedding.Vector's element count (D84) at
+// path.
+func checkVectorDimensions(validationErrors types.ValidationErrors, path string, length, dimensions int) {
+	if length != dimensions {
+		validationErrors.AddFieldError(path, "dimensions", fmt.Sprintf("must have exactly %d dimensions", dimensions))
+	}
 }
 {{- end}}

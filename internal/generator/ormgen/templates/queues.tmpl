@@ -417,6 +417,8 @@ func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Na
 		values = append(values, {{ .GeoPointListValue (printf "msg.%s" (toGoName .Name)) }})
 		{{- else if .IsIntervalList }}
 		values = append(values, intervalList(msg.{{ toGoName .Name }}))
+		{{- else if .IsVectorList }}
+		values = append(values, vectorListValue(msg.{{ toGoName .Name }}))
 		{{- else }}
 		values = append(values, msg.{{ toGoName .Name }})
 		{{- end }}
@@ -442,6 +444,8 @@ func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Na
 	// An INTERVAL goes as its microseconds, which pgx encodes from a
 	// time.Duration, sign and all.
 	values = append(values, time.Duration(msg.{{ toGoName .Name }}))
+	{{- else if .IsVector }}
+	values = append(values, vectorValue(msg.{{ toGoName .Name }}))
 	{{- else if .EnumDefault }}
 	// An unset enum takes its schema default; "" is never a member.
 	if msg.{{ toGoName .Name }} == "" {
@@ -485,6 +489,12 @@ func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Na
 		values = append(values, time.Duration(msg.{{ toGoName .Name }}))
 		{{- else if .IsIntervalList }}
 		values = append(values, intervalList(msg.{{ toGoName .Name }}))
+		{{- else if and .IsVector .DerefValue }}
+		values = append(values, vectorValue(*msg.{{ toGoName .Name }}))
+		{{- else if .IsVector }}
+		values = append(values, vectorValue(msg.{{ toGoName .Name }}))
+		{{- else if .IsVectorList }}
+		values = append(values, vectorListValue(msg.{{ toGoName .Name }}))
 		{{- else if .DerefValue }}
 		values = append(values, *msg.{{ toGoName .Name }})
 		{{- else }}
@@ -545,7 +555,7 @@ func (q *{{ .Name }}Queue) Claim(ctx context.Context, n int, lease time.Duration
 		{{- end }}
 		var traceparent *string
 		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt
-			{{- range .Fields }}, {{ if .QueueScanTemp }}&temp{{ toGoName .Name }}{{ else }}&msg.{{ toGoName .Name }}{{ end }}{{ end }}, &traceparent); err != nil {
+			{{- range .Fields }}, {{ if .QueueScanTemp }}&temp{{ toGoName .Name }}{{ else if .IsVector }}{{ if .IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&msg.{{ toGoName .Name }}}{{ else if .IsVectorList }}vectorListScanner{field: {{ printf "%q" .Name }}, dst: &msg.{{ toGoName .Name }}}{{ else }}&msg.{{ toGoName .Name }}{{ end }}{{ end }}, &traceparent); err != nil {
 			return err
 		}
 		if traceparent != nil {

@@ -1,4 +1,5 @@
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
+import { decimalText } from './pgcodec.js';
 import {
   canonicalUUID,
   ClaimLostError,
@@ -239,6 +240,7 @@ export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinit
 export function sqliteColumnValue(value: unknown, field: QueueField): SqlValue {
   if (field.json) return JSON.stringify(value);
   if (field.point) throw new Error('SQLite has no storage for a location');
+  if (field.vector) throw new Error('SQLite has no storage for a vector');
   if (field.list) {
     if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no list`);
     return JSON.stringify(value.map((element, i) => sqliteElement(element, field, `element ${i}: `)));
@@ -262,6 +264,7 @@ function sqliteElement(value: unknown, field: QueueField, where: string): unknow
     if (field.uuid) return canonicalUUID(value);
     if (field.timestamp && (typeof value === 'string' || value instanceof Date)) return utcTimestamp(value);
     if (field.interval && typeof value === 'string') return formatDuration(parseDuration(value));
+    if (field.numeric) return decimalText(value);
     if (field.boolean && typeof value !== 'boolean') throw new Error(`${JSON.stringify(value)} is no boolean`);
   } catch (error) {
     throw new Error(`${where}${errorMessage(error)}`, { cause: error });
@@ -337,6 +340,16 @@ export function sqliteMemberValue(column: unknown, field: QueueField): unknown {
         }
       });
     }
+    if (field.numeric && Array.isArray(value)) {
+      return value.map((element, i) => {
+        if (element === null) return null;
+        try {
+          return decimalText(element);
+        } catch (error) {
+          throw new Error(`element ${i}: ${errorMessage(error)}`, { cause: error });
+        }
+      });
+    }
     return value;
   }
   if (field.boolean) return column !== 0 && column !== '0' && column !== false;
@@ -344,6 +357,7 @@ export function sqliteMemberValue(column: unknown, field: QueueField): unknown {
   if (field.uuid && typeof column === 'string') return messageUUID(column, false);
   if (field.timestamp && typeof column === 'string') return new Date(column);
   if (field.interval && typeof column === 'string') return formatDuration(parseDuration(column));
+  if (field.numeric) return decimalText(column);
   if (typeof column === 'bigint') {
     if (column > BigInt(Number.MAX_SAFE_INTEGER) || column < BigInt(Number.MIN_SAFE_INTEGER)) {
       throw new Error(`${column} is out of the range a number holds exactly, ±(2^53 - 1)`);

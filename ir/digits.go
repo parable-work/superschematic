@@ -16,48 +16,51 @@ const (
 	MaxVectorDimensions = 16000
 )
 
-// DecimalScale is the scale of a field with a precision: its
-// ValidateScale, or 0, as NUMERIC(p) means NUMERIC(p,0).
-func (f *FieldDef) DecimalScale() int {
-	if f.ValidateScale != nil {
-		return *f.ValidateScale
-	}
-	return 0
+// validateDigitRules checks Validate's precision, scale and dimensions on a
+// field (D84).
+func validateDigitRules(owner string, f *FieldDef) []error {
+	return validateDigitRulesOn(owner+"."+f.Name, f.TypeRef, f.ValueRules)
 }
 
-// validateDigitRules checks Validate's precision, scale and dimensions on a
-// field (D84): precision and scale on a Generic.Decimal alone, dimensions
-// on an Embedding.Vector alone, each a whole number in range, a scale with
-// a precision no smaller than it, and neither on a map or a list of lists.
-func validateDigitRules(owner string, f *FieldDef) []error {
-	if f.ValidatePrecision == nil && f.ValidateScale == nil && f.ValidateDimensions == nil {
+// validateArgDigitRules checks Validate's precision, scale and dimensions on
+// an argument (D84).
+func validateArgDigitRules(where string, arg *ArgumentDef) []error {
+	return validateDigitRulesOn(where, arg.TypeRef, arg.ValueRules)
+}
+
+// validateDigitRulesOn checks Validate's precision, scale and dimensions on a
+// field or argument (D84): precision and scale on a Generic.Decimal alone,
+// dimensions on an Embedding.Vector alone, each a whole number in range, a
+// scale with a precision no smaller than it, and neither on a map or a list of
+// lists.
+func validateDigitRulesOn(where string, ref TypeRef, rules ValueRules) []error {
+	if rules.ValidatePrecision == nil && rules.ValidateScale == nil && rules.ValidateDimensions == nil {
 		return nil
 	}
 	var errs []error
-	where := owner + "." + f.Name
-	if f.TypeRef.IsMap || f.TypeRef.IsArrayOfArrays {
+	if ref.IsMap || ref.IsArrayOfArrays {
 		errs = append(errs, fmt.Errorf("%s: Validate's precision, scale and dimensions bound a single value or a list of them, not a map or a list of lists; support follows", where))
 	}
-	if f.ValidatePrecision != nil || f.ValidateScale != nil {
+	if rules.ValidatePrecision != nil || rules.ValidateScale != nil {
 		switch {
-		case f.TypeRef.Name != DecimalScalarName:
-			errs = append(errs, fmt.Errorf("%s: Validate's precision and scale bound a %s, not %s; declare it Validate<Generic.Decimal, { precision, scale }>", where, DecimalScalarName, f.TypeRef.Name))
-		case f.ValidatePrecision == nil:
-			errs = append(errs, fmt.Errorf("%s: Validate's scale needs a precision, the digits in all: Validate<Generic.Decimal, { precision: 12, scale: %d }>", where, *f.ValidateScale))
-		case *f.ValidatePrecision < 1 || *f.ValidatePrecision > MaxDecimalPrecision:
-			errs = append(errs, fmt.Errorf("%s: Validate's precision is %d; it must be from 1 to %d", where, *f.ValidatePrecision, MaxDecimalPrecision))
-		case f.ValidateScale != nil && *f.ValidateScale < 0:
-			errs = append(errs, fmt.Errorf("%s: Validate's scale is %d; it must be 0 or more", where, *f.ValidateScale))
-		case f.ValidateScale != nil && *f.ValidateScale > *f.ValidatePrecision:
-			errs = append(errs, fmt.Errorf("%s: Validate's scale %d is more than its precision %d; the scale counts the digits after the point among the precision's", where, *f.ValidateScale, *f.ValidatePrecision))
+		case ref.Name != DecimalScalarName:
+			errs = append(errs, fmt.Errorf("%s: Validate's precision and scale bound a %s, not %s; declare it Validate<Generic.Decimal, { precision, scale }>", where, DecimalScalarName, ref.Name))
+		case rules.ValidatePrecision == nil:
+			errs = append(errs, fmt.Errorf("%s: Validate's scale needs a precision, the digits in all: Validate<Generic.Decimal, { precision: 12, scale: %d }>", where, *rules.ValidateScale))
+		case *rules.ValidatePrecision < 1 || *rules.ValidatePrecision > MaxDecimalPrecision:
+			errs = append(errs, fmt.Errorf("%s: Validate's precision is %d; it must be from 1 to %d", where, *rules.ValidatePrecision, MaxDecimalPrecision))
+		case rules.ValidateScale != nil && *rules.ValidateScale < 0:
+			errs = append(errs, fmt.Errorf("%s: Validate's scale is %d; it must be 0 or more", where, *rules.ValidateScale))
+		case rules.ValidateScale != nil && *rules.ValidateScale > *rules.ValidatePrecision:
+			errs = append(errs, fmt.Errorf("%s: Validate's scale %d is more than its precision %d; the scale counts the digits after the point among the precision's", where, *rules.ValidateScale, *rules.ValidatePrecision))
 		}
 	}
-	if f.ValidateDimensions != nil {
+	if rules.ValidateDimensions != nil {
 		switch {
-		case f.TypeRef.Name != VectorScalarName:
-			errs = append(errs, fmt.Errorf("%s: Validate's dimensions bound an %s, not %s; declare it Validate<Embedding.Vector, { dimensions: %d }>", where, VectorScalarName, f.TypeRef.Name, *f.ValidateDimensions))
-		case *f.ValidateDimensions < 1 || *f.ValidateDimensions > MaxVectorDimensions:
-			errs = append(errs, fmt.Errorf("%s: Validate's dimensions is %d; it must be from 1 to %d", where, *f.ValidateDimensions, MaxVectorDimensions))
+		case ref.Name != VectorScalarName:
+			errs = append(errs, fmt.Errorf("%s: Validate's dimensions bound an %s, not %s; declare it Validate<Embedding.Vector, { dimensions: %d }>", where, VectorScalarName, ref.Name, *rules.ValidateDimensions))
+		case *rules.ValidateDimensions < 1 || *rules.ValidateDimensions > MaxVectorDimensions:
+			errs = append(errs, fmt.Errorf("%s: Validate's dimensions is %d; it must be from 1 to %d", where, *rules.ValidateDimensions, MaxVectorDimensions))
 		}
 	}
 	return errs

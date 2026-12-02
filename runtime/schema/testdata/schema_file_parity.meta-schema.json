@@ -101,6 +101,9 @@
         "typeRef": {
           "$ref": "#/$defs/TypeRef"
         },
+        "validateDimensions": {
+          "type": "integer"
+        },
         "validateListMax": {
           "type": "integer"
         },
@@ -122,6 +125,12 @@
         "validatePattern": {
           "default": "",
           "type": "string"
+        },
+        "validatePrecision": {
+          "type": "integer"
+        },
+        "validateScale": {
+          "type": "integer"
         }
       },
       "required": [

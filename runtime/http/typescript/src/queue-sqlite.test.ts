@@ -815,4 +815,35 @@ RETURNING id, claim_token, attempts, row_key, seq`,
     }
     expect(seen).toEqual([1, 2, 3]);
   });
+
+  test('canonicalizes Generic.Decimal scalars and lists on SQLite and refuses vector fields (#662)', async () => {
+    const [db] = database();
+    await db
+      .prepare(createTable('price_queue', 'rate NUMERIC NOT NULL,\n  tiers TEXT,'))
+      .run();
+    const st = statements('price_queue', ['rate', 'tiers'], false);
+    const priceDef: QueueDefinition<{ rate: string; tiers?: string[] }> = {
+      ...ping,
+      name: 'PriceQuoted',
+      table: 'price_queue',
+      retainSeconds: 0,
+      fields: [
+        { name: 'rate', column: 'rate', numeric: true },
+        { name: 'tiers', column: 'tiers', list: true, numeric: true },
+      ],
+      statements: st,
+      sqliteStatements: st,
+    };
+
+    await enqueueSqlite(db, priceDef, { rate: '007.50', tiers: ['01.20', '-0.00'] });
+    await enqueueSqlite(db, priceDef, { rate: '0.0000001' });
+    const claims = await sqliteQueue(db, priceDef).claim(10);
+    expect(claims).toHaveLength(2);
+    expect(claims[0]!.message).toEqual({ rate: '7.5', tiers: ['1.2', '0'] });
+    expect(claims[1]!.message).toEqual({ rate: '0.0000001' });
+
+    expect(() => sqliteColumnValue([1, 2, 3], { name: 'embedding', column: 'embedding', vector: true })).toThrow('SQLite has no storage for a vector');
+    expect(() => sqliteColumnValue('NaN', { name: 'rate', column: 'rate', numeric: true })).toThrow('Generic.Decimal');
+    expect(sqliteMemberValue(1e-7, { name: 'rate', column: 'rate', numeric: true })).toBe('0.0000001');
+  });
 });

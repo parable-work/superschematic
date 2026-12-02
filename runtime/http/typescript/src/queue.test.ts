@@ -1207,3 +1207,65 @@ describe('a queue with Default<T, "now"> fields (#667)', () => {
     });
   });
 });
+
+describe('a queue with Generic.Decimal and Embedding.Vector fields (#662)', () => {
+  interface EmbedMessage {
+    rate: string;
+    tiers?: string[];
+    embedding: number[];
+    chunks?: number[][];
+  }
+
+  const embedDef: QueueDefinition<EmbedMessage> = {
+    ...definition('embed_queue'),
+    name: 'EmbedMessage',
+    table: 'embed_queue',
+    fields: [
+      { name: 'rate', column: 'rate', numeric: true },
+      { name: 'tiers', column: 'tiers', list: true, numeric: true },
+      { name: 'embedding', column: 'embedding', vector: true, dimensions: 3 },
+      { name: 'chunks', column: 'chunks', list: true, vector: true, dimensions: 2 },
+    ],
+    statements: statements('embed_queue', ['rate', 'tiers', 'embedding', 'chunks']),
+  };
+
+  test('encodes canonical decimals and pgvector text/arrays on enqueue and decodes them on claim', async () => {
+    const db = recorder();
+    await enqueue(db, embedDef, {
+      rate: '007.50',
+      tiers: ['1.20', '-0.00'],
+      embedding: [0.5, -1, 2],
+      chunks: [[1, 2], [3, 4]],
+    });
+    expect(db.queries[0]).toEqual({
+      text: 'INSERT INTO embed_queue (rate, tiers, embedding, chunks) VALUES ($1, $2, $3, $4)',
+      values: ['7.5', ['1.2', '0'], '[0.5,-1,2]', ['[1,2]', '[3,4]']],
+    });
+
+    await expect(enqueue(db, embedDef, { rate: 'NaN', embedding: [1, 2, 3] })).rejects.toThrow('field rate');
+    await expect(enqueue(db, embedDef, { rate: '1', embedding: [1, Number.NaN, 3] })).rejects.toThrow('field embedding');
+
+    const pool = recorder(
+      { rows: [], rowCount: 0 }, // expire
+      {
+        rows: [
+          ['id-1', 'tok-1', 1, '12.50', ['0.10', '-0.00'], '[0.5,-1,2]', '{"[1,2]","[3,4]"}', null],
+          ['id-2', 'tok-2', 1, 'NaN', null, '[0.5,-1,2]', null, null],
+        ],
+        rowCount: 2,
+      },
+      { rows: [{ state: 'ready' }], rowCount: 1 }, // fail unreadable id-2
+    );
+    const claims = await postgresQueue(pool, embedDef).claim(10);
+    expect(claims).toHaveLength(1);
+    expect(claims[0]!.message).toEqual({
+      rate: '12.5',
+      tiers: ['0.1', '0'],
+      embedding: [0.5, -1, 2],
+      chunks: [[1, 2], [3, 4]],
+    });
+    // Row id-2 failed alone as unreadable because NaN is no Generic.Decimal.
+    expect(pool.queries[2]?.values[0]).toBe('id-2');
+    expect(String(pool.queries[2]?.values[4])).toContain('field rate');
+  });
+});

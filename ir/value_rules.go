@@ -1,15 +1,17 @@
 package ir
 
 // ValueRules are the Validate<T, C> rules a field or an argument declares on
-// its own value (D12, amended): min and max bound a number, minLength and
+// its own value (D12, amended; D84): min and max bound a number, minLength and
 // maxLength a text's length in code points, pattern is a regular expression
-// a text matches, and listMin and listMax bound a list's item count, the
-// outer list of T[][]. The length, pattern and range rules apply to a single
-// value and to every element of a list.
+// a text matches, listMin and listMax bound a list's item count (the outer
+// list of T[][]), precision and scale bound a Generic.Decimal's digits, and
+// dimensions bounds an Embedding.Vector's length. The length, pattern, range,
+// digit and dimension rules apply to a single value and to every element of a
+// list.
 //
 // FieldDef and ArgumentDef embed it, so its keys sit flat beside theirs in
 // the IR's JSON and YAML; the generators' parameter models embed it too, so
-// the seven rules and what is derived from them are written once.
+// the rules and what is derived from them are written once.
 type ValueRules struct {
 	// ValidateMin is the minimum numeric value allowed (@validateMin). Nil
 	// means no minimum.
@@ -38,11 +40,24 @@ type ValueRules struct {
 	// ValidatePattern is the regex pattern a text value matches
 	// (@validatePattern). Empty string means no pattern.
 	ValidatePattern string `json:"validatePattern,omitempty" yaml:"validatePattern,omitempty"`
+
+	// ValidatePrecision and ValidateScale bound a Generic.Decimal value
+	// (Validate<Generic.Decimal, { precision, scale }>, D84): its value has at
+	// most ValidateScale digits after the point and at most precision minus
+	// scale before it, and a DB column of it is NUMERIC(p,s). The scale is 0
+	// unless set, and needs a precision. Nil means unbounded.
+	ValidatePrecision *int `json:"validatePrecision,omitempty" yaml:"validatePrecision,omitempty"`
+	ValidateScale     *int `json:"validateScale,omitempty" yaml:"validateScale,omitempty"`
+
+	// ValidateDimensions is the length of every value of an Embedding.Vector
+	// (Validate<Embedding.Vector, { dimensions }>, D84), and a DB column of it
+	// is vector(n). Nil means any length.
+	ValidateDimensions *int `json:"validateDimensions,omitempty" yaml:"validateDimensions,omitempty"`
 }
 
 // Any reports whether any of the rules is set.
 func (r ValueRules) Any() bool {
-	return r.HasRange() || r.HasText() || r.HasList()
+	return r.HasRange() || r.HasText() || r.HasList() || r.HasDecimal() || r.HasDimensions()
 }
 
 // HasRange reports whether min or max bounds a number.
@@ -65,10 +80,38 @@ func (r ValueRules) HasList() bool {
 	return r.ValidateListMin != nil || r.ValidateListMax != nil
 }
 
+// HasDecimal reports whether precision or scale bounds a Generic.Decimal.
+func (r ValueRules) HasDecimal() bool {
+	return r.ValidatePrecision != nil || r.ValidateScale != nil
+}
+
+// HasDimensions reports whether dimensions bounds an Embedding.Vector.
+func (r ValueRules) HasDimensions() bool {
+	return r.ValidateDimensions != nil
+}
+
+// DecimalScale is the scale of a value with a precision: its ValidateScale,
+// or 0, as NUMERIC(p) means NUMERIC(p,0).
+func (r ValueRules) DecimalScale() int {
+	if r.ValidateScale != nil {
+		return *r.ValidateScale
+	}
+	return 0
+}
+
+// DecimalIntegerDigits is the maximum number of digits before the decimal
+// point (precision minus scale), or 0 when ValidatePrecision is nil.
+func (r ValueRules) DecimalIntegerDigits() int {
+	if r.ValidatePrecision == nil {
+		return 0
+	}
+	return *r.ValidatePrecision - r.DecimalScale()
+}
+
 // HasValue reports whether a rule checks a single value, or each element
-// of a list: a range, length or pattern rule.
+// of a list: a range, length, pattern, decimal-digit or dimension rule.
 func (r ValueRules) HasValue() bool {
-	return r.HasRange() || r.HasText()
+	return r.HasRange() || r.HasText() || r.HasDecimal() || r.HasDimensions()
 }
 
 // Element is the rules an element of a list takes: the value rules, without
@@ -79,7 +122,8 @@ func (r ValueRules) Element() ValueRules {
 }
 
 // Names names the rules that are set, in the order Validate's config lists
-// them: min, max, minLength, maxLength, listMin, listMax, pattern.
+// them: min, max, minLength, maxLength, listMin, listMax, pattern,
+// precision, scale, dimensions.
 func (r ValueRules) Names() []string {
 	var names []string
 	for _, rule := range []struct {
@@ -93,6 +137,9 @@ func (r ValueRules) Names() []string {
 		{"listMin", r.ValidateListMin != nil},
 		{"listMax", r.ValidateListMax != nil},
 		{"pattern", r.ValidatePattern != ""},
+		{"precision", r.ValidatePrecision != nil},
+		{"scale", r.ValidateScale != nil},
+		{"dimensions", r.ValidateDimensions != nil},
 	} {
 		if rule.set {
 			names = append(names, rule.name)

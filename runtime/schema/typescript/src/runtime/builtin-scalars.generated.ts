@@ -1560,6 +1560,7 @@ export const BUILTIN_SCALAR_VALUE_CLASSES: Record<string, string> = {
   "Finance_Money": "integer",
   "Finance_SignedMoney": "integer",
   "Generic_Boolean": "boolean",
+  "Generic_Decimal": "decimal",
   "Generic_Float64": "number",
   "Generic_Int64": "integer",
   "Generic_JSON": "json",

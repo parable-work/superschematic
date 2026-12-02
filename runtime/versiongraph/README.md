@@ -170,13 +170,14 @@ for the field's type is (`runtime/schema`, D12 and D14), and the SQL type
 the sql generator stores the column as, which is the scalar's `sql` type
 mapping or, without one, the type its traits or primitive infer. An
 element whose scalar is stored as `JSONB` is `json`, whatever JSON it
-holds. Otherwise a string stored as `UUID`, `TIMESTAMPTZ`, `DATE`, `TIME`
-or `INTERVAL` is `uuid`, `dateTime`, `date`, `time` or `duration`, and one
-stored as `TEXT`, `VARCHAR`, `CITEXT` or `INET` is `string`; an enum
-stored as `TEXT` is `enum`; an integer or a number stored as `BIGINT`,
-`INTEGER` or `SMALLINT` is `integer`, and one stored as
-`DOUBLE PRECISION`, `REAL`, `NUMERIC` or `DECIMAL` is `number`; a boolean
-stored as `BOOLEAN` is `boolean`. A map is stored as `JSONB` and is
+holds. Otherwise a string stored as `UUID`, `TIMESTAMPTZ`, `DATE`, `TIME`,
+`INTERVAL`, `NUMERIC` or `DECIMAL` is `uuid`, `dateTime`, `date`, `time`,
+`duration` or `decimal`, and one stored as `TEXT`, `VARCHAR`, `CITEXT` or
+`INET` is `string`; an enum stored as `TEXT` is `enum`; an integer or a
+number stored as `BIGINT`, `INTEGER` or `SMALLINT` is `integer`, and one
+stored as `DOUBLE PRECISION`, `REAL`, `NUMERIC` or `DECIMAL` is `number`; a
+boolean stored as `BOOLEAN` is `boolean`; and a JSON array stored as
+`vector(n)` is `vector`. A map is stored as `JSONB` and is
 `json`. A to-one relation holds its target's key and has its class. A list
 (`T[]`) adds `[]` to its element's class and a list of lists (`T[][]`)
 adds `[][]`. A `@jsonField` value and a list of lists are stored in a
@@ -185,7 +186,7 @@ JSON value there is `json`, and any other element has the class it would
 have in a column of its own (a list of lists of `Generic.Int64` is
 `integer[][]`). Any other pair has no rule and a graph member with one
 fails generation, naming the field and the SQL type: a JSON scalar stored
-as `TEXT` (the catalog's `Embedding.Vector`, which has no `sql` mapping),
+as `TEXT` (an `Embedding.Vector` without `dimensions`),
 a JSON object stored as `POINT` (`Geo.Location`), a string stored as the
 `BIGINT` a duration's name infers, and an object type without
 `@jsonField`.
@@ -279,6 +280,8 @@ turns a value from that rendering into its canonical JSON:
 | `date` | `YYYY-MM-DD`. | `YYYY-MM-DD`; `BC`, `infinity` and a day that does not exist are refused. |
 | `time` | `HH:MM:SS` on a 24-hour clock, the fraction of a second without trailing zeros and left out when zero: what Postgres renders for a `time`. | `HH:MM:SS` with an optional fraction, and the other forms the scalar accepts, which a JSON value the ORM stored keeps as written: `HH:MM` (`10:00` is `10:00:00`) and a 12-hour clock (`2:30 pm` is `14:30:00`, `12:05 am` is `00:05:00`), each read as Postgres reads it into a `time`. The scalar has no fraction, but a `time` column written past it can hold one, which is kept. `24:00:00`, which the scalar refuses, is refused. |
 | `duration` | The scalar core's canonical form: under a second, the largest of `ms`, `us` and `ns` that holds it whole (`500ms`, `1500us`); from a second, hours and minutes when present, then seconds with their fraction (`1h30m0s`, `1m30s`, `1.5s`); `0s` for zero. | Interval text (`01:30:00`, `1 day 02:00:00`, `-1 days +02:00:00`), where a day is 24 hours, or a duration string (`1h30m0s`, `1.5ms`, a JSON value the ORM stored). Months and years, which have no fixed length, are refused. |
+| `decimal` | The exact decimal in plain notation as a JSON string: an optional `-` (never `+`, never `-0`), no leading zeros except a single `0`, and no trailing fraction zeros (`"1.5"`, `"0"`, `"-2.25"`). Digits are never rounded and never take an exponent. | A plain JSON number (`to_jsonb` of `NUMERIC`) or a plain decimal JSON string. `NaN`, infinities and exponents are refused. |
+| `vector` | A JSON array of finite numbers (`[0.5,-1,2]`), each formatted as `number`, with no whitespace. | pgvector's text string (`"[0.5,-1,2]"`) or a JSON array of finite numbers. `NaN`, infinities and non-number elements are refused. |
 | `json` | The JSON value with object members sorted by key (by code point, not jsonb's order by length), no whitespace, strings as `string`, and every number as `number`. | Any JSON value. |
 | `<class>[]`, `<class>[][]` | A JSON array of the element class's canonical values, or of such arrays. A null element is refused (D12). | A native array renders as a JSON array; a list of lists is JSONB. |
 

@@ -78,9 +78,10 @@ func optionalCanonicalUUID(text string) (string, error) {
 
 // inputValue turns a canonical value of class into the JSON
 // jsonb_populate_record reads into the column: a UUID, or a list of them,
-// hyphenated, and a duration, or a list of them, as interval text. A json
-// column and a list of lists are JSONB and keep the canonical JSON, which is
-// the schema runtime's; every other class is already what Postgres reads.
+// hyphenated; a duration, or a list of them, as interval text; and a vector,
+// or a list of them, as pgvector text ("[0.5,-1,2]"). A json column and a
+// list of lists are JSONB and keep the canonical JSON, which is the schema
+// runtime's; every other class is already what Postgres reads.
 func inputValue(class string, value json.RawMessage) (json.RawMessage, error) {
 	normalized, err := canonical.Postgres(class, value)
 	if err != nil {
@@ -91,6 +92,23 @@ func inputValue(class string, value json.RawMessage) (json.RawMessage, error) {
 		return normalized, nil
 	} else if strings.HasSuffix(class, "[]") {
 		element, depth = strings.TrimSuffix(class, "[]"), 1
+	}
+	if element == canonical.Vector {
+		if bytes.Equal(normalized, []byte("null")) {
+			return normalized, nil
+		}
+		if depth == 0 {
+			return json.Marshal(string(normalized))
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(normalized, &items); err != nil {
+			return nil, err
+		}
+		texts := make([]string, len(items))
+		for i, item := range items {
+			texts[i] = string(item)
+		}
+		return json.Marshal(texts)
 	}
 	var convert func(string) (string, error)
 	switch element {

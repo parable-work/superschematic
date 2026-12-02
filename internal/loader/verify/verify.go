@@ -371,7 +371,6 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkLocalDateTime(schema, r)
 	checkSeedRoles(schema, in, r)
 	checkSeedRows(schema, in, r)
-	checkQueueMessageScalars(schema, r)
 	checkRelationSetDefault(schema, in, r)
 	checkRawSQL(schema, r)
 	checkQueries(schema, r)

@@ -134,7 +134,7 @@ func TestEveryClassHasVectors(t *testing.T) {
 			t.Errorf("class %s needs a vector its rule refuses", element)
 		}
 	}
-	for _, element := range []string{String, Integer, Number, UUID, DateTime, Duration, JSON} {
+	for _, element := range []string{String, Integer, Number, UUID, DateTime, Duration, JSON, Decimal, Vector} {
 		if !seen[element+"[][]"] {
 			t.Errorf("class %s[][] needs a vector", element)
 		}
@@ -168,12 +168,12 @@ func TestRowVectors(t *testing.T) {
 }
 
 func TestUnknownClassIsRefused(t *testing.T) {
-	for _, class := range []string{"decimal", "uuid[][][]", "", "[]"} {
+	for _, class := range []string{"point", "uuid[][][]", "", "[]"} {
 		if _, err := Postgres(class, json.RawMessage(`"x"`)); !errors.Is(err, ErrUnknownClass) {
 			t.Errorf("Postgres(%q) = %v, want ErrUnknownClass", class, err)
 		}
 	}
-	if _, err := PostgresRow(map[string]string{"id": "decimal"}, json.RawMessage(`{"id":1}`)); !errors.Is(err, ErrUnknownClass) {
+	if _, err := PostgresRow(map[string]string{"id": "point"}, json.RawMessage(`{"id":1}`)); !errors.Is(err, ErrUnknownClass) {
 		t.Errorf("PostgresRow with an unknown class = %v, want ErrUnknownClass", err)
 	}
 }
@@ -190,12 +190,16 @@ func TestInputThatIsNotOneJSONValueIsRefused(t *testing.T) {
 }
 
 // TestNegativeZero covers -0, which no Postgres rendering carries (to_jsonb
-// writes 0) but a stored JSON value can: it is 0 in both numeric classes.
+// writes 0) but a stored JSON value can: it is 0 in numeric and decimal classes.
 func TestNegativeZero(t *testing.T) {
 	for _, class := range []string{Integer, Number} {
 		got, err := Postgres(class, json.RawMessage(`-0`))
 		if err != nil || string(got) != "0" {
 			t.Errorf("Postgres(%s, -0) = %s, %v; want 0", class, got, err)
 		}
+	}
+	got, err := Postgres(Decimal, json.RawMessage(`-0`))
+	if err != nil || string(got) != `"0"` {
+		t.Errorf(`Postgres(decimal, -0) = %s, %v; want "0"`, got, err)
 	}
 }

@@ -160,6 +160,11 @@ func convertScalar(f, t pgType) conversion {
 	case f.base == t.base && f.base == "VECTOR" && len(f.mods) == 1 && len(t.mods) == 1:
 		// pgvector casts a vector to another length only when it already
 		// has it (D84): every stored vector fails.
+		if f.array {
+			return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
+				"a stored vector keeps its %d numbers, which vector(%d)[] refuses, so the cast fails on every row that holds a non-empty list; set the column NULL or empty, or embed every row again at %d dimensions, before this step.",
+				f.mods[0], t.mods[0], t.mods[0])}
+		}
 		return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
 			"a stored vector keeps its %d numbers, which vector(%d) refuses, so the cast fails on every row that holds one; set the column NULL, or embed every row again at %d dimensions, before this step.",
 			f.mods[0], t.mods[0], t.mods[0])}

@@ -90,10 +90,10 @@ describe("row vectors", () => {
 });
 
 test("an unknown class is refused", () => {
-  for (const valueClass of ["decimal", "uuid[][][]", "", "[]"]) {
+  for (const valueClass of ["point", "uuid[][][]", "", "[]"]) {
     expect(() => canonicalValue(valueClass, '"x"')).toThrow(UnknownClassError);
   }
-  expect(() => canonicalRow({ id: "decimal" }, '{"id":1}')).toThrow(UnknownClassError);
+  expect(() => canonicalRow({ id: "point" }, '{"id":1}')).toThrow(UnknownClassError);
 });
 
 test("input that is not one JSON value is refused", () => {
@@ -104,10 +104,11 @@ test("input that is not one JSON value is refused", () => {
 });
 
 // -0, which no Postgres rendering carries (to_jsonb writes 0) but a stored
-// JSON value can, is 0 in both numeric classes.
+// JSON value can, is 0 in numeric and decimal classes.
 test("negative zero is zero", () => {
   expect(canonicalValue("integer", "-0")).toBe("0");
   expect(canonicalValue("number", "-0")).toBe("0");
+  expect(canonicalValue("decimal", "-0")).toBe('"0"');
 });
 
 describe.skipIf(dsn === "")("renderings against Postgres", () => {

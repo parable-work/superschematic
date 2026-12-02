@@ -11,8 +11,9 @@ import (
 // The scalars of money (D48, amended): an amount in a currency's minor
 // units, and the currency's ISO 4217 code.
 const (
-	moneyScalar    = "Finance.Money"
-	currencyScalar = "Finance.Currency"
+	moneyScalar       = "Finance.Money"
+	signedMoneyScalar = "Finance.SignedMoney"
+	currencyScalar    = "Finance.Currency"
 )
 
 // moneyOf reports whether the crate formats an amount by its currency
@@ -49,10 +50,11 @@ type fieldCurrency struct {
 
 // currencyOf is the currency of field, an amount of owner, by its @display
 // currency (D48, amended): a code, or a sibling field, which must be one
-// of owner's own that holds a single text value. A Finance.Money field
-// without one takes owner's one Finance.Currency field, when owner has
-// exactly one. Without either, a Finance.Money field says why it shows as
-// a number; any other integer is a number with no word.
+// of owner's own that holds a single text value. A Finance.Money or
+// Finance.SignedMoney field without one takes owner's one Finance.Currency
+// field, when owner has exactly one. Without either, a Finance.Money or
+// Finance.SignedMoney field says why it shows as a number; any other
+// integer is a number with no word.
 func currencyOf(schemas schemaSet, owner *ir.TypeDef, field *ir.FieldDef) fieldCurrency {
 	if field.TypeRef.IsMap || schemas.leafOf(field.TypeRef.Name) != integerLeaf {
 		return fieldCurrency{}
@@ -68,7 +70,7 @@ func currencyOf(schemas schemaSet, owner *ir.TypeDef, field *ir.FieldDef) fieldC
 		}
 		return fieldCurrency{sibling: sibling}
 	}
-	if field.TypeRef.Name != moneyScalar {
+	if field.TypeRef.Name != moneyScalar && field.TypeRef.Name != signedMoneyScalar {
 		return fieldCurrency{}
 	}
 	var currencies []*ir.FieldDef
@@ -81,11 +83,11 @@ func currencyOf(schemas schemaSet, owner *ir.TypeDef, field *ir.FieldDef) fieldC
 	case 1:
 		return fieldCurrency{sibling: currencies[0]}
 	case 0:
-		return fieldCurrency{why: "it is Finance.Money, and names no currency: @display({ currency }) gives it one"}
+		return fieldCurrency{why: fmt.Sprintf("it is %s, and names no currency: @display({ currency }) gives it one", field.TypeRef.Name)}
 	}
 	names := make([]string, len(currencies))
 	for i, other := range currencies {
 		names[i] = other.Name
 	}
-	return fieldCurrency{why: fmt.Sprintf("it is Finance.Money, and its type has %d Finance.Currency fields (%s): @display({ currency: { field } }) names one", len(currencies), strings.Join(names, ", "))}
+	return fieldCurrency{why: fmt.Sprintf("it is %s, and its type has %d Finance.Currency fields (%s): @display({ currency: { field } }) names one", field.TypeRef.Name, len(currencies), strings.Join(names, ", "))}
 }

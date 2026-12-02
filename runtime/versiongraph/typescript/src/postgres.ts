@@ -388,10 +388,11 @@ function scanRelease(row: (string | null)[]): Release {
 
 /**
  * Turns a canonical value of a class into the JSON jsonb_populate_record
- * reads into the column: a UUID, or a list of them, hyphenated, and a
- * duration, or a list of them, as interval text. A json column and a list of
- * lists are JSONB and keep the canonical JSON, which is the schema
- * runtime's; every other class is already what Postgres reads.
+ * reads into the column: a UUID, or a list of them, hyphenated; a duration,
+ * or a list of them, as interval text; and a vector, or a list of them, as
+ * pgvector text ("[0.5,-1,2]"). A json column and a list of lists are JSONB
+ * and keep the canonical JSON, which is the schema runtime's; every other
+ * class is already what Postgres reads.
  */
 function inputValue(valueClass: string, value: JsonValue): string {
   const normalized = canonicalOf(valueClass, value);
@@ -400,6 +401,16 @@ function inputValue(valueClass: string, value: JsonValue): string {
   }
   const depth = valueClass.endsWith("[]") ? 1 : 0;
   const element = depth === 1 ? valueClass.slice(0, -2) : valueClass;
+  if (element === "vector") {
+    if (normalized === "null") {
+      return normalized;
+    }
+    if (depth === 0) {
+      return writeJsonString(normalized);
+    }
+    const items = parseJson(normalized) as JsonValue[];
+    return "[" + items.map((item) => writeJsonString(canonicalOf("vector", item))).join(",") + "]";
+  }
   let convert: (s: string) => string;
   if (element === "uuid") {
     convert = uuidHyphenated;

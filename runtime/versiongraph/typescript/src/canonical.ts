@@ -32,6 +32,8 @@ export const ElementClasses = [
   "duration",
   "enum",
   "json",
+  "decimal",
+  "vector",
 ] as const;
 
 /** A value its class's rule refuses, or a row that does not fit its columns. */
@@ -85,6 +87,8 @@ const rules: Record<string, Rule> = {
   duration: durationRule,
   enum: stringRule,
   json: jsonRule,
+  decimal: decimalRule,
+  vector: vectorRule,
 };
 
 function parseClass(valueClass: string): { rule: Rule; depth: number } {
@@ -292,6 +296,7 @@ function jsonRule(value: JsonValue): string {
 
 const integerPattern = /^-?(?:0|[1-9][0-9]*)$/;
 const numberPattern = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/;
+const decimalPattern = /^([+-]?)([0-9]+)(?:\.([0-9]+))?$/;
 
 /**
  * Keeps an integer's digits exactly, however wide: an optional minus and no
@@ -364,6 +369,72 @@ function numberRule(value: JsonValue): string {
     mantissa += "." + digits.slice(1);
   }
   return sign + mantissa + "e" + exponentSign + String(e);
+}
+
+/**
+ * Writes an exact decimal in plain notation as a JSON string: an optional `-`
+ * (never `+`, never `-0`), no leading zeros except a single `0`, and no
+ * trailing fraction zeros. Reads a JSON string (the schema runtime's form) or
+ * a plain JSON number (`to_jsonb` of `NUMERIC`).
+ */
+function decimalRule(value: JsonValue): string {
+  let text: string;
+  if (typeof value === "string") {
+    text = value;
+  } else if (value instanceof JsonNumber) {
+    text = value.text;
+  } else {
+    throw new RuleError(`${describe(value)} is not a decimal`);
+  }
+  const m = decimalPattern.exec(text);
+  if (m === null) {
+    throw new RuleError(`${JSON.stringify(text)} is not a decimal`);
+  }
+  const negative = m[1] === "-";
+  const whole = m[2]!.replace(/^0+/, "") || "0";
+  const frac = (m[3] ?? "").replace(/0+$/, "");
+  if (whole === "0" && frac === "") {
+    return '"0"';
+  }
+  const sign = negative ? "-" : "";
+  return frac === "" ? `"${sign}${whole}"` : `"${sign}${whole}.${frac}"`;
+}
+
+/**
+ * Writes a vector of finite numbers in the schema runtime's JSON array form
+ * (`[0.5,-1,2]`), each element formatted by numberRule. Reads a JSON array of
+ * numbers or pgvector's text string (`"[0.5,-1,2]"`).
+ */
+function vectorRule(value: JsonValue): string {
+  let items: JsonValue[];
+  if (Array.isArray(value)) {
+    items = value;
+  } else if (typeof value === "string") {
+    let decoded: JsonValue;
+    try {
+      decoded = parseJson(value);
+    } catch {
+      throw new RuleError(`${JSON.stringify(value)} is not a vector`);
+    }
+    if (!Array.isArray(decoded)) {
+      throw new RuleError(`${JSON.stringify(value)} is not a vector`);
+    }
+    items = decoded;
+  } else {
+    throw new RuleError(`${describe(value)} is not a vector`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < items.length; i++) {
+    try {
+      out.push(numberRule(items[i]!));
+    } catch (err) {
+      if (err instanceof RuleError) {
+        throw new RuleError(`element ${i}: ${err.message}`);
+      }
+      throw err;
+    }
+  }
+  return "[" + out.join(",") + "]";
 }
 
 const base62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";

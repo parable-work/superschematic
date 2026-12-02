@@ -2141,9 +2141,6 @@ func (w *walker) argumentFromParameter(p *astNode) (*ir.ArgumentDef, string, *Sc
 		if fd.ValidateUploadMaxBytes != nil {
 			return nil, "", errorAtNode(p, "Validate uploadMaxBytes is only valid on object fields")
 		}
-		if fd.ValidatePrecision != nil || fd.ValidateScale != nil || fd.ValidateDimensions != nil {
-			return nil, "", errorAtNode(p, "Validate precision, scale and dimensions bound a field of a type, not an operation's argument; take the value in a type's field (support for arguments follows)")
-		}
 		arg.ValueRules = fd.ValueRules
 	}
 	return arg, info.sortItem, nil

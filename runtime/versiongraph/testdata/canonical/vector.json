@@ -1,0 +1,74 @@
+{
+  "cases": [
+    {
+      "name": "pgvector text rendering",
+      "class": "vector",
+      "sql": "'[0.5,-1,2]'::text",
+      "postgres": "\"[0.5,-1,2]\"",
+      "canonical": "[0.5,-1,2]"
+    },
+    {
+      "name": "pgvector text normalizes elements as numbers",
+      "class": "vector",
+      "sql": "'[1.50,-0,1e-07]'::text",
+      "postgres": "\"[1.50,-0,1e-07]\"",
+      "canonical": "[1.5,0,1e-7]"
+    },
+    {
+      "name": "stored JSON array",
+      "class": "vector",
+      "sql": "'[0.5, -1, 2.50]'::jsonb",
+      "postgres": "[0.5, -1, 2.50]",
+      "canonical": "[0.5,-1,2.5]"
+    },
+    {
+      "name": "empty vector",
+      "class": "vector",
+      "sql": "'[]'::text",
+      "postgres": "\"[]\"",
+      "canonical": "[]"
+    },
+    {
+      "name": "null",
+      "class": "vector",
+      "sql": "NULL::text",
+      "postgres": "null",
+      "canonical": "null"
+    },
+    {
+      "name": "list",
+      "class": "vector[]",
+      "sql": "ARRAY['[0.5,-1]', '[1,2.5]']::text[]",
+      "postgres": "[\"[0.5,-1]\", \"[1,2.5]\"]",
+      "canonical": "[[0.5,-1],[1,2.5]]"
+    },
+    {
+      "name": "list of lists stored as JSON arrays",
+      "class": "vector[][]",
+      "sql": "'[[[0.5, -1], [1, 2.50]], []]'::jsonb",
+      "postgres": "[[[0.5, -1], [1, 2.50]], []]",
+      "canonical": "[[[0.5,-1],[1,2.5]],[]]"
+    },
+    {
+      "name": "refuses NaN in text",
+      "class": "vector",
+      "sql": "'[NaN,1]'::text",
+      "postgres": "\"[NaN,1]\"",
+      "error": "NaN is not a finite number"
+    },
+    {
+      "name": "refuses null element",
+      "class": "vector",
+      "sql": "'[1, null]'::jsonb",
+      "postgres": "[1, null]",
+      "error": "a vector element is a number"
+    },
+    {
+      "name": "refuses non-vector text",
+      "class": "vector",
+      "sql": "'not-a-vector'::text",
+      "postgres": "\"not-a-vector\"",
+      "error": "not a vector"
+    }
+  ]
+}

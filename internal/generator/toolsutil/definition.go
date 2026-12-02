@@ -95,6 +95,7 @@ func NewToolScalarArg(arg apigen.Param) ToolScalarArg {
 		IsArray:         arg.IsArray,
 		IsArrayOfArrays: arg.IsArrayOfArrays,
 		IsMap:           arg.IsMap,
+		ValueRules:      arg.ValueRules,
 		Reference:       arg.Reference,
 		Search:          arg.Search,
 		Description:     arg.Description,

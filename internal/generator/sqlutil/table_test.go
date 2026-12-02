@@ -9,6 +9,7 @@ import (
 
 	. "github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 const fixturesDir = "../../loader/tsreader/testdata/services"
@@ -400,5 +401,55 @@ func TestTablesOfModelsVectorsDecimalsAndSealedNames(t *testing.T) {
 	s := TableStatementsOf(chunk)
 	if s.Nearest != `SELECT %s, %s AS _distance FROM "NoteChunk"%s ORDER BY %s LIMIT %d` || s.LiveCondition != `"NoteChunk"."removedAt" IS NULL` {
 		t.Errorf("Chunk's nearest = %q, live condition %q", s.Nearest, s.LiveCondition)
+	}
+}
+
+func TestVectorArrayColumnDistinction(t *testing.T) {
+	if !IsVectorType("vector(3)") || IsVectorType("vector(3)[]") {
+		t.Error("IsVectorType must match vector(3) and reject vector(3)[]")
+	}
+	if !IsVectorArrayType("vector(3)[]") || IsVectorArrayType("vector(3)") {
+		t.Error("IsVectorArrayType must match vector(3)[] and reject vector(3)")
+	}
+	if VectorDimensions("vector(3)") != 3 || VectorDimensions("vector(3)[]") != 3 {
+		t.Error("VectorDimensions must return 3 for both vector(3) and vector(3)[]")
+	}
+	if SQLiteQueueRefusal("vector(3)") == "" || SQLiteQueueRefusal("vector(3)[]") == "" {
+		t.Error("SQLiteQueueRefusal must refuse both vector(3) and vector(3)[]")
+	}
+
+	dims := 3
+	schema := &ir.Schema{
+		Scalars: map[string]*ir.ScalarDef{
+			"Identity.UUID":     {Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, Format: "uuid", TypeMappings: map[string]string{"sql": "UUID"}},
+			ir.VectorScalarName: {Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"json_schema": ir.JSONSchemaArrayType}},
+		},
+		Types: map[string]*ir.TypeDef{
+			"Doc": {
+				Name: "Doc",
+				Role: ir.RoleDBTable,
+				Fields: []*ir.FieldDef{
+					{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Key: true, Required: true},
+					{Name: "primary", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+					{Name: "chunks", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+				},
+			},
+		},
+	}
+	models, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := &models[0]
+	if got := doc.Column("primary").Type; got != "vector(3)" {
+		t.Errorf("primary column type = %q, want vector(3)", got)
+	}
+	chunks := doc.Column("chunks")
+	if chunks.Type != "vector(3)[]" || !chunks.Class.Vector || !chunks.IsArray() || chunks.Filter != FilterNone {
+		t.Errorf("chunks column = %+v, want vector(3)[] with Vector=true, IsArray=true, FilterNone", chunks)
+	}
+	vectors := doc.VectorColumns()
+	if len(vectors) != 1 || vectors[0].Name != "primary" {
+		t.Errorf("VectorColumns() = %+v, want only primary (excluding vector(n)[])", vectors)
 	}
 }

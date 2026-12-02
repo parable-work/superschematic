@@ -34,10 +34,13 @@ pub const TIME: &str = "time";
 pub const DURATION: &str = "duration";
 pub const ENUM: &str = "enum";
 pub const JSON: &str = "json";
+pub const DECIMAL: &str = "decimal";
+pub const VECTOR: &str = "vector";
 
 /// The element classes, each with its rule.
-pub const CLASSES: [&str; 11] = [
-    STRING, INTEGER, NUMBER, BOOLEAN, UUID, DATE_TIME, DATE, TIME, DURATION, ENUM, JSON,
+pub const CLASSES: [&str; 13] = [
+    STRING, INTEGER, NUMBER, BOOLEAN, UUID, DATE_TIME, DATE, TIME, DURATION, ENUM, JSON, DECIMAL,
+    VECTOR,
 ];
 
 /// A value its class's rule refuses, a row that does not fit its columns, or
@@ -108,6 +111,8 @@ fn rule_of(element: &str) -> Option<Rule> {
         TIME => temporal::time_rule,
         DURATION => temporal::duration_rule,
         JSON => json_rule,
+        DECIMAL => number::decimal_rule,
+        VECTOR => number::vector_rule,
         _ => return None,
     })
 }
@@ -409,12 +414,12 @@ mod tests {
 
     #[test]
     fn unknown_classes_are_refused() {
-        for class in ["decimal", "uuid[][][]", "", "[]"] {
+        for class in ["point", "uuid[][][]", "", "[]"] {
             let error = postgres(class, "\"x\"").expect_err(class);
             assert!(error.unknown_class, "{class}: {error}");
         }
         let columns: std::collections::BTreeMap<String, String> =
-            [("id".to_owned(), "decimal".to_owned())].into();
+            [("id".to_owned(), "point".to_owned())].into();
         let error = postgres_row(&columns, r#"{"id":1}"#).expect_err("unknown class");
         assert!(error.unknown_class, "{error}");
     }
@@ -429,12 +434,13 @@ mod tests {
     }
 
     /// -0, which no Postgres rendering carries (to_jsonb writes 0) but a
-    /// stored JSON value can, is 0 in both numeric classes.
+    /// stored JSON value can, is 0 in numeric and decimal classes.
     #[test]
     fn negative_zero_is_zero() {
         for class in [INTEGER, NUMBER] {
             assert_eq!(postgres(class, "-0").expect(class), "0");
         }
+        assert_eq!(postgres(DECIMAL, "-0").expect(DECIMAL), "\"0\"");
     }
 
     #[test]

@@ -960,7 +960,7 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 	if compare := c.CompareAs(); compare != "%s" {
 		column.Compare = compare
 	}
-	if cl.Vector {
+	if cl.Vector && !c.IsArray() {
 		column.Dimensions = sqlutil.VectorDimensions(c.Type)
 	}
 	// A list of a JSON scalar is a native JSONB[]: each element JSON.

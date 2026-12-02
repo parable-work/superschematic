@@ -1045,8 +1045,8 @@ page. An item's page shows a section's table with none.
 A field that holds an amount in a currency's minor units says which
 currency with `@display({ currency })` ([D48](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md)):
 a code, `"GBP"`, or another field of the same type, `{ field: "currency" }`.
-A `Finance.Money` field without it takes its type's one `Finance.Currency`
-field, when the type has exactly one.
+A `Finance.Money` or `Finance.SignedMoney` field without it takes its
+type's one `Finance.Currency` field, when the type has exactly one.
 
 A display component shows the amount as
 `<data value="450">GBP 4.50</data>`: the code, a space, `-` for a

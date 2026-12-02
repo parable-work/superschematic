@@ -139,6 +139,14 @@ type SDKOutput struct {
 	// are sent as text; namespaces/validation.go then carries the
 	// checkQueryListItem helper.
 	ChecksQueryListItems bool
+	// HasDecimalArgRules reports whether an endpoint argument declares
+	// precision/scale rules; namespaces/validation.go then carries
+	// checkDecimalDigits.
+	HasDecimalArgRules bool
+	// HasVectorArgRules reports whether an endpoint argument declares
+	// dimensions rules; namespaces/validation.go then carries
+	// checkVectorDimensions.
+	HasVectorArgRules bool
 	// HasPathParams reports whether an endpoint's path takes a value;
 	// namespaces/common.go then carries the pathSegment helper that
 	// encodes it.
@@ -379,7 +387,7 @@ func (p QueryParam) HasItemRules() bool {
 		return false
 	}
 	if p.ItemIsText {
-		return p.HasText() || !p.IsGoPrimitive
+		return p.HasText() || p.HasDecimal() || !p.IsGoPrimitive
 	}
 	return p.HasRange()
 }
@@ -652,7 +660,21 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 				output.ValidatesListElements = true
 			}
 		}
+		for _, arg := range converted.ScalarArgs {
+			if arg.ValidatePrecision != nil {
+				output.HasDecimalArgRules = true
+			}
+			if arg.ValidateDimensions != nil {
+				output.HasVectorArgRules = true
+			}
+		}
 		for _, param := range converted.QueryParams {
+			if param.ValidatePrecision != nil {
+				output.HasDecimalArgRules = true
+			}
+			if param.ValidateDimensions != nil {
+				output.HasVectorArgRules = true
+			}
 			if !param.IsArray {
 				continue
 			}

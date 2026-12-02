@@ -77,6 +77,9 @@ export interface ParamSpec {
   readonly listMin?: number;
   readonly listMax?: number;
   readonly pattern?: string;
+  readonly precision?: number;
+  readonly scale?: number;
+  readonly dimensions?: number;
   /** Kind 'object': the generated strict parser of the type (parse<T>FromJSON over parse<T>Json). */
   readonly parse?: (value: unknown) => unknown;
   /** The constraints of the parameter's scalar type, checked on every value before the argument's own. */
@@ -209,6 +212,9 @@ function matchesScalarPattern(pattern: string, value: string): boolean {
   }
 }
 
+/** A Generic.Decimal's text, trimmed: an optional sign, integer digits, and optional fraction digits. */
+const DECIMAL_TEXT = /^[+-]?([0-9]+)(?:\.([0-9]+))?$/;
+
 /** A scalar's lengths and pattern, then the argument's own constraints. */
 function checkString(location: ParamLocation, spec: ParamSpec, value: string, path?: string): string {
   const scalar = spec.scalar;
@@ -233,6 +239,19 @@ function checkString(location: ParamLocation, spec: ParamSpec, value: string, pa
   }
   if (spec.pattern && !new RegExp(spec.pattern, 'u').test(value)) {
     refuseAt(location, spec, path, 'pattern', 'does not match the required pattern');
+  }
+  if (spec.precision !== undefined) {
+    const match = DECIMAL_TEXT.exec(value.trim());
+    if (match) {
+      const scale = spec.scale ?? 0;
+      const integerDigits = spec.precision - scale;
+      if (match[1].replace(/^0+/, '').length > integerDigits) {
+        refuseAt(location, spec, path, 'precision', `must have at most ${integerDigits} digits before the decimal point`);
+      }
+      if ((match[2] ?? '').replace(/0+$/, '').length > scale) {
+        refuseAt(location, spec, path, 'scale', `must have at most ${scale} digits after the decimal point`);
+      }
+    }
   }
   return value;
 }
@@ -330,6 +349,9 @@ function decodeJsonValue(location: ParamLocation, spec: ParamSpec, item: unknown
       return item;
     case 'jsonArray':
       if (!Array.isArray(item)) refuseAt(location, spec, path, 'type', 'expected an array');
+      if (spec.dimensions !== undefined && item.length !== spec.dimensions) {
+        refuseAt(location, spec, path, 'dimensions', `must have exactly ${spec.dimensions} dimensions`);
+      }
       return item;
     case 'integer':
       if (typeof item !== 'number' || !Number.isInteger(item)) refuseAt(location, spec, path, 'type', 'expected an integer');

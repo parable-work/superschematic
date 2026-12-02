@@ -157,10 +157,12 @@ pub enum Element {
     Duration,
     Enum,
     Json,
+    Decimal,
+    Vector,
 }
 
 impl Element {
-    const ALL: [(Element, &'static str); 11] = [
+    const ALL: [(Element, &'static str); 13] = [
         (Element::String, "string"),
         (Element::Integer, "integer"),
         (Element::Number, "number"),
@@ -172,6 +174,8 @@ impl Element {
         (Element::Duration, "duration"),
         (Element::Enum, "enum"),
         (Element::Json, "json"),
+        (Element::Decimal, "decimal"),
+        (Element::Vector, "vector"),
     ];
 }
 

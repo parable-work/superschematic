@@ -16,6 +16,7 @@ import {
 } from './queue-core.js';
 import { sqliteEnqueueOf, sqliteQueue } from './queue-sqlite.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
+import { decimalText, vectorText } from './pgcodec.js';
 import { intervalText, pointText } from './pgtext.js';
 import type { WorkerMessage, WorkerQueue } from './worker.js';
 
@@ -156,11 +157,13 @@ function postgresEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, m
   return { text, values, delay };
 }
 
-/** What a member a message sets writes to its column on Postgres: its JSON text, a location's point or list of points, a duration's interval or list of intervals, or itself. */
+/** What a member a message sets writes to its column on Postgres: its JSON text, a location's point or list of points, a duration's interval or list of intervals, a decimal's canonical text, a vector's pgvector text, or itself. */
 function columnValue(value: unknown, field: QueueField): unknown {
   if (field.json) return JSON.stringify(value);
   if (field.point) return field.list ? mapList(value, pointText) : pointText(value);
   if (field.interval) return field.list ? mapList(value, intervalText) : intervalText(value);
+  if (field.numeric) return field.list ? mapList(value, decimalText) : decimalText(value);
+  if (field.vector) return field.list ? mapList(value, vectorText) : vectorText(value);
   // A UUID, hyphenated or base62, goes hyphenated, as Go and Rust send it.
   if (field.uuid) return field.list && Array.isArray(value) ? value.map(canonicalUUID) : canonicalUUID(value);
   return value;

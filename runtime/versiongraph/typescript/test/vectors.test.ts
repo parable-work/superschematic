@@ -221,6 +221,12 @@ const valueClass = literal<ValueClass>("ValueClass", {
   json: true,
   "json[]": true,
   "json[][]": true,
+  decimal: true,
+  "decimal[]": true,
+  "decimal[][]": true,
+  vector: true,
+  "vector[]": true,
+  "vector[][]": true,
 });
 
 const parentEdge = decoder<ParentEdge>("ParentEdge", { key: req(same), kind: req(same) });

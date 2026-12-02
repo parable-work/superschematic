@@ -65,7 +65,7 @@ use crate::error::chain;
 #[cfg(feature = "postgres")]
 use crate::postgres::Pool;
 #[cfg(feature = "postgres")]
-use codec::{is_json, param_text, Column, Text};
+use codec::{is_json, param_text_for, Column, DecimalColumn, Text};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{enqueue_sqlite, enqueue_sqlite_in, SqliteQueue};
 
@@ -261,12 +261,24 @@ pub struct QueueDefinition {
     /// Message field names declaring `Default<T, "now">`, parsed from each
     /// descriptor field's `defaultNow` flag (#667).
     default_now_fields: std::collections::BTreeSet<String>,
+    /// Message field names holding a `NUMERIC` decimal (`Generic.Decimal`),
+    /// parsed from each descriptor field's `numeric` flag (#662).
+    numeric_fields: std::collections::BTreeSet<String>,
+    /// Message field names holding a pgvector `vector(n)` (`Embedding.Vector`),
+    /// parsed from each descriptor field's `vector` and `dimensions` flags (#662).
+    vector_fields: std::collections::BTreeMap<String, Option<usize>>,
 }
 
 #[derive(Deserialize)]
 struct WireQueueField {
     #[serde(default, rename = "defaultNow")]
     default_now: bool,
+    #[serde(default)]
+    numeric: bool,
+    #[serde(default)]
+    vector: bool,
+    #[serde(default)]
+    dimensions: Option<usize>,
     #[serde(flatten)]
     field: QueueField,
 }
@@ -294,12 +306,20 @@ struct WireQueueDefinition {
 impl From<WireQueueDefinition> for QueueDefinition {
     fn from(wire: WireQueueDefinition) -> Self {
         let mut default_now_fields = std::collections::BTreeSet::new();
+        let mut numeric_fields = std::collections::BTreeSet::new();
+        let mut vector_fields = std::collections::BTreeMap::new();
         let fields = wire
             .fields
             .into_iter()
             .map(|wf| {
                 if wf.default_now {
                     default_now_fields.insert(wf.field.name.clone());
+                }
+                if wf.numeric {
+                    numeric_fields.insert(wf.field.name.clone());
+                }
+                if wf.vector {
+                    vector_fields.insert(wf.field.name.clone(), wf.dimensions);
                 }
                 wf.field
             })
@@ -318,6 +338,8 @@ impl From<WireQueueDefinition> for QueueDefinition {
             sqlite_statements: wire.sqlite_statements,
             sqlite_at_statements: wire.sqlite_at_statements,
             default_now_fields,
+            numeric_fields,
+            vector_fields,
         }
     }
 }
@@ -326,6 +348,23 @@ impl QueueDefinition {
     /// Reports whether the named message field declares `Default<T, "now">`.
     pub fn field_defaults_to_now(&self, field_name: &str) -> bool {
         self.default_now_fields.contains(field_name)
+    }
+
+    /// Reports whether the named message field holds a `NUMERIC` decimal
+    /// (`Generic.Decimal`).
+    pub fn field_is_numeric(&self, field_name: &str) -> bool {
+        self.numeric_fields.contains(field_name)
+    }
+
+    /// Reports whether the named message field holds a pgvector `vector(n)`
+    /// (`Embedding.Vector`).
+    pub fn field_is_vector(&self, field_name: &str) -> bool {
+        self.vector_fields.contains_key(field_name)
+    }
+
+    /// Returns the declared dimensions of a vector message field, when set.
+    pub fn field_vector_dimensions(&self, field_name: &str) -> Option<usize> {
+        self.vector_fields.get(field_name).copied().flatten()
     }
 
     /// Reads a descriptor: the JSON a Rust types crate's `queues.rs` holds.
@@ -491,6 +530,53 @@ fn key_held(err: &tokio_postgres::Error) -> bool {
     err.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+/// Validates and canonicalizes a finite plain-notation decimal string
+/// (`Generic.Decimal`), matching superscalar's canonical form: optional leading
+/// `-` (omitted for zero), no `+`, no leading zeros before the decimal point
+/// except a single `0`, no trailing zeros after the decimal point, and no
+/// scientific notation, `NaN`, or infinities.
+pub(crate) fn canonical_decimal(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("decimal must not be empty".to_string());
+    }
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let (integer, fraction) = match unsigned.split_once('.') {
+        Some((whole, frac)) => {
+            if whole.is_empty()
+                || frac.is_empty()
+                || !whole.bytes().all(|b| b.is_ascii_digit())
+                || !frac.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(format!("{input:?} is no decimal"));
+            }
+            (whole, frac)
+        }
+        None => {
+            if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("{input:?} is no decimal"));
+            }
+            (unsigned, "")
+        }
+    };
+    let integer = integer.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let mut out = String::with_capacity(trimmed.len() + 1);
+    if negative && !(integer.is_empty() && fraction.is_empty()) {
+        out.push('-');
+    }
+    out.push_str(if integer.is_empty() { "0" } else { integer });
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    Ok(out)
+}
+
 /// Whether a message leaves a member unset: absent or null, or an enum
 /// with a default or a `Default<T, "now">` field set to the empty string,
 /// as Go reads its zero value.
@@ -647,9 +733,14 @@ where
         params.push(Text::of(delay.as_secs_f64()));
     }
     for ((field, value), ty) in fields.iter().zip(statement.params().iter().skip(offset)) {
-        let text = param_text(value, ty, field.json).map_err(|err| {
-            QueueError::Failed(format!("{}: field {}: {err}", context(), field.name))
-        })?;
+        let text = param_text_for(
+            value,
+            ty,
+            field.json,
+            queue.field_is_numeric(&field.name),
+            queue.field_is_vector(&field.name),
+        )
+        .map_err(|err| QueueError::Failed(format!("{}: field {}: {err}", context(), field.name)))?;
         params.push(Text(text));
     }
     if let Some(tp) = traceparent {
@@ -790,6 +881,17 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             |what: String| QueueError::Failed(format!("message {id} of {table}: {what}"));
         let mut members = Map::new();
         for (i, field) in self.definition.fields.iter().enumerate() {
+            if !field.json && self.definition.field_is_numeric(&field.name) {
+                let column: Option<DecimalColumn> = row.try_get(3 + i).map_err(|err| {
+                    message_error(format!("field {}: {}", field.name, chain(&err)))
+                })?;
+                if let Some(DecimalColumn(value)) = column {
+                    if !value.is_null() {
+                        members.insert(field.name.clone(), value);
+                    }
+                }
+                continue;
+            }
             let column: Option<Column> = row
                 .try_get(3 + i)
                 .map_err(|err| message_error(format!("field {}: {}", field.name, chain(&err))))?;
@@ -1214,6 +1316,17 @@ mod tests {
         let parsed = QueueDefinition::parse(&stamped).unwrap();
         assert!(parsed.field_defaults_to_now("sentAt"));
         assert!(!parsed.field_defaults_to_now("priority"));
+
+        let numeric_and_vec = DESCRIPTOR.replace(
+            r#"{ "name": "sentAt", "column": "sent_at" }"#,
+            r#"{ "name": "rate", "column": "rate", "numeric": true }, { "name": "embedding", "column": "embedding", "vector": true, "dimensions": 3 }"#,
+        );
+        let parsed = QueueDefinition::parse(&numeric_and_vec).unwrap();
+        assert!(parsed.field_is_numeric("rate"));
+        assert!(!parsed.field_is_numeric("embedding"));
+        assert!(parsed.field_is_vector("embedding"));
+        assert_eq!(parsed.field_vector_dimensions("embedding"), Some(3));
+        assert!(!parsed.field_is_vector("rate"));
     }
 
     #[cfg(any(feature = "postgres", feature = "sqlite"))]

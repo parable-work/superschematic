@@ -356,9 +356,15 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 			}
 			{{- else if eq $next "if"}}
 			validateListElement(queryParamValidationErrors, itemPath, &item)
+			{{- if .ValidatePrecision}}
+			checkDecimalDigits(queryParamValidationErrors, itemPath, itemText, {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+			{{- end}}
 			{{- else}}
 			} else {
 				validateListElement(queryParamValidationErrors, itemPath, &item)
+				{{- if .ValidatePrecision}}
+				checkDecimalDigits(queryParamValidationErrors, itemPath, itemText, {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+				{{- end}}
 			}
 			{{- end}}
 			{{- end}}
@@ -398,6 +404,9 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 			if len(queryParamFieldErrors) > 0 {
 				queryParamValidationErrors.SetFieldErrors("{{.Name}}", queryParamFieldErrors)
 			}
+			{{- if .ValidatePrecision}}
+			checkDecimalDigits(queryParamValidationErrors, "{{.Name}}", string(queryParamValue), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+			{{- end}}
 		}
 		{{- else}}
 		queryParamValue := query.{{.GoName}}
@@ -431,6 +440,9 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 		if len(queryParamFieldErrors) > 0 {
 			queryParamValidationErrors.SetFieldErrors("{{.Name}}", queryParamFieldErrors)
 		}
+		{{- if .ValidatePrecision}}
+		checkDecimalDigits(queryParamValidationErrors, "{{.Name}}", string(queryParamValue), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+		{{- end}}
 		{{- end}}
 		{{- end}}
 		{{- end}}
@@ -589,15 +601,43 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 	{{- end}}
 	for _, elem := range input.{{.GoName}} {
 		appendRequiredScalarValidationErrors(validationErrors, "{{.Name}}", any(elem))
+		{{- if .ValidatePrecision}}
+		checkDecimalDigits(validationErrors, "{{.Name}}", string(elem), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+		{{- end}}
+		{{- if .ValidateDimensions}}
+		checkVectorDimensions(validationErrors, "{{.Name}}", len(elem), {{.ValidateDimensions}})
+		{{- end}}
 	}
 	{{- else if .Pointer}}
 	if input.{{.GoName}} != nil {
 		appendScalarValidationErrors(validationErrors, "{{.Name}}", any(*input.{{.GoName}}))
+		{{- if .ValidatePrecision}}
+		checkDecimalDigits(validationErrors, "{{.Name}}", string(*input.{{.GoName}}), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+		{{- end}}
+		{{- if .ValidateDimensions}}
+		checkVectorDimensions(validationErrors, "{{.Name}}", len(*input.{{.GoName}}), {{.ValidateDimensions}})
+		{{- end}}
 	}
 	{{- else if .Required}}
 	appendRequiredScalarValidationErrors(validationErrors, "{{.Name}}", any(input.{{.GoName}}))
+	{{- if .ValidatePrecision}}
+	checkDecimalDigits(validationErrors, "{{.Name}}", string(input.{{.GoName}}), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+	{{- end}}
+	{{- if .ValidateDimensions}}
+	checkVectorDimensions(validationErrors, "{{.Name}}", len(input.{{.GoName}}), {{.ValidateDimensions}})
+	{{- end}}
 	{{- else}}
 	appendScalarValidationErrors(validationErrors, "{{.Name}}", any(input.{{.GoName}}))
+	{{- if .ValidatePrecision}}
+	if string(input.{{.GoName}}) != "" {
+		checkDecimalDigits(validationErrors, "{{.Name}}", string(input.{{.GoName}}), {{.DecimalIntegerDigits}}, {{.DecimalScale}})
+	}
+	{{- end}}
+	{{- if .ValidateDimensions}}
+	if input.{{.GoName}} != nil {
+		checkVectorDimensions(validationErrors, "{{.Name}}", len(input.{{.GoName}}), {{.ValidateDimensions}})
+	}
+	{{- end}}
 	{{- end}}
 	{{- end}}
 	{{- end}}

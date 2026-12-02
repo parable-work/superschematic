@@ -684,3 +684,39 @@ describe('permission gate', () => {
     expect(() => authorize(root, auth, rootCoversAll)).not.toThrow();
   });
 });
+
+describe('decimal digit and vector dimension parameter rules', () => {
+  test('checks precision and scale on decimal string parameters', () => {
+    const rate = { name: 'rate', kind: 'string' as const, required: true, precision: 5, scale: 2 };
+    expect(decodeJsonParam('body', rate, '+000123.4500')).toBe('+000123.4500');
+    expect(() => decodeJsonParam('body', rate, '1234.50')).toThrow(
+      expect.objectContaining({
+        status: 400,
+        details: expect.objectContaining({
+          errors: [{ validator: 'precision', message: 'must have at most 3 digits before the decimal point' }],
+        }),
+      })
+    );
+    expect(() => decodeJsonParam('body', rate, '12.345')).toThrow(
+      expect.objectContaining({
+        status: 400,
+        details: expect.objectContaining({
+          errors: [{ validator: 'scale', message: 'must have at most 2 digits after the decimal point' }],
+        }),
+      })
+    );
+  });
+
+  test('checks dimensions on jsonArray vector parameters', () => {
+    const vec = { name: 'embedding', kind: 'jsonArray' as const, required: true, dimensions: 3 };
+    expect(decodeJsonParam('body', vec, [0.1, 0.2, 0.3])).toEqual([0.1, 0.2, 0.3]);
+    expect(() => decodeJsonParam('body', vec, [0.1, 0.2])).toThrow(
+      expect.objectContaining({
+        status: 400,
+        details: expect.objectContaining({
+          errors: [{ validator: 'dimensions', message: 'must have exactly 3 dimensions' }],
+        }),
+      })
+    );
+  });
+});

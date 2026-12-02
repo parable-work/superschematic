@@ -76,6 +76,7 @@ type SQLiteQueueField struct {
 	Timestamp  bool
 	Boolean    bool
 	Interval   bool
+	Numeric    bool
 }
 
 // queuesOf reads the schema's queues, sorted by name. It refuses a field
@@ -117,11 +118,11 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				return nil, fmt.Errorf("queue %s: field %s is a list of Generic.JSON values, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name)
 			}
 			q.Fields = append(q.Fields, field)
-			sqlType := sqlTypes[f.TypeRef.Name]
+			colType := sqlutil.ColumnType(schema, f, sqlTypes)
 			kind := ""
 			if !field.IsJSONField {
-				kind = sqlutil.QueueKindOf(sqlType)
-				if refusal := sqlutil.SQLiteQueueRefusal(sqlType); refusal != "" && q.SQLiteUnsupported == "" {
+				kind = sqlutil.QueueKindOf(colType)
+				if refusal := sqlutil.SQLiteQueueRefusal(colType); refusal != "" && q.SQLiteUnsupported == "" {
 					q.SQLiteUnsupported = fmt.Sprintf("field %s %s", f.Name, refusal)
 				}
 			}
@@ -136,6 +137,7 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				Timestamp:  kind == sqlutil.QueueKindTimestamp,
 				Boolean:    kind == sqlutil.QueueKindBoolean,
 				Interval:   field.IsInterval || field.IsIntervalList,
+				Numeric:    field.IsDecimal,
 			})
 		}
 		columns := make([]string, len(q.Fields))
@@ -205,6 +207,8 @@ func (f Field) QueueScanTemp() string {
 		return "[]byte"
 	case f.ScansElementPointers():
 		return "[]*" + f.ListElementScanType()
+	case f.IsVector || f.IsVectorList:
+		return ""
 	case f.IsGeoPointList:
 		return "[]pgtype.Point"
 	case f.IsGeoPoint:

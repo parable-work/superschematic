@@ -198,3 +198,127 @@ func TestQueuesHoldALocationAndADuration(t *testing.T) {
 		t.Errorf("Generate with Generic.JSON[] = %v, want refusal", err)
 	}
 }
+
+// TestQueuesHoldDecimalsAndVectors checks that @queue messages carry
+// Generic.Decimal (both Postgres and SQLite) and Embedding.Vector /
+// Embedding.Vector[] (Postgres with vector helpers in nearest.go, and refused
+// on SQLite).
+func TestQueuesHoldDecimalsAndVectors(t *testing.T) {
+	dims := 3
+	schema := ir.NewSchema("vec-queue-db", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{
+		Name:              "Identity.UUID",
+		LanguagePrimitive: ir.LanguageString,
+		TypeMappings:      map[string]string{"sql": "UUID"},
+	}
+	schema.Scalars["Generic.Decimal"] = &ir.ScalarDef{
+		Name:              "Generic.Decimal",
+		LanguagePrimitive: ir.LanguageString,
+		TypeMappings:      map[string]string{"sql": "NUMERIC"},
+	}
+	schema.Scalars["Embedding.Vector"] = &ir.ScalarDef{
+		Name:              "Embedding.Vector",
+		LanguagePrimitive: ir.LanguageString,
+		TypeMappings:      map[string]string{"json_schema": "array"},
+	}
+	schema.Types["PriceQuoted"] = &ir.TypeDef{
+		Name:  "PriceQuoted",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "rate", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}, Required: true},
+			{Name: "limit", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}},
+			{Name: "tiers", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true}, Required: true},
+		},
+	}
+	schema.Types["EmbedJob"] = &ir.TypeDef{
+		Name:  "EmbedJob",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "rate", TypeRef: ir.TypeRef{Name: "Generic.Decimal"}, Required: true},
+			{Name: "embedding", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, Required: true, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+			{Name: "alt", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+			{Name: "chunks", TypeRef: ir.TypeRef{Name: "Embedding.Vector", IsArray: true}, Required: true, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+		},
+	}
+
+	output, err := Generate(schema, Options{
+		SchemaName:  "vec-queue-db",
+		ModulePath:  "example.com/schemas/orm/vec-queue-db",
+		TypesModule: "example.com/schemas/types/go/vec-queue-db",
+		SQLite:      true,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.HasVectors || output.HasNearest || !output.HasVectorLists {
+		t.Fatalf("flags: HasVectors=%v HasNearest=%v HasVectorLists=%v; want true, false, true",
+			output.HasVectors, output.HasNearest, output.HasVectorLists)
+	}
+	byName := make(map[string]Queue, len(output.Queues))
+	for _, q := range output.Queues {
+		byName[q.Name] = q
+	}
+	price := byName["PriceQuoted"]
+	if price.SQLiteStatements == nil || price.SQLiteUnsupported != "" {
+		t.Fatalf("PriceQuoted on SQLite: statements=%v unsupported=%q; want supported", price.SQLiteStatements, price.SQLiteUnsupported)
+	}
+	for _, sf := range price.SQLiteFields {
+		if !sf.Numeric {
+			t.Errorf("PriceQuoted SQLite field %s = %+v; want Numeric=true", sf.Name, sf)
+		}
+	}
+	embed := byName["EmbedJob"]
+	if embed.SQLiteStatements != nil || !strings.Contains(embed.SQLiteUnsupported, "VECTOR") {
+		t.Fatalf("EmbedJob on SQLite: statements=%v unsupported=%q; want VECTOR refusal", embed.SQLiteStatements, embed.SQLiteUnsupported)
+	}
+
+	dir := t.TempDir()
+	gen := codegen.NewFileGenerator(templatesFS, templateFuncs())
+	for tmpl, file := range map[string]string{
+		"queues.tmpl":        "queues.go",
+		"queues_sqlite.tmpl": "queues_sqlite.go",
+		"nearest.tmpl":       "nearest.go",
+	} {
+		if err := generateFile(gen, tmpl, filepath.Join(dir, file), output); err != nil {
+			t.Fatalf("render %s: %v", file, err)
+		}
+	}
+	queuesGo, err := os.ReadFile(filepath.Join(dir, "queues.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snippet := range []string{
+		"values = append(values, vectorValue(msg.Embedding))",
+		"values = append(values, vectorValue(*msg.Alt))",
+		"values = append(values, vectorListValue(msg.Chunks))",
+		"vectorScanner{&msg.Embedding}",
+		"vectorPtrScanner{&msg.Alt}",
+		`vectorListScanner{field: "chunks", dst: &msg.Chunks}`,
+	} {
+		if !strings.Contains(string(queuesGo), snippet) {
+			t.Errorf("queues.go lacks %q", snippet)
+		}
+	}
+	nearestGo, err := os.ReadFile(filepath.Join(dir, "nearest.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(nearestGo), `"context"`) || strings.Contains(string(nearestGo), `pgx/v5`) {
+		t.Errorf("nearest.go without table vectors should not import context or pgx:\n%s", nearestGo)
+	}
+	for _, snippet := range []string{"func vectorValue(", "func vectorListValue(", "func parseVectorArrayText("} {
+		if !strings.Contains(string(nearestGo), snippet) {
+			t.Errorf("nearest.go lacks %q", snippet)
+		}
+	}
+	sqliteGo, err := os.ReadFile(filepath.Join(dir, "queues_sqlite.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sqliteGo), `{name: "rate", column: `+"`rate`"+`, numeric: true}`) {
+		t.Errorf("queues_sqlite.go lacks numeric mark:\n%s", sqliteGo)
+	}
+}

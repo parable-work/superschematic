@@ -25,7 +25,9 @@ export type ElementClass =
   | "time"
   | "duration"
   | "enum"
-  | "json";
+  | "json"
+  | "decimal"
+  | "vector";
 
 /**
  * A column's value class: an element class, a list of one (`[]`) or a list

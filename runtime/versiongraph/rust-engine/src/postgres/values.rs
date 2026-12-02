@@ -30,13 +30,14 @@ pub(super) fn optional_canonical_uuid(text: &str) -> Result<Option<String>, Erro
 }
 
 /// Turns a canonical value of `class` into the JSON `jsonb_populate_record`
-/// reads into the column: a UUID, or a list of them, hyphenated, and a
-/// duration, or a list of them, as interval text. A json column and a list
-/// of lists are JSONB and keep the canonical JSON, which is the schema
-/// runtime's; every other class is already what Postgres reads.
+/// reads into the column: a UUID, or a list of them, hyphenated; a duration,
+/// or a list of them, as interval text; and a vector, or a list of them, as
+/// pgvector text (`"[0.5,-1,2]"`). A json column and a list of lists are JSONB
+/// and keep the canonical JSON, which is the schema runtime's; every other
+/// class is already what Postgres reads.
 pub(super) fn input_value(class: &str, value: &Value) -> Result<Value, Error> {
-    let normalized = canonical::postgres_value(class, value)?;
-    let normalized: Value = serde_json::from_str(&normalized)
+    let normalized_text = canonical::postgres_value(class, value)?;
+    let normalized: Value = serde_json::from_str(&normalized_text)
         .map_err(|e| Error::Invalid(format!("reread a canonical value: {e}")))?;
     if class.ends_with("[][]") {
         return Ok(normalized);
@@ -45,6 +46,22 @@ pub(super) fn input_value(class: &str, value: &Value) -> Result<Value, Error> {
         Some(element) => (element, true),
         None => (class, false),
     };
+    if element == canonical::VECTOR {
+        return match normalized {
+            Value::Null => Ok(Value::Null),
+            Value::Array(_) if !list => Ok(Value::String(normalized_text)),
+            Value::Array(items) if list => items
+                .into_iter()
+                .map(|item| {
+                    canonical::postgres_value(canonical::VECTOR, &item)
+                        .map(Value::String)
+                        .map_err(Error::from)
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            other => Err(Error::Invalid(format!("{other} is not a {class}"))),
+        };
+    }
     let convert: fn(&str) -> Result<String, Error> = match element {
         canonical::UUID => uuid_text,
         canonical::DURATION => interval_text,
@@ -135,6 +152,32 @@ mod tests {
                 "uuid[][]",
                 serde_json::json!([["0"]]),
                 serde_json::json!([["0"]]),
+            ),
+            (
+                "decimal",
+                serde_json::json!("19.90"),
+                serde_json::json!("19.9"),
+            ),
+            (
+                "decimal[]",
+                serde_json::json!(["19.90", "0.00"]),
+                serde_json::json!(["19.9", "0"]),
+            ),
+            (
+                "vector",
+                serde_json::json!([0.5, -1, 2.5]),
+                serde_json::json!("[0.5,-1,2.5]"),
+            ),
+            (
+                "vector[]",
+                serde_json::json!([[0.5, -1], [1, 2.5]]),
+                serde_json::json!(["[0.5,-1]", "[1,2.5]"]),
+            ),
+            ("vector", Value::Null, Value::Null),
+            (
+                "vector[][]",
+                serde_json::json!([[[0.5, -1]]]),
+                serde_json::json!([[[0.5, -1]]]),
             ),
         ];
         for (class, value, want) in cases {

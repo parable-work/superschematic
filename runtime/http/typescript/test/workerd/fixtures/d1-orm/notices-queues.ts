@@ -49,6 +49,12 @@ export interface QueueField {
   readonly timestamp?: boolean;
   /** The column, or each element of its list, holds a boolean, 1 or 0 in a column on SQLite. */
   readonly boolean?: boolean;
+  /** The column, or each element of its list, is a NUMERIC, a Generic.Decimal's canonical text. */
+  readonly numeric?: boolean;
+  /** The column, or each element of its list, is pgvector's vector(n), a list of numbers written as [0.5,-1]. */
+  readonly vector?: boolean;
+  /** The dimensions of a vector(n) or vector(n)[] column. */
+  readonly dimensions?: number;
 }
 
 /**

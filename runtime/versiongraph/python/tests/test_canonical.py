@@ -19,9 +19,11 @@ from superschematic_versiongraph.canonical import (
     canonical_value,
     duration_nanos,
     format_duration,
+    postgres_input,
     uuid_canonical,
     uuid_hyphenated,
 )
+from superschematic_versiongraph.exactjson import loads as exact_loads
 
 VECTORS = TESTDATA / "canonical"
 
@@ -49,7 +51,7 @@ def test_every_element_class_has_a_value_a_list_a_null_and_a_refused_vector() ->
         own = [c for c in VALUES if c["class"].replace("[]", "") == element]
         assert any(c["postgres"] == "null" for c in own), element
         assert any("error" in c for c in own), element
-    for element in ("string", "integer", "number", "uuid", "dateTime", "duration", "json"):
+    for element in ("string", "integer", "number", "uuid", "dateTime", "duration", "json", "decimal", "vector"):
         assert element + "[][]" in seen, element
     assert ROWS
 
@@ -76,11 +78,11 @@ def test_row_vector(case: Dict[str, Any]) -> None:
 
 
 def test_an_unknown_class_is_refused() -> None:
-    for value_class in ("decimal", "uuid[][][]", "", "[]"):
+    for value_class in ("point", "uuid[][][]", "", "[]"):
         with pytest.raises(UnknownClassError):
             canonical_value(value_class, '"x"')
     with pytest.raises(UnknownClassError):
-        canonical_row({"id": "decimal"}, '{"id":1}')
+        canonical_row({"id": "point"}, '{"id":1}')
 
 
 def test_input_that_is_not_one_json_value_is_refused() -> None:
@@ -93,9 +95,19 @@ def test_input_that_is_not_one_json_value_is_refused() -> None:
 
 def test_negative_zero_is_zero() -> None:
     # -0, which no Postgres rendering carries (to_jsonb writes 0) but a stored
-    # JSON value can, is 0 in both numeric classes.
+    # JSON value can, is 0 in numeric and decimal classes.
     assert canonical_value("integer", "-0") == "0"
     assert canonical_value("number", "-0") == "0"
+    assert canonical_value("decimal", "-0") == '"0"'
+
+
+def test_postgres_input_decimal_and_vector() -> None:
+    assert postgres_input("decimal", exact_loads('"19.90"')) == '"19.9"'
+    assert postgres_input("decimal[]", exact_loads('["19.90", "0.00"]')) == '["19.9","0"]'
+    assert postgres_input("vector", exact_loads("[0.5, -1, 2.50]")) == '"[0.5,-1,2.5]"'
+    assert postgres_input("vector[]", exact_loads("[[0.5, -1], [1, 2.5]]")) == '["[0.5,-1]","[1,2.5]"]'
+    assert postgres_input("vector", None) == "null"
+    assert postgres_input("vector[][]", exact_loads("[[[0.5, -1]]]")) == "[[[0.5,-1]]]"
 
 
 def test_every_day_of_year_0_is_its_own_date_time() -> None:

@@ -218,18 +218,54 @@ func decode{{ .TypeName }}HistoryData(raw []byte) (*types.{{ .TypeName }}, error
 		if err := unmarshalHistoryDecimals(rawValue, &result.{{ toGoName .Name }}, {{ printf "%q" .Name }}); err != nil {
 			return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
 		}
+		{{- else if .IsVectorList }}
+		// to_jsonb writes a vector(n)[] as a JSON array of pgvector texts,
+		// ["[0.5,-1]"], and a version graph's row holds [[0.5,-1]] (D84).
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(rawValue, &rawItems); err != nil {
+			return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
+		}
+		if rawItems == nil {
+			result.{{ toGoName .Name }} = nil
+		} else {
+			vectors := make([]types.EmbeddingVector, len(rawItems))
+			for idx, rawItem := range rawItems {
+				if len(rawItem) == 0 || string(rawItem) == "null" {
+					return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %s[%d]: null element", {{ printf "%q" .Name }}, idx)
+				}
+				var text string
+				if err := json.Unmarshal(rawItem, &text); err == nil {
+					v, err := parseVectorText(text)
+					if err != nil {
+						return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %s[%d]: %w", {{ printf "%q" .Name }}, idx, err)
+					}
+					vectors[idx] = v
+				} else {
+					var v types.EmbeddingVector
+					if err := json.Unmarshal(rawItem, &v); err != nil {
+						return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %s[%d]: %w", {{ printf "%q" .Name }}, idx, err)
+					}
+					vectors[idx] = v
+				}
+			}
+			result.{{ toGoName .Name }} = vectors
+		}
 		{{- else if .NativeList }}
 		if err := unmarshalJSONListFieldValue(rawValue, &result.{{ toGoName .Name }}, {{ printf "%q" .Name }}, 1); err != nil {
 			return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
 		}
 		{{- else if .IsVector }}
-		// to_jsonb writes a vector as its text, "[0.5,-1]" (D84).
+		// to_jsonb writes a vector as its text, "[0.5,-1]", and a version
+		// graph's row holds [0.5,-1] (D84).
+		var vector types.EmbeddingVector
 		var text string
-		if err := json.Unmarshal(rawValue, &text); err != nil {
-			return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
-		}
-		vector, err := parseVectorText(text)
-		if err != nil {
+		if err := json.Unmarshal(rawValue, &text); err == nil {
+			parsed, err := parseVectorText(text)
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
+			}
+			vector = parsed
+		} else if err := json.Unmarshal(rawValue, &vector); err != nil {
 			return nil, fmt.Errorf("failed to decode history field {{ .DBName }}: %w", err)
 		}
 		{{- if .IsNullableScalar }}
@@ -320,7 +356,7 @@ var temp{{ toGoName $member.Field.Name }} []byte
 var temp{{ toGoName $member.Field.Name }} []*{{ $member.Field.ListElementScanType }}
 {{- else if $member.Field.IsGeoPointList }}
 var temp{{ toGoName $member.Field.Name }} []pgtype.Point
-{{- else if $member.Field.IsVector }}
+{{- else if or $member.Field.IsVector $member.Field.IsVectorList }}
 {{- else if $member.Field.IsGeoPoint }}
 var temp{{ toGoName $member.Field.Name }} pgtype.Point
 {{- else if and $member.Field.IsInterval $member.Field.IsNullableScalar }}
@@ -364,7 +400,7 @@ if err := {{ $member.Field.ListCopyCall (printf "temp%s" (toGoName $member.Field
 if err := {{ $member.Field.GeoPointListCopy (printf "temp%s" (toGoName $member.Field.Name)) (printf "&result.%s" (toGoName $member.Field.Name)) }}; err != nil {
 	return nil, fmt.Errorf("failed to decode field {{ $member.Field.Name }}: %w", err)
 }
-{{- else if $member.Field.IsVector }}
+{{- else if or $member.Field.IsVector $member.Field.IsVectorList }}
 {{- else if $member.Field.IsGeoPoint }}
 if temp{{ toGoName $member.Field.Name }}.Valid {
 	// A POINT is (x, y): x is the longitude and y the latitude.
@@ -439,7 +475,7 @@ if err := {{ $member.Field.ListCopyCall (printf "temp%s" (toGoName $member.Field
 if err := {{ $member.Field.GeoPointListCopy (printf "temp%s" (toGoName $member.Field.Name)) (printf "&entity.%s" (toGoName $member.Field.Name)) }}; err != nil {
 	return nil, fmt.Errorf("failed to decode field {{ $member.Field.Name }}: %w", err)
 }
-{{- else if $member.Field.IsVector }}
+{{- else if or $member.Field.IsVector $member.Field.IsVectorList }}
 {{- else if $member.Field.IsGeoPoint }}
 if temp{{ toGoName $member.Field.Name }}.Valid {
 	// A POINT is (x, y): x is the longitude and y the latitude.
@@ -492,6 +528,8 @@ if temp{{ toGoName $member.Field.Name }} != nil {
 &temp{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.IsGeoPointList }}
 &temp{{ toGoName $member.Field.Name }},
+{{- else if $member.Field.IsVectorList }}
+vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &result.{{ toGoName $member.Field.Name }}},
 {{- else if $member.Field.IsVector }}
 {{ if $member.Field.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $member.Field.Name }}},
 {{- else if $member.Field.IsGeoPoint }}
@@ -517,6 +555,8 @@ if temp{{ toGoName $member.Field.Name }} != nil {
 &temp{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.IsGeoPointList }}
 &temp{{ toGoName $member.Field.Name }},
+{{- else if $member.Field.IsVectorList }}
+vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &entity.{{ toGoName $member.Field.Name }}},
 {{- else if $member.Field.IsVector }}
 {{ if $member.Field.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&entity.{{ toGoName $member.Field.Name }}},
 {{- else if $member.Field.IsGeoPoint }}
@@ -540,7 +580,7 @@ var temp{{ toGoName $field.Name }} []byte
 var temp{{ toGoName $field.Name }} []*{{ $field.ListElementScanType }}
 {{- else if $field.IsGeoPointList }}
 var temp{{ toGoName $field.Name }} []pgtype.Point
-{{- else if $field.IsVector }}
+{{- else if or $field.IsVector $field.IsVectorList }}
 {{- else if $field.IsGeoPoint }}
 var temp{{ toGoName $field.Name }} pgtype.Point
 {{- else if and $field.IsInterval $field.IsNullableScalar }}
@@ -574,6 +614,8 @@ case "{{ $field.DBName }}":
 	scanDest[i] = &temp{{ toGoName $field.Name }}
 	{{- else if $field.IsGeoPointList }}
 	scanDest[i] = &temp{{ toGoName $field.Name }}
+	{{- else if $field.IsVectorList }}
+	scanDest[i] = vectorListScanner{field: {{ printf "%q" $field.Name }}, dst: &result.{{ toGoName $field.Name }}}
 	{{- else if $field.IsVector }}
 	// A vector reads as pgvector's text, [0.5,-1] (D84).
 	scanDest[i] = {{ if $field.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $field.Name }}}
@@ -624,7 +666,7 @@ if err := {{ $field.ListCopyCall (printf "temp%s" (toGoName $field.Name)) (print
 if err := {{ $field.GeoPointListCopy (printf "temp%s" (toGoName $field.Name)) (printf "&result.%s" (toGoName $field.Name)) }}; err != nil {
 	jsonFieldDecodeErr = fmt.Errorf("failed to decode field {{ $field.Name }}: %w", err)
 }
-{{- else if $field.IsVector }}
+{{- else if or $field.IsVector $field.IsVectorList }}
 {{- else if $field.IsGeoPoint }}
 if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }}.Valid {
 	// A POINT is (x, y): x is the longitude and y the latitude.
@@ -2714,6 +2756,8 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	values = append(values, time.Time(input.{{ toGoName .Name }}))
 	{{- else if .IsVector }}
 	values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
+	{{- else if .IsVectorList }}
+	values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
 	{{- else if .IsGeoPoint }}
 	values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
 	{{- else if .IsGeoPointList }}
@@ -2761,6 +2805,8 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 			{{- end }}
 			{{- else if .IsVector }}
 			values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
+			{{- else if .IsVectorList }}
+			values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
 			{{- else if .IsGeoPoint }}
 			values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
 			{{- else if .IsGeoPointList }}
@@ -3253,6 +3299,8 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	values = append(values, time.Time(input.{{ toGoName .Name }}))
 	{{- else if .IsVector }}
 	values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
+	{{- else if .IsVectorList }}
+	values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
 	{{- else if .IsGeoPoint }}
 	values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
 	{{- else if .IsGeoPointList }}
@@ -3300,6 +3348,8 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 			{{- end }}
 			{{- else if .IsVector }}
 			values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
+			{{- else if .IsVectorList }}
+			values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
 			{{- else if .IsGeoPoint }}
 			values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
 			{{- else if .IsGeoPointList }}
@@ -3390,6 +3440,8 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		values = append(values, time.Time(*update.{{ toGoName .Name }}))
 		{{- else if .IsVector }}
 		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
+		{{- else if .IsVectorList }}
+		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
 		{{- else if .IsGeoPoint }}
 		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
 		{{- else if .IsGeoPointList }}
@@ -4806,6 +4858,8 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		values = append(values, time.Time(*update.{{ toGoName .Name }}))
 		{{- else if .IsVector }}
 		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
+		{{- else if .IsVectorList }}
+		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
 		{{- else if .IsGeoPoint }}
 		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
 		{{- else if .IsGeoPointList }}
@@ -5048,6 +5102,8 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		values = append(values, time.Time(*update.{{ toGoName .Name }}))
 		{{- else if .IsVector }}
 		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
+		{{- else if .IsVectorList }}
+		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
 		{{- else if .IsGeoPoint }}
 		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
 		{{- else if .IsGeoPointList }}
@@ -5539,6 +5595,8 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 			cell.value = time.Time(input.{{ toGoName .Name }})
 			{{- else if .IsVector }}
 			cell.value = vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
+			{{- else if .IsVectorList }}
+			cell.value = vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
 			{{- else if .IsGeoPoint }}
 			cell.value = {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }}
 			{{- else if .IsGeoPointList }}
@@ -5585,6 +5643,8 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 				{{- end }}
 				{{- else if .IsVector }}
 				cell.value = vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
+				{{- else if .IsVectorList }}
+				cell.value = vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
 				{{- else if .IsGeoPoint }}
 				cell.value = {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }}
 				{{- else if .IsGeoPointList }}
@@ -6221,6 +6281,8 @@ FieldAt) as CreateOne's insert binds it.
 	columns[{{ printf "%q" .DBName }}] = time.Time({{ if .DerefValue }}*{{ end }}{{ $v }})
 	{{- else if .IsVector }}
 	columns[{{ printf "%q" .DBName }}] = vectorValue({{ if .DerefValue }}*{{ end }}{{ $v }})
+	{{- else if .IsVectorList }}
+	columns[{{ printf "%q" .DBName }}] = vectorListValue({{ if .DerefValue }}*{{ end }}{{ $v }})
 	{{- else if .IsGeoPoint }}
 	columns[{{ printf "%q" .DBName }}] = {{ template "geoPoint" $v }}
 	{{- else if .IsGeoPointList }}
@@ -6263,6 +6325,8 @@ field to, as UpdateOne's statement binds it.
 		columns[{{ printf "%q" .DBName }}] = time.Time(*update.{{ toGoName .Name }})
 		{{- else if .IsVector }}
 		columns[{{ printf "%q" .DBName }}] = vectorValue(*update.{{ toGoName .Name }})
+		{{- else if .IsVectorList }}
+		columns[{{ printf "%q" .DBName }}] = vectorListValue(*update.{{ toGoName .Name }})
 		{{- else if .IsGeoPoint }}
 		columns[{{ printf "%q" .DBName }}] = {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }}
 		{{- else if .IsGeoPointList }}

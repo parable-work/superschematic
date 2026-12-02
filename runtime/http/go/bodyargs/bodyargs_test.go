@@ -697,3 +697,43 @@ func TestFormatBound(t *testing.T) {
 		}
 	}
 }
+
+func TestPrecisionScaleAndDimensionsRules(t *testing.T) {
+	rateArg := NewArg("rate", String, Required(), Precision(3), Scale(2))
+	errs := validate.NewValidationErrors()
+	if got := Value[string](errs, Body{"rate": json.RawMessage(`"+000123.4500"`)}, rateArg); got != "+000123.4500" || errs.HasErrors() {
+		t.Errorf("valid decimal: got %q errs=%v", got, errs)
+	}
+
+	errs = validate.NewValidationErrors()
+	Value[string](errs, Body{"rate": json.RawMessage(`"1234.50"`)}, rateArg)
+	if fe, _ := errs["rate"].([]validate.ValidationError); len(fe) != 1 || fe[0].Validator != "precision" {
+		t.Errorf("precision violation: errs=%v", errs)
+	}
+
+	errs = validate.NewValidationErrors()
+	Value[string](errs, Body{"rate": json.RawMessage(`"12.345"`)}, rateArg)
+	if fe, _ := errs["rate"].([]validate.ValidationError); len(fe) != 1 || fe[0].Validator != "scale" {
+		t.Errorf("scale violation: errs=%v", errs)
+	}
+
+	if broken, ok := CheckDecimalDigits("12.345", 3, 2); ok || broken.Validator != "scale" {
+		t.Errorf("CheckDecimalDigits scale: got %+v ok=%v", broken, ok)
+	}
+	if _, ok := CheckDecimalDigits("not-a-decimal", 3, 2); !ok {
+		t.Error("CheckDecimalDigits should defer non-decimals to scalar validator")
+	}
+
+	vecArg := NewArg("embedding", Array, Required(), Dimensions(3))
+	errs = validate.NewValidationErrors()
+	gotVec := Value[[]float32](errs, Body{"embedding": json.RawMessage(`[1, 2, 3]`)}, vecArg)
+	if len(gotVec) != 3 || errs.HasErrors() {
+		t.Errorf("valid vector: got %v errs=%v", gotVec, errs)
+	}
+
+	errs = validate.NewValidationErrors()
+	Value[[]float32](errs, Body{"embedding": json.RawMessage(`[1, 2]`)}, vecArg)
+	if fe, _ := errs["embedding"].([]validate.ValidationError); len(fe) != 1 || fe[0].Validator != "dimensions" {
+		t.Errorf("dimensions violation: errs=%v", errs)
+	}
+}

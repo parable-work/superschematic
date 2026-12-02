@@ -36,17 +36,25 @@ const (
 
 // DigitRulesOf are field's digit rules, or nil when it has none.
 func DigitRulesOf(field *ir.FieldDef) *DigitRules {
-	if field == nil || (field.ValidatePrecision == nil && field.ValidateDimensions == nil) {
+	if field == nil {
+		return nil
+	}
+	return DigitRulesOfRules(field.ValueRules)
+}
+
+// DigitRulesOfRules are a ValueRules's digit rules, or nil when it has none.
+func DigitRulesOfRules(vr ir.ValueRules) *DigitRules {
+	if vr.ValidatePrecision == nil && vr.ValidateDimensions == nil {
 		return nil
 	}
 	rules := &DigitRules{}
-	if field.ValidatePrecision != nil {
+	if vr.ValidatePrecision != nil {
 		rules.Decimal = true
-		rules.Scale = field.DecimalScale()
-		rules.IntegerDigits = *field.ValidatePrecision - rules.Scale
+		rules.Scale = vr.DecimalScale()
+		rules.IntegerDigits = *vr.ValidatePrecision - rules.Scale
 	}
-	if field.ValidateDimensions != nil {
-		rules.Dimensions = *field.ValidateDimensions
+	if vr.ValidateDimensions != nil {
+		rules.Dimensions = *vr.ValidateDimensions
 	}
 	return rules
 }
