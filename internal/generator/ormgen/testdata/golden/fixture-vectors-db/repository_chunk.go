@@ -40,6 +40,16 @@ var ChunkQuotedFields = map[string]string{
 	"removedAt":   `"removedAt"`,
 }
 
+// ChunkSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through ChunkRepository.QueryRows.
+var ChunkSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `"NoteChunk"`,
+	Columns: `"id", "chunkText", "chunkVector", "note", "removedAt"`,
+}
+
 // chunkSortColumns are the columns of Chunk's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1047,9 +1057,10 @@ func (r *ChunkRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Chunk, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *ChunkRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Chunk, error) {
+// scanReturned scans a row of every column of Chunk in ChunkSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *ChunkRepository) scanReturned(row pgx.Row, extra ...any) (*types.Chunk, error) {
 	result := &types.Chunk{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1070,8 +1081,8 @@ func (r *ChunkRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Chun
 
 		&result.DeletedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1091,6 +1102,36 @@ func (r *ChunkRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Chun
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Chunk (opening any Encrypted<T> fields as FindMany does).
+// Callers must select ChunkSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *ChunkRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Chunk, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Chunk rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Chunk{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Chunk row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Chunk rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1120,15 +1161,11 @@ func (r *ChunkRepository) UpsertOne(ctx context.Context, input *types.Chunk, on 
 // none is open.
 func (r *ChunkRepository) UpsertOneResult(ctx context.Context, input *types.Chunk, on ChunkUniqueKey, update *ChunkUpdate, opts *UpsertOptions) (UpsertResult[*types.Chunk], error) {
 	var none UpsertResult[*types.Chunk]
-	key, ok := chunkUniqueKeys[on]
-	if !ok {
+	if _, ok := chunkUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Chunk has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Chunk", string(on))
 	}
 	if update == nil {
 		update = &ChunkUpdate{}
@@ -1338,9 +1375,6 @@ func (r *ChunkRepository) UpsertMany(ctx context.Context, inputs []*types.Chunk,
 	if !ok {
 		return nil, fmt.Errorf("orm: Chunk has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Chunk", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1357,7 +1391,7 @@ func (r *ChunkRepository) UpsertMany(ctx context.Context, inputs []*types.Chunk,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Chunk]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && !update.Note && update != (ChunkFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.Note && update != (ChunkFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Chunk], error) {
@@ -1527,19 +1561,10 @@ func (r *ChunkRepository) upsertBatches(ctx context.Context, inputs []*types.Chu
 				matched[i] = &UpsertResult[*types.Chunk]{Row: found[n], Status: UpsertUnchanged}
 			}
 		}
-		for i, result := range matched {
-			// Each encrypted field update names, which the statement left
-			// as it was, set to the input's when it differs.
-			want := &ChunkUpdate{}
-			if update.Note {
-				value := chunk[i].Note
-				want.Note = &value
-			}
-			resealed, err := r.resealed(ctx, result, want)
-			if err != nil {
-				return nil, err
-			}
-			result = resealed
+		if err := r.resealMany(ctx, matched, chunk, update); err != nil {
+			return nil, err
+		}
+		for _, result := range matched {
 			results = append(results, *result)
 		}
 	}
@@ -1598,7 +1623,7 @@ func (r *ChunkRepository) rowsOfKeys(ctx context.Context, on ChunkUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Chunk{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1641,7 +1666,7 @@ func (r *ChunkRepository) heldOfKey(ctx context.Context, on ChunkUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Chunk row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1672,6 +1697,148 @@ func (r *ChunkRepository) resealed(ctx context.Context, result *UpsertResult[*ty
 		return nil, err
 	}
 	return &UpsertResult[*types.Chunk]{Row: row, Status: UpsertUpdated}, nil
+}
+
+// resealMany applies all changed Encrypted<T> fields across a batch of
+// UpsertMany results in one batched UPDATE ... FROM (VALUES ...) statement per
+// parameter-bounded chunk, sealing each ciphertext under its own row key,
+// stamping updatedAt/updatedBy, and advancing any @fenced columns once per row.
+func (r *ChunkRepository) resealMany(ctx context.Context, matched []*UpsertResult[*types.Chunk], chunk []*types.Chunk, update ChunkFields) error {
+	if !update.Note {
+		return nil
+	}
+	type resealEntry struct {
+		idx    int
+		key    types.IdentityUUID
+		values [1]any
+		set    [1]bool
+	}
+	keys := r.keyring()
+	var colUsed [1]bool
+	var pending []resealEntry
+	for i, result := range matched {
+		if result.Status == UpsertInserted {
+			continue
+		}
+		id := *result.Row.Id
+		var rowText string
+		var hasKey bool
+		var entry resealEntry
+		entry.idx, entry.key = i, id
+		rowChanged := false
+		if update.Note {
+			if result.Row.Note != chunk[i].Note {
+				if !hasKey {
+					rowText, hasKey = chunkKeyText(id)
+					if !hasKey {
+						return fmt.Errorf("Chunk: an upsert of an encrypted field names no row's id")
+					}
+				}
+				envelope, err := keys.Seal(chunkCell("note", rowText), chunk[i].Note)
+				if err != nil {
+					return err
+				}
+				entry.values[0], entry.set[0], colUsed[0], rowChanged = envelope, true, true, true
+			}
+		}
+		if rowChanged {
+			pending = append(pending, entry)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	encQuoted := [1]string{`note`}
+	encQual := [1]string{"\"NoteChunk\".note"}
+	var activeCols []int
+	var partial [1]bool
+	paramsPerRow := 1
+	for k := range colUsed {
+		if !colUsed[k] {
+			continue
+		}
+		activeCols = append(activeCols, k)
+		paramsPerRow++
+		for _, p := range pending {
+			if !p.set[k] {
+				partial[k] = true
+				paramsPerRow++
+				break
+			}
+		}
+	}
+	maxRows := max(1, (65535-1)/paramsPerRow)
+	vCols := make([]string, 0, paramsPerRow)
+	vCols = append(vCols, "_ss_key")
+	for colPos, k := range activeCols {
+		vCols = append(vCols, fmt.Sprintf("_ss_v%d", colPos))
+		if partial[k] {
+			vCols = append(vCols, fmt.Sprintf("_ss_set%d", colPos))
+		}
+	}
+	for start := 0; start < len(pending); start += maxRows {
+		sub := pending[start:min(start+maxRows, len(pending))]
+		var args []any
+		tuples := make([]string, len(sub))
+		for n, p := range sub {
+			parts := make([]string, 0, paramsPerRow)
+			args = append(args, p.key.ToUUID())
+			parts = append(parts, fmt.Sprintf("CAST($%d AS UUID)", len(args)))
+			for _, k := range activeCols {
+				args = append(args, p.values[k])
+				parts = append(parts, fmt.Sprintf("CAST($%d AS TEXT)", len(args)))
+				if partial[k] {
+					args = append(args, p.set[k])
+					parts = append(parts, fmt.Sprintf("CAST($%d AS BOOLEAN)", len(args)))
+				}
+			}
+			tuples[n] = "(" + strings.Join(parts, ", ") + ")"
+		}
+		setClauses := make([]string, 0, len(activeCols)+4)
+		for colPos, k := range activeCols {
+			if partial[k] {
+				setClauses = append(setClauses, fmt.Sprintf("%s = CASE WHEN _v._ss_set%d THEN _v._ss_v%d ELSE %s END", encQuoted[k], colPos, colPos, encQual[k]))
+			} else {
+				setClauses = append(setClauses, fmt.Sprintf("%s = _v._ss_v%d", encQuoted[k], colPos))
+			}
+		}
+		query := "UPDATE " + `"NoteChunk"` + " SET " + strings.Join(setClauses, ", ") +
+			" FROM (VALUES " + strings.Join(tuples, ", ") + ") AS _v(" + strings.Join(vCols, ", ") + ")" +
+			" WHERE " + `"NoteChunk".id` + " = _v._ss_key" + ` AND "removedAt" IS NULL` +
+			" RETURNING " + `"id", "chunkText", "chunkVector", "note", "removedAt"`
+		var rows pgx.Rows
+		var err error
+		if r.tx != nil {
+			rows, err = r.tx.Query(ctx, query, args...)
+		} else {
+			rows, err = r.db.pool.Query(ctx, query, args...)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to reseal Chunk rows: %w", err)
+		}
+		byID := make(map[types.IdentityUUID]*types.Chunk, len(sub))
+		for rows.Next() {
+			row, scanErr := r.scanReturned(rows)
+			if scanErr != nil {
+				rows.Close()
+				return fmt.Errorf("failed to scan resealed Chunk row: %w", scanErr)
+			}
+			byID[*row.Id] = row
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("error iterating resealed Chunk rows: %w", err)
+		}
+		rows.Close()
+		for _, p := range sub {
+			row, ok := byID[p.key]
+			if !ok {
+				return ErrNotFound
+			}
+			matched[p.idx] = &UpsertResult[*types.Chunk]{Row: row, Status: UpsertUpdated}
+		}
+	}
+	return nil
 }
 
 // CreateMany inserts multiple Chunk records and returns them in the
@@ -1794,7 +1961,7 @@ func (r *ChunkRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Chunk, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

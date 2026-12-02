@@ -77,14 +77,45 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	types "example.com/schemas/types/go/fenced-vault"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestFenceOverAnEncryptedFieldOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "PREFIX", "fenced_vault_orm", 1) + `
+type fenceTracer struct {
+	mu   sync.Mutex
+	sqls []string
+}
+
+func (f *fenceTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sqls = append(f.sqls, data.SQL)
+	return ctx
+}
+
+func (f *fenceTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (f *fenceTracer) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sqls = nil
+}
+
+func (f *fenceTracer) snapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.sqls))
+	copy(out, f.sqls)
+	return out
+}
+
+func TestFenceOverAnEncryptedFieldOnPostgres(t *testing.T) {` + strings.Replace(strings.Replace(pageTestSetup, "PREFIX", "fenced_vault_orm", 1), "cfg.ConnConfig.RuntimeParams[\"search_path\"] = schema + \",public\"", "cfg.ConnConfig.RuntimeParams[\"search_path\"] = schema + \",public\"\n\ttracer := &fenceTracer{}\n\tcfg.ConnConfig.Tracer = tracer", 1) + `
 	// Two field keys, each 32 bytes in base64.
 	const current, next = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q="
 	sealing, err := ConnectWithPool(pool, WithFieldKeys(current))
@@ -158,5 +189,48 @@ func TestFenceOverAnEncryptedFieldOnPostgres(t *testing.T) {` + strings.Replace(
 		t.Fatal(err)
 	}
 	rotation("a second reseal", onlyNext, 3, "key-3")
+
+	// QueryRows opens Encrypted<T> fields as FindMany does.
+	rawCreds, err := onlyNext.Credential.QueryRows(ctx, "SELECT "+CredentialSQL.Columns+" FROM credential WHERE service = $1", "voyage")
+	if err != nil || len(rawCreds) != 1 || rawCreds[0].Secret != "key-3" {
+		t.Fatalf("QueryRows on encrypted table = %+v, %v; want decrypted key-3", rawCreds, err)
+	}
+
+	// UpsertMany reseals multiple changed encrypted rows in ONE batched UPDATE
+	// statement and advances the fence counter once per changed row.
+	_, err = onlyNext.Credential.UpsertMany(ctx, []*types.Credential{
+		{Service: "alpha", Secret: "a-1", Label: "Alpha"},
+		{Service: "beta", Secret: "b-1", Label: "Beta"},
+		{Service: "gamma", Secret: "g-1", Label: "Gamma"},
+	}, CredentialUniqueByService, CredentialFields{Secret: true, Label: true}, &UpsertOptions{OnlyIfChanged: true})
+	if err != nil {
+		t.Fatalf("seed UpsertMany: %v", err)
+	}
+	tracer.reset()
+	batchRes, err := onlyNext.Credential.UpsertMany(ctx, []*types.Credential{
+		{Service: "alpha", Secret: "a-2", Label: "Alpha"},
+		{Service: "beta", Secret: "b-2", Label: "Beta"},
+		{Service: "gamma", Secret: "g-1", Label: "Gamma"},
+		{Service: "delta", Secret: "d-1", Label: "Delta"},
+	}, CredentialUniqueByService, CredentialFields{Secret: true, Label: true}, &UpsertOptions{OnlyIfChanged: true})
+	if err != nil {
+		t.Fatalf("batched reseal UpsertMany: %v", err)
+	}
+	if len(batchRes) != 4 ||
+		batchRes[0].Status != UpsertUpdated || batchRes[0].Row.Secret != "a-2" || batchRes[0].Row.Rotation != 1 ||
+		batchRes[1].Status != UpsertUpdated || batchRes[1].Row.Secret != "b-2" || batchRes[1].Row.Rotation != 1 ||
+		batchRes[2].Status != UpsertUnchanged || batchRes[2].Row.Secret != "g-1" || batchRes[2].Row.Rotation != 0 ||
+		batchRes[3].Status != UpsertInserted || batchRes[3].Row.Secret != "d-1" || batchRes[3].Row.Rotation != 0 {
+		t.Fatalf("batched reseal results = %+v", batchRes)
+	}
+	var updates []string
+	for _, q := range tracer.snapshot() {
+		if strings.HasPrefix(q, "UPDATE credential SET ") {
+			updates = append(updates, q)
+		}
+	}
+	if len(updates) != 1 || !strings.Contains(updates[0], "FROM (VALUES ") {
+		t.Fatalf("expected 1 batched reseal UPDATE statement, got %d: %q", len(updates), updates)
+	}
 }
 `

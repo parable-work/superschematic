@@ -49,6 +49,16 @@ var RecipeCommitQuotedFields = map[string]string{
 	"parent_commit_id": `parent_commit_id`,
 }
 
+// RecipeCommitSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through RecipeCommitRepository.QueryRows.
+var RecipeCommitSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `recipe_commit`,
+	Columns: `"id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by"`,
+}
+
 // recipeCommitSortColumns are the columns of RecipeCommit's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1780,9 +1790,10 @@ func (r *RecipeCommitRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of RecipeCommit, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *RecipeCommitRepository) scanReturned(row pgx.Row, inserted *bool) (*types.RecipeCommit, error) {
+// scanReturned scans a row of every column of RecipeCommit in RecipeCommitSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *RecipeCommitRepository) scanReturned(row pgx.Row, extra ...any) (*types.RecipeCommit, error) {
 	result := &types.RecipeCommit{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1817,8 +1828,8 @@ func (r *RecipeCommitRepository) scanReturned(row pgx.Row, inserted *bool) (*typ
 
 		&result.CreatedBy,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1849,6 +1860,36 @@ func (r *RecipeCommitRepository) scanReturned(row pgx.Row, inserted *bool) (*typ
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.RecipeCommit (opening any Encrypted<T> fields as FindMany does).
+// Callers must select RecipeCommitSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *RecipeCommitRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.RecipeCommit, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query RecipeCommit rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.RecipeCommit{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan RecipeCommit row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating RecipeCommit rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -1872,15 +1913,11 @@ func (r *RecipeCommitRepository) UpsertOne(ctx context.Context, input *types.Rec
 // none is open.
 func (r *RecipeCommitRepository) UpsertOneResult(ctx context.Context, input *types.RecipeCommit, on RecipeCommitUniqueKey, update *RecipeCommitUpdate, opts *UpsertOptions) (UpsertResult[*types.RecipeCommit], error) {
 	var none UpsertResult[*types.RecipeCommit]
-	key, ok := recipeCommitUniqueKeys[on]
-	if !ok {
+	if _, ok := recipeCommitUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: RecipeCommit has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "RecipeCommit", string(on))
 	}
 	if update == nil {
 		update = &RecipeCommitUpdate{}
@@ -2160,9 +2197,6 @@ func (r *RecipeCommitRepository) UpsertMany(ctx context.Context, inputs []*types
 	if !ok {
 		return nil, fmt.Errorf("orm: RecipeCommit has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "RecipeCommit", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2182,7 +2216,7 @@ func (r *RecipeCommitRepository) UpsertMany(ctx context.Context, inputs []*types
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.RecipeCommit]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipeCommitFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipeCommitFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.RecipeCommit], error) {
@@ -2469,7 +2503,7 @@ func (r *RecipeCommitRepository) rowsOfKeys(ctx context.Context, on RecipeCommit
 	defer rows.Close()
 	found := map[string]*types.RecipeCommit{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2512,7 +2546,7 @@ func (r *RecipeCommitRepository) heldOfKey(ctx context.Context, on RecipeCommitU
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the RecipeCommit row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2672,7 +2706,7 @@ func (r *RecipeCommitRepository) createBatch(ctx context.Context, batch [][]batc
 	defer rows.Close()
 	results := make([]*types.RecipeCommit, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

@@ -827,6 +827,25 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Note. Callers must select NoteSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *NoteSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Note, error) {
+	records, err := noteSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Note rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, NoteFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Note{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *NoteSQLiteRepository) stampCreate(ctx context.Context, input *types.Note) error {
@@ -1163,9 +1182,6 @@ func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.N
 	key, ok := noteSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Note has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Note", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

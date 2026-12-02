@@ -725,6 +725,25 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.OrderLine. Callers must select OrderLineSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *OrderLineSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.OrderLine, error) {
+	records, err := orderLineSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query OrderLine rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, OrderLineFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.OrderLine{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *OrderLineSQLiteRepository) stampCreate(ctx context.Context, input *types.OrderLine) error {
@@ -1014,9 +1033,6 @@ func (r *OrderLineSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 	key, ok := orderLineSQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: OrderLine has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "OrderLine", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

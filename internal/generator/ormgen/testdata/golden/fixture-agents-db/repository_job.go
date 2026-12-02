@@ -701,100 +701,109 @@ func (r *JobRepository) upsertInputs(ctx context.Context, inputs []*JobCreate) (
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Lease"]["holder"]; ok {
-			if err := json.Unmarshal(value, &row.LeaseHolder); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Lease.holder %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Lease"]["token"]; ok {
-			if err := json.Unmarshal(value, &row.LeaseToken); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Lease.token %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["Lease"]["acquiredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's Lease.acquiredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.LeaseAcquiredAt = &value
-		}
-		if at, err := rules.TimeOfMillis(owned["Lease"]["renewedAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's Lease.renewedAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.LeaseRenewedAt = &value
-		}
-		if at, err := rules.TimeOfMillis(owned["Lease"]["expiresAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's Lease.expiresAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.LeaseExpiresAt = &value
-		}
-		if value, ok := owned["Lease"]["expiries"]; ok {
-			if err := json.Unmarshal(value, &row.LeaseExpiries); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Lease.expiries %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Lease"]["ended"]; ok {
-			if err := json.Unmarshal(value, &row.LeaseEnded); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Lease.ended %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Retries"]["total"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesTotal); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.total %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Retries"]["classAttempts"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesClassAttempts); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.classAttempts %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Retries"]["bestScore"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesBestScore); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.bestScore %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Retries"]["exhausted"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesExhausted); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.exhausted %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Retries"]["stuck"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesStuck); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.stuck %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["Retries"]["retryAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's Retries.retryAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.RetriesRetryAt = &value
-		}
-		if at, err := rules.TimeOfMillis(owned["Retries"]["failingSince"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's Retries.failingSince: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.RetriesFailingSince = &value
-		}
-		if value, ok := owned["Retries"]["keyedBy"]; ok {
-			if err := json.Unmarshal(value, &row.RetriesKeyedBy); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's Retries.keyedBy %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Job: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Job: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Job's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *JobRepository) applyPreparedOwned(row *types.Job, owned rules.Owned) error {
+	if value, ok := owned["Lease"]["holder"]; ok {
+		if err := json.Unmarshal(value, &row.LeaseHolder); err != nil {
+			return fmt.Errorf("upsert Job: the core's Lease.holder %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Lease"]["token"]; ok {
+		if err := json.Unmarshal(value, &row.LeaseToken); err != nil {
+			return fmt.Errorf("upsert Job: the core's Lease.token %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["Lease"]["acquiredAt"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's Lease.acquiredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.LeaseAcquiredAt = &value
+	}
+	if at, err := rules.TimeOfMillis(owned["Lease"]["renewedAt"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's Lease.renewedAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.LeaseRenewedAt = &value
+	}
+	if at, err := rules.TimeOfMillis(owned["Lease"]["expiresAt"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's Lease.expiresAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.LeaseExpiresAt = &value
+	}
+	if value, ok := owned["Lease"]["expiries"]; ok {
+		if err := json.Unmarshal(value, &row.LeaseExpiries); err != nil {
+			return fmt.Errorf("upsert Job: the core's Lease.expiries %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Lease"]["ended"]; ok {
+		if err := json.Unmarshal(value, &row.LeaseEnded); err != nil {
+			return fmt.Errorf("upsert Job: the core's Lease.ended %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Retries"]["total"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesTotal); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.total %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Retries"]["classAttempts"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesClassAttempts); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.classAttempts %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Retries"]["bestScore"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesBestScore); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.bestScore %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Retries"]["exhausted"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesExhausted); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.exhausted %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Retries"]["stuck"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesStuck); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.stuck %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["Retries"]["retryAt"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's Retries.retryAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.RetriesRetryAt = &value
+	}
+	if at, err := rules.TimeOfMillis(owned["Retries"]["failingSince"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's Retries.failingSince: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.RetriesFailingSince = &value
+	}
+	if value, ok := owned["Retries"]["keyedBy"]; ok {
+		if err := json.Unmarshal(value, &row.RetriesKeyedBy); err != nil {
+			return fmt.Errorf("upsert Job: the core's Retries.keyedBy %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Job: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Job: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Job (for validation and ordering)
@@ -845,6 +854,16 @@ var JobQuotedFields = map[string]string{
 	"status":                 `status`,
 	"status_entered_at":      `status_entered_at`,
 	"_version":               `_version`,
+}
+
+// JobSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through JobRepository.QueryRows.
+var JobSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `job`,
+	Columns: `"id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version"`,
 }
 
 // jobSortColumns are the columns of Job's sort fields, by
@@ -2519,9 +2538,10 @@ func (r *JobRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Job, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, error) {
+// scanReturned scans a row of every column of Job in JobSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *JobRepository) scanReturned(row pgx.Row, extra ...any) (*types.Job, error) {
 	result := &types.Job{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2589,8 +2609,8 @@ func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, e
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2666,6 +2686,36 @@ func (r *JobRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Job, e
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Job (opening any Encrypted<T> fields as FindMany does).
+// Callers must select JobSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *JobRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Job, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Job rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Job{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Job row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Job rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -3304,7 +3354,7 @@ func (r *JobRepository) rowsOfKeys(ctx context.Context, on JobUniqueKey, keys []
 	defer rows.Close()
 	found := map[string]*types.Job{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3347,7 +3397,7 @@ func (r *JobRepository) heldOfKey(ctx context.Context, on JobUniqueKey, keyValue
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Job row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

@@ -17,6 +17,7 @@ type ReadOnlyBatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) (*types.Batch, error)
 	FindMany(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) ([]*types.Batch, int, error)
 	FindPage(ctx context.Context, filter *BatchFilter, opts *BatchPageOptions) (*BatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Batch, error)
 }
 
 // BatchRepositoryInterface defines the contract for Batch data access.
@@ -26,6 +27,7 @@ type BatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) (*types.Batch, error)
 	FindMany(ctx context.Context, filter *BatchFilter, opts *BatchFindOptions) ([]*types.Batch, int, error)
 	FindPage(ctx context.Context, filter *BatchFilter, opts *BatchPageOptions) (*BatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Batch, error)
 	CreateOne(ctx context.Context, input *BatchCreate) (*types.Batch, error)
 	CreateMany(ctx context.Context, inputs []*BatchCreate) ([]*types.Batch, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *BatchUpdate) (*types.Batch, error)
@@ -42,6 +44,7 @@ type ReadOnlyJobRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *JobFilter, opts *JobFindOptions) (*types.Job, error)
 	FindMany(ctx context.Context, filter *JobFilter, opts *JobFindOptions) ([]*types.Job, int, error)
 	FindPage(ctx context.Context, filter *JobFilter, opts *JobPageOptions) (*JobPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Job, error)
 }
 
 // JobRepositoryInterface defines the contract for Job data access.
@@ -51,6 +54,7 @@ type JobRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *JobFilter, opts *JobFindOptions) (*types.Job, error)
 	FindMany(ctx context.Context, filter *JobFilter, opts *JobFindOptions) ([]*types.Job, int, error)
 	FindPage(ctx context.Context, filter *JobFilter, opts *JobPageOptions) (*JobPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Job, error)
 	CreateOne(ctx context.Context, input *JobCreate, opts ...CreateOptions) (*types.Job, error)
 	CreateMany(ctx context.Context, inputs []*JobCreate) ([]*types.Job, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *JobUpdate) (*types.Job, error)
@@ -251,6 +255,10 @@ func (r *NoOpBatchRepository) FindPage(_ context.Context, _ *BatchFilter, _ *Bat
 	return &BatchPage{Rows: []*types.Batch{}}, nil
 }
 
+func (r *NoOpBatchRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Batch, error) {
+	return []*types.Batch{}, nil
+}
+
 func (r *NoOpBatchRepository) CreateOne(_ context.Context, input *BatchCreate) (*types.Batch, error) {
 	return input.row(), nil
 }
@@ -330,6 +338,10 @@ func (r *NoOpJobRepository) FindMany(_ context.Context, _ *JobFilter, _ *JobFind
 
 func (r *NoOpJobRepository) FindPage(_ context.Context, _ *JobFilter, _ *JobPageOptions) (*JobPage, error) {
 	return &JobPage{Rows: []*types.Job{}}, nil
+}
+
+func (r *NoOpJobRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Job, error) {
+	return []*types.Job{}, nil
 }
 
 func (r *NoOpJobRepository) CreateOne(_ context.Context, input *JobCreate, _ ...CreateOptions) (*types.Job, error) {

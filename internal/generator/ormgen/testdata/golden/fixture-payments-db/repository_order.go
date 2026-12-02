@@ -644,60 +644,69 @@ func (r *OrderRepository) upsertInputs(ctx context.Context, inputs []*OrderCreat
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Payments"]["due"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsDue); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.due %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["authorized"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsAuthorized); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.authorized %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["captured"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsCaptured); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.captured %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["refunded"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsRefunded); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.refunded %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["outstanding"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsOutstanding); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.outstanding %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["overpaid"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsOverpaid); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.overpaid %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["currency"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsCurrency); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.currency %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["state"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsState); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's Payments.state %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Order: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Order: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Order's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *OrderRepository) applyPreparedOwned(row *types.Order, owned rules.Owned) error {
+	if value, ok := owned["Payments"]["due"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsDue); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.due %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["authorized"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsAuthorized); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.authorized %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["captured"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsCaptured); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.captured %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["refunded"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsRefunded); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.refunded %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["outstanding"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsOutstanding); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.outstanding %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["overpaid"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsOverpaid); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.overpaid %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["currency"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsCurrency); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.currency %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["state"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsState); err != nil {
+			return fmt.Errorf("upsert Order: the core's Payments.state %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Order: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Order: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Order (for validation and ordering)
@@ -734,6 +743,16 @@ var OrderQuotedFields = map[string]string{
 	"status":               `status`,
 	"status_entered_at":    `status_entered_at`,
 	"_version":             `_version`,
+}
+
+// OrderSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through OrderRepository.QueryRows.
+var OrderSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `"order"`,
+	Columns: `"id", "title", "total_cents", "payments_due", "payments_authorized", "payments_captured", "payments_refunded", "payments_outstanding", "payments_overpaid", "payments_currency", "payments_state", "status", "status_entered_at", "_version"`,
 }
 
 // orderSortColumns are the columns of Order's sort fields, by
@@ -2025,9 +2044,10 @@ func (r *OrderRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Order, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Order, error) {
+// scanReturned scans a row of every column of Order in OrderSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *OrderRepository) scanReturned(row pgx.Row, extra ...any) (*types.Order, error) {
 	result := &types.Order{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2074,8 +2094,8 @@ func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Orde
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2121,6 +2141,36 @@ func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Orde
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Order (opening any Encrypted<T> fields as FindMany does).
+// Callers must select OrderSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *OrderRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Order, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Order rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Order{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Order row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Order rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2619,7 +2669,7 @@ func (r *OrderRepository) rowsOfKeys(ctx context.Context, on OrderUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Order{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2662,7 +2712,7 @@ func (r *OrderRepository) heldOfKey(ctx context.Context, on OrderUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Order row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

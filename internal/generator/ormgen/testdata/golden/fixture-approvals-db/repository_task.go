@@ -490,20 +490,29 @@ func (r *TaskRepository) upsertInputs(ctx context.Context, inputs []*TaskCreate)
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Task: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Task: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Task's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *TaskRepository) applyPreparedOwned(row *types.Task, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Task: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Task: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Task (for validation and ordering)
@@ -536,6 +545,16 @@ var TaskQuotedFields = map[string]string{
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
+}
+
+// TaskSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through TaskRepository.QueryRows.
+var TaskSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `task`,
+	Columns: `"id", "title", "owner", "reviewer", "plan", "proof", "urgent", "attempts", "created_by", "status", "status_entered_at", "_version"`,
 }
 
 // taskSortColumns are the columns of Task's sort fields, by
@@ -1616,9 +1635,10 @@ func (r *TaskRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Task, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *TaskRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Task, error) {
+// scanReturned scans a row of every column of Task in TaskSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *TaskRepository) scanReturned(row pgx.Row, extra ...any) (*types.Task, error) {
 	result := &types.Task{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1656,8 +1676,8 @@ func (r *TaskRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Task,
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1683,6 +1703,36 @@ func (r *TaskRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Task,
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Task (opening any Encrypted<T> fields as FindMany does).
+// Callers must select TaskSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *TaskRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Task, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Task rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Task{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Task row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Task rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2203,7 +2253,7 @@ func (r *TaskRepository) rowsOfKeys(ctx context.Context, on TaskUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Task{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2246,7 +2296,7 @@ func (r *TaskRepository) heldOfKey(ctx context.Context, on TaskUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Task row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

@@ -410,20 +410,29 @@ func (r *StepRepository) upsertInputs(ctx context.Context, inputs []*StepCreate)
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Step: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Step: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Step's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *StepRepository) applyPreparedOwned(row *types.Step, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Step: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Step: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Step (for validation and ordering)
@@ -446,6 +455,16 @@ var StepQuotedFields = map[string]string{
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
 	"batch_id":          `batch_id`,
+}
+
+// StepSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through StepRepository.QueryRows.
+var StepSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `step`,
+	Columns: `"id", "title", "estimate", "batch_id", "status", "status_entered_at", "_version"`,
 }
 
 // stepSortColumns are the columns of Step's sort fields, by
@@ -1581,9 +1600,10 @@ func (r *StepRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Step, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *StepRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Step, error) {
+// scanReturned scans a row of every column of Step in StepSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *StepRepository) scanReturned(row pgx.Row, extra ...any) (*types.Step, error) {
 	result := &types.Step{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1610,8 +1630,8 @@ func (r *StepRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Step,
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1634,6 +1654,36 @@ func (r *StepRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Step,
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Step (opening any Encrypted<T> fields as FindMany does).
+// Callers must select StepSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *StepRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Step, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Step rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Step{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Step row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Step rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2024,7 +2074,7 @@ func (r *StepRepository) rowsOfKeys(ctx context.Context, on StepUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Step{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2067,7 +2117,7 @@ func (r *StepRepository) heldOfKey(ctx context.Context, on StepUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Step row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

@@ -677,19 +677,28 @@ func (r *InventoryRepository) upsertInputs(ctx context.Context, inputs []*Invent
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Stock"]["onHand"]; ok {
-			if err := json.Unmarshal(value, &row.StockOnHand); err != nil {
-				return nil, fmt.Errorf("upsert Inventory: the core's Stock.onHand %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Stock"]["held"]; ok {
-			if err := json.Unmarshal(value, &row.StockHeld); err != nil {
-				return nil, fmt.Errorf("upsert Inventory: the core's Stock.held %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Inventory's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *InventoryRepository) applyPreparedOwned(row *types.Inventory, owned rules.Owned) error {
+	if value, ok := owned["Stock"]["onHand"]; ok {
+		if err := json.Unmarshal(value, &row.StockOnHand); err != nil {
+			return fmt.Errorf("upsert Inventory: the core's Stock.onHand %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Stock"]["held"]; ok {
+		if err := json.Unmarshal(value, &row.StockHeld); err != nil {
+			return fmt.Errorf("upsert Inventory: the core's Stock.held %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Inventory (for validation and ordering)
@@ -712,6 +721,16 @@ var InventoryQuotedFields = map[string]string{
 	"stock_on_hand": `stock_on_hand`,
 	"stock_held":    `stock_held`,
 	"_version":      `_version`,
+}
+
+// InventorySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through InventoryRepository.QueryRows.
+var InventorySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `inventory`,
+	Columns: `"id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version"`,
 }
 
 // inventorySortColumns are the columns of Inventory's sort fields, by
@@ -1661,9 +1680,10 @@ func (r *InventoryRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Inventory, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *InventoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Inventory, error) {
+// scanReturned scans a row of every column of Inventory in InventorySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *InventoryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Inventory, error) {
 	result := &types.Inventory{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1690,8 +1710,8 @@ func (r *InventoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1715,6 +1735,36 @@ func (r *InventoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Inventory (opening any Encrypted<T> fields as FindMany does).
+// Callers must select InventorySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *InventoryRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Inventory, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Inventory rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Inventory{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Inventory row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Inventory rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2107,7 +2157,7 @@ func (r *InventoryRepository) rowsOfKeys(ctx context.Context, on InventoryUnique
 	defer rows.Close()
 	found := map[string]*types.Inventory{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2150,7 +2200,7 @@ func (r *InventoryRepository) heldOfKey(ctx context.Context, on InventoryUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Inventory row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

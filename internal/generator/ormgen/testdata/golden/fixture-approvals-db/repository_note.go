@@ -260,20 +260,29 @@ func (r *NoteRepository) upsertInputs(ctx context.Context, inputs []*NoteCreate)
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Note: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Note: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Note's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *NoteRepository) applyPreparedOwned(row *types.Note, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Note: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Note: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Note (for validation and ordering)
@@ -306,6 +315,16 @@ var NoteQuotedFields = map[string]string{
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
+}
+
+// NoteSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through NoteRepository.QueryRows.
+var NoteSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `note`,
+	Columns: `"id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version"`,
 }
 
 // noteSortColumns are the columns of Note's sort fields, by
@@ -1327,9 +1346,10 @@ func (r *NoteRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Note, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note, error) {
+// scanReturned scans a row of every column of Note in NoteSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *NoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.Note, error) {
 	result := &types.Note{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1364,8 +1384,8 @@ func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note,
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1381,6 +1401,36 @@ func (r *NoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Note,
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Note (opening any Encrypted<T> fields as FindMany does).
+// Callers must select NoteSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *NoteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Note, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Note rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Note{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Note row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Note rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1415,15 +1465,11 @@ func (r *NoteRepository) UpsertOne(ctx context.Context, input *NoteCreate, on No
 // update of the row the key holds (D104).
 func (r *NoteRepository) UpsertOneResult(ctx context.Context, input *NoteCreate, on NoteUniqueKey, update *NoteUpdate, opts *UpsertOptions) (UpsertResult[*types.Note], error) {
 	var none UpsertResult[*types.Note]
-	key, ok := noteUniqueKeys[on]
-	if !ok {
+	if _, ok := noteUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Note has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Note", string(on))
 	}
 	if update == nil {
 		update = &NoteUpdate{}
@@ -1525,7 +1571,7 @@ func (r *NoteRepository) upsertChanged(ctx context.Context, id types.IdentityUUI
 		return false, nil
 	}
 	query := `SELECT "id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version" FROM note WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1689,9 +1735,6 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 	setClauses = []string{key.keep}
 	where := upsertWhere(`note.deleted_at IS NULL`, compareCurrent, compareNext, true)
 	if sets {
-		if key.rows == "" {
-			return nil, fmt.Errorf("orm: UpsertOne of Note on %s, a unique index over an expression: an upsert of a table that composes behaviors updates the row the key holds through the core (D103), and needs a key over columns to find it; upsert on another key", string(on))
-		}
 		values = values[:inserts]
 		where = upsertWhere(`note.deleted_at IS NULL`, nil, nil, true)
 	}
@@ -1766,12 +1809,8 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 // update then updates in turn; a key over an expression, whose rows the
 // statement's cannot be matched to the inputs by, is refused.
 func (r *NoteRepository) UpsertMany(ctx context.Context, inputs []*NoteCreate, on NoteUniqueKey, update NoteFields, opts *UpsertOptions) ([]UpsertResult[*types.Note], error) {
-	key, ok := noteUniqueKeys[on]
-	if !ok {
+	if _, ok := noteUniqueKeys[on]; !ok {
 		return nil, fmt.Errorf("orm: Note has no unique key %q", string(on))
-	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Note", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
@@ -2129,7 +2168,7 @@ func (r *NoteRepository) rowsOfKeys(ctx context.Context, on NoteUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Note{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2172,7 +2211,7 @@ func (r *NoteRepository) heldOfKey(ctx context.Context, on NoteUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Note row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

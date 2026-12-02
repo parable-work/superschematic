@@ -1259,6 +1259,25 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Entry. Callers must select EntrySQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *EntrySQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Entry, error) {
+	records, err := entrySQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Entry rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, EntryFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Entry{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *EntrySQLiteRepository) stampCreate(ctx context.Context, input *types.Entry) error {
@@ -1660,9 +1679,6 @@ func (r *EntrySQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 	key, ok := entrySQLiteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Entry has no unique key %q", string(on))
-	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "Entry", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}

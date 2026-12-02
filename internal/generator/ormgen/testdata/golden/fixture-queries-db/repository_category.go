@@ -38,6 +38,16 @@ var CategoryQuotedFields = map[string]string{
 	"parent_id":    `parent_id`,
 }
 
+// CategorySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through CategoryRepository.QueryRows.
+var CategorySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `category`,
+	Columns: `"id", "name", "parent_id", "budget", "budget_since"`,
+}
+
 // categorySortColumns are the columns of Category's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1236,9 +1246,10 @@ func (r *CategoryRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Category, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *CategoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Category, error) {
+// scanReturned scans a row of every column of Category in CategorySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *CategoryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Category, error) {
 	result := &types.Category{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1261,8 +1272,8 @@ func (r *CategoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.C
 
 		&tempBudgetSince,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1289,6 +1300,36 @@ func (r *CategoryRepository) scanReturned(row pgx.Row, inserted *bool) (*types.C
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Category (opening any Encrypted<T> fields as FindMany does).
+// Callers must select CategorySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *CategoryRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Category, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Category rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Category{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Category row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Category rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -1312,15 +1353,11 @@ func (r *CategoryRepository) UpsertOne(ctx context.Context, input *types.Categor
 // none is open.
 func (r *CategoryRepository) UpsertOneResult(ctx context.Context, input *types.Category, on CategoryUniqueKey, update *CategoryUpdate, opts *UpsertOptions) (UpsertResult[*types.Category], error) {
 	var none UpsertResult[*types.Category]
-	key, ok := categoryUniqueKeys[on]
-	if !ok {
+	if _, ok := categoryUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Category has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Category", string(on))
 	}
 	if update == nil {
 		update = &CategoryUpdate{}
@@ -1544,9 +1581,6 @@ func (r *CategoryRepository) UpsertMany(ctx context.Context, inputs []*types.Cat
 	if !ok {
 		return nil, fmt.Errorf("orm: Category has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Category", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1560,7 +1594,7 @@ func (r *CategoryRepository) UpsertMany(ctx context.Context, inputs []*types.Cat
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Category]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (CategoryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (CategoryFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Category], error) {
@@ -1797,7 +1831,7 @@ func (r *CategoryRepository) rowsOfKeys(ctx context.Context, on CategoryUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Category{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1840,7 +1874,7 @@ func (r *CategoryRepository) heldOfKey(ctx context.Context, on CategoryUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Category row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1965,7 +1999,7 @@ func (r *CategoryRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.Category, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

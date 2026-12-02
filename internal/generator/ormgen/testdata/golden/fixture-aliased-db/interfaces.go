@@ -17,6 +17,7 @@ type ReadOnlyCompanyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CompanyFilter, opts *CompanyFindOptions) (*types.Company, error)
 	FindMany(ctx context.Context, filter *CompanyFilter, opts *CompanyFindOptions) ([]*types.Company, int, error)
 	FindPage(ctx context.Context, filter *CompanyFilter, opts *CompanyPageOptions) (*CompanyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Company, error)
 }
 
 // CompanyRepositoryInterface defines the contract for Company data access.
@@ -26,6 +27,7 @@ type CompanyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CompanyFilter, opts *CompanyFindOptions) (*types.Company, error)
 	FindMany(ctx context.Context, filter *CompanyFilter, opts *CompanyFindOptions) ([]*types.Company, int, error)
 	FindPage(ctx context.Context, filter *CompanyFilter, opts *CompanyPageOptions) (*CompanyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Company, error)
 	CreateOne(ctx context.Context, input *CompanyCreate) (*types.Company, error)
 	CreateMany(ctx context.Context, inputs []*CompanyCreate) ([]*types.Company, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CompanyUpdate) (*types.Company, error)
@@ -43,6 +45,7 @@ type ReadOnlyContactRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ContactFilter, opts *ContactFindOptions) (*types.Contact, error)
 	FindMany(ctx context.Context, filter *ContactFilter, opts *ContactFindOptions) ([]*types.Contact, int, error)
 	FindPage(ctx context.Context, filter *ContactFilter, opts *ContactPageOptions) (*ContactPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Contact, error)
 }
 
 // ContactRepositoryInterface defines the contract for Contact data access.
@@ -52,6 +55,7 @@ type ContactRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ContactFilter, opts *ContactFindOptions) (*types.Contact, error)
 	FindMany(ctx context.Context, filter *ContactFilter, opts *ContactFindOptions) ([]*types.Contact, int, error)
 	FindPage(ctx context.Context, filter *ContactFilter, opts *ContactPageOptions) (*ContactPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Contact, error)
 	CreateOne(ctx context.Context, input *types.Contact) (*types.Contact, error)
 	CreateMany(ctx context.Context, inputs []*types.Contact) ([]*types.Contact, error)
 	UpsertOne(ctx context.Context, input *types.Contact, on ContactUniqueKey, update *ContactUpdate) (*types.Contact, error)
@@ -70,6 +74,7 @@ type ReadOnlyTagRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TagFilter, opts *TagFindOptions) (*types.Tag, error)
 	FindMany(ctx context.Context, filter *TagFilter, opts *TagFindOptions) ([]*types.Tag, int, error)
 	FindPage(ctx context.Context, filter *TagFilter, opts *TagPageOptions) (*TagPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tag, error)
 }
 
 // TagRepositoryInterface defines the contract for Tag data access.
@@ -79,6 +84,7 @@ type TagRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TagFilter, opts *TagFindOptions) (*types.Tag, error)
 	FindMany(ctx context.Context, filter *TagFilter, opts *TagFindOptions) ([]*types.Tag, int, error)
 	FindPage(ctx context.Context, filter *TagFilter, opts *TagPageOptions) (*TagPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tag, error)
 	CreateOne(ctx context.Context, input *TagCreate) (*types.Tag, error)
 	CreateMany(ctx context.Context, inputs []*TagCreate) ([]*types.Tag, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TagUpdate) (*types.Tag, error)
@@ -288,6 +294,10 @@ func (r *NoOpCompanyRepository) FindPage(_ context.Context, _ *CompanyFilter, _ 
 	return &CompanyPage{Rows: []*types.Company{}}, nil
 }
 
+func (r *NoOpCompanyRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Company, error) {
+	return []*types.Company{}, nil
+}
+
 func (r *NoOpCompanyRepository) CreateOne(_ context.Context, input *CompanyCreate) (*types.Company, error) {
 	return input.row(), nil
 }
@@ -388,6 +398,10 @@ func (r *NoOpContactRepository) FindPage(_ context.Context, _ *ContactFilter, _ 
 	return &ContactPage{Rows: []*types.Contact{}}, nil
 }
 
+func (r *NoOpContactRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Contact, error) {
+	return []*types.Contact{}, nil
+}
+
 func (r *NoOpContactRepository) CreateOne(_ context.Context, input *types.Contact) (*types.Contact, error) {
 	return input, nil
 }
@@ -468,6 +482,10 @@ func (r *NoOpTagRepository) FindMany(_ context.Context, _ *TagFilter, _ *TagFind
 
 func (r *NoOpTagRepository) FindPage(_ context.Context, _ *TagFilter, _ *TagPageOptions) (*TagPage, error) {
 	return &TagPage{Rows: []*types.Tag{}}, nil
+}
+
+func (r *NoOpTagRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Tag, error) {
+	return []*types.Tag{}, nil
 }
 
 func (r *NoOpTagRepository) CreateOne(_ context.Context, input *TagCreate) (*types.Tag, error) {

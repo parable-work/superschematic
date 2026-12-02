@@ -33,6 +33,16 @@ var LabelPairQuotedFields = map[string]string{
 	"second_id": `second_id`,
 }
 
+// LabelPairSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through LabelPairRepository.QueryRows.
+var LabelPairSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `label_pair`,
+	Columns: `"id", "first_id", "second_id"`,
+}
+
 // labelPairSortColumns are the columns of LabelPair's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1258,9 +1268,10 @@ func (r *LabelPairRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelPair, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *LabelPairRepository) scanReturned(row pgx.Row, inserted *bool) (*types.LabelPair, error) {
+// scanReturned scans a row of every column of LabelPair in LabelPairSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *LabelPairRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelPair, error) {
 	result := &types.LabelPair{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1277,8 +1288,8 @@ func (r *LabelPairRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&tempRelSecond,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1295,6 +1306,36 @@ func (r *LabelPairRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.LabelPair (opening any Encrypted<T> fields as FindMany does).
+// Callers must select LabelPairSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *LabelPairRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.LabelPair, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query LabelPair rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.LabelPair{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan LabelPair row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating LabelPair rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1320,15 +1361,11 @@ func (r *LabelPairRepository) UpsertOne(ctx context.Context, input *types.LabelP
 // none is open.
 func (r *LabelPairRepository) UpsertOneResult(ctx context.Context, input *types.LabelPair, on LabelPairUniqueKey, update *LabelPairUpdate, opts *UpsertOptions) (UpsertResult[*types.LabelPair], error) {
 	var none UpsertResult[*types.LabelPair]
-	key, ok := labelPairUniqueKeys[on]
-	if !ok {
+	if _, ok := labelPairUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: LabelPair has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "LabelPair", string(on))
 	}
 	if update == nil {
 		update = &LabelPairUpdate{}
@@ -1501,9 +1538,6 @@ func (r *LabelPairRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if !ok {
 		return nil, fmt.Errorf("orm: LabelPair has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "LabelPair", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1517,7 +1551,7 @@ func (r *LabelPairRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelPair]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelPairFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelPairFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelPair], error) {
@@ -1725,7 +1759,7 @@ func (r *LabelPairRepository) rowsOfKeys(ctx context.Context, on LabelPairUnique
 	defer rows.Close()
 	found := map[string]*types.LabelPair{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1768,7 +1802,7 @@ func (r *LabelPairRepository) heldOfKey(ctx context.Context, on LabelPairUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelPair row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1874,7 +1908,7 @@ func (r *LabelPairRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelPair, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

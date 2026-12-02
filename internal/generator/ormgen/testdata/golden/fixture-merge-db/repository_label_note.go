@@ -39,6 +39,16 @@ var LabelNoteQuotedFields = map[string]string{
 	"label_id":   `label_id`,
 }
 
+// LabelNoteSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through LabelNoteRepository.QueryRows.
+var LabelNoteSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `label_note`,
+	Columns: `"id", "label_id", "text", "revision", "updated_at", "updated_by"`,
+}
+
 // labelNoteSortColumns are the columns of LabelNote's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1149,9 +1159,10 @@ func (r *LabelNoteRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelNote, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *LabelNoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.LabelNote, error) {
+// scanReturned scans a row of every column of LabelNote in LabelNoteSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *LabelNoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelNote, error) {
 	result := &types.LabelNote{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1173,8 +1184,8 @@ func (r *LabelNoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&result.UpdatedBy,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1188,6 +1199,36 @@ func (r *LabelNoteRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.LabelNote (opening any Encrypted<T> fields as FindMany does).
+// Callers must select LabelNoteSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *LabelNoteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.LabelNote, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query LabelNote rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.LabelNote{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan LabelNote row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating LabelNote rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1213,15 +1254,11 @@ func (r *LabelNoteRepository) UpsertOne(ctx context.Context, input *types.LabelN
 // none is open.
 func (r *LabelNoteRepository) UpsertOneResult(ctx context.Context, input *types.LabelNote, on LabelNoteUniqueKey, update *LabelNoteUpdate, opts *UpsertOptions) (UpsertResult[*types.LabelNote], error) {
 	var none UpsertResult[*types.LabelNote]
-	key, ok := labelNoteUniqueKeys[on]
-	if !ok {
+	if _, ok := labelNoteUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: LabelNote has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "LabelNote", string(on))
 	}
 	if update == nil {
 		update = &LabelNoteUpdate{}
@@ -1426,9 +1463,6 @@ func (r *LabelNoteRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if !ok {
 		return nil, fmt.Errorf("orm: LabelNote has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "LabelNote", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1448,7 +1482,7 @@ func (r *LabelNoteRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelNote]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelNoteFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelNoteFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelNote], error) {
@@ -1687,7 +1721,7 @@ func (r *LabelNoteRepository) rowsOfKeys(ctx context.Context, on LabelNoteUnique
 	defer rows.Close()
 	found := map[string]*types.LabelNote{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1730,7 +1764,7 @@ func (r *LabelNoteRepository) heldOfKey(ctx context.Context, on LabelNoteUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelNote row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1854,7 +1888,7 @@ func (r *LabelNoteRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelNote, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

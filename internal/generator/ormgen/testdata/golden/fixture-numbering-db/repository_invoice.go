@@ -206,19 +206,28 @@ func (r *InvoiceRepository) upsertInputs(ctx context.Context, inputs []*InvoiceC
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["number"]["seq"]; ok {
-			if err := json.Unmarshal(value, &row.NumberSeq); err != nil {
-				return nil, fmt.Errorf("upsert Invoice: the core's number.seq %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["number"]["label"]; ok {
-			if err := json.Unmarshal(value, &row.Number); err != nil {
-				return nil, fmt.Errorf("upsert Invoice: the core's number.label %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Invoice's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *InvoiceRepository) applyPreparedOwned(row *types.Invoice, owned rules.Owned) error {
+	if value, ok := owned["number"]["seq"]; ok {
+		if err := json.Unmarshal(value, &row.NumberSeq); err != nil {
+			return fmt.Errorf("upsert Invoice: the core's number.seq %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["number"]["label"]; ok {
+		if err := json.Unmarshal(value, &row.Number); err != nil {
+			return fmt.Errorf("upsert Invoice: the core's number.label %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Invoice (for validation and ordering)
@@ -241,6 +250,16 @@ var InvoiceQuotedFields = map[string]string{
 	"number":      `number`,
 	"_version":    `_version`,
 	"customer_id": `customer_id`,
+}
+
+// InvoiceSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through InvoiceRepository.QueryRows.
+var InvoiceSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `invoice`,
+	Columns: `"id", "customer_id", "title", "created_at", "number_seq", "number", "_version"`,
 }
 
 // invoiceSortColumns are the columns of Invoice's sort fields, by
@@ -1347,9 +1366,10 @@ func (r *InvoiceRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Invoice, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *InvoiceRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Invoice, error) {
+// scanReturned scans a row of every column of Invoice in InvoiceSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *InvoiceRepository) scanReturned(row pgx.Row, extra ...any) (*types.Invoice, error) {
 	result := &types.Invoice{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1376,8 +1396,8 @@ func (r *InvoiceRepository) scanReturned(row pgx.Row, inserted *bool) (*types.In
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1399,6 +1419,36 @@ func (r *InvoiceRepository) scanReturned(row pgx.Row, inserted *bool) (*types.In
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Invoice (opening any Encrypted<T> fields as FindMany does).
+// Callers must select InvoiceSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *InvoiceRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Invoice, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Invoice rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Invoice{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Invoice row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Invoice rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1759,7 +1809,7 @@ func (r *InvoiceRepository) rowsOfKeys(ctx context.Context, on InvoiceUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Invoice{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1802,7 +1852,7 @@ func (r *InvoiceRepository) heldOfKey(ctx context.Context, on InvoiceUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Invoice row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

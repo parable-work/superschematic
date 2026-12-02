@@ -42,6 +42,16 @@ var LineItemQuotedFields = map[string]string{
 	"transfer_group_id": `transfer_group_id`,
 }
 
+// LineItemSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through LineItemRepository.QueryRows.
+var LineItemSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `line_item`,
+	Columns: `"id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id"`,
+}
+
 // lineItemSortColumns are the columns of LineItem's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1615,9 +1625,10 @@ func (r *LineItemRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LineItem, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *LineItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.LineItem, error) {
+// scanReturned scans a row of every column of LineItem in LineItemSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *LineItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.LineItem, error) {
 	result := &types.LineItem{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1643,8 +1654,8 @@ func (r *LineItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.L
 
 		&tempRelTransferGroup,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1666,6 +1677,36 @@ func (r *LineItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.L
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.LineItem (opening any Encrypted<T> fields as FindMany does).
+// Callers must select LineItemSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *LineItemRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.LineItem, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query LineItem rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.LineItem{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan LineItem row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating LineItem rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1691,15 +1732,11 @@ func (r *LineItemRepository) UpsertOne(ctx context.Context, input *types.LineIte
 // none is open.
 func (r *LineItemRepository) UpsertOneResult(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate, opts *UpsertOptions) (UpsertResult[*types.LineItem], error) {
 	var none UpsertResult[*types.LineItem]
-	key, ok := lineItemUniqueKeys[on]
-	if !ok {
+	if _, ok := lineItemUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: LineItem has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "LineItem", string(on))
 	}
 	if update == nil {
 		update = &LineItemUpdate{}
@@ -1944,9 +1981,6 @@ func (r *LineItemRepository) UpsertMany(ctx context.Context, inputs []*types.Lin
 	if !ok {
 		return nil, fmt.Errorf("orm: LineItem has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "LineItem", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1960,7 +1994,7 @@ func (r *LineItemRepository) UpsertMany(ctx context.Context, inputs []*types.Lin
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LineItem]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (LineItemFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LineItemFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LineItem], error) {
@@ -2219,7 +2253,7 @@ func (r *LineItemRepository) rowsOfKeys(ctx context.Context, on LineItemUniqueKe
 	defer rows.Close()
 	found := map[string]*types.LineItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2262,7 +2296,7 @@ func (r *LineItemRepository) heldOfKey(ctx context.Context, on LineItemUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LineItem row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2399,7 +2433,7 @@ func (r *LineItemRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.LineItem, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

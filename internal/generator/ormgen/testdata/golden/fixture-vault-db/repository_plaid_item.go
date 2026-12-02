@@ -46,6 +46,16 @@ var PlaidItemQuotedFields = map[string]string{
 	"deleted_at":     `deleted_at`,
 }
 
+// PlaidItemSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through PlaidItemRepository.QueryRows.
+var PlaidItemSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `plaid_item`,
+	Columns: `"id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
+}
+
 // plaidItemSortColumns are the columns of PlaidItem's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1121,9 +1131,10 @@ func (r *PlaidItemRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of PlaidItem, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *PlaidItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.PlaidItem, error) {
+// scanReturned scans a row of every column of PlaidItem in PlaidItemSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *PlaidItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.PlaidItem, error) {
 	result := &types.PlaidItem{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1150,8 +1161,8 @@ func (r *PlaidItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&result.DeletedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1171,6 +1182,36 @@ func (r *PlaidItemRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.PlaidItem (opening any Encrypted<T> fields as FindMany does).
+// Callers must select PlaidItemSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *PlaidItemRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.PlaidItem, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query PlaidItem rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.PlaidItem{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan PlaidItem row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating PlaidItem rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1200,15 +1241,11 @@ func (r *PlaidItemRepository) UpsertOne(ctx context.Context, input *types.PlaidI
 // none is open.
 func (r *PlaidItemRepository) UpsertOneResult(ctx context.Context, input *types.PlaidItem, on PlaidItemUniqueKey, update *PlaidItemUpdate, opts *UpsertOptions) (UpsertResult[*types.PlaidItem], error) {
 	var none UpsertResult[*types.PlaidItem]
-	key, ok := plaidItemUniqueKeys[on]
-	if !ok {
+	if _, ok := plaidItemUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: PlaidItem has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "PlaidItem", string(on))
 	}
 	if update == nil {
 		update = &PlaidItemUpdate{}
@@ -1432,9 +1469,6 @@ func (r *PlaidItemRepository) UpsertMany(ctx context.Context, inputs []*types.Pl
 	if !ok {
 		return nil, fmt.Errorf("orm: PlaidItem has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "PlaidItem", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1457,7 +1491,7 @@ func (r *PlaidItemRepository) UpsertMany(ctx context.Context, inputs []*types.Pl
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.PlaidItem]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && !update.AccessToken && !update.WebhookSecret && update != (PlaidItemFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.AccessToken && !update.WebhookSecret && update != (PlaidItemFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.PlaidItem], error) {
@@ -1634,23 +1668,10 @@ func (r *PlaidItemRepository) upsertBatches(ctx context.Context, inputs []*types
 				matched[i] = &UpsertResult[*types.PlaidItem]{Row: found[n], Status: UpsertUnchanged}
 			}
 		}
-		for i, result := range matched {
-			// Each encrypted field update names, which the statement left
-			// as it was, set to the input's when it differs.
-			want := &PlaidItemUpdate{}
-			if update.AccessToken {
-				value := chunk[i].AccessToken
-				want.AccessToken = &value
-			}
-			if update.WebhookSecret {
-				value := chunk[i].WebhookSecret
-				want.WebhookSecret = &value
-			}
-			resealed, err := r.resealed(ctx, result, want)
-			if err != nil {
-				return nil, err
-			}
-			result = resealed
+		if err := r.resealMany(ctx, matched, chunk, update); err != nil {
+			return nil, err
+		}
+		for _, result := range matched {
 			results = append(results, *result)
 		}
 	}
@@ -1709,7 +1730,7 @@ func (r *PlaidItemRepository) rowsOfKeys(ctx context.Context, on PlaidItemUnique
 	defer rows.Close()
 	found := map[string]*types.PlaidItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1752,7 +1773,7 @@ func (r *PlaidItemRepository) heldOfKey(ctx context.Context, on PlaidItemUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the PlaidItem row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1786,6 +1807,164 @@ func (r *PlaidItemRepository) resealed(ctx context.Context, result *UpsertResult
 		return nil, err
 	}
 	return &UpsertResult[*types.PlaidItem]{Row: row, Status: UpsertUpdated}, nil
+}
+
+// resealMany applies all changed Encrypted<T> fields across a batch of
+// UpsertMany results in one batched UPDATE ... FROM (VALUES ...) statement per
+// parameter-bounded chunk, sealing each ciphertext under its own row key,
+// stamping updatedAt/updatedBy, and advancing any @fenced columns once per row.
+func (r *PlaidItemRepository) resealMany(ctx context.Context, matched []*UpsertResult[*types.PlaidItem], chunk []*types.PlaidItem, update PlaidItemFields) error {
+	if !update.AccessToken && !update.WebhookSecret {
+		return nil
+	}
+	type resealEntry struct {
+		idx    int
+		key    types.IdentityUUID
+		values [2]any
+		set    [2]bool
+	}
+	keys := r.keyring()
+	var colUsed [2]bool
+	var pending []resealEntry
+	for i, result := range matched {
+		if result.Status == UpsertInserted {
+			continue
+		}
+		id := *result.Row.Id
+		var rowText string
+		var hasKey bool
+		var entry resealEntry
+		entry.idx, entry.key = i, id
+		rowChanged := false
+		if update.AccessToken {
+			if result.Row.AccessToken != chunk[i].AccessToken {
+				if !hasKey {
+					rowText, hasKey = plaidItemKeyText(id)
+					if !hasKey {
+						return fmt.Errorf("PlaidItem: an upsert of an encrypted field names no row's id")
+					}
+				}
+				envelope, err := keys.Seal(plaidItemCell("accessToken", rowText), chunk[i].AccessToken)
+				if err != nil {
+					return err
+				}
+				entry.values[0], entry.set[0], colUsed[0], rowChanged = envelope, true, true, true
+			}
+		}
+		if update.WebhookSecret {
+			if result.Row.WebhookSecret != chunk[i].WebhookSecret {
+				if !hasKey {
+					rowText, hasKey = plaidItemKeyText(id)
+					if !hasKey {
+						return fmt.Errorf("PlaidItem: an upsert of an encrypted field names no row's id")
+					}
+				}
+				envelope, err := keys.Seal(plaidItemCell("webhookSecret", rowText), chunk[i].WebhookSecret)
+				if err != nil {
+					return err
+				}
+				entry.values[1], entry.set[1], colUsed[1], rowChanged = envelope, true, true, true
+			}
+		}
+		if rowChanged {
+			pending = append(pending, entry)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	encQuoted := [2]string{`access_token`, `webhook_secret`}
+	encQual := [2]string{"plaid_item.access_token", "plaid_item.webhook_secret"}
+	var activeCols []int
+	var partial [2]bool
+	paramsPerRow := 1
+	for k := range colUsed {
+		if !colUsed[k] {
+			continue
+		}
+		activeCols = append(activeCols, k)
+		paramsPerRow++
+		for _, p := range pending {
+			if !p.set[k] {
+				partial[k] = true
+				paramsPerRow++
+				break
+			}
+		}
+	}
+	maxRows := max(1, (65535-1)/paramsPerRow)
+	vCols := make([]string, 0, paramsPerRow)
+	vCols = append(vCols, "_ss_key")
+	for colPos, k := range activeCols {
+		vCols = append(vCols, fmt.Sprintf("_ss_v%d", colPos))
+		if partial[k] {
+			vCols = append(vCols, fmt.Sprintf("_ss_set%d", colPos))
+		}
+	}
+	for start := 0; start < len(pending); start += maxRows {
+		sub := pending[start:min(start+maxRows, len(pending))]
+		var args []any
+		tuples := make([]string, len(sub))
+		for n, p := range sub {
+			parts := make([]string, 0, paramsPerRow)
+			args = append(args, p.key.ToUUID())
+			parts = append(parts, fmt.Sprintf("CAST($%d AS UUID)", len(args)))
+			for _, k := range activeCols {
+				args = append(args, p.values[k])
+				parts = append(parts, fmt.Sprintf("CAST($%d AS TEXT)", len(args)))
+				if partial[k] {
+					args = append(args, p.set[k])
+					parts = append(parts, fmt.Sprintf("CAST($%d AS BOOLEAN)", len(args)))
+				}
+			}
+			tuples[n] = "(" + strings.Join(parts, ", ") + ")"
+		}
+		setClauses := make([]string, 0, len(activeCols)+4)
+		for colPos, k := range activeCols {
+			if partial[k] {
+				setClauses = append(setClauses, fmt.Sprintf("%s = CASE WHEN _v._ss_set%d THEN _v._ss_v%d ELSE %s END", encQuoted[k], colPos, colPos, encQual[k]))
+			} else {
+				setClauses = append(setClauses, fmt.Sprintf("%s = _v._ss_v%d", encQuoted[k], colPos))
+			}
+		}
+		setClauses = append(setClauses, "updated_at = statement_timestamp()")
+		query := "UPDATE " + `plaid_item` + " SET " + strings.Join(setClauses, ", ") +
+			" FROM (VALUES " + strings.Join(tuples, ", ") + ") AS _v(" + strings.Join(vCols, ", ") + ")" +
+			" WHERE " + `plaid_item.id` + " = _v._ss_key" + ` AND deleted_at IS NULL` +
+			" RETURNING " + `"id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`
+		var rows pgx.Rows
+		var err error
+		if r.tx != nil {
+			rows, err = r.tx.Query(ctx, query, args...)
+		} else {
+			rows, err = r.db.pool.Query(ctx, query, args...)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to reseal PlaidItem rows: %w", err)
+		}
+		byID := make(map[types.IdentityUUID]*types.PlaidItem, len(sub))
+		for rows.Next() {
+			row, scanErr := r.scanReturned(rows)
+			if scanErr != nil {
+				rows.Close()
+				return fmt.Errorf("failed to scan resealed PlaidItem row: %w", scanErr)
+			}
+			byID[*row.Id] = row
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("error iterating resealed PlaidItem rows: %w", err)
+		}
+		rows.Close()
+		for _, p := range sub {
+			row, ok := byID[p.key]
+			if !ok {
+				return ErrNotFound
+			}
+			matched[p.idx] = &UpsertResult[*types.PlaidItem]{Row: row, Status: UpsertUpdated}
+		}
+	}
+	return nil
 }
 
 // CreateMany inserts multiple PlaidItem records and returns them in the
@@ -1914,7 +2093,7 @@ func (r *PlaidItemRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.PlaidItem, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

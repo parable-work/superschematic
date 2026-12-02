@@ -203,20 +203,29 @@ func (r *CustomerRepository) upsertInputs(ctx context.Context, inputs []*Custome
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Customer: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Customer: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Customer's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *CustomerRepository) applyPreparedOwned(row *types.Customer, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Customer: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Customer: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Customer (for validation and ordering)
@@ -235,6 +244,16 @@ var CustomerQuotedFields = map[string]string{
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
+}
+
+// CustomerSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through CustomerRepository.QueryRows.
+var CustomerSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `customer`,
+	Columns: `"id", "name", "status", "status_entered_at", "_version"`,
 }
 
 // customerSortColumns are the columns of Customer's sort fields, by
@@ -1122,9 +1141,10 @@ func (r *CustomerRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Customer, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *CustomerRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Customer, error) {
+// scanReturned scans a row of every column of Customer in CustomerSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *CustomerRepository) scanReturned(row pgx.Row, extra ...any) (*types.Customer, error) {
 	result := &types.Customer{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1145,8 +1165,8 @@ func (r *CustomerRepository) scanReturned(row pgx.Row, inserted *bool) (*types.C
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1162,6 +1182,36 @@ func (r *CustomerRepository) scanReturned(row pgx.Row, inserted *bool) (*types.C
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Customer (opening any Encrypted<T> fields as FindMany does).
+// Callers must select CustomerSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *CustomerRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Customer, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Customer rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Customer{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Customer row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Customer rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1194,15 +1244,11 @@ func (r *CustomerRepository) UpsertOne(ctx context.Context, input *CustomerCreat
 // update of the row the key holds (D104).
 func (r *CustomerRepository) UpsertOneResult(ctx context.Context, input *CustomerCreate, on CustomerUniqueKey, update *CustomerUpdate, opts *UpsertOptions) (UpsertResult[*types.Customer], error) {
 	var none UpsertResult[*types.Customer]
-	key, ok := customerUniqueKeys[on]
-	if !ok {
+	if _, ok := customerUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Customer has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Customer", string(on))
 	}
 	if update == nil {
 		update = &CustomerUpdate{}
@@ -1299,7 +1345,7 @@ func (r *CustomerRepository) upsertChanged(ctx context.Context, id types.Identit
 		return false, nil
 	}
 	query := `SELECT "id", "name", "status", "status_entered_at", "_version" FROM customer WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1385,9 +1431,6 @@ func (r *CustomerRepository) upsertRow(ctx context.Context, input *types.Custome
 	setClauses = []string{key.keep}
 	where := upsertWhere(``, compareCurrent, compareNext, true)
 	if sets {
-		if key.rows == "" {
-			return nil, fmt.Errorf("orm: UpsertOne of Customer on %s, a unique index over an expression: an upsert of a table that composes behaviors updates the row the key holds through the core (D103), and needs a key over columns to find it; upsert on another key", string(on))
-		}
 		values = values[:inserts]
 		where = upsertWhere(``, nil, nil, true)
 	}
@@ -1461,12 +1504,8 @@ func (r *CustomerRepository) upsertRow(ctx context.Context, input *types.Custome
 // turn; a key over an expression, whose rows the statement's cannot be
 // matched to the inputs by, is refused.
 func (r *CustomerRepository) UpsertMany(ctx context.Context, inputs []*CustomerCreate, on CustomerUniqueKey, update CustomerFields, opts *UpsertOptions) ([]UpsertResult[*types.Customer], error) {
-	key, ok := customerUniqueKeys[on]
-	if !ok {
+	if _, ok := customerUniqueKeys[on]; !ok {
 		return nil, fmt.Errorf("orm: Customer has no unique key %q", string(on))
-	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Customer", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
@@ -1722,7 +1761,7 @@ func (r *CustomerRepository) rowsOfKeys(ctx context.Context, on CustomerUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Customer{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1765,7 +1804,7 @@ func (r *CustomerRepository) heldOfKey(ctx context.Context, on CustomerUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Customer row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

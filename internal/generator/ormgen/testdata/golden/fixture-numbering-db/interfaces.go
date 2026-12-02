@@ -18,6 +18,7 @@ type ReadOnlyCustomerRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) (*types.Customer, error)
 	FindMany(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) ([]*types.Customer, int, error)
 	FindPage(ctx context.Context, filter *CustomerFilter, opts *CustomerPageOptions) (*CustomerPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Customer, error)
 }
 
 // CustomerRepositoryInterface defines the contract for Customer data access.
@@ -27,6 +28,7 @@ type CustomerRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) (*types.Customer, error)
 	FindMany(ctx context.Context, filter *CustomerFilter, opts *CustomerFindOptions) ([]*types.Customer, int, error)
 	FindPage(ctx context.Context, filter *CustomerFilter, opts *CustomerPageOptions) (*CustomerPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Customer, error)
 	CreateOne(ctx context.Context, input *types.Customer) (*types.Customer, error)
 	CreateMany(ctx context.Context, inputs []*types.Customer) ([]*types.Customer, error)
 	UpsertOne(ctx context.Context, input *types.Customer, on CustomerUniqueKey, update *CustomerUpdate) (*types.Customer, error)
@@ -45,6 +47,7 @@ type ReadOnlyInvoiceRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InvoiceFilter, opts *InvoiceFindOptions) (*types.Invoice, error)
 	FindMany(ctx context.Context, filter *InvoiceFilter, opts *InvoiceFindOptions) ([]*types.Invoice, int, error)
 	FindPage(ctx context.Context, filter *InvoiceFilter, opts *InvoicePageOptions) (*InvoicePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Invoice, error)
 }
 
 // InvoiceRepositoryInterface defines the contract for Invoice data access.
@@ -54,6 +57,7 @@ type InvoiceRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InvoiceFilter, opts *InvoiceFindOptions) (*types.Invoice, error)
 	FindMany(ctx context.Context, filter *InvoiceFilter, opts *InvoiceFindOptions) ([]*types.Invoice, int, error)
 	FindPage(ctx context.Context, filter *InvoiceFilter, opts *InvoicePageOptions) (*InvoicePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Invoice, error)
 	CreateOne(ctx context.Context, input *InvoiceCreate) (*types.Invoice, error)
 	CreateMany(ctx context.Context, inputs []*InvoiceCreate) ([]*types.Invoice, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *InvoiceUpdate) (*types.Invoice, error)
@@ -70,6 +74,7 @@ type ReadOnlyTicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 }
 
 // TicketRepositoryInterface defines the contract for Ticket data access.
@@ -79,6 +84,7 @@ type TicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 	CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error)
 	CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate) (*types.Ticket, error)
@@ -289,6 +295,10 @@ func (r *NoOpCustomerRepository) FindPage(_ context.Context, _ *CustomerFilter, 
 	return &CustomerPage{Rows: []*types.Customer{}}, nil
 }
 
+func (r *NoOpCustomerRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Customer, error) {
+	return []*types.Customer{}, nil
+}
+
 func (r *NoOpCustomerRepository) CreateOne(_ context.Context, input *types.Customer) (*types.Customer, error) {
 	return input, nil
 }
@@ -371,6 +381,10 @@ func (r *NoOpInvoiceRepository) FindPage(_ context.Context, _ *InvoiceFilter, _ 
 	return &InvoicePage{Rows: []*types.Invoice{}}, nil
 }
 
+func (r *NoOpInvoiceRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Invoice, error) {
+	return []*types.Invoice{}, nil
+}
+
 func (r *NoOpInvoiceRepository) CreateOne(_ context.Context, input *InvoiceCreate) (*types.Invoice, error) {
 	return input.row(), nil
 }
@@ -450,6 +464,10 @@ func (r *NoOpTicketRepository) FindMany(_ context.Context, _ *TicketFilter, _ *T
 
 func (r *NoOpTicketRepository) FindPage(_ context.Context, _ *TicketFilter, _ *TicketPageOptions) (*TicketPage, error) {
 	return &TicketPage{Rows: []*types.Ticket{}}, nil
+}
+
+func (r *NoOpTicketRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Ticket, error) {
+	return []*types.Ticket{}, nil
 }
 
 func (r *NoOpTicketRepository) CreateOne(_ context.Context, input *TicketCreate) (*types.Ticket, error) {

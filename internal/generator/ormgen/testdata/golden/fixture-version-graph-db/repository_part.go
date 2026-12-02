@@ -108,6 +108,16 @@ var PartQuotedFields = map[string]string{
 	"ref_id":         `ref_id`,
 }
 
+// PartSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through PartRepository.QueryRows.
+var PartSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `part`,
+	Columns: `"id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
+}
+
 // partSortColumns are the columns of Part's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1855,9 +1865,10 @@ func (r *PartRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Part, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *PartRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Part, error) {
+// scanReturned scans a row of every column of Part in PartSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *PartRepository) scanReturned(row pgx.Row, extra ...any) (*types.Part, error) {
 	result := &types.Part{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1888,8 +1899,8 @@ func (r *PartRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Part,
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1911,6 +1922,36 @@ func (r *PartRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Part,
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Part (opening any Encrypted<T> fields as FindMany does).
+// Callers must select PartSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *PartRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Part, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Part rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Part{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Part row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Part rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1936,15 +1977,11 @@ func (r *PartRepository) UpsertOne(ctx context.Context, input *types.Part, on Pa
 // none is open.
 func (r *PartRepository) UpsertOneResult(ctx context.Context, input *types.Part, on PartUniqueKey, update *PartUpdate, opts *UpsertOptions) (UpsertResult[*types.Part], error) {
 	var none UpsertResult[*types.Part]
-	key, ok := partUniqueKeys[on]
-	if !ok {
+	if _, ok := partUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Part has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Part", string(on))
 	}
 	if update == nil {
 		update = &PartUpdate{}
@@ -2192,9 +2229,6 @@ func (r *PartRepository) UpsertMany(ctx context.Context, inputs []*types.Part, o
 	if !ok {
 		return nil, fmt.Errorf("orm: Part has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Part", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2211,7 +2245,7 @@ func (r *PartRepository) UpsertMany(ctx context.Context, inputs []*types.Part, o
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Part]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (PartFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (PartFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Part], error) {
@@ -2480,7 +2514,7 @@ func (r *PartRepository) rowsOfKeys(ctx context.Context, on PartUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Part{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2523,7 +2557,7 @@ func (r *PartRepository) heldOfKey(ctx context.Context, on PartUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Part row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2665,7 +2699,7 @@ func (r *PartRepository) createBatch(ctx context.Context, batch [][]batchInsertC
 	defer rows.Close()
 	results := make([]*types.Part, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

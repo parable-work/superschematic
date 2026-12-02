@@ -14,6 +14,9 @@ import (
 	"time"
 {{- end }}
 
+{{ if and .HasExpressionKeys (not .Released) (not .NoUpsert) (not .HasBehaviors) (not .SQLite.Refusal) -}}
+	"github.com/jackc/pgx/v5/pgconn"
+{{ end -}}
 	types "{{ .TypesModule }}"
 {{- if or (and .SQLite.Refusal (or .DeadlineQueue .ChangeQueue .EventQueue)) (and .HasBehaviors (not .SQLite.Refusal)) }}
 	rules "{{ .RulesGoModule }}"
@@ -239,6 +242,26 @@ var {{ $v }}UniqueKeys = map[{{ .TypeName }}UniqueKey]sqliteUniqueKey{
 	{{ .Const }}: {conflict: {{ goRawString .Conflict }}, keep: {{ goRawString .Keep }}, rows: {{ goRawString .Rows }}, held: {{ goRawString .Held }}, columns: []string{ {{- range $i, $c := .Columns }}{{ if $i }}, {{ end }}{{ goRawString $c }}{{ end -}} }{{ if .Expression }}, expression: true{{ end }}},
 	{{- end }}
 }
+{{- if and .HasExpressionKeys (not .NoUpsert) (not .HasBehaviors) }}
+
+// {{ $v }}ExprKeys holds the SQLite expression-key evaluation and lookup SQL
+// for {{ .TypeName }}'s expression unique keys (D105).
+type {{ $v }}ExprKey struct {
+	exprSQL, evalSQL, rowsSQL string
+}
+
+var {{ $v }}ExprKeys = map[{{ .TypeName }}UniqueKey]{{ $v }}ExprKey{
+	{{- range .SQLite.UniqueKeys }}
+	{{- if .Expression }}
+	{{ .Const }}: {
+		exprSQL: {{ goRawString .ExpressionSQL }},
+		evalSQL: {{ goRawString .ExprEval }},
+		rowsSQL: {{ goRawString .ExprRows }},
+	},
+	{{- end }}
+	{{- end }}
+}
+{{- end }}
 {{- end }}
 
 // q is what the repository reads and writes through: the open
@@ -712,6 +735,25 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		page.Next = {{ lowerFirst .TypeName }}PageKeyOf(page.Rows[limit-1])
 	}
 	return page, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.{{ .TypeName }}. Callers must select {{ .TypeName }}SQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *{{ $repo }}) QueryRows(ctx context.Context, query string, args ...any) ([]*types.{{ .TypeName }}, error) {
+	records, err := {{ $v }}.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query {{ .TypeName }} rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, {{ .TypeName }}Fields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.{{ .TypeName }}{}, nil
+	}
+	return rows, nil
 }
 {{- if .Versioned }}
 
@@ -1409,9 +1451,6 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 	if !ok {
 		return nil, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
-	if key.expression {
-		return nil, upsertExpressionKey("UpsertMany", "{{ .TypeName }}", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1450,9 +1489,20 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 			}
 			records[i] = record
 		}
+		{{- if .HasExpressionKeys }}
+		var upserted []*sqliteUpserted
+		if ek, isExpr := {{ $v }}ExprKeys[on]; isExpr {
+			upserted, err = r.upsertManyExpr(ctx, q, records, key, ek, string(on), set, batch, opts.OnlyIfChanged)
+		} else {
+			upserted, err = {{ $v }}.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+				return r.stamped(ctx, nil, sets, args)
+			})
+		}
+		{{- else }}
 		upserted, err := {{ $v }}.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
+		{{- end }}
 		if err != nil {
 			return err
 		}
@@ -1482,6 +1532,284 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 	{{- end }}
 	return out, nil
 }
+{{- if .HasExpressionKeys }}
+
+// upsertManyExpr runs UpsertMany on SQLite for a unique key over an
+// expression: it evaluates the batch's expression keys with ordinality, checks
+// for duplicate colliding keys, reads existing rows before the upsert, returns
+// the evaluated expression key beside each upserted row, and reads unchanged
+// rows by ordinality (D105).
+func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, records []sqliteRecord, key sqliteUniqueKey, ek {{ $v }}ExprKey, on string, set []int, batch int, onlyIfChanged bool) ([]*sqliteUpserted, error) {
+	live := ""
+	if {{ $v }}.softDelete {
+		live = {{ $v }}.st.liveCondition
+	}
+	extractKeyValues := func(row sqliteManyRow) ([]any, bool) {
+		vals := make([]any, 0, len(key.columns))
+		for _, col := range key.columns {
+			found := false
+			for j, c := range row.columns {
+				if strings.Trim(c, `"`) == strings.Trim(col, `"`) {
+					vals, found = append(vals, row.values[j]), true
+					break
+				}
+			}
+			if !found {
+				return nil, false
+			}
+		}
+		return vals, true
+	}
+	exprTuples := func(cellList [][]any) (string, []any) {
+		tuples := make([]string, len(cellList))
+		var args []any
+		for ord, cells := range cellList {
+			parts := make([]string, 0, len(cells)+1)
+			parts = append(parts, fmt.Sprintf("%d", ord))
+			for _, cell := range cells {
+				args = append(args, cell)
+				parts = append(parts, fmt.Sprintf("?%d", len(args)))
+			}
+			tuples[ord] = "(" + strings.Join(parts, ", ") + ")"
+		}
+		return strings.Join(tuples, ", "), args
+	}
+	readExprRows := func(cellList [][]any) ([]sqliteRecord, error) {
+		out := make([]sqliteRecord, len(cellList))
+		if len(cellList) == 0 {
+			return out, nil
+		}
+		tuples, args := exprTuples(cellList)
+		rows, err := q.QueryContext(ctx, fmt.Sprintf(ek.rowsSQL, tuples), args...)
+		if err != nil {
+			return nil, sqliteFailure(err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			cells := make([]any, len({{ $v }}.columns))
+			targets := make([]any, len(cells)+1)
+			for i := range cells {
+				targets[i] = &cells[i]
+			}
+			var ord int
+			targets[len(cells)] = &ord
+			if err := rows.Scan(targets...); err != nil {
+				return nil, sqliteFailure(err)
+			}
+			rec, err := {{ $v }}.recordOf(cells)
+			if err != nil {
+				return nil, err
+			}
+			if ord >= 0 && ord < len(out) {
+				out[ord] = rec
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, sqliteFailure(err)
+		}
+		return out, nil
+	}
+	out := make([]*sqliteUpserted, len(records))
+	for start := 0; start < len(records); start += batch {
+		chunk := records[start:min(start+batch, len(records))]
+		rows := make([]sqliteManyRow, len(chunk))
+		var keyedIdx []int
+		var keyedCells [][]any
+		for i, record := range chunk {
+			columns, values, err := {{ $v }}.cellsOf(record)
+			if err != nil {
+				return nil, err
+			}
+			rows[i] = sqliteManyRow{columns: columns, values: values}
+			if kv, ok := extractKeyValues(rows[i]); ok {
+				keyedIdx = append(keyedIdx, i)
+				keyedCells = append(keyedCells, kv)
+			}
+		}
+		evalKeys := make([]*string, len(chunk))
+		if len(keyedCells) > 0 {
+			tuples, args := exprTuples(keyedCells)
+			evalRows, err := q.QueryContext(ctx, fmt.Sprintf(ek.evalSQL, tuples), args...)
+			if err != nil {
+				return nil, sqliteFailure(err)
+			}
+			for evalRows.Next() {
+				var ord int
+				var text sql.NullString
+				if err := evalRows.Scan(&ord, &text); err != nil {
+					_ = evalRows.Close()
+					return nil, sqliteFailure(err)
+				}
+				if ord >= 0 && ord < len(keyedIdx) && text.Valid {
+					v := text.String
+					evalKeys[keyedIdx[ord]] = &v
+				}
+			}
+			if err := evalRows.Err(); err != nil {
+				_ = evalRows.Close()
+				return nil, sqliteFailure(err)
+			}
+			_ = evalRows.Close()
+		}
+		seen := map[string]int{}
+		var activeIdx []int
+		var activeCells [][]any
+		for ord, i := range keyedIdx {
+			if evalKeys[i] == nil {
+				continue
+			}
+			text := *evalKeys[i]
+			if first, dup := seen[text]; dup {
+				return nil, &pgconn.PgError{Severity: "ERROR", Code: "21000", Message: fmt.Sprintf("orm: UpsertMany of {{ .TypeName }}: inputs %d and %d of one statement hold one %s, and an upsert changes a row once", start+first, start+i, on)}
+			}
+			seen[text] = i
+			activeIdx = append(activeIdx, i)
+			activeCells = append(activeCells, keyedCells[ord])
+		}
+		beforeRecs, err := readExprRows(activeCells)
+		if err != nil {
+			return nil, err
+		}
+		existed := make([]bool, len(chunk))
+		for ord, i := range activeIdx {
+			if beforeRecs[ord] != nil {
+				existed[i] = true
+			}
+		}
+		var order []string
+		groups := map[string][]int{}
+		for i, row := range rows {
+			name := strings.Join(row.columns, ",")
+			if _, held := groups[name]; !held {
+				order = append(order, name)
+			}
+			groups[name] = append(groups[name], i)
+		}
+		for _, name := range order {
+			members := groups[name]
+			var args []any
+			tuples := make([]string, len(members))
+			for n, i := range members {
+				placeholders := make([]string, len(rows[i].values))
+				for j, value := range rows[i].values {
+					args = append(args, value)
+					placeholders[j] = fmt.Sprintf("?%d", len(args))
+				}
+				tuples[n] = "(" + strings.Join(placeholders, ", ") + ")"
+			}
+			var sets, current, next []string
+			for _, column := range set {
+				c := &{{ $v }}.columns[column]
+				sets = append(sets, fmt.Sprintf(sqliteSetExcluded, c.quoted, c.quoted))
+				current = append(current, {{ $v }}.quoted+"."+c.quoted)
+				next = append(next, fmt.Sprintf(sqliteExcluded, c.quoted))
+			}
+			where := upsertWhere(live, nil, nil, true)
+			if len(sets) == 0 {
+				sets = []string{key.keep}
+			} else {
+				if sets, args, err = r.stamped(ctx, nil, sets, args); err != nil {
+					return nil, err
+				}
+				where = upsertWhere(live, current, next, onlyIfChanged)
+			}
+			query := fmt.Sprintf({{ $v }}.st.upsert, strings.Join(rows[members[0]].columns, ", "), strings.Join(tuples, ", "), key.conflict, strings.Join(sets, ", "), where) + ", CAST((" + ek.exprSQL + ") AS TEXT) AS _upsert_key"
+			qrows, err := q.QueryContext(ctx, query, args...)
+			if err != nil {
+				err = sqliteFailure(err)
+				for _, i := range members {
+					err = {{ $v }}.reference(ctx, q, err, rows[i].columns, rows[i].values)
+				}
+				return nil, err
+			}
+			waiting := map[string]int{}
+			var unkeyed []int
+			for _, i := range members {
+				if evalKeys[i] == nil {
+					unkeyed = append(unkeyed, i)
+				} else {
+					waiting[*evalKeys[i]] = i
+				}
+			}
+			for qrows.Next() {
+				cells := make([]any, len({{ $v }}.columns))
+				targets := make([]any, len(cells)+1)
+				for i := range cells {
+					targets[i] = &cells[i]
+				}
+				var exprKey sql.NullString
+				targets[len(cells)] = &exprKey
+				if err := qrows.Scan(targets...); err != nil {
+					_ = qrows.Close()
+					return nil, sqliteFailure(err)
+				}
+				rec, err := {{ $v }}.recordOf(cells)
+				if err != nil {
+					_ = qrows.Close()
+					return nil, err
+				}
+				i, held := -1, false
+				if exprKey.Valid {
+					i, held = waiting[exprKey.String]
+				}
+				if held {
+					delete(waiting, exprKey.String)
+				} else if len(unkeyed) > 0 {
+					i, unkeyed = unkeyed[0], unkeyed[1:]
+				} else {
+					_ = qrows.Close()
+					return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", on)
+				}
+				status := UpsertUnchanged
+				switch {
+				case !existed[i]:
+					status = UpsertInserted
+				case len(set) > 0:
+					status = UpsertUpdated
+				}
+				out[start+i] = &sqliteUpserted{record: rec, status: status}
+			}
+			if err := qrows.Err(); err != nil {
+				_ = qrows.Close()
+				return nil, sqliteFailure(err)
+			}
+			_ = qrows.Close()
+		}
+		var left []int
+		for i := range chunk {
+			if out[start+i] == nil {
+				left = append(left, i)
+			}
+		}
+		if len(left) == 0 {
+			continue
+		}
+		if !onlyIfChanged && len(set) > 0 {
+			return nil, ErrNotFound
+		}
+		leftCells := make([][]any, len(left))
+		for n, i := range left {
+			kv, ok := extractKeyValues(rows[i])
+			if !ok {
+				return nil, fmt.Errorf("no {{ .TypeName }} row holds the key: %w", ErrNotFound)
+			}
+			leftCells[n] = kv
+		}
+		afterRecs, err := readExprRows(leftCells)
+		if err != nil {
+			return nil, err
+		}
+		for n, i := range left {
+			rec := afterRecs[n]
+			if rec == nil || ({{ $v }}.softDelete && !sqliteIsNull(rec["deletedAt"])) {
+				return nil, fmt.Errorf("no {{ .TypeName }} row holds the key: %w", ErrNotFound)
+			}
+			out[start+i] = &sqliteUpserted{record: rec, status: UpsertUnchanged}
+		}
+	}
+	return out, nil
+}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -1544,6 +1872,10 @@ func (r *{{ $repo }}) findRelated(context.Context, *{{ .TypeName }}Filter, *{{ .
 }
 
 func (r *{{ $repo }}) FindPage(context.Context, *{{ .TypeName }}Filter, *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
+	return nil, {{ $refused }}
+}
+
+func (r *{{ $repo }}) QueryRows(context.Context, string, ...any) ([]*types.{{ .TypeName }}, error) {
 	return nil, {{ $refused }}
 }
 {{- if .Versioned }}
@@ -1931,20 +2263,211 @@ func (r *{{ $repo }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 }
 {{- if not .NoUpsert }}
 
-// UpsertOne is refused on SQLite: an upsert of a table that composes
-// behaviors runs on Postgres alone (D116).
-func (r *{{ $repo }}) UpsertOne(context.Context, *{{ .CreateInput }}, {{ .TypeName }}UniqueKey, *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
-	return nil, sqliteRefused({{ printf "%q" .TypeName }}, "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOne inserts input, or, when a row already holds its value of the
+// unique key on, applies update to that row through the behaviors' core on
+// SQLite (D103, D104, D116).
+func (r *{{ $repo }}) UpsertOne(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	result, err := r.UpsertOneResult(ctx, input, on, update, nil)
+	if err != nil {
+		return nil, err
+	}
+	return result.Row, nil
 }
 
-// UpsertOneResult is refused on SQLite, as UpsertOne is.
-func (r *{{ $repo }}) UpsertOneResult(context.Context, *{{ .CreateInput }}, {{ .TypeName }}UniqueKey, *{{ .TypeName }}Update, *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
-	return UpsertResult[*types.{{ .TypeName }}]{}, sqliteRefused({{ printf "%q" .TypeName }}, "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOneResult is UpsertOne, and what it did with the row: inserted it,
+// updated the row that held the key through the behaviors' core, or left it
+// unchanged (D89, D104, D116).
+func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
+	var none UpsertResult[*types.{{ .TypeName }}]
+	{{- if $.HeldByAccess }}
+	if err := refuseHeldUpsert(ctx, "UpsertOne", {{ printf "%q" .TypeName }}); err != nil {
+		return none, err
+	}
+	{{- end }}
+	key, ok := {{ $v }}UniqueKeys[on]
+	if !ok {
+		return none, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	if update == nil {
+		update = &{{ .TypeName }}Update{}
+	}
+	var out UpsertResult[*types.{{ .TypeName }}]
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, update, opts.OnlyIfChanged)
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	{{- if .SearchQueue }}
+	if out.Status != UpsertUnchanged {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
+	return out, nil
 }
 
-// UpsertMany is refused on SQLite, as UpsertOne is.
-func (r *{{ $repo }}) UpsertMany(context.Context, []*{{ .CreateInput }}, {{ .TypeName }}UniqueKey, {{ .TypeName }}Fields, *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
-	return nil, sqliteRefused({{ printf "%q" .TypeName }}, "composes behaviors, whose upserts run on Postgres alone")
+// UpsertMany runs each input through the behavior prepare-insert / core-update
+// loop inside one SQLite transaction (D89, D104, D116). A refusal or not-found
+// on any input rolls back the entire transaction.
+func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update {{ .TypeName }}Fields, opts *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseHeldUpsert(ctx, "UpsertMany", {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	key, ok := {{ $v }}UniqueKeys[on]
+	if !ok {
+		return nil, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	{{- range .Fields }}
+	{{- if or .IsPrimaryKey .IsAuditField .IsInternalMetadata }}
+	if update.{{ toGoName .Name }} {
+		return nil, fmt.Errorf("orm: UpsertMany of {{ $.TypeName }} sets the fields an update sets, not {{ .Name }}")
+	}
+	{{- end }}
+	{{- end }}
+	{{- range .OwnedFields }}
+	if update.{{ .Member }} {
+		return nil, fmt.Errorf("orm: UpsertMany of {{ $.TypeName }} sets the fields an update sets, not %q, which behavior {{ .Behavior }} on {{ .Use }} owns (D103): only its operations change it", {{ printf "%q" .Field }})
+	}
+	{{- end }}
+	if _, err := upsertBatch("{{ .TypeName }}", opts.Batch, {{ .SQLite.BatchRows }}); err != nil {
+		return nil, err
+	}
+	out := make([]UpsertResult[*types.{{ .TypeName }}], 0, len(inputs))
+	if len(inputs) == 0 {
+		return out, nil
+	}
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		pg := r.pg()
+		for _, input := range inputs {
+			perRow := pg.upsertUpdate(input.row(), update)
+			res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, perRow, opts.OnlyIfChanged)
+			if err != nil {
+				return err
+			}
+			out = append(out, res)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	{{- if .SearchQueue }}
+	for _, item := range out {
+		if item.Status != UpsertUnchanged {
+			wakeQueue({{ printf "%q" .SearchQueue }})
+			break
+		}
+	}
+	{{- end }}
+	return out, nil
+}
+
+// behaviorUpsertOneTx executes a single behavior-table upsert inside tx:
+// prepares owned fields via rules.PrepareCreate, probes the unique key,
+// inserts when absent, or updates through UpdateOne (rules.RunUpdate) when a
+// live row already holds the key.
+func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, key sqliteUniqueKey, update *{{ .TypeName }}Update, onlyIfChanged bool) (UpsertResult[*types.{{ .TypeName }}], error) {
+	var none UpsertResult[*types.{{ .TypeName }}]
+	pg := r.pg()
+	row := input.row()
+	{{- if .GenericJSONListFields }}
+	if err := refuseNull{{ .TypeName }}GenericJSONElements(row); err != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	if err := r.stampCreate(ctx, row); err != nil {
+		return none, err
+	}
+	{{ if .OwnedFields }}owned{{ else }}_{{ end }}, err := rules.PrepareCreate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, pg.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: pg.createKey(row){{ if .Preconditions }}, ExecuteOptions: rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}{{ end }}})
+	if err != nil {
+		return none, err
+	}
+	{{- if .OwnedFields }}
+	if err := pg.applyPreparedOwned(row, owned); err != nil {
+		return none, err
+	}
+	{{- end }}
+	record, err := sqliteMembersOf(row)
+	if err != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	columns, values, err := {{ $v }}.cellsOf(record)
+	if err != nil {
+		return none, err
+	}
+	heldRec, err := {{ $v }}.held(ctx, tx, key, columns, values)
+	if err != nil {
+		return none, err
+	}
+	in := &{{ $repo }}{db: r.db, tx: tx}
+	if heldRec != nil {
+		if {{ $v }}.softDelete && !sqliteIsNull(heldRec["deletedAt"]) {
+			return none, fmt.Errorf("the {{ .TypeName }} row that holds the key %s is deleted: %w", string(on), ErrNotFound)
+		}
+		heldRows, err := in.decode(ctx, []sqliteRecord{heldRec}, {{ .TypeName }}Fields{}, false)
+		if err != nil {
+			return none, err
+		}
+		held := heldRows[0]
+		var setArgs []any
+		sets, _, _, err := in.sets(update, &setArgs)
+		if err != nil {
+			return none, err
+		}
+		if len(sets) == 0 {
+			return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
+		}
+		id := {{ if .PrimaryKeyIsPointer }}*{{ end }}held.{{ toGoName .PrimaryKeyField }}
+		if onlyIfChanged {
+			keyArg, err := {{ $v }}.keyArg(id)
+			if err != nil {
+				return none, err
+			}
+			cmpArgs := []any{keyArg}
+			_, compare, next, err := in.sets(update, &cmpArgs)
+			if err != nil {
+				return none, err
+			}
+			if len(compare) == 0 {
+				return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
+			}
+			checkQuery := {{ $v }}.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
+			changedRows, err := {{ $v }}.query(ctx, tx, checkQuery, cmpArgs...)
+			if err != nil {
+				return none, err
+			}
+			if len(changedRows) == 0 {
+				return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
+			}
+		}
+		updated, err := in.UpdateOne(ctx, id, update)
+		if err != nil {
+			return none, err
+		}
+		return UpsertResult[*types.{{ .TypeName }}]{Row: updated, Status: UpsertUpdated}, nil
+	}
+	written, err := {{ $v }}.insert(ctx, tx, record)
+	if err != nil {
+		return none, err
+	}
+	inserted, err := in.decode(ctx, []sqliteRecord{written}, {{ .TypeName }}Fields{}, false)
+	if err != nil {
+		return none, err
+	}
+	return UpsertResult[*types.{{ .TypeName }}]{Row: inserted[0], Status: UpsertInserted}, nil
 }
 {{- end }}
 {{- range .Uses }}

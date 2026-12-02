@@ -857,17 +857,11 @@ describe.skipIf(rulesCore === undefined || rulesDsn === '')('an upsert of a tabl
     expect(await stored('k5')).toBeUndefined();
   });
 
-  test('an upsert on a key over an expression whose update sets a field is refused before anything is written; one that sets none keeps the row as it is', async () => {
-    const mug = await orm.item.upsertOne({ code: 'k6', sku: 's6', title: 'Mug' }, ['sku'], {});
+  test('an upsert on a key over an expression updates through the core, leaves unchanged rows alone, and supports upsertMany', async () => {
+    const mug = await orm.item.upsertOne({ code: 'k6', sku: 's6', title: 'Mug', owner: 'ann' }, ['sku'], {});
     const before = await stored('k6');
     // S6 conflicts with s6 under lower(sku).
-    const input = { code: 'k7', sku: 'S6', title: 'Cup' };
-    await expect(orm.item.upsertOne(input, ['sku'], { title: 'Urn' })).rejects.toThrow(
-      'orm: upsertOne of Item on sku, a unique index over an expression: an upsert of a table that composes behaviors updates the row the key holds through the core (D103), and needs a key over columns to find it; upsert on another key'
-    );
-    await expect(orm.item.upsertMany([input], ['sku'], ['title'])).rejects.toThrow('a unique index over an expression');
-    expect(await stored('k6')).toEqual(before);
-    expect(await stored('k7')).toBeUndefined();
+    const input = { code: 'k7', sku: 'S6', title: 'Cup', owner: 'ann' };
     // It updates nothing and reads the held row back by the expression's
     // value of the input, so s6 keeps its text, its version and its stamp.
     const kept = await orm.item.upsertOneResult(input, ['sku'], {});
@@ -875,5 +869,31 @@ describe.skipIf(rulesCore === undefined || rulesDsn === '')('an upsert of a tabl
     expect(kept.row).toMatchObject({ id: mug.id, code: 'k6', sku: 's6', title: 'Mug', _version: 1 });
     expect(await stored('k6')).toEqual(before);
     expect(await stored('k7')).toBeUndefined();
+    // An update that changes a constant is still refused through the core.
+    await expect(orm.item.upsertOne(input, ['sku'], { owner: 'bob' })).rejects.toMatchObject({
+      code: 'invalid_instance',
+      refusal: { details: { issues: [{ path: 'owner', rule: 'constant' }] } },
+    });
+    // An update of title runs through the core, moving version once.
+    const updated = await orm.item.upsertOneResult(input, ['sku'], { title: 'Urn' }, { onlyIfChanged: true });
+    expect(updated.status).toBe('updated');
+    expect(updated.row).toMatchObject({ id: mug.id, code: 'k6', sku: 's6', title: 'Urn', _version: 2 });
+    const sameAgain = await orm.item.upsertOneResult(input, ['sku'], { title: 'Urn' }, { onlyIfChanged: true });
+    expect(sameAgain.status).toBe('unchanged');
+    expect(sameAgain.row._version).toBe(2);
+    // upsertMany over lower(sku) inserts new rows and updates conflicting ones through the core.
+    const many = await orm.item.upsertMany(
+      [
+        { code: 'k8', sku: 's8', title: 'Bowl', owner: 'ann' },
+        { code: 'k9', sku: 'S6', title: 'Vase', owner: 'ann' },
+      ],
+      ['sku'],
+      ['title'],
+      { onlyIfChanged: true }
+    );
+    expect(many.map(r => [r.status, r.row.sku, r.row.title, r.row._version])).toEqual([
+      ['inserted', 's8', 'Bowl', 1],
+      ['updated', 's6', 'Vase', 3],
+    ]);
   });
 });

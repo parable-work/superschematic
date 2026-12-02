@@ -17,6 +17,7 @@ type ReadOnlyOrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 }
 
 // OrderRepositoryInterface defines the contract for Order data access.
@@ -26,6 +27,7 @@ type OrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 	CreateOne(ctx context.Context, input *types.Order) (*types.Order, error)
 	CreateMany(ctx context.Context, inputs []*types.Order) ([]*types.Order, error)
 	UpsertOne(ctx context.Context, input *types.Order, on OrderUniqueKey, update *OrderUpdate) (*types.Order, error)
@@ -44,6 +46,7 @@ type ReadOnlyOrderLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) (*types.OrderLine, error)
 	FindMany(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error)
 	FindPage(ctx context.Context, filter *OrderLineFilter, opts *OrderLinePageOptions) (*OrderLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OrderLine, error)
 }
 
 // OrderLineRepositoryInterface defines the contract for OrderLine data access.
@@ -53,6 +56,7 @@ type OrderLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) (*types.OrderLine, error)
 	FindMany(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error)
 	FindPage(ctx context.Context, filter *OrderLineFilter, opts *OrderLinePageOptions) (*OrderLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OrderLine, error)
 	CreateOne(ctx context.Context, input *types.OrderLine) (*types.OrderLine, error)
 	CreateMany(ctx context.Context, inputs []*types.OrderLine) ([]*types.OrderLine, error)
 	UpsertOne(ctx context.Context, input *types.OrderLine, on OrderLineUniqueKey, update *OrderLineUpdate) (*types.OrderLine, error)
@@ -71,6 +75,7 @@ type ReadOnlyProductRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) (*types.Product, error)
 	FindMany(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) ([]*types.Product, int, error)
 	FindPage(ctx context.Context, filter *ProductFilter, opts *ProductPageOptions) (*ProductPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Product, error)
 }
 
 // ProductRepositoryInterface defines the contract for Product data access.
@@ -80,6 +85,7 @@ type ProductRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) (*types.Product, error)
 	FindMany(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) ([]*types.Product, int, error)
 	FindPage(ctx context.Context, filter *ProductFilter, opts *ProductPageOptions) (*ProductPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Product, error)
 	CreateOne(ctx context.Context, input *types.Product) (*types.Product, error)
 	CreateMany(ctx context.Context, inputs []*types.Product) ([]*types.Product, error)
 	UpsertOne(ctx context.Context, input *types.Product, on ProductUniqueKey, update *ProductUpdate) (*types.Product, error)
@@ -291,6 +297,10 @@ func (r *NoOpOrderRepository) FindPage(_ context.Context, _ *OrderFilter, _ *Ord
 	return &OrderPage{Rows: []*types.Order{}}, nil
 }
 
+func (r *NoOpOrderRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Order, error) {
+	return []*types.Order{}, nil
+}
+
 func (r *NoOpOrderRepository) CreateOne(_ context.Context, input *types.Order) (*types.Order, error) {
 	return input, nil
 }
@@ -373,6 +383,10 @@ func (r *NoOpOrderLineRepository) FindPage(_ context.Context, _ *OrderLineFilter
 	return &OrderLinePage{Rows: []*types.OrderLine{}}, nil
 }
 
+func (r *NoOpOrderLineRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OrderLine, error) {
+	return []*types.OrderLine{}, nil
+}
+
 func (r *NoOpOrderLineRepository) CreateOne(_ context.Context, input *types.OrderLine) (*types.OrderLine, error) {
 	return input, nil
 }
@@ -453,6 +467,10 @@ func (r *NoOpProductRepository) FindMany(_ context.Context, _ *ProductFilter, _ 
 
 func (r *NoOpProductRepository) FindPage(_ context.Context, _ *ProductFilter, _ *ProductPageOptions) (*ProductPage, error) {
 	return &ProductPage{Rows: []*types.Product{}}, nil
+}
+
+func (r *NoOpProductRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Product, error) {
+	return []*types.Product{}, nil
 }
 
 func (r *NoOpProductRepository) CreateOne(_ context.Context, input *types.Product) (*types.Product, error) {

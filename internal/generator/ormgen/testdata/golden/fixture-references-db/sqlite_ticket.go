@@ -611,6 +611,25 @@ func (r *TicketSQLiteRepository) FindPage(ctx context.Context, filter *TicketFil
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Ticket. Callers must select TicketSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *TicketSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Ticket, error) {
+	records, err := ticketSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Ticket rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, TicketFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Ticket{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *TicketSQLiteRepository) stampCreate(ctx context.Context, input *types.Ticket) error {

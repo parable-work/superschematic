@@ -166,9 +166,79 @@ func TestExpressionKeysCannotBeReadBack(t *testing.T) {
 		if key != nil && key.Held != held {
 			t.Errorf("Category's key by lower(label) reads its held row by\n%s\nnot\n%s", key.Held, held)
 		}
+		if key != nil {
+			if key.ExpressionSQL != "lower(label)" || !slices.Equal(key.ColumnTypes, []string{"TEXT"}) {
+				t.Errorf("Category's expression metadata = %q %v", key.ExpressionSQL, key.ColumnTypes)
+			}
+			wantEval := `SELECT _ss_ord, CAST((lower(label)) AS TEXT) AS _upsert_key FROM (VALUES %s) AS category (_ss_ord, label)`
+			wantRows := `WITH _ss_eval AS (SELECT _ss_ord, (lower(label)) AS _ss_key FROM (VALUES %s) AS category (_ss_ord, label)) SELECT category.id, category.label, category.kind, category.active, category.sort_order, category.parent_id, _ss_eval._ss_ord FROM _ss_eval JOIN category ON (lower(label)) = _ss_eval._ss_key`
+			if key.ExprEval != wantEval {
+				t.Errorf("Category ExprEval =\n%s\nwant\n%s", key.ExprEval, wantEval)
+			}
+			if key.ExprRows != wantRows {
+				t.Errorf("Category ExprRows =\n%s\nwant\n%s", key.ExprRows, wantRows)
+			}
+			sqliteKey := key.SQLite()
+			wantSQEval := `SELECT _ss_ord, CAST((lower(label)) AS TEXT) AS _upsert_key FROM (SELECT column1 AS _ss_ord, column2 AS label FROM (VALUES %s)) AS category`
+			wantSQRows := `WITH _ss_eval AS (SELECT _ss_ord, (lower(label)) AS _ss_key FROM (SELECT column1 AS _ss_ord, column2 AS label FROM (VALUES %s)) AS category) SELECT category.id, category.label, category.kind, category.active, category.sort_order, category.parent_id, _ss_eval._ss_ord FROM _ss_eval JOIN category ON (lower(label)) = _ss_eval._ss_key`
+			if sqliteKey.ExprEval != wantSQEval {
+				t.Errorf("Category SQLite ExprEval =\n%s\nwant\n%s", sqliteKey.ExprEval, wantSQEval)
+			}
+			if sqliteKey.ExprRows != wantSQRows {
+				t.Errorf("Category SQLite ExprRows =\n%s\nwant\n%s", sqliteKey.ExprRows, wantSQRows)
+			}
+			for name, query := range map[string]string{
+				"ExprEval":       key.ExprEval,
+				"ExprRows":       key.ExprRows,
+				"SQLiteExprEval": sqliteKey.ExprEval,
+				"SQLiteExprRows": sqliteKey.ExprRows,
+			} {
+				if err := CheckFormat(name, query); err != nil {
+					t.Error(err)
+				}
+			}
+		}
 		return
 	}
 	t.Fatal("fixture-ddl-db has no Category")
+}
+
+// TestMultiColumnExpressionKeyLookup checks that a multi-column expression
+// unique index emits batched expression eval and lookup SQL with each column's
+// Postgres cast type in order.
+func TestMultiColumnExpressionKeyLookup(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-merge-db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if table.Type != "LabelCode" {
+			continue
+		}
+		key := table.UniqueKeyNamed("label,code")
+		if key == nil || !key.Expression {
+			t.Fatalf("LabelCode has no expression key label,code: %+v", key)
+		}
+		if !slices.Equal(key.ColumnTypes, []string{"UUID", "TEXT"}) {
+			t.Errorf("LabelCode ColumnTypes = %v, want [UUID TEXT]", key.ColumnTypes)
+		}
+		if !strings.Contains(key.ExprEval, "AS label_code (_ss_ord, label_id, code)") {
+			t.Errorf("LabelCode ExprEval = %s", key.ExprEval)
+		}
+		if !strings.Contains(key.ExprRows, "JOIN label_code ON ((CAST(label_id AS text) || ':' || lower(code))) = _ss_eval._ss_key") {
+			t.Errorf("LabelCode ExprRows = %s", key.ExprRows)
+		}
+		sq := key.SQLite()
+		if !strings.Contains(sq.ExprRows, "column1 AS _ss_ord, column2 AS label_id, column3 AS code") {
+			t.Errorf("LabelCode SQLite ExprRows = %s", sq.ExprRows)
+		}
+		return
+	}
+	t.Fatal("fixture-merge-db has no LabelCode")
 }
 
 // TestNearestSettingsAndTransactions holds the settings nearest's options

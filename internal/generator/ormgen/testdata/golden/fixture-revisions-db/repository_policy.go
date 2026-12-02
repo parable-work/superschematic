@@ -519,14 +519,23 @@ func (r *PolicyRepository) upsertInputs(ctx context.Context, inputs []*PolicyCre
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Revisions"]["revision"]; ok {
-			if err := json.Unmarshal(value, &row.RevisionsRevision); err != nil {
-				return nil, fmt.Errorf("upsert Policy: the core's Revisions.revision %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Policy's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *PolicyRepository) applyPreparedOwned(row *types.Policy, owned rules.Owned) error {
+	if value, ok := owned["Revisions"]["revision"]; ok {
+		if err := json.Unmarshal(value, &row.RevisionsRevision); err != nil {
+			return fmt.Errorf("upsert Policy: the core's Revisions.revision %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Policy (for validation and ordering)
@@ -547,6 +556,16 @@ var PolicyQuotedFields = map[string]string{
 	"updated_at":         `updated_at`,
 	"revisions_revision": `revisions_revision`,
 	"_version":           `_version`,
+}
+
+// PolicySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through PolicyRepository.QueryRows.
+var PolicySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `policy`,
+	Columns: `"id", "title", "body", "updated_at", "revisions_revision", "_version"`,
 }
 
 // policySortColumns are the columns of Policy's sort fields, by
@@ -1436,9 +1455,10 @@ func (r *PolicyRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Policy, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *PolicyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Policy, error) {
+// scanReturned scans a row of every column of Policy in PolicySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *PolicyRepository) scanReturned(row pgx.Row, extra ...any) (*types.Policy, error) {
 	result := &types.Policy{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1462,8 +1482,8 @@ func (r *PolicyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Pol
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1482,6 +1502,36 @@ func (r *PolicyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Pol
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Policy (opening any Encrypted<T> fields as FindMany does).
+// Callers must select PolicySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *PolicyRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Policy, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Policy rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Policy{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Policy row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Policy rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1831,7 +1881,7 @@ func (r *PolicyRepository) rowsOfKeys(ctx context.Context, on PolicyUniqueKey, k
 	defer rows.Close()
 	found := map[string]*types.Policy{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1874,7 +1924,7 @@ func (r *PolicyRepository) heldOfKey(ctx context.Context, on PolicyUniqueKey, ke
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Policy row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

@@ -31,6 +31,16 @@ var CourierQuotedFields = map[string]string{
 	"name": `"name"`,
 }
 
+// CourierSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through CourierRepository.QueryRows.
+var CourierSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `courier`,
+	Columns: `"id", "name"`,
+}
+
 // courierSortColumns are the columns of Courier's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -820,9 +830,10 @@ func (r *CourierRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Courier, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *CourierRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Courier, error) {
+// scanReturned scans a row of every column of Courier in CourierSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *CourierRepository) scanReturned(row pgx.Row, extra ...any) (*types.Courier, error) {
 	result := &types.Courier{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -835,8 +846,8 @@ func (r *CourierRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 
 		&result.Name,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -847,6 +858,36 @@ func (r *CourierRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Courier (opening any Encrypted<T> fields as FindMany does).
+// Callers must select CourierSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *CourierRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Courier, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Courier rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Courier{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Courier row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Courier rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -872,15 +913,11 @@ func (r *CourierRepository) UpsertOne(ctx context.Context, input *types.Courier,
 // none is open.
 func (r *CourierRepository) UpsertOneResult(ctx context.Context, input *types.Courier, on CourierUniqueKey, update *CourierUpdate, opts *UpsertOptions) (UpsertResult[*types.Courier], error) {
 	var none UpsertResult[*types.Courier]
-	key, ok := courierUniqueKeys[on]
-	if !ok {
+	if _, ok := courierUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Courier has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Courier", string(on))
 	}
 	if update == nil {
 		update = &CourierUpdate{}
@@ -1029,9 +1066,6 @@ func (r *CourierRepository) UpsertMany(ctx context.Context, inputs []*types.Cour
 	if !ok {
 		return nil, fmt.Errorf("orm: Courier has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Courier", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1045,7 +1079,7 @@ func (r *CourierRepository) UpsertMany(ctx context.Context, inputs []*types.Cour
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Courier]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (CourierFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (CourierFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Courier], error) {
@@ -1236,7 +1270,7 @@ func (r *CourierRepository) rowsOfKeys(ctx context.Context, on CourierUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Courier{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1279,7 +1313,7 @@ func (r *CourierRepository) heldOfKey(ctx context.Context, on CourierUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Courier row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1373,7 +1407,7 @@ func (r *CourierRepository) createBatch(ctx context.Context, batch [][]batchInse
 	defer rows.Close()
 	results := make([]*types.Courier, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

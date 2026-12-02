@@ -17,6 +17,7 @@ type ReadOnlyNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 }
 
 // NoteRepositoryInterface defines the contract for Note data access.
@@ -26,6 +27,7 @@ type NoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 	CreateOne(ctx context.Context, input *NoteCreate) (*types.Note, error)
 	CreateMany(ctx context.Context, inputs []*NoteCreate) ([]*types.Note, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate) (*types.Note, error)
@@ -42,6 +44,7 @@ type ReadOnlyPolicyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PolicyFilter, opts *PolicyFindOptions) (*types.Policy, error)
 	FindMany(ctx context.Context, filter *PolicyFilter, opts *PolicyFindOptions) ([]*types.Policy, int, error)
 	FindPage(ctx context.Context, filter *PolicyFilter, opts *PolicyPageOptions) (*PolicyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Policy, error)
 }
 
 // PolicyRepositoryInterface defines the contract for Policy data access.
@@ -51,6 +54,7 @@ type PolicyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PolicyFilter, opts *PolicyFindOptions) (*types.Policy, error)
 	FindMany(ctx context.Context, filter *PolicyFilter, opts *PolicyFindOptions) ([]*types.Policy, int, error)
 	FindPage(ctx context.Context, filter *PolicyFilter, opts *PolicyPageOptions) (*PolicyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Policy, error)
 	CreateOne(ctx context.Context, input *PolicyCreate) (*types.Policy, error)
 	CreateMany(ctx context.Context, inputs []*PolicyCreate) ([]*types.Policy, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *PolicyUpdate) (*types.Policy, error)
@@ -250,6 +254,10 @@ func (r *NoOpNoteRepository) FindPage(_ context.Context, _ *NoteFilter, _ *NoteP
 	return &NotePage{Rows: []*types.Note{}}, nil
 }
 
+func (r *NoOpNoteRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Note, error) {
+	return []*types.Note{}, nil
+}
+
 func (r *NoOpNoteRepository) CreateOne(_ context.Context, input *NoteCreate) (*types.Note, error) {
 	return input.row(), nil
 }
@@ -354,6 +362,10 @@ func (r *NoOpPolicyRepository) FindMany(_ context.Context, _ *PolicyFilter, _ *P
 
 func (r *NoOpPolicyRepository) FindPage(_ context.Context, _ *PolicyFilter, _ *PolicyPageOptions) (*PolicyPage, error) {
 	return &PolicyPage{Rows: []*types.Policy{}}, nil
+}
+
+func (r *NoOpPolicyRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Policy, error) {
+	return []*types.Policy{}, nil
 }
 
 func (r *NoOpPolicyRepository) CreateOne(_ context.Context, input *PolicyCreate) (*types.Policy, error) {

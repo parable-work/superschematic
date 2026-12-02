@@ -17,6 +17,7 @@ type ReadOnlyNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 }
 
 // NoteRepositoryInterface defines the contract for Note data access.
@@ -26,6 +27,7 @@ type NoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 	CreateOne(ctx context.Context, input *NoteCreate) (*types.Note, error)
 	CreateMany(ctx context.Context, inputs []*NoteCreate) ([]*types.Note, error)
 	UpsertOne(ctx context.Context, input *NoteCreate, on NoteUniqueKey, update *NoteUpdate) (*types.Note, error)
@@ -46,6 +48,7 @@ type ReadOnlyTaskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
 	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
 	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
 }
 
 // TaskRepositoryInterface defines the contract for Task data access.
@@ -55,6 +58,7 @@ type TaskRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
 	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
 	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
 	CreateOne(ctx context.Context, input *TaskCreate) (*types.Task, error)
 	CreateMany(ctx context.Context, inputs []*TaskCreate) ([]*types.Task, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TaskUpdate) (*types.Task, error)
@@ -255,6 +259,10 @@ func (r *NoOpNoteRepository) FindPage(_ context.Context, _ *NoteFilter, _ *NoteP
 	return &NotePage{Rows: []*types.Note{}}, nil
 }
 
+func (r *NoOpNoteRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Note, error) {
+	return []*types.Note{}, nil
+}
+
 func (r *NoOpNoteRepository) CreateOne(_ context.Context, input *NoteCreate) (*types.Note, error) {
 	return input.row(), nil
 }
@@ -354,6 +362,10 @@ func (r *NoOpTaskRepository) FindMany(_ context.Context, _ *TaskFilter, _ *TaskF
 
 func (r *NoOpTaskRepository) FindPage(_ context.Context, _ *TaskFilter, _ *TaskPageOptions) (*TaskPage, error) {
 	return &TaskPage{Rows: []*types.Task{}}, nil
+}
+
+func (r *NoOpTaskRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Task, error) {
+	return []*types.Task{}, nil
 }
 
 func (r *NoOpTaskRepository) CreateOne(_ context.Context, input *TaskCreate) (*types.Task, error) {

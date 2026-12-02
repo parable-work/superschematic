@@ -37,6 +37,16 @@ var LabelSlotQuotedFields = map[string]string{
 	"label_id": `label_id`,
 }
 
+// LabelSlotSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through LabelSlotRepository.QueryRows.
+var LabelSlotSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `label_slot`,
+	Columns: `"id", "label_id", "slot", "open"`,
+}
+
 // labelSlotSortColumns are the columns of LabelSlot's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1133,9 +1143,10 @@ func (r *LabelSlotRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelSlot, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *LabelSlotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.LabelSlot, error) {
+// scanReturned scans a row of every column of LabelSlot in LabelSlotSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *LabelSlotRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelSlot, error) {
 	result := &types.LabelSlot{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1155,8 +1166,8 @@ func (r *LabelSlotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&result.Open,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1174,6 +1185,36 @@ func (r *LabelSlotRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.LabelSlot (opening any Encrypted<T> fields as FindMany does).
+// Callers must select LabelSlotSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *LabelSlotRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.LabelSlot, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query LabelSlot rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.LabelSlot{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan LabelSlot row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating LabelSlot rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1199,15 +1240,11 @@ func (r *LabelSlotRepository) UpsertOne(ctx context.Context, input *types.LabelS
 // none is open.
 func (r *LabelSlotRepository) UpsertOneResult(ctx context.Context, input *types.LabelSlot, on LabelSlotUniqueKey, update *LabelSlotUpdate, opts *UpsertOptions) (UpsertResult[*types.LabelSlot], error) {
 	var none UpsertResult[*types.LabelSlot]
-	key, ok := labelSlotUniqueKeys[on]
-	if !ok {
+	if _, ok := labelSlotUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: LabelSlot has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "LabelSlot", string(on))
 	}
 	if update == nil {
 		update = &LabelSlotUpdate{}
@@ -1397,9 +1434,6 @@ func (r *LabelSlotRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if !ok {
 		return nil, fmt.Errorf("orm: LabelSlot has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "LabelSlot", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1413,7 +1447,7 @@ func (r *LabelSlotRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelSlot]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelSlotFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelSlotFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelSlot], error) {
@@ -1632,7 +1666,7 @@ func (r *LabelSlotRepository) rowsOfKeys(ctx context.Context, on LabelSlotUnique
 	defer rows.Close()
 	found := map[string]*types.LabelSlot{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1675,7 +1709,7 @@ func (r *LabelSlotRepository) heldOfKey(ctx context.Context, on LabelSlotUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelSlot row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1787,7 +1821,7 @@ func (r *LabelSlotRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelSlot, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

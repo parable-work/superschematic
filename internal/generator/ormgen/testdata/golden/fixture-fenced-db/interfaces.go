@@ -17,6 +17,7 @@ type ReadOnlyCourierRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CourierFilter, opts *CourierFindOptions) (*types.Courier, error)
 	FindMany(ctx context.Context, filter *CourierFilter, opts *CourierFindOptions) ([]*types.Courier, int, error)
 	FindPage(ctx context.Context, filter *CourierFilter, opts *CourierPageOptions) (*CourierPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Courier, error)
 }
 
 // CourierRepositoryInterface defines the contract for Courier data access.
@@ -26,6 +27,7 @@ type CourierRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CourierFilter, opts *CourierFindOptions) (*types.Courier, error)
 	FindMany(ctx context.Context, filter *CourierFilter, opts *CourierFindOptions) ([]*types.Courier, int, error)
 	FindPage(ctx context.Context, filter *CourierFilter, opts *CourierPageOptions) (*CourierPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Courier, error)
 	CreateOne(ctx context.Context, input *types.Courier) (*types.Courier, error)
 	CreateMany(ctx context.Context, inputs []*types.Courier) ([]*types.Courier, error)
 	UpsertOne(ctx context.Context, input *types.Courier, on CourierUniqueKey, update *CourierUpdate) (*types.Courier, error)
@@ -44,6 +46,7 @@ type ReadOnlyDeliveryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DeliveryFilter, opts *DeliveryFindOptions) (*types.Delivery, error)
 	FindMany(ctx context.Context, filter *DeliveryFilter, opts *DeliveryFindOptions) ([]*types.Delivery, int, error)
 	FindPage(ctx context.Context, filter *DeliveryFilter, opts *DeliveryPageOptions) (*DeliveryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Delivery, error)
 }
 
 // DeliveryRepositoryInterface defines the contract for Delivery data access.
@@ -53,6 +56,7 @@ type DeliveryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DeliveryFilter, opts *DeliveryFindOptions) (*types.Delivery, error)
 	FindMany(ctx context.Context, filter *DeliveryFilter, opts *DeliveryFindOptions) ([]*types.Delivery, int, error)
 	FindPage(ctx context.Context, filter *DeliveryFilter, opts *DeliveryPageOptions) (*DeliveryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Delivery, error)
 	CreateOne(ctx context.Context, input *types.Delivery) (*types.Delivery, error)
 	CreateMany(ctx context.Context, inputs []*types.Delivery) ([]*types.Delivery, error)
 	UpsertOne(ctx context.Context, input *types.Delivery, on DeliveryUniqueKey, update *DeliveryUpdate) (*types.Delivery, error)
@@ -73,6 +77,7 @@ type ReadOnlyDepotRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DepotFilter, opts *DepotFindOptions) (*types.Depot, error)
 	FindMany(ctx context.Context, filter *DepotFilter, opts *DepotFindOptions) ([]*types.Depot, int, error)
 	FindPage(ctx context.Context, filter *DepotFilter, opts *DepotPageOptions) (*DepotPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Depot, error)
 }
 
 // DepotRepositoryInterface defines the contract for Depot data access.
@@ -82,6 +87,7 @@ type DepotRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DepotFilter, opts *DepotFindOptions) (*types.Depot, error)
 	FindMany(ctx context.Context, filter *DepotFilter, opts *DepotFindOptions) ([]*types.Depot, int, error)
 	FindPage(ctx context.Context, filter *DepotFilter, opts *DepotPageOptions) (*DepotPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Depot, error)
 	CreateOne(ctx context.Context, input *types.Depot) (*types.Depot, error)
 	CreateMany(ctx context.Context, inputs []*types.Depot) ([]*types.Depot, error)
 	UpsertOne(ctx context.Context, input *types.Depot, on DepotUniqueKey, update *DepotUpdate) (*types.Depot, error)
@@ -102,6 +108,7 @@ type ReadOnlyParcelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ParcelFilter, opts *ParcelFindOptions) (*types.Parcel, error)
 	FindMany(ctx context.Context, filter *ParcelFilter, opts *ParcelFindOptions) ([]*types.Parcel, int, error)
 	FindPage(ctx context.Context, filter *ParcelFilter, opts *ParcelPageOptions) (*ParcelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Parcel, error)
 }
 
 // ParcelRepositoryInterface defines the contract for Parcel data access.
@@ -111,6 +118,7 @@ type ParcelRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ParcelFilter, opts *ParcelFindOptions) (*types.Parcel, error)
 	FindMany(ctx context.Context, filter *ParcelFilter, opts *ParcelFindOptions) ([]*types.Parcel, int, error)
 	FindPage(ctx context.Context, filter *ParcelFilter, opts *ParcelPageOptions) (*ParcelPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Parcel, error)
 	CreateOne(ctx context.Context, input *types.Parcel) (*types.Parcel, error)
 	CreateMany(ctx context.Context, inputs []*types.Parcel) ([]*types.Parcel, error)
 	UpsertOne(ctx context.Context, input *types.Parcel, on ParcelUniqueKey, update *ParcelUpdate) (*types.Parcel, error)
@@ -333,6 +341,10 @@ func (r *NoOpCourierRepository) FindPage(_ context.Context, _ *CourierFilter, _ 
 	return &CourierPage{Rows: []*types.Courier{}}, nil
 }
 
+func (r *NoOpCourierRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Courier, error) {
+	return []*types.Courier{}, nil
+}
+
 func (r *NoOpCourierRepository) CreateOne(_ context.Context, input *types.Courier) (*types.Courier, error) {
 	return input, nil
 }
@@ -413,6 +425,10 @@ func (r *NoOpDeliveryRepository) FindMany(_ context.Context, _ *DeliveryFilter, 
 
 func (r *NoOpDeliveryRepository) FindPage(_ context.Context, _ *DeliveryFilter, _ *DeliveryPageOptions) (*DeliveryPage, error) {
 	return &DeliveryPage{Rows: []*types.Delivery{}}, nil
+}
+
+func (r *NoOpDeliveryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Delivery, error) {
+	return []*types.Delivery{}, nil
 }
 
 func (r *NoOpDeliveryRepository) CreateOne(_ context.Context, input *types.Delivery) (*types.Delivery, error) {
@@ -505,6 +521,10 @@ func (r *NoOpDepotRepository) FindPage(_ context.Context, _ *DepotFilter, _ *Dep
 	return &DepotPage{Rows: []*types.Depot{}}, nil
 }
 
+func (r *NoOpDepotRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Depot, error) {
+	return []*types.Depot{}, nil
+}
+
 func (r *NoOpDepotRepository) CreateOne(_ context.Context, input *types.Depot) (*types.Depot, error) {
 	return input, nil
 }
@@ -593,6 +613,10 @@ func (r *NoOpParcelRepository) FindMany(_ context.Context, _ *ParcelFilter, _ *P
 
 func (r *NoOpParcelRepository) FindPage(_ context.Context, _ *ParcelFilter, _ *ParcelPageOptions) (*ParcelPage, error) {
 	return &ParcelPage{Rows: []*types.Parcel{}}, nil
+}
+
+func (r *NoOpParcelRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Parcel, error) {
+	return []*types.Parcel{}, nil
 }
 
 func (r *NoOpParcelRepository) CreateOne(_ context.Context, input *types.Parcel) (*types.Parcel, error) {

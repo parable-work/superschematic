@@ -247,20 +247,29 @@ func (r *BatchRepository) upsertInputs(ctx context.Context, inputs []*BatchCreat
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Batch: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Batch: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Batch's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *BatchRepository) applyPreparedOwned(row *types.Batch, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Batch: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Batch: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Batch (for validation and ordering)
@@ -283,6 +292,16 @@ var BatchQuotedFields = map[string]string{
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
+}
+
+// BatchSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through BatchRepository.QueryRows.
+var BatchSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `batch`,
+	Columns: `"id", "title", "topic", "flags", "status", "status_entered_at", "_version"`,
 }
 
 // batchSortColumns are the columns of Batch's sort fields, by
@@ -1331,9 +1350,10 @@ func (r *BatchRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Batch, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *BatchRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Batch, error) {
+// scanReturned scans a row of every column of Batch in BatchSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *BatchRepository) scanReturned(row pgx.Row, extra ...any) (*types.Batch, error) {
 	result := &types.Batch{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1360,8 +1380,8 @@ func (r *BatchRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Batc
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1383,6 +1403,36 @@ func (r *BatchRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Batc
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Batch (opening any Encrypted<T> fields as FindMany does).
+// Callers must select BatchSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *BatchRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Batch, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Batch rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Batch{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Batch row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Batch rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1776,7 +1826,7 @@ func (r *BatchRepository) rowsOfKeys(ctx context.Context, on BatchUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Batch{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1819,7 +1869,7 @@ func (r *BatchRepository) heldOfKey(ctx context.Context, on BatchUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Batch row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
