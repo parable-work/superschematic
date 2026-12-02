@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "66a76b55aa11f0099a526e205e7fbc3450fef359b90288e76287b325ea21d43c",
-  "from": "05293b1a48a81f8fcb2721d849ed8b454cafe3ef700ffa640fe44a233ff3145e",
-  "hash": "467975736f5ba6342cfedec42665e7cae469430c56c4a342fd5764e43850cccf",
+  "expanded": "f1ba1d9c13484c1aea29ea4efefa859f0e1497c12054a05a26ac8301194913bf",
+  "from": "afcfe89cd32ae3036691d37f0bd4bde19af7cf1cc71e75878c60356f1e6f850d",
+  "hash": "39032df447d1c9545422be99182bb9852cc5ec9c349f394f69d40fe14ab3b8eb",
   "service": "shop-db",
   "steps": [
     {
@@ -14,6 +14,28 @@
         "CREATE TRIGGER \"trg_order_status_transition_guard\" BEFORE UPDATE OF \"status\" ON \"order\" FOR EACH ROW\nWHEN NEW.\"status\" IS NOT OLD.\"status\" AND (\n  OLD.\"status\" IN ('shipped')\n  OR NOT COALESCE(\n    (OLD.\"status\" IS NULL AND NEW.\"status\" IN ('placed'))\n    OR (OLD.\"status\" IS 'placed' AND NEW.\"status\" IN ('shipped', 'cancelled')), 0))\nBEGIN\n  SELECT RAISE(ABORT, 'order.status cannot make this move: its state machine does not list it');\nEND"
       ],
       "subject": "trigger/order/trg_order_status_transition_guard",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: stored rows holding 'cancelled' become unreadable to generated Go, Rust and Python decoders.",
+          "subject": "enum/OrderStatus"
+        },
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: servers built from the previous version may still write 'cancelled' during rollout, which new decoders refuse.",
+          "subject": "enum/OrderStatus"
+        }
+      ],
+      "index": 2,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderStatus",
       "transactional": true
     },
     {
@@ -37,7 +59,7 @@
           "subject": "table/order"
         }
       ],
-      "index": 2,
+      "index": 3,
       "op": "copyTable",
       "phase": "contract",
       "statements": [
@@ -61,7 +83,7 @@
       "transactional": true
     }
   ],
-  "to": "c119178d995b6cd1a55326f283e17b29060c825164ae01791d1b22ccc854702d",
+  "to": "5ce45f26e8c59255531a1a3f504c33db4a421d46c1a6ddd3238a0b50a140c2ba",
   "toModel": null,
   "version": 1
 }

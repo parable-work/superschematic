@@ -119,6 +119,7 @@ type Step struct {
 	//   schema/<schema>
 	//   extension/<extension>
 	//   rawSql/<id>
+	//   enum/<enum>
 	// Names are the database's, unquoted, in the new version for a create
 	// or a rename and in the previous one for a drop.
 	Subject string `json:"subject"`

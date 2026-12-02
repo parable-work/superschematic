@@ -298,8 +298,10 @@ func TestSQLiteRebuildPlacesGuards(t *testing.T) {
 	}
 	const trigger = "trigger/order/trg_order_status_transition_guard"
 
+	const enumStep = "expand changeEnumContract enum/OrderStatus"
+
 	widen := planCaseNamed(t, "widen-state-machine", SQLite).plan(t)
-	if got, want := stepLines(widen), []string{"expand copyTable table/order", "contract replaceTrigger " + trigger}; !slices.Equal(got, want) {
+	if got, want := stepLines(widen), []string{"expand copyTable table/order", enumStep, "contract replaceTrigger " + trigger}; !slices.Equal(got, want) {
 		t.Fatalf("widening plans %v, want %v", got, want)
 	}
 	if guards(widen.Steps[0]) != 1 {
@@ -309,20 +311,20 @@ func TestSQLiteRebuildPlacesGuards(t *testing.T) {
 	if !strings.Contains(expandGuard, `NEW."status" IN ('shipped', 'cancelled')`) || !strings.Contains(expandGuard, `OLD."status" IN ('shipped')`) {
 		t.Errorf("expand installs unexpected union guard:\n%s", expandGuard)
 	}
-	contractGuard := widen.Steps[1].Statements[len(widen.Steps[1].Statements)-1]
+	contractGuard := widen.Steps[2].Statements[len(widen.Steps[2].Statements)-1]
 	if !strings.Contains(contractGuard, `OLD."status" IN ('shipped', 'cancelled')`) {
 		t.Errorf("contract does not tighten terminal list:\n%s", contractGuard)
 	}
 
 	narrow := planCaseNamed(t, "narrow-state-machine", SQLite).plan(t)
-	if got, want := stepLines(narrow), []string{"expand replaceTrigger " + trigger, "contract copyTable table/order"}; !slices.Equal(got, want) {
+	if got, want := stepLines(narrow), []string{"expand replaceTrigger " + trigger, enumStep, "contract copyTable table/order"}; !slices.Equal(got, want) {
 		t.Fatalf("narrowing plans %v, want %v", got, want)
 	}
 	narrowExpand := narrow.Steps[0].Statements[len(narrow.Steps[0].Statements)-1]
 	if !strings.Contains(narrowExpand, `NEW."status" IN ('shipped', 'cancelled')`) || !strings.Contains(narrowExpand, `OLD."status" IN ('shipped')`) {
 		t.Errorf("narrow expand does not install union guard:\n%s", narrowExpand)
 	}
-	rebuild := narrow.Steps[1]
+	rebuild := narrow.Steps[2]
 	if guards(rebuild) != 1 || !strings.HasPrefix(rebuild.Statements[len(rebuild.Statements)-1], guard) {
 		t.Errorf("the rebuild in contract does not end by creating the guard:\n%s", strings.Join(rebuild.Statements, ";\n"))
 	}

@@ -1,5 +1,23 @@
 {
   "dialect": "postgres",
+  "enums": [
+    {
+      "name": "CategoryKind",
+      "uses": [
+        {
+          "column": "kind",
+          "kind": "column",
+          "table": "category",
+          "target": "Category.kind"
+        }
+      ],
+      "values": [
+        "accounting",
+        "business",
+        "personal"
+      ]
+    }
+  ],
   "extensions": [
     "pgcrypto"
   ],

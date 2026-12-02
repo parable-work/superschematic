@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "b68fe8cf68aac71481aae5c5b3aaf8c4d4ff005f17b1b4a57da23b81328a413d",
-  "hash": "b221ed248160be4c606bf03503458f040f2ab08987da769133c30c046dbfc9d7",
+  "from": "a2e12a37185346b1c58592bd0e82a59d6d8db83d77620dc4952727e793f1d096",
+  "hash": "bdb68fd220bb9da566838e8e2ab85ea8db7530fb9477cba95795d2258c8d347a",
   "service": "shop-db",
   "steps": [
     {
@@ -40,9 +40,25 @@
       ],
       "subject": "table/order",
       "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderStatus",
+          "reason": "Enum OrderStatus adds wire value 'cancelled' used by Order.status: older Go, Rust and Python servers and clients refuse unknown enum members on decode during a rolling deploy until regenerated.",
+          "subject": "enum/OrderStatus"
+        }
+      ],
+      "index": 2,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderStatus",
+      "transactional": true
     }
   ],
-  "to": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
+  "to": "28cc1cac1e6ae449e8fc62aa9443ca6344c17fe8907dd7004141236a254810e4",
   "toModel": null,
   "version": 1
 }

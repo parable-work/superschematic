@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "d5336e836e3cef89177f6ff9fffa19ea9d03683fa371075399805a7983d531ca",
-  "hash": "d30fcffa0f135d3faddd2a94d55603d5ee0f6cff5acac0541cde64e9feaf3854",
+  "from": "8746824603abf41cd5b0358616b8b5090a076b444500d854eeb73ef2e382e26a",
+  "hash": "9b8f0c8247b06d22726d7ede26d2b95f8fdac39e55cf6f6bb7b514315a213d27",
   "service": "shop-db",
   "steps": [
     {
@@ -24,9 +24,25 @@
       ],
       "subject": "table/order/constraint/ck_order_tags",
       "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderTag",
+          "reason": "Enum OrderTag adds wire value 'cancelled' used by Order.tags: older Go, Rust and Python servers and clients refuse unknown enum members on decode during a rolling deploy until regenerated.",
+          "subject": "enum/OrderTag"
+        }
+      ],
+      "index": 3,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderTag",
+      "transactional": true
     }
   ],
-  "to": "61c649b7c75c87b4fb9c3a33d574e754e44c9ccf2334909435021dd86477d8eb",
+  "to": "4168ae46230ae77433b62eb39e2e86998ab472d722274350c6ad861e5506c30b",
   "toModel": null,
   "version": 1
 }

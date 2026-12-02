@@ -1,5 +1,22 @@
 {
   "dialect": "sqlite",
+  "enums": [
+    {
+      "name": "OrderState",
+      "uses": [
+        {
+          "column": "state",
+          "kind": "column",
+          "table": "order",
+          "target": "Order.state"
+        }
+      ],
+      "values": [
+        "open",
+        "shipped"
+      ]
+    }
+  ],
   "service": "byhand-db",
   "tables": [
     {

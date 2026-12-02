@@ -1,8 +1,25 @@
 {
   "dialect": "sqlite",
-  "expanded": "a6b8273dbbf2ad10c487ab1b5c756901c1e5469be8e8267e7ab73b4884d42a06",
+  "expanded": "04166ab846ed2ac3b8d0ea86767b1637b89510d0760d7960485a02b1c2e797f9",
   "expandedModel": {
     "dialect": "sqlite",
+    "enums": [
+      {
+        "name": "ProjectStatus",
+        "uses": [
+          {
+            "column": "status",
+            "kind": "column",
+            "table": "project",
+            "target": "Project.status"
+          }
+        ],
+        "values": [
+          "active",
+          "archived"
+        ]
+      }
+    ],
     "service": "tasks-db",
     "tables": [
       {
@@ -208,7 +225,7 @@
     "version": 1
   },
   "from": "e3097cef817d1513784f84c741e7c14927bf5c2a450d9f28dcc806d0c47a229a",
-  "hash": "b2c79c7bc9118fe47721346cba080920047d24daa54031ba097cb167e62fff1b",
+  "hash": "fb1ddca6f0380566cfa46981a3757dcb547944e7ccdaad9bbde63b19d15490de",
   "renames": [
     "task.title=task.summary"
   ],
@@ -323,9 +340,26 @@
       "transactional": true
     }
   ],
-  "to": "d5762976c3101d8e17e40cd093963e540e12d5992513ddc44768c35f055e0839",
+  "to": "80585bbdc74deb819e8e020b76b5a65ab4c50eef303dd0fdf2e83e4ad05031d2",
   "toModel": {
     "dialect": "sqlite",
+    "enums": [
+      {
+        "name": "ProjectStatus",
+        "uses": [
+          {
+            "column": "status",
+            "kind": "column",
+            "table": "project",
+            "target": "Project.status"
+          }
+        ],
+        "values": [
+          "active",
+          "archived"
+        ]
+      }
+    ],
     "service": "tasks-db",
     "tables": [
       {

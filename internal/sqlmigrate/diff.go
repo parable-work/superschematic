@@ -174,6 +174,7 @@ func (d *differ) diff() error {
 		return err
 	}
 	d.diffGraphs()
+	d.diffEnums()
 	d.diffFunctions()
 	d.diffTriggers()
 	droppedViews, createdViews, droppedRaw, ranRaw, err := d.groupAlterations()
