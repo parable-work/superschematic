@@ -713,3 +713,96 @@ describe('an error of the transaction', () => {
     await expect(tableRead(orm, read, ctx, request({ id: 'i1' }))).rejects.toThrow('the repositories hold no issue, the repository of Issue');
   });
 });
+
+describe('agent principal row-rule ownership resolution', () => {
+  const itemColumns = [
+    { name: 'id', column: 'id', required: true },
+    { name: 'name', column: 'name', required: true },
+    { name: 'ownerId', column: 'owner_id', required: true, relation: 'User', filter: ['eq'] },
+  ];
+  const ownedCreate: TableOperation = {
+    kind: 'create',
+    type: 'Item',
+    repository: 'item',
+    view: ['id', 'name', 'ownerId'],
+    body: ['name'],
+    by: ['ownerId'],
+  };
+  const ownedList: TableOperation = {
+    kind: 'list',
+    type: 'Item',
+    repository: 'item',
+    view: ['id', 'name', 'ownerId'],
+    by: ['ownerId'],
+  };
+
+  test('tableCreate stamps by: ["ownerId"] from actingFor.subject for an agent run acting for a user', async () => {
+    const { orm, calls } = fake('item', itemColumns, {
+      createOne: input => ({ id: 'item-1', ...input }),
+    });
+    const agentCtx = {
+      principal: {
+        subject: 'agent-run-uuid-999',
+        kind: 'agent',
+        actingFor: { kind: 'user', subject: 'user-alice-uuid' },
+        permissions: ['items.write'],
+      },
+      serviceCaller: null,
+    } as unknown as RequestContext;
+
+    const created = await tableCreate(orm, ownedCreate, agentCtx, request({}, { name: 'Acme' }));
+    expect(created).toEqual({ id: 'item-1', name: 'Acme', ownerId: 'user-alice-uuid' });
+    expect(calls[0]).toEqual(['createOne', { name: 'Acme', ownerId: 'user-alice-uuid' }]);
+  });
+
+  test('tableCreate refuses 403 forbidden when an agent run has no user actingFor for by: ["ownerId"]', async () => {
+    const { orm, calls } = fake('item', itemColumns, {
+      createOne: input => ({ id: 'item-1', ...input }),
+    });
+    const noUserAgentCtx = {
+      principal: {
+        subject: 'agent-run-uuid-999',
+        kind: 'agent',
+        permissions: ['items.write'],
+      },
+      serviceCaller: null,
+    } as unknown as RequestContext;
+
+    const prob = await problemOf(tableCreate(orm, ownedCreate, noUserAgentCtx, request({}, { name: 'Acme' })));
+    expect(prob.status).toBe(403);
+    expect(prob.code).toBe('forbidden');
+    expect(calls).toHaveLength(0);
+
+    const partyAgentCtx = {
+      principal: {
+        subject: 'agent-run-uuid-999',
+        kind: 'agent',
+        actingFor: { kind: 'party', subject: 'party-1', table: 'Contact' },
+        permissions: ['items.write'],
+      },
+      serviceCaller: null,
+    } as unknown as RequestContext;
+    const partyProb = await problemOf(tableCreate(orm, ownedCreate, partyAgentCtx, request({}, { name: 'Acme' })));
+    expect(partyProb.status).toBe(403);
+    expect(partyProb.code).toBe('forbidden');
+  });
+
+  test('tableList scopes by: ["ownerId"] to actingFor.subject for an agent run acting for a user', async () => {
+    const { orm, calls } = fake('item', itemColumns, {
+      findPage: () => ({ rows: [{ id: 'item-1', name: 'Acme', ownerId: 'user-alice-uuid' }], hasMore: false }),
+    });
+    const agentCtx = {
+      principal: {
+        subject: 'agent-run-uuid-999',
+        kind: 'agent',
+        actingFor: { kind: 'user', subject: 'user-alice-uuid' },
+        permissions: ['items.read'],
+      },
+      serviceCaller: null,
+    } as unknown as RequestContext;
+
+    await tableList(orm, ownedList, agentCtx, request(), { limit: 20 });
+    expect(calls[0]![0]).toBe('findPage');
+    expect(calls[0]![1]).toEqual({ allOf: [{ anyOf: [{ ownerId: { eq: 'user-alice-uuid' } }] }] });
+  });
+});

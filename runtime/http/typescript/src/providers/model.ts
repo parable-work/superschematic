@@ -7,6 +7,49 @@ way its API takes it. No credential value is ever in a message: a
 credential reaches only the runner (credentials.ts).
 */
 
+/** One multimodal content block of a ModelMessage. */
+export type ModelContentBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly mediaType: string; readonly dataBase64: string }
+  | { readonly type: 'document'; readonly mediaType: 'application/pdf'; readonly dataBase64: string; readonly title?: string }
+  | { readonly type: 'document_ref'; readonly fileId?: string; readonly name: string; readonly bytes: number; readonly mediaType: string };
+
+/** Flattens a ModelMessage's string or multimodal content blocks to plain text (for providers or logs needing text). */
+export function modelContentText(content: string | readonly ModelContentBlock[] | undefined): string {
+  if (content === undefined) return '';
+  if (typeof content === 'string') return content;
+  return content
+    .map(block => {
+      if (block.type === 'text') return block.text;
+      if (block.type === 'document_ref') return `[${block.mediaType}: ${block.name} (${block.bytes} bytes)]`;
+      if (block.type === 'document') return `[PDF document: ${block.title ?? 'untitled'}]`;
+      return `[Image: ${block.mediaType}]`;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function base64ByteLength(b64: string): number {
+  const clean = b64.replace(/\s+/gu, '');
+  if (clean.length === 0) return 0;
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+/** Replaces base64 image/document payloads with compact document_ref placeholders before storing transcripts. */
+export function stripBinaryContentBlocks(content: string | readonly ModelContentBlock[]): string | readonly ModelContentBlock[] {
+  if (typeof content === 'string') return content;
+  return content.map(block => {
+    if (block.type === 'image') {
+      return { type: 'document_ref', name: 'image', mediaType: block.mediaType, bytes: base64ByteLength(block.dataBase64) };
+    }
+    if (block.type === 'document') {
+      return { type: 'document_ref', name: block.title ?? 'document.pdf', mediaType: block.mediaType, bytes: base64ByteLength(block.dataBase64) };
+    }
+    return block;
+  });
+}
+
 /**
  * One message of a turn. An assistant message is an earlier completion of
  * the run, replayed: its content, the tool calls it made, which the tool
@@ -18,7 +61,7 @@ credential reaches only the runner (credentials.ts).
  */
 export interface ModelMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool';
-  readonly content: string;
+  readonly content: string | readonly ModelContentBlock[];
   /** For a tool message: the call it answers. */
   readonly toolCallId?: string;
   /** For a tool message: the name of the tool called. */

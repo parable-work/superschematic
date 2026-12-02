@@ -446,3 +446,739 @@ describe('runAgentInstance', () => {
     expect(exhaustedFinish?.outcome).toBe('failed');
   });
 });
+
+describe('Agent reply conversations, confirmed autonomy, handoffs, and multimodal attachments', () => {
+  function makeHarness(opts: {
+    allowConfirmedInThreadWrites?: boolean;
+    disambiguateReply?: (input: { reply: string; candidates: readonly { runId: string; agentName: string; question: string }[] }) => Promise<string | null>;
+    bucketFiles?: Record<string, { bytes: Uint8Array; contentType?: string }>;
+    attachments?: Array<Record<string, unknown>>;
+    modelTurns?: Array<(turn: any) => any>;
+    definitionOverrides?: Record<string, unknown>;
+    extraDefinitions?: Array<Record<string, unknown>>;
+    policies?: Array<Record<string, unknown>>;
+    tools?: Record<string, any>;
+  } = {}) {
+    let seq = 0;
+    const enqueued: Array<{ sql: string; values: unknown[] }> = [];
+    const deliveries: Array<Record<string, unknown>> = [];
+    const filedAttachments: Array<Record<string, unknown>> = [];
+    const addedReferences: Array<Record<string, unknown>> = [];
+    const seenModelTurns: any[] = [];
+    const nowRef = { value: new Date('2026-12-01T12:00:00Z') };
+
+    const matches = (row: Record<string, unknown>, filter?: Record<string, Record<string, unknown>>): boolean => {
+      if (!filter) return true;
+      for (const [k, cond] of Object.entries(filter)) {
+        if (!cond || typeof cond !== 'object') continue;
+        if ('eq' in cond && row[k] !== cond.eq) return false;
+        if ('isNull' in cond && Boolean(row[k] === null || row[k] === undefined) !== Boolean(cond.isNull)) return false;
+        if ('in' in cond && Array.isArray(cond.in) && !cond.in.includes(row[k])) return false;
+      }
+      return true;
+    };
+    const makeTable = (def: Record<string, unknown>, rows: Record<string, unknown>[] = []) => ({
+      def,
+      rows,
+      async findOne(filter?: Record<string, Record<string, unknown>>) {
+        return rows.find(r => matches(r, filter)) ?? null;
+      },
+      async findMany(filter?: Record<string, Record<string, unknown>>) {
+        const matched = rows.filter(r => matches(r, filter));
+        return { rows: matched, total: matched.length };
+      },
+      async createOne(input: Record<string, unknown>) {
+        const defaults = def.agents === 'runs' ? { status: 'queued' } : {};
+        const row = { id: input.id ?? `id-${++seq}`, ...defaults, ...input };
+        rows.push(row);
+        return row;
+      },
+      async updateOne(id: unknown, patch: Record<string, unknown>) {
+        const row = rows.find(r => r.id === id);
+        if (!row) throw new Error(`missing row ${String(id)}`);
+        Object.assign(row, patch);
+        return row;
+      },
+    });
+
+    const definitions = makeTable({ name: 'Agent', key: 'id', agents: 'definitions' }, [
+      {
+        id: 'agent-assistant',
+        name: 'assistant',
+        role: 'agent-assistant',
+        _version: 1,
+        tools: [
+          'message_user',
+          'request_action',
+          'handoff_run',
+          'list_attachments',
+          'read_attachment',
+          'file_attachment',
+          'link_reference',
+          'create_record',
+          'delete_record',
+          'pay_bill',
+        ],
+        limits: { handoffTargets: ['specialist'], allowConfirmedWrites: true },
+        ...opts.definitionOverrides,
+      },
+      {
+        id: 'agent-specialist',
+        name: 'specialist',
+        role: 'agent-specialist',
+        _version: 1,
+        tools: ['browser'],
+      },
+      ...(opts.extraDefinitions ?? []),
+    ]);
+    const runs = makeTable({ name: 'AgentRun', key: 'id', agents: 'runs', events: [{ kind: 'agent.acted' }, { kind: 'approval.requested' }] }, []);
+    const policies = makeTable({ name: 'AgentPolicy', key: 'id', agents: 'policies' }, opts.policies ?? []);
+    const approvals = makeTable({ name: 'AgentApproval', key: 'id', agents: 'approvals', events: [{ kind: 'approval.requested' }] }, []);
+    const controls = makeTable({ name: 'AgentControl', key: 'id', agents: 'controls', relations: [] }, [
+      { id: 'ctrl-all', agent: null, paused: false },
+      { id: 'ctrl-assistant', agent: 'agent-assistant', paused: false },
+      { id: 'ctrl-specialist', agent: 'agent-specialist', paused: false },
+    ]);
+    const roles = makeTable({ name: 'UserRole', key: 'id', access: 'roles' }, [
+      { id: 'role-assistant', name: 'agent-assistant', permissions: ['records.read', 'records.write', 'records.delete'], reaches: ['Record:read:*', 'Record:create'] },
+      { id: 'role-specialist', name: 'agent-specialist', permissions: ['records.read'], reaches: [] },
+    ]);
+    const grants = makeTable({ name: 'AccessGrant', key: 'id', access: 'grants' }, []);
+    const messages = makeTable({ name: 'Message', key: 'id', conversations: 'messages' }, [{ id: 'msg-1', body: 'Acme renewal notice' }]);
+    const records = makeTable({ name: 'Record', key: 'id' }, [{ id: 'rec-1', name: 'Acme Plan' }]);
+
+    const attachmentRows = opts.attachments ?? [];
+    const attachmentsApi = {
+      holds: (table: string) => table === 'Message' || table === 'Record',
+      async list(row: { table: string; key: string }) {
+        return attachmentRows.filter(a => a.table === row.table && a.key === row.key);
+      },
+      async get(file: { table: string; id: string }) {
+        const found = attachmentRows.find(a => a.table === file.table && a.id === file.id);
+        if (!found) {
+          const err = new Error(`attachment ${file.id} not found`);
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return found;
+      },
+      async file(input: Record<string, unknown>) {
+        filedAttachments.push(input);
+        const src = attachmentRows.find(a => a.table === input.table && a.id === input.id)!;
+        const to = input.to as { table: string; key: string };
+        return { ...src, id: `filed-${++seq}`, table: to.table, key: to.key, filedFrom: `${src.table}:${src.key}:${src.id}` };
+      },
+    };
+    const referencesApi = {
+      async add(input: Record<string, unknown>) {
+        const created = { id: `ref-${++seq}`, ...input, role: input.role ?? '', addedAt: nowRef.value };
+        addedReferences.push(created);
+        return created;
+      },
+    };
+
+    const orm: any = {
+      definitions,
+      runs,
+      policies,
+      approvals,
+      controls,
+      roles,
+      grants,
+      messages,
+      records,
+      attachments: attachmentsApi,
+      references: referencesApi,
+      as(principal: any) {
+        // Respect explicit record reach restriction in tests when principal has grants without Record:read:*
+        return {
+          ...orm,
+          records: {
+            ...records,
+            async findOne(filter: any) {
+              const row = await records.findOne(filter);
+              if (!row) return null;
+              if (principal?.kind === 'agent' && principal?.grants) {
+                const reachable = principal.grants.some(
+                  (g: any) => (g.targetType === 'Record' && g.targetId === row.id) || (g.reaches?.Record ?? []).some((p: string) => p === '*' || p === 'read:*')
+                );
+                if (!reachable) return null;
+              }
+              return row;
+            },
+          },
+        };
+      },
+      asSystem() {
+        return orm;
+      },
+      withBehaviorCaller() {
+        return orm;
+      },
+      async transaction(fn: (tx: any) => Promise<unknown>) {
+        return fn(orm);
+      },
+      async query(sqlOrConfig: string | { text: string; values?: unknown[] }, values: unknown[] = []) {
+        if (typeof sqlOrConfig === 'object' && sqlOrConfig !== null) {
+          enqueued.push({ sql: sqlOrConfig.text, values: sqlOrConfig.values ?? [] });
+        } else {
+          enqueued.push({ sql: sqlOrConfig, values });
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    };
+
+    const requests: QueueDefinition<any> = {
+      name: 'AgentRunRequest',
+      table: 'agent_run_request_queue',
+      retries: 3,
+      backoffSeconds: 10,
+      maxBackoffSeconds: 60,
+      leaseSeconds: 60,
+      retainSeconds: 0,
+      fields: [
+        { name: 'step', column: 'step' },
+        { name: 'run', column: 'run' },
+        { name: 'agent', column: 'agent' },
+        { name: 'trigger', column: 'trigger' },
+        { name: 'subjectTable', column: 'subject_table' },
+        { name: 'subjectKey', column: 'subject_key' },
+        { name: 'targets', column: 'targets' },
+        { name: 'actingFor', column: 'acting_for' },
+        { name: 'requestedBy', column: 'requested_by' },
+        { name: 'threadId', column: 'thread_id' },
+        { name: 'input', column: 'input' },
+        { name: 'replyFollowUp', column: 'reply_follow_up' },
+      ],
+      statements: {
+        insert: 'INSERT INTO agent_run_request_queue',
+        dueIn: 'now() + make_interval(secs => $1)',
+        expire: '',
+        claim: '',
+        complete: '',
+        fail: '',
+        extend: '',
+        release: '',
+        prune: '',
+        slot: '',
+        nextDue: '',
+      },
+    };
+
+    const notifier: any = {
+      async raise() {},
+      async identitiesOf(principal: { kind: string; id: string }) {
+        if (principal.id === 'user-alice') {
+          return [
+            { kind: 'handle', address: 'chat:thread-alice' },
+            { kind: 'email', address: 'alice@example.test' },
+          ];
+        }
+        return [];
+      },
+      async deliverDirect(input: Record<string, unknown>) {
+        const idx = deliveries.length + 1;
+        deliveries.push(input);
+        return { deliveryId: `del-${idx}`, providerMessageId: `msg-${idx}` };
+      },
+      async sendDirect(input: Record<string, unknown>) {
+        const res = await notifier.deliverDirect(input);
+        return res.deliveryId;
+      },
+    };
+
+    let turnIdx = 0;
+    const providers: any = {
+      configured(iface: string) {
+        return iface === 'model' ? [{ slot: 'MODEL' }] : [];
+      },
+      async model() {
+        return {
+          async complete(turn: any) {
+            seenModelTurns.push(turn);
+            const handler = opts.modelTurns?.[turnIdx++];
+            if (handler) return handler(turn);
+            return { content: 'ok', toolCalls: [], stop: 'end', usage: { inputTokens: 10, outputTokens: 5 } };
+          },
+        };
+      },
+    };
+
+    const bucket: any = opts.bucketFiles
+      ? {
+          async get(key: string) {
+            const item = opts.bucketFiles![key];
+            if (!item) throw new Error(`missing bucket object ${key}`);
+            return {
+              object: { name: key, size: item.bytes.byteLength, contentType: item.contentType ?? 'application/octet-stream' },
+              body: new ReadableStream({
+                start(controller) {
+                  controller.enqueue(item.bytes);
+                  controller.close();
+                },
+              }),
+            };
+          },
+        }
+      : undefined;
+
+    const stubFileProcessor = {
+      mediaTypes: ['application/pdf'],
+      async extractText(file: { mediaType: string; bytes: Uint8Array }) {
+        const decoded = new TextDecoder().decode(file.bytes);
+        return { text: `--- Page 1 ---\n${decoded}`, pages: 1, needsVision: false };
+      },
+      async preview() {
+        return null;
+      },
+    };
+
+    const agents = createAgents({
+      orm,
+      requests,
+      endpoint: 'http://app.test/api/agents',
+      notifier,
+      providers,
+      ...(bucket ? { bucket, fileProcessor: stubFileProcessor } : {}),
+      ...(opts.allowConfirmedInThreadWrites !== undefined ? { allowConfirmedInThreadWrites: opts.allowConfirmedInThreadWrites } : {}),
+      ...(opts.disambiguateReply ? { disambiguateReply: opts.disambiguateReply } : {}),
+      tools: opts.tools ?? {
+        create_record: {
+          description: 'Creates a Record',
+          inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+          class: 'internalWrite',
+          async run({ args }) {
+            return { created: args.name };
+          },
+        },
+        delete_record: {
+          description: 'Deletes a Record',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+          class: 'internalWrite',
+          async run({ args }) {
+            return { deleted: args.id };
+          },
+        },
+        pay_bill: {
+          description: 'Moves money',
+          inputSchema: { type: 'object', properties: { amount: { type: 'number' } } },
+          class: 'moneyMovement',
+          async run({ args }) {
+            return { paid: args.amount };
+          },
+        },
+      },
+      now: () => nowRef.value,
+    });
+
+    const seedRun = async (overrides: Record<string, unknown> = {}) => {
+      const id = String(overrides.id ?? `run-${++seq}`);
+      const token = `grant_${id.replace(/[^A-Za-z0-9]/gu, '')}_abcdefghijklmnopqrstuvwxyz`;
+      const hash = new Bun.CryptoHasher('sha256').update(token).digest('hex');
+      const row = await runs.createOne({
+        id,
+        agent: 'agent-assistant',
+        agentName: 'assistant',
+        status: 'running',
+        trust: 'verified',
+        actingForKind: 'user',
+        actingFor: 'user-alice',
+        requestedByKind: 'user',
+        requestedBy: 'user-alice',
+        targets: [{ table: 'Message', key: 'msg-1' }],
+        input: { task: 'Process Acme renewal notice' },
+        transcript: [],
+        ...overrides,
+      });
+      await grants.createOne({
+        id: `g-${id}`,
+        holder: id,
+        holderKind: 'agent',
+        role: 'agent-assistant',
+        targetType: 'Message',
+        targetId: 'msg-1',
+        startsAt: new Date('2026-12-01T00:00:00Z'),
+        endsAt: null,
+        revokedAt: null,
+        tokenHash: hash,
+      });
+      const principal = {
+        subject: id,
+        kind: 'agent' as const,
+        actingFor: { kind: 'user' as const, subject: 'user-alice' },
+        permissions: ['records.read', 'records.write', 'records.delete'],
+        grants: [{ id: `g-${id}`, targetType: 'Message', targetId: 'msg-1', reaches: { Record: ['read:*', 'create'] } }],
+        credential: { kind: 'grant' as const, id: `g-${id}` },
+      };
+      return { id, token, row, principal };
+    };
+
+    const handler = agents.routes();
+    const postRoute = (path: string, token: string, body: unknown) =>
+      handler(
+        new Request(`http://app.test/api/agents/${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+
+    return {
+      agents,
+      orm,
+      runs,
+      grants,
+      enqueued,
+      deliveries,
+      filedAttachments,
+      addedReferences,
+      seenModelTurns,
+      nowRef,
+      seedRun,
+      postRoute,
+    };
+  }
+
+  test('message_user delivers over configured user channel, suspends waitingFor reply, preserves dynamic grants, and resumes on inbound reply + race guard', async () => {
+    const h = makeHarness();
+    const run = await h.seedRun();
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. message_user with an open actionId appends /a/<id> and signals waitForAction.
+    const actRes = await tools.call('request_action', {
+      spec: { context: { reason: 'Select vault credential' }, blocks: [{ id: 'pick', type: 'text', label: 'Vault' }] },
+    });
+    const actionId = (actRes as { result: { actionId: string; url: string } }).result.actionId;
+    const msgAction = await tools.call('message_user', { body: 'Please pick credentials:', actionId });
+    expect((msgAction as { result: any }).result).toMatchObject({ sent: true, channel: 'chat', actionId, waitForAction: true });
+    expect(String(h.deliveries[0]!.body)).toContain(`/a/${actionId}`);
+
+    // 2. message_user with expectReply: true signals awaitReply and stores _conversation state.
+    const msgReply = await tools.call('message_user', {
+      body: 'Should I link Acme Plan ($100/yr) to 100 Main St?',
+      expectReply: true,
+      followUpAfterSeconds: 600,
+    });
+    expect((msgReply as { result: any }).result).toMatchObject({
+      sent: true,
+      channel: 'chat',
+      threadId: 'chat:thread-alice',
+      awaitReply: true,
+      followUpAfterSeconds: 600,
+    });
+
+    // Add a dynamically created Record grant before suspend to verify it gets merged onto run.targets before revocation.
+    await h.grants.createOne({
+      id: 'g-dynamic-rec',
+      holder: run.id,
+      holderKind: 'agent',
+      role: 'agent-assistant',
+      targetType: 'Record',
+      targetId: 'rec-1',
+      startsAt: new Date('2026-12-01T00:00:00Z'),
+      endsAt: null,
+      revokedAt: null,
+      tokenHash: 'dyn-hash',
+    });
+
+    // 3. POST /suspend with waitingFor: 'reply' writes checkpoint, merges targets, revokes grants, and schedules replyFollowUp.
+    const suspRes = await h.postRoute('suspend', run.token, {
+      waitingFor: 'reply',
+      followUpAfterSeconds: 600,
+      sessionEntries: [{ type: 'message', text: 'asked user' }],
+    });
+    expect(suspRes?.status).toBe(200);
+    const suspJson = (await suspRes!.json()) as any;
+    expect(suspJson).toMatchObject({ suspended: true, waitingFor: 'reply', resumedImmediately: false });
+    expect(run.row.status).toBe('waiting');
+    expect((run.row.targets as any[]).some(t => t.table === 'Record' && t.key === 'rec-1')).toBe(true);
+    expect((run.row.input as any)._checkpoint).toMatchObject({ waitingFor: 'reply', suspended: true, replyThreadId: 'chat:thread-alice' });
+    expect(h.enqueued.some(e => e.values.includes('followUp'))).toBe(true);
+
+    // 4. Inbound verified chat reply wakes the suspended run and increments verifiedReplies.
+    const woken = await h.agents.resumeFromInbound({
+      sender: { kind: 'user', subject: 'user-alice' },
+      channel: 'chat',
+      from: 'chat:thread-alice',
+      threadId: 'chat:thread-alice',
+      body: 'Yes, link it to 100 Main St and set a 30-day reminder.',
+    });
+    expect(woken).toEqual({ steered: true, runId: run.id, resumed: true });
+    expect((run.row.input as any)._conversation.verifiedReplies).toBe(1);
+    expect((run.row.input as any)._checkpoint.suspended).toBe(false);
+    expect(h.enqueued.some(e => e.values.includes('start') && e.values.includes(run.id))).toBe(true);
+
+    // 5. Race guard: reply arrives AFTER message_user and BEFORE POST /suspend -> resumedImmediately: true.
+    const raceRun = await h.seedRun({ id: 'run-race' });
+    const raceTools = await h.agents.mcpTools(raceRun.principal);
+    await raceTools.call('message_user', { body: 'Confirm Vendor B renewal?', expectReply: true });
+    h.nowRef.value = new Date('2026-12-01T12:00:05Z');
+    await h.agents.resumeFromInbound({
+      sender: { kind: 'user', subject: 'user-alice' },
+      channel: 'chat',
+      from: 'chat:thread-alice',
+      inReplyTo: (raceRun.row.input as any)._conversation.lastProviderMessageId,
+      body: 'Yes track it',
+    });
+    const raceSusp = await h.postRoute('suspend', raceRun.token, { waitingFor: 'reply' });
+    expect(await raceSusp!.json()).toMatchObject({ suspended: true, waitingFor: 'reply', resumedImmediately: true });
+  });
+
+  test('resumeFromInbound disambiguates when multiple suspended runs share the same 1:1 thread', async () => {
+    const disambiguateCalls: Array<{ reply: string; candidateIds: string[] }> = [];
+    const h = makeHarness({
+      disambiguateReply: async ({ reply, candidates }) => {
+        disambiguateCalls.push({ reply, candidateIds: candidates.map(c => c.runId) });
+        return candidates.find(c => c.question.includes('Vendor B'))?.runId ?? null;
+      },
+    });
+    const r1 = await h.seedRun({
+      id: 'run-vendor-a',
+      status: 'waiting',
+      input: {
+        threadId: 'chat:thread-alice',
+        _conversation: { channel: 'chat', threadId: 'chat:thread-alice', recipientUserId: 'user-alice', lastQuestion: 'Track Vendor A?', askedAt: '2026-12-01T12:00:00Z', verifiedReplies: 0 },
+        _checkpoint: { version: 1, approvalId: '', waitingFor: 'reply', replyThreadId: 'chat:thread-alice', suspended: true, suspendedAt: '2026-12-01T12:00:00Z', pendingToolCalls: [] },
+      },
+    });
+    const r2 = await h.seedRun({
+      id: 'run-vendor-b',
+      status: 'waiting',
+      input: {
+        threadId: 'chat:thread-alice',
+        _conversation: { channel: 'chat', threadId: 'chat:thread-alice', recipientUserId: 'user-alice', lastQuestion: 'Track Vendor B?', askedAt: '2026-12-01T12:01:00Z', verifiedReplies: 0 },
+        _checkpoint: { version: 1, approvalId: '', waitingFor: 'reply', replyThreadId: 'chat:thread-alice', suspended: true, suspendedAt: '2026-12-01T12:01:00Z', pendingToolCalls: [] },
+      },
+    });
+
+    const outcome = await h.agents.resumeFromInbound({
+      sender: { kind: 'user', subject: 'user-alice' },
+      channel: 'chat',
+      from: 'chat:thread-alice',
+      threadId: 'chat:thread-alice',
+      body: 'Go ahead and create the Vendor B reminder',
+    });
+    expect(outcome).toEqual({ steered: true, runId: r2.id, resumed: true });
+    expect(disambiguateCalls).toHaveLength(1);
+    expect(disambiguateCalls[0]!.candidateIds.sort()).toEqual([r1.id, r2.id].sort());
+  });
+
+  test('confirmed-in-thread autonomy downgrades non-destructive internalWrite to tell after verified reply while keeping deletes, moneyMovement, and entered runs as ask', async () => {
+    const h = makeHarness({
+      allowConfirmedInThreadWrites: true,
+      policies: [{ id: 'pol-1', agent: 'agent-assistant', operationClass: 'internalWrite', mode: 'ask' }],
+    });
+    const run = await h.seedRun();
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // Before verified user reply: create_record requires approval (428),
+    // while message_user MUST still succeed so the agent can ask the user.
+    const before = await tools.call('create_record', { name: 'Acme' });
+    expect((before as { problem: { status: number; code: string } }).problem).toMatchObject({ status: 428, code: 'approval_required' });
+    const ask = await tools.call('message_user', { body: 'Should I add Acme Plan?', expectReply: true });
+    expect((ask as { result: { to: string } }).result.to).toBe('chat:thread-alice');
+
+    // Record a verified reply in conversation.
+    (run.row.input as any)._conversation = {
+      channel: 'chat',
+      threadId: 'chat:thread-alice',
+      recipientUserId: 'user-alice',
+      askedAt: '2026-12-01T12:00:00Z',
+      verifiedReplies: 1,
+    };
+
+    // After verified reply: non-destructive create_record runs under tell without 428.
+    const after = await tools.call('create_record', { name: 'Acme' });
+    expect((after as { result: unknown }).result).toEqual({ created: 'Acme' });
+
+    // Destructive delete_record and moneyMovement ALWAYS stay 428 ask even after verified reply.
+    const delRes = await tools.call('delete_record', { id: 'rec-1' });
+    expect((delRes as { problem: { status: number; code: string } }).problem).toMatchObject({ status: 428, code: 'approval_required' });
+    const payRes = await tools.call('pay_bill', { amount: 100 });
+    expect((payRes as { problem: { status: number; code: string } }).problem).toMatchObject({ status: 428, code: 'approval_required' });
+
+    // An entered-trust run NEVER downgrades even if verifiedReplies >= 1.
+    const enteredRun = await h.seedRun({
+      id: 'run-entered',
+      trust: 'entered',
+      input: {
+        _conversation: { channel: 'chat', threadId: 't', recipientUserId: 'user-alice', askedAt: '2026-12-01T12:00:00Z', verifiedReplies: 2 },
+      },
+    });
+    const enteredTools = await h.agents.mcpTools(enteredRun.principal);
+    const enteredRes = await enteredTools.call('create_record', { name: 'Untrusted' });
+    expect((enteredRes as { problem: { status: number; code: string } }).problem).toMatchObject({ status: 428, code: 'approval_required' });
+  });
+
+  test('handoff_run enforces allowlist, verified-reply gate, and target reach before enqueuing clean specialist task', async () => {
+    const h = makeHarness();
+    const run = await h.seedRun();
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. Non-allowlisted target refused with 403.
+    const disallowed = await tools.call('handoff_run', { agent: 'admin-bot', task: 'Do something' });
+    expect((disallowed as { problem: { status: number } }).problem.status).toBe(403);
+
+    // 2. Before verified reply, handoff requires 428 approval.
+    const unverified = await tools.call('handoff_run', { agent: 'specialist', task: 'Check remaining quota on vendor portal' });
+    expect((unverified as { problem: { status: number; code: string } }).problem).toMatchObject({ status: 428, code: 'approval_required' });
+
+    // 3. After verified user reply, target reach is still checked.
+    (run.row.input as any)._conversation = {
+      channel: 'chat',
+      threadId: 'chat:thread-alice',
+      recipientUserId: 'user-alice',
+      askedAt: '2026-12-01T12:00:00Z',
+      verifiedReplies: 1,
+    };
+    const badTarget = await tools.call('handoff_run', {
+      agent: 'specialist',
+      task: 'Check remaining quota on vendor portal',
+      targets: [{ table: 'Record', key: 'rec-nonexistent' }],
+    });
+    expect((badTarget as { problem: { status: number } }).problem.status).toBe(403);
+
+    // 4. Reachable target succeeds and enqueues a clean specialist run preserving actingFor.
+    const ok = await tools.call('handoff_run', {
+      agent: 'specialist',
+      task: 'Check remaining quota on vendor portal',
+      targets: [{ table: 'Record', key: 'rec-1' }],
+    });
+    expect((ok as { result: any }).result).toEqual({
+      handedOff: true,
+      agent: 'specialist',
+      targets: [{ table: 'Record', key: 'rec-1' }],
+    });
+    const lastEnqueue = h.enqueued.at(-1)!;
+    expect(lastEnqueue.values).toContain('specialist');
+    expect(lastEnqueue.values).toContain('principal');
+  });
+
+  test('attachment/reference tools and multimodal /turn keep live binary blocks for current turn while stripping base64 from transcripts', async () => {
+    const samplePdfBytes = new TextEncoder().encode('Acme Statement DOC-1001 Annual Total $100 Effective Dec 1, 2026');
+    const sampleImgBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1]);
+
+    const h = makeHarness({
+      bucketFiles: {
+        'sha256/pdf-obj': { bytes: samplePdfBytes, contentType: 'application/pdf' },
+        'sha256/img-obj': { bytes: sampleImgBytes, contentType: 'image/png' },
+      },
+      attachments: [
+        {
+          id: 'att-pdf-indexed',
+          table: 'Message',
+          key: 'msg-1',
+          name: 'DOC-1001.pdf',
+          mediaType: 'application/pdf',
+          size: samplePdfBytes.byteLength,
+          contentHash: 'a'.repeat(64),
+          objectKey: 'sha256/pdf-obj',
+          state: 'ready',
+          extraction: 'done',
+          extractedText: '--- Page 1 ---\nWelcome to Acme\n\n--- Page 2 ---\nStatement DOC-1001 Total $100/yr',
+          preview: 'none',
+          uploadedAt: new Date('2026-12-01T12:00:00Z'),
+        },
+        {
+          id: 'att-pdf-raw',
+          table: 'Message',
+          key: 'msg-1',
+          name: 'Unindexed.pdf',
+          mediaType: 'application/pdf',
+          size: samplePdfBytes.byteLength,
+          contentHash: 'b'.repeat(64),
+          objectKey: 'sha256/pdf-obj',
+          state: 'ready',
+          extraction: 'pending',
+          preview: 'none',
+          uploadedAt: new Date('2026-12-01T12:00:00Z'),
+        },
+        {
+          id: 'att-scan',
+          table: 'Message',
+          key: 'msg-1',
+          name: 'receipt.png',
+          mediaType: 'image/png',
+          size: sampleImgBytes.byteLength,
+          contentHash: 'c'.repeat(64),
+          objectKey: 'sha256/img-obj',
+          state: 'ready',
+          extraction: 'none',
+          preview: 'none',
+          uploadedAt: new Date('2026-12-01T12:00:00Z'),
+        },
+      ],
+    });
+    const run = await h.seedRun();
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. list_attachments
+    const listed = (await tools.call('list_attachments', { table: 'Message', key: 'msg-1' })) as { result: any };
+    expect(listed.result.attachments).toHaveLength(3);
+
+    // 2. read_attachment text mode with page slicing (always untrusted: true)
+    const page2 = (await tools.call('read_attachment', { fileId: 'att-pdf-indexed', pages: '2' })) as { result: any };
+    expect(page2.result.untrusted).toBe(true);
+    expect(page2.result.pagesReturned).toEqual([2]);
+    expect(page2.result.text).toContain('DOC-1001');
+    expect(page2.result.text).not.toContain('Welcome to Acme');
+
+    // 3. read_attachment falls back to on-the-fly FileProcessor extraction from options.bucket when extractedText is absent
+    const onTheFly = (await tools.call('read_attachment', { fileId: 'att-pdf-raw' })) as { result: any };
+    expect(onTheFly.result.untrusted).toBe(true);
+    expect(onTheFly.result.text).toContain('DOC-1001');
+    expect(onTheFly.result.needsVision).toBe(false);
+
+    // 4. read_attachment vision mode returns multimodal contentBlocks (image/document)
+    const vision = (await tools.call('read_attachment', { fileId: 'att-scan', mode: 'vision' })) as { result: any };
+    expect(vision.result.untrusted).toBe(true);
+    expect(vision.result.mode).toBe('vision');
+    expect(vision.result.contentBlocks[1]).toMatchObject({ type: 'image', mediaType: 'image/png' });
+    const imgBase64 = vision.result.contentBlocks[1].dataBase64 as string;
+    expect(imgBase64.length).toBeGreaterThan(8);
+
+    // 5. POST /turn receives the JSON-stringified read_attachment vision result, promotes it to live ModelContentBlock[]
+    //    for the current model turn, and strips dataBase64 to document_ref in the persisted transcript.
+    const turn1 = await h.postRoute('turn', run.token, {
+      messages: [{ role: 'tool', toolCallId: 'tc-1', toolName: 'read_attachment', content: JSON.stringify(vision.result) }],
+    });
+    expect(turn1?.status).toBe(200);
+    const sentToModel1 = h.seenModelTurns[0]!.messages.at(-1)!;
+    expect(Array.isArray(sentToModel1.content)).toBe(true);
+    expect(sentToModel1.content[1]).toEqual({ type: 'image', mediaType: 'image/png', dataBase64: imgBase64 });
+    expect(sentToModel1.untrusted).toBe(true);
+
+    // Verify persisted transcript holds zero raw base64.
+    const storedTranscriptJson = JSON.stringify(run.row.transcript);
+    expect(storedTranscriptJson).not.toContain(imgBase64);
+    expect(storedTranscriptJson).toContain('document_ref');
+
+    // Next turn replays the earlier multimodal message cleanly as text reminder.
+    const turn2 = await h.postRoute('turn', run.token, {
+      messages: [{ role: 'user', content: 'Continue' }],
+    });
+    expect(turn2?.status).toBe(200);
+    const replayedMsg = h.seenModelTurns[1]!.messages.find((m: any) => m.toolCallId === 'tc-1');
+    expect(typeof replayedMsg.content).toBe('string');
+    expect(replayedMsg.content).toContain('[image/png: image (12 bytes)]');
+
+    // 6. file_attachment and link_reference execute cleanly via ORM row features.
+    const filed = (await tools.call('file_attachment', {
+      fileId: 'att-pdf-indexed',
+      targetTable: 'Record',
+      targetKey: 'rec-1',
+    })) as { result: any };
+    expect(filed.result.filed).toBe(true);
+    expect(h.filedAttachments[0]).toMatchObject({ table: 'Message', id: 'att-pdf-indexed', to: { table: 'Record', key: 'rec-1' } });
+
+    const linked = (await tools.call('link_reference', {
+      fromTable: 'Record',
+      fromKey: 'rec-1',
+      toTable: 'Message',
+      toKey: 'msg-1',
+      role: 'source',
+    })) as { result: any };
+    expect(linked.result.linked).toBe(true);
+    expect(h.addedReferences[0]).toMatchObject({ from: { table: 'Record', key: 'rec-1' }, to: { table: 'Message', key: 'msg-1' }, role: 'source' });
+  });
+});

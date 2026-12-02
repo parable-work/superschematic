@@ -1,4 +1,4 @@
-import { covers } from './auth.js';
+import { covers, type Principal } from './auth.js';
 import { behaviorCaller, behaviorOperation } from './behavior-routes.js';
 import type { FieldFilter, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
@@ -374,6 +374,21 @@ const NO_ROW = Symbol('no row');
  * anything is read: a filter drops a member it does not know, and a rule
  * that dropped one would reach every row.
  */
+/**
+ * Resolves the subject a row rule (`by: ['ownerId']`) stamps or matches against.
+ * For an agent run, owner columns reference the `actingFor` user rather than the `AgentRun` UUID.
+ */
+function rowRuleSubject(principal: Principal | null | undefined): { readonly subject?: string; readonly agentWithoutUser?: boolean } {
+  if (!principal) return {};
+  if (principal.kind === 'agent') {
+    if (principal.actingFor?.kind === 'user' && principal.actingFor.subject) {
+      return { subject: principal.actingFor.subject };
+    }
+    return { agentWithoutUser: true };
+  }
+  return principal.subject ? { subject: principal.subject } : {};
+}
+
 function reachOf(operation: TableOperation, repository: RepositoryShape, ctx: RequestContext): Values | typeof NO_ROW | undefined {
   const by = operation.by ?? [];
   if (by.length === 0) return undefined;
@@ -381,7 +396,7 @@ function reachOf(operation: TableOperation, repository: RepositoryShape, ctx: Re
   const principal = ctx.principal;
   const override = operation.overridePermission;
   if (override !== undefined && principal?.permissions.some(granted => covers(granted, override))) return undefined;
-  const subject = principal?.subject;
+  const { subject } = rowRuleSubject(principal);
   if (subject === undefined || subject === '') return NO_ROW;
   const named: Values[] = [];
   for (const { steps, column } of members) {
@@ -633,7 +648,10 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       if (member.includes('.')) continue;
       const column = columns.find(candidate => candidate.name === member);
       if (column?.audit !== undefined) continue;
-      const subject = ctx.principal?.subject;
+      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
+      if (agentWithoutUser) {
+        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
+      }
       if (subject === undefined || subject === '') throw unauthorized();
       if (column?.uuid === true && uuidValue(subject) === undefined) {
         throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);

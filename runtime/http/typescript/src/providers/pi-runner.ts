@@ -131,6 +131,10 @@ interface CompactionReport {
 interface SuspendTrigger {
   readonly approvalId: string;
   readonly actionId?: string;
+  readonly waitingFor?: 'approval' | 'action' | 'reply';
+  readonly replyThreadId?: string;
+  readonly replyMessageId?: string;
+  readonly followUpAfterSeconds?: number;
   readonly toolCallId: string;
   readonly toolName: string;
   readonly input: JsonObject;
@@ -798,7 +802,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             });
           }
         }
-        if (name === 'request_action' && parsed?.waitForAction === true && typeof parsed?.actionId === 'string') {
+        if ((name === 'request_action' || name === 'message_user') && parsed?.waitForAction === true && typeof parsed?.actionId === 'string') {
           const completedResult: ToolResultMessage = {
             role: 'toolResult',
             toolCallId,
@@ -811,6 +815,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           suspendTrigger = {
             approvalId: '',
             actionId: parsed.actionId,
+            waitingFor: 'action',
             toolCallId,
             toolName: name,
             input: asJsonObject(params),
@@ -821,6 +826,36 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           return {
             content: [{ type: 'text', text: answer.text }],
             details: { untrusted, suspended: true, actionId: parsed.actionId },
+          };
+        }
+        if (name === 'message_user' && parsed?.awaitReply === true) {
+          const completedResult: ToolResultMessage = {
+            role: 'toolResult',
+            toolCallId,
+            toolName: name,
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted },
+            isError: false,
+            timestamp: Date.now(),
+          };
+          suspendTrigger = {
+            approvalId: '',
+            waitingFor: 'reply',
+            ...(typeof parsed.threadId === 'string' && parsed.threadId ? { replyThreadId: parsed.threadId } : {}),
+            ...(typeof parsed.providerMessageId === 'string' && parsed.providerMessageId ? { replyMessageId: parsed.providerMessageId } : {}),
+            ...(typeof parsed.followUpAfterSeconds === 'number' && parsed.followUpAfterSeconds > 0
+              ? { followUpAfterSeconds: Math.floor(parsed.followUpAfterSeconds) }
+              : {}),
+            toolCallId,
+            toolName: name,
+            input: asJsonObject(params),
+            source: 'mcp',
+            completedResult,
+          };
+          sessionRef?.abort();
+          return {
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted, suspended: true, waitingFor: 'reply' },
           };
         }
       }
@@ -1509,6 +1544,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     const suspendRes = await post('suspend', {
       ...(suspendTrigger.approvalId ? { approvalId: suspendTrigger.approvalId } : {}),
       ...(suspendTrigger.actionId ? { actionId: suspendTrigger.actionId } : {}),
+      ...(suspendTrigger.waitingFor ? { waitingFor: suspendTrigger.waitingFor } : {}),
+      ...(suspendTrigger.replyThreadId ? { replyThreadId: suspendTrigger.replyThreadId } : {}),
+      ...(suspendTrigger.replyMessageId ? { replyMessageId: suspendTrigger.replyMessageId } : {}),
+      ...(suspendTrigger.followUpAfterSeconds ? { followUpAfterSeconds: suspendTrigger.followUpAfterSeconds } : {}),
       sessionEntries: snap.sessionEntries,
       pendingToolCalls: snap.pendingToolCalls,
     });

@@ -90,6 +90,7 @@ function createMemoryHarness(options: {
   readonly transcripts?: TranscriptStore;
   readonly liveTranscriptThreshold?: number;
   readonly suspendOnApproval?: boolean;
+  readonly notifier?: Parameters<typeof createAgents>[0]['notifier'];
 }) {
   const queued: Row[] = [];
   const startedSpecs: SandboxSpec[] = [];
@@ -205,6 +206,7 @@ function createMemoryHarness(options: {
     ...(options.transcripts ? { transcripts: options.transcripts } : {}),
     ...(options.liveTranscriptThreshold !== undefined ? { liveTranscriptThreshold: options.liveTranscriptThreshold } : {}),
     ...(options.suspendOnApproval !== undefined ? { suspendOnApproval: options.suspendOnApproval } : {}),
+    ...(options.notifier ? { notifier: options.notifier } : {}),
   });
 
   const routes = agents.routes({
@@ -1051,6 +1053,129 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       expect(suspendRes.status).toBe(200);
       expect(await suspendRes.json()).toEqual({ suspended: true, approvalId: raceApprovalId, resumedImmediately: true });
       expect(harness.queued.slice(queuedBeforeRace).some((q: any) => Array.isArray(q.values) && q.values.includes('start') && q.values.includes(raceRunId))).toBe(true);
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test('end-to-end: Pi runner suspends durably on message_user({ expectReply: true }) and resumes on inbound reply', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'pi-reply-suspend-'));
+    try {
+      const deliveries: Row[] = [];
+      let turnCall = 0;
+      const seenTurns: ModelTurn[] = [];
+      const modelProvider: ModelProvider = {
+        async complete(turn) {
+          seenTurns.push(turn);
+          turnCall++;
+          if (turnCall === 1) {
+            return {
+              content: '',
+              toolCalls: [
+                {
+                  id: 'call-ask-user',
+                  name: 'message_user',
+                  input: {
+                    body: 'Found Acme renewal ($100/yr). Link to 100 Main St?',
+                    expectReply: true,
+                    followUpAfterSeconds: 3600,
+                  },
+                },
+              ],
+              stop: 'toolUse',
+              usage: { inputTokens: 120, outputTokens: 40 },
+            };
+          }
+          return {
+            content: 'Linked Acme Plan to 100 Main St as confirmed.',
+            toolCalls: [],
+            stop: 'end',
+            usage: { inputTokens: 180, outputTokens: 30 },
+          };
+        },
+      };
+
+      const notifier: any = {
+        async raise() {},
+        async identitiesOf() {
+          return [{ kind: 'handle', address: 'chat:thread-1' }];
+        },
+        async deliverDirect(input: Row) {
+          deliveries.push(input);
+          return { deliveryId: `del-${deliveries.length}`, providerMessageId: `msg-${deliveries.length}` };
+        },
+        async sendDirect(input: Row) {
+          const res = await notifier.deliverDirect(input);
+          return res.deliveryId;
+        },
+      };
+
+      const harness = createMemoryHarness({
+        modelProvider,
+        notifier,
+        suspendOnApproval: true,
+        definitions: [
+          {
+            id: 'def-assistant',
+            name: 'reply-assistant',
+            _version: 1,
+            role: 'worker-agent',
+            model: 'claude-sonnet-test',
+            instructions: 'Ask user via message_user before committing.',
+            tools: ['message_user'],
+            limits: { maxTurns: 10 },
+          },
+        ],
+      });
+
+      await harness.agents.handle({
+        step: 'start',
+        agent: 'reply-assistant',
+        trigger: 'principal',
+        subjectTable: 'Invoice',
+        subjectKey: 't1',
+        actingFor: { kind: 'user', subject: 'admin-1' },
+        requestedBy: { kind: 'user', subject: 'admin-1' },
+      });
+
+      const spec1 = harness.startedSpecs[0]!;
+      const runId = spec1.env.AGENT_RUN_ID!;
+      const run1 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...spec1.env, AGENT_RUN_TOKEN: spec1.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: harness.routeFetch,
+      });
+
+      expect(run1).toMatchObject({ outcome: 'waiting', turns: 1 });
+      expect(deliveries).toHaveLength(1);
+      expect(String(deliveries[0]!.body)).toContain('Acme renewal');
+      const runRow = harness.orm.agentRun.rows.find((r: Row) => r.id === runId)!;
+      expect(runRow.status).toBe('waiting');
+      expect((runRow.input as Row)._checkpoint).toMatchObject({ waitingFor: 'reply', suspended: true });
+
+      // User replies in chat thread -> wakes the suspended run.
+      const resumed = await harness.agents.resumeFromInbound({
+        sender: { kind: 'user', subject: 'admin-1' },
+        channel: 'chat',
+        from: 'chat:thread-1',
+        threadId: 'chat:thread-1',
+        body: 'Yes, link it to 100 Main St.',
+      });
+      expect(resumed).toEqual({ steered: true, runId, resumed: true });
+
+      await harness.agents.handle({ step: 'start', run: runId });
+      const spec2 = harness.startedSpecs[1]!;
+      const run2 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...spec2.env, AGENT_RUN_TOKEN: spec2.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: harness.routeFetch,
+      });
+      expect(run2).toEqual({
+        outcome: 'done',
+        turns: 2,
+        summary: 'Linked Acme Plan to 100 Main St as confirmed.',
+      });
+      expect(seenTurns).toHaveLength(2);
     } finally {
       rmSync(workdir, { recursive: true, force: true });
     }

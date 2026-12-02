@@ -127,6 +127,8 @@ export {
   sameId,
   type AddIdentityInput,
   type ChannelIdentityRow,
+  type DirectDeliveryInput,
+  type DirectDeliveryResult,
   type EscalationStep,
   type NoticeRow,
   type NoticeWork,
@@ -178,6 +180,7 @@ export {
   type OperationClass,
   type PrincipalRef,
   type RunCheckpoint,
+  type RunConversationState,
   type RunTrust,
   type SteeringDirective,
   type SuspendedToolCall,
@@ -250,7 +253,11 @@ export {
   InboundError,
   createInbound,
   emailAuthenticated,
+  matchInboundAddress,
+  type BeforeInboundContext,
+  type BeforeInboundDecision,
   type Inbound,
+  type InboundAddressMatch,
   type InboundDisposition,
   type InboundOptions,
   type InboundOutcome,
@@ -261,6 +268,8 @@ export {
   type SendDecision,
   type SendInput,
   type SendOutcome,
+  type UserIntakeContext,
+  type UserIntakeResult,
 } from './inbound.js';
 export { identityLapsed, partyPrincipal, partyTablesOf, type IdentityStanding, type PartyPrincipalOptions, type PartyRef } from './parties.js';
 export type * from './orm.js';

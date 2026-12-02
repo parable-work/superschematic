@@ -1,4 +1,6 @@
 import { accessCallerOf, currentAccess, currentCaller, type AccessCaller, type Caller } from './caller.js';
+import type { GrantReach } from './auth.js';
+import { sha256Hex } from './sha256.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
 import type { FieldCell, FieldKeyring, FieldKeys } from './fieldcrypt.js';
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
@@ -1716,11 +1718,13 @@ class TableRepository implements PlainRepository<Values> {
           branches.push(fill(this.clauses.eq, this.keyColumn().qualified, ++n));
         }
         for (const path of grant.reaches[this.def.name] ?? []) {
-          // Every row of the table: no branch is kept, so none of their values is either.
-          if (path === '*') {
+          // Every row of the table (`*` for read+write, or `read:*` for read-only discovery):
+          // no grant branch is kept, while audienceConditions already pushed into `out` still hold.
+          if (path === '*' || (!write && path === 'read:*')) {
             args.length = bound;
             return out;
           }
+          if (path === 'read:*' || path === 'create') continue;
           const filter = this.reachFilter(path, grant.targetType, grant.targetId);
           if (filter === undefined) continue;
           const before = args.length;
@@ -1777,9 +1781,66 @@ class TableRepository implements PlainRepository<Values> {
     if (sees === ALL || sees.grants === undefined) return;
     try {
       await this.requireReach(row[this.def.key], true);
+      return;
     } catch (error) {
-      if (error instanceof NotFoundError) throw new AccessRefusedError(`${this.def.name}: the row is not one the caller's grants reach`);
-      throw error;
+      if (!(error instanceof NotFoundError)) throw error;
+    }
+    const createGrant = sees.grants.find(grant => (grant.reaches[this.def.name] ?? []).includes('create'));
+    if (!createGrant) {
+      throw new AccessRefusedError(`${this.def.name}: the row is not one the caller's grants reach`);
+    }
+    // Still enforce @audience and agentAccess !== 'none' on rows created via Type:create.
+    if (this.def.audience) {
+      const key = this.keyColumn();
+      const args: unknown[] = [this.encode(row[this.def.key], key, 'key')];
+      const conditions = [fill(this.clauses.eq, key.qualified, 1), ...audienceConditions(this.def.audience, sees, args, 1, true)];
+      const s = this.def.statements;
+      const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args);
+      if (rows.length === 0) {
+        throw new AccessRefusedError(`${this.def.name}: the row is not one the caller's audience admits`);
+      }
+    }
+    if (sees.kind === 'agent' && sees.subject) {
+      await this.grantCreatedTarget(sees, createGrant, String(row[this.def.key]));
+    }
+  }
+
+  /**
+   * Dynamically grants an agent run access to a row it just created via `Type:create`,
+   * inside the same transaction so subsequent child creates, attachments, and links succeed
+   * while remaining scoped to the run's lifetime and revocable on run finish/suspend.
+   */
+  private async grantCreatedTarget(sees: AccessCaller, sourceGrant: GrantReach, targetId: string): Promise<void> {
+    const grantsPeer = Object.values(this.peers).find(peer => peer.def.access === 'grants');
+    let grantedId = `created:${this.def.name}:${targetId}`;
+    if (grantsPeer && sees.subject) {
+      const sysGrants = new TableRepository(this.orm, grantsPeer.def, this.runner, undefined, this.keys, this.rules, this.behaviorCaller, ALL);
+      const existing = await sysGrants.findOne({ [grantsPeer.def.key]: { eq: sourceGrant.id } });
+      if (existing) {
+        const created = await sysGrants.createOne({
+          holder: sees.subject,
+          holderKind: 'agent',
+          role: String(existing.role),
+          targetType: this.def.name,
+          targetId,
+          startsAt: new Date(),
+          endsAt: existing.endsAt ?? null,
+          endsWhenField: existing.endsWhenField ?? null,
+          endsWhenState: existing.endsWhenState ?? null,
+          tokenHash: sha256Hex(`created:${crypto.randomUUID()}:${this.def.name}:${targetId}`),
+          createdAt: new Date(),
+        });
+        grantedId = String(created[grantsPeer.def.key] ?? grantedId);
+      }
+    }
+    // Also update the caller's in-memory grants list so subsequent writes within the same transaction reach it immediately.
+    if (Array.isArray(sees.grants) && !sees.grants.some(g => g.targetType === this.def.name && g.targetId === targetId)) {
+      (sees.grants as GrantReach[]).push({
+        id: grantedId,
+        targetType: this.def.name,
+        targetId,
+        reaches: sourceGrant.reaches,
+      });
     }
   }
 

@@ -30,7 +30,7 @@ export interface OutboundMessage {
   readonly references?: readonly string[];
   /** Where a reply goes: the deployment's inbound address, for email (D157). */
   readonly replyTo?: string;
-  /** Group or multi-party chat thread identifier (e.g. iMessage BlueBubbles chatGuid) so replies target the group thread. */
+  /** Optional chat thread identifier for 1:1 or multi-party group threads. */
   readonly threadId?: string;
   /** True when delivering to a group chat thread rather than a 1:1 DM. */
   readonly isGroup?: boolean;
@@ -52,6 +52,22 @@ export interface DeliveryStatus {
   readonly detail?: string;
 }
 
+/** Provider-agnostic metadata extracted by an inbound channel or mailbox adapter. */
+export interface InboundMessageMetadata {
+  readonly replyTo?: string;
+  readonly listUnsubscribe?: string;
+  readonly listUnsubscribePost?: boolean;
+  readonly autoSubmitted?: string;
+  /** Provider-assigned labels or folders, normalized by the adapter. */
+  readonly labels?: readonly string[];
+  /** Coarse message category assigned by a mailbox or relay (e.g. "primary", "promotions", "updates"). */
+  readonly category?: string;
+  readonly tags?: readonly string[];
+  readonly htmlTitle?: string;
+  readonly links?: readonly string[];
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
 /** One message a service received for the app. */
 export interface InboundMessage {
   /** The sender's address on the channel. */
@@ -69,6 +85,12 @@ export interface InboundMessage {
   readonly to?: readonly string[];
   /** Its subject, for a channel that has one. */
   readonly subject?: string;
+  /** Optional raw HTML body preserved alongside plain text for email channels. */
+  readonly html?: string;
+  /** Ingestion mode: real-time channel webhook ('channel', default) or mailbox sync ('mailbox'). */
+  readonly source?: 'channel' | 'mailbox';
+  /** Provider-agnostic metadata extracted by the adapter. */
+  readonly metadata?: InboundMessageMetadata;
   /**
    * What the service found of an email's authentication (D157), each
    * result as the service reports it: pass, fail, softfail, neutral,
@@ -86,7 +108,7 @@ export interface InboundMessage {
    */
   readonly optOut?: 'out' | 'in';
   /**
-   * Group or multi-party chat thread identifier (e.g. BlueBubbles iMessage chatGuid).
+   * Optional chat thread identifier for 1:1 or multi-party group threads.
    * Outbound replies target `threadId` while auth, permissions, and approvals still
    * resolve strictly to the individual `from` sender identity.
    */

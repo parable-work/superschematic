@@ -388,3 +388,157 @@ describe('list filters on SQLite', () => {
     }
   });
 });
+
+describe('agent read:* discovery and create reaches on SQLite', () => {
+  const RUN = '00000000-0000-4000-8000-0000000000b1';
+  const ALICE = '00000000-0000-4000-8000-0000000000a1';
+  const BOB = '00000000-0000-4000-8000-0000000000a2';
+  const RECORD_COLS = '"id", "name", "effective_audience", "effective_agents"';
+  const GRANT_COLS = '"id", "holder", "holder_kind", "role", "target_type", "target_id", "starts_at", "ends_at", "ends_when_field", "ends_when_state", "token_hash", "created_at"';
+  const baseDef = clockDefinition.tables.note!;
+  const reachDef: OrmDefinition = {
+    ...clockDefinition,
+    tables: {
+      record: {
+        name: 'Record',
+        table: 'record',
+        key: 'id',
+        audience: {
+          effective: 'record.effective_audience',
+          agents: 'record.effective_agents',
+          contains: 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))',
+          placeholder: '?%d',
+        },
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'record.id', key: true, required: true },
+          { name: 'name', column: 'name', field: 'name', qualified: 'record.name', required: true },
+          { name: 'effectiveAudience', column: 'effective_audience', field: 'effectiveAudience', qualified: 'record.effective_audience' },
+          { name: 'effectiveAgents', column: 'effective_agents', field: 'effectiveAgents', qualified: 'record.effective_agents' },
+        ],
+        statements: {
+          ...baseDef.statements,
+          columns: RECORD_COLS,
+          qualifiedColumns: 'record.id, record.name, record.effective_audience, record.effective_agents',
+          findOne: 'SELECT %s FROM record%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM record%s%s%s',
+          count: 'SELECT COUNT(*) FROM record%s',
+          insert: 'INSERT INTO record (%s) VALUES (%s) RETURNING %s',
+          update: 'UPDATE record SET %s WHERE id = ?%d',
+          returning: ` RETURNING ${RECORD_COLS}`,
+          delete: 'DELETE FROM record WHERE id = ?1',
+        },
+      },
+      accessGrant: {
+        name: 'AccessGrant',
+        table: 'access_grant',
+        key: 'id',
+        access: 'grants',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'access_grant.id', key: true, auto: true },
+          { name: 'holder', column: 'holder', field: 'holder', qualified: 'access_grant.holder', required: true },
+          { name: 'holderKind', column: 'holder_kind', field: 'holderKind', qualified: 'access_grant.holder_kind', required: true },
+          { name: 'role', column: 'role', field: 'role', qualified: 'access_grant.role', required: true },
+          { name: 'targetType', column: 'target_type', field: 'targetType', qualified: 'access_grant.target_type', required: true },
+          { name: 'targetId', column: 'target_id', field: 'targetId', qualified: 'access_grant.target_id', required: true },
+          { name: 'startsAt', column: 'starts_at', field: 'startsAt', qualified: 'access_grant.starts_at', required: true },
+          { name: 'endsAt', column: 'ends_at', field: 'endsAt', qualified: 'access_grant.ends_at' },
+          { name: 'endsWhenField', column: 'ends_when_field', field: 'endsWhenField', qualified: 'access_grant.ends_when_field' },
+          { name: 'endsWhenState', column: 'ends_when_state', field: 'endsWhenState', qualified: 'access_grant.ends_when_state' },
+          { name: 'tokenHash', column: 'token_hash', field: 'tokenHash', qualified: 'access_grant.token_hash', required: true },
+          { name: 'createdAt', column: 'created_at', field: 'createdAt', qualified: 'access_grant.created_at', required: true },
+        ],
+        statements: {
+          ...baseDef.statements,
+          columns: GRANT_COLS,
+          qualifiedColumns: 'access_grant.id, access_grant.holder, access_grant.holder_kind, access_grant.role, access_grant.target_type, access_grant.target_id, access_grant.starts_at, access_grant.ends_at, access_grant.ends_when_field, access_grant.ends_when_state, access_grant.token_hash, access_grant.created_at',
+          findOne: 'SELECT %s FROM access_grant%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM access_grant%s%s%s',
+          count: 'SELECT COUNT(*) FROM access_grant%s',
+          insert: 'INSERT INTO access_grant (%s) VALUES (%s) RETURNING %s',
+        },
+      },
+    },
+  };
+
+  test('Record:read:* allows audience-bounded discovery reads while refusing mutations, and Record:create grants the newly created row dynamically', async () => {
+    const db = openSqlite(join(dir, 'agent-reaches.sqlite'));
+    try {
+      const uuid = "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))";
+      await db.exec(
+        `CREATE TABLE record (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, effective_audience TEXT, effective_agents TEXT NOT NULL);\n` +
+          `CREATE TABLE access_grant (id TEXT DEFAULT ${uuid} NOT NULL PRIMARY KEY, holder TEXT NOT NULL, holder_kind TEXT NOT NULL, role TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT, ends_when_field TEXT, ends_when_state TEXT, token_hash TEXT NOT NULL, created_at TEXT NOT NULL);`
+      );
+      const orm: any = sqliteOrm(db, reachDef);
+      await orm.asSystem().record.createOne({ id: 'rec-public', name: 'Shared Account', effectiveAudience: null, effectiveAgents: 'followRole' });
+      await orm.asSystem().record.createOne({ id: 'rec-alice', name: 'Alice Private', effectiveAudience: JSON.stringify([ALICE]), effectiveAgents: 'followRole' });
+      await orm.asSystem().record.createOne({ id: 'rec-bob', name: 'Bob Private', effectiveAudience: JSON.stringify([BOB]), effectiveAgents: 'followRole' });
+      await orm.asSystem().record.createOne({ id: 'rec-no-agent', name: 'No Agents Allowed', effectiveAudience: null, effectiveAgents: 'none' });
+      await orm.asSystem().accessGrant.createOne({
+        id: 'grant-source-1',
+        holder: RUN,
+        holderKind: 'agent',
+        role: 'agent-worker',
+        targetType: 'Message',
+        targetId: 'msg-1',
+        startsAt: '2026-12-01T00:00:00.000Z',
+        endsAt: null,
+        endsWhenField: null,
+        endsWhenState: null,
+        tokenHash: 'hash-1',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      const agentPrincipal = {
+        subject: RUN,
+        kind: 'agent' as const,
+        actingFor: { kind: 'user' as const, subject: ALICE },
+        permissions: ['records.read', 'records.write'],
+        grants: [
+          {
+            id: 'grant-source-1',
+            targetType: 'Message',
+            targetId: 'msg-1',
+            reaches: { Record: ['read:*', 'create'] },
+          },
+        ],
+      };
+
+      const scoped = orm.as(agentPrincipal);
+
+      // 1. Discovery read via read:* sees public + Alice's private row, hides Bob's private row and effectiveAgents='none'.
+      const found = await scoped.record.findMany();
+      expect(found.rows.map((r: any) => r.id).sort()).toEqual(['rec-alice', 'rec-public']);
+
+      // 2. Mutation on a row reachable ONLY via read:* is refused.
+      await expect(scoped.record.updateOne('rec-public', { name: 'Tampered' })).rejects.toThrow();
+
+      // 3. Creating a row owned/visible to Alice with effectiveAgents='followRole' succeeds via Record:create,
+      //    inserts a dynamic AccessGrant for the run, AND allows immediate subsequent updateOne on the created row.
+      const created = await scoped.record.createOne({
+        id: 'rec-acme',
+        name: 'Acme Plan',
+        effectiveAudience: JSON.stringify([ALICE]),
+        effectiveAgents: 'followRole',
+      });
+      expect(created.id).toBe('rec-acme');
+
+      const allGrants = await orm.asSystem().accessGrant.findMany({ holder: { eq: RUN } });
+      expect(allGrants.rows.some((g: any) => g.targetType === 'Record' && g.targetId === 'rec-acme')).toBe(true);
+
+      const updated = await scoped.record.updateOne('rec-acme', { name: 'Acme Plan Updated' });
+      expect(updated.name).toBe('Acme Plan Updated');
+
+      // 4. Record:create still enforces @audience & effectiveAgents='followRole': creating an inaccessible row is refused.
+      await expect(
+        scoped.record.createOne({
+          id: 'rec-bad',
+          name: 'Blocked',
+          effectiveAudience: JSON.stringify([BOB]),
+          effectiveAgents: 'followRole',
+        })
+      ).rejects.toThrow('audience');
+    } finally {
+      db.close();
+    }
+  });
+});

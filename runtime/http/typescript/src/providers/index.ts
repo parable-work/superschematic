@@ -30,6 +30,7 @@ export type {
   InboundAttachment,
   InboundAuthentication,
   InboundMessage,
+  InboundMessageMetadata,
   OutboundMessage,
   SendResult,
   WebhookRequest,
@@ -57,7 +58,21 @@ export {
   type SandboxToolContext,
   type SandboxToolHandler,
 } from './agent-runner.js';
-export type { ModelCompletion, ModelEmbedding, ModelEmbedRequest, ModelMessage, ModelProvider, ModelStreamEvent, ModelTool, ModelToolCall, ModelTurn, ModelUsage } from './model.js';
+export {
+  modelContentText,
+  stripBinaryContentBlocks,
+  type ModelCompletion,
+  type ModelContentBlock,
+  type ModelEmbedding,
+  type ModelEmbedRequest,
+  type ModelMessage,
+  type ModelProvider,
+  type ModelStreamEvent,
+  type ModelTool,
+  type ModelToolCall,
+  type ModelTurn,
+  type ModelUsage,
+} from './model.js';
 export { readsMediaType, type ExtractedText, type FileInput, type FileProcessor, type Preview, type PreviewOptions } from './files.js';
 export {
   checkProviderInstance,

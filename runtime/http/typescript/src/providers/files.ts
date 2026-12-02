@@ -19,6 +19,8 @@ export interface ExtractedText {
   readonly pages?: number;
   /** Whether the text stops short of the file's. */
   readonly truncated?: boolean;
+  /** True when a paged document yielded too little text (e.g. a scanned PDF) and should be inspected via vision. */
+  readonly needsVision?: boolean;
 }
 
 /** How large a preview may be. */

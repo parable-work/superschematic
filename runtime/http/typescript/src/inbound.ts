@@ -70,8 +70,55 @@ message awaiting approval until release sends it.
 Postgres alone, as the notifier is.
 */
 
-/** What became of an inbound message; verifying is a held message settled onto a party whose address a code is sent to (settleOnto); steered routed a live directive to an active run. */
-export type InboundDisposition = 'reply' | 'run' | 'steered' | 'timeline' | 'unknown' | 'lapsed' | 'optOut' | 'verified' | 'ignored' | 'verifying';
+/** What became of an inbound message; verifying is a held message settled onto a party whose address a code is sent to (settleOnto); steered routed a live directive to an active run; intake routed a user-initiated message into user intake. */
+export type InboundDisposition = 'reply' | 'run' | 'steered' | 'intake' | 'timeline' | 'unknown' | 'lapsed' | 'optOut' | 'verified' | 'ignored' | 'verifying';
+
+/** Result of matching recipient email addresses against configured deployment inbound addresses. */
+export interface InboundAddressMatch {
+  readonly matched: boolean;
+  /** The normalized configured inbound address that matched. */
+  readonly matchedAddress?: string;
+  /** The recipient address that matched (normalized). */
+  readonly recipient?: string;
+  /** Plus-addressing tag when the recipient was local+tag@domain. */
+  readonly aliasTag?: string;
+}
+
+/** Context handed to InboundOptions.beforeInbound before persisting a message or uploading attachments. */
+export interface BeforeInboundContext {
+  readonly userId?: string;
+  readonly identity?: ChannelIdentityRow;
+  readonly source: 'channel' | 'mailbox';
+  readonly input: ReceivedMessage;
+  readonly address: string;
+  readonly aliasTag?: string;
+}
+
+/** Decision returned by InboundOptions.beforeInbound. */
+export type BeforeInboundDecision =
+  | { readonly action: 'ignore'; readonly reason?: string; readonly data?: unknown }
+  | { readonly action: 'continue'; readonly data?: unknown };
+
+/** Context handed to InboundOptions.userIntake when a verified user sends an unmatched inbound message or a mailbox message clears beforeInbound. */
+export interface UserIntakeContext {
+  readonly userId: string;
+  readonly identity: ChannelIdentityRow;
+  /** The persisted inbound Message row id (holding any stored attachments in options.bucket). */
+  readonly message: string;
+  readonly conversation: string;
+  readonly input: ReceivedMessage;
+  readonly address: string;
+  /** Optional plus-address tag parsed from the recipient address (e.g. inbox+tag@example.test). */
+  readonly aliasTag?: string;
+  /** Optional structured data returned by InboundOptions.beforeInbound. */
+  readonly beforeData?: unknown;
+}
+
+/** Optional return value from InboundOptions.userIntake to customize the recorded disposition. */
+export interface UserIntakeResult {
+  readonly outcome?: 'intake' | 'run' | 'ignored';
+  readonly detail?: string;
+}
 
 /** The message of the @runRequests queue an inbound message from a party with an active grant puts on it (D157). */
 export interface RunRequest {
@@ -82,7 +129,7 @@ export interface RunRequest {
   readonly message: string;
   /** The party's grant the run acts under: the one the message's thread ran under, while it is active, else the party's newest active grant. */
   readonly grant: string;
-  /** Group or multi-party chat thread id (e.g. BlueBubbles chatGuid) when the message arrived in a group thread. */
+  /** Optional chat thread identifier when the message arrived in a group thread. */
   readonly threadId?: string;
   /** True when the message arrived in a group chat thread. */
   readonly isGroup?: boolean;
@@ -112,6 +159,8 @@ export interface InboundOutcome {
   readonly threadId?: string;
   /** A user's reply, as the notifier answered it. */
   readonly reply?: ReplyOutcome;
+  /** Optional structured data returned by InboundOptions.beforeInbound. */
+  readonly beforeData?: unknown;
   readonly detail?: string;
 }
 
@@ -124,7 +173,7 @@ export interface SendInput {
   readonly channel: string;
   readonly body: string;
   readonly subject?: string;
-  /** Optional group chat thread identifier (e.g. BlueBubbles chatGuid) to deliver the message into a group thread. */
+  /** Optional chat thread identifier to deliver the message into a group thread. */
   readonly threadId?: string;
   /** True when sending into a group chat thread. */
   readonly isGroup?: boolean;
@@ -163,8 +212,10 @@ export interface InboundOptions {
   readonly providers?: Providers;
   /** The bucket an inbound message's files go to, through the messages table's @attachments; files are dropped, and the message says so, without it. */
   readonly bucket?: Bucket;
-  /** The deployment's inbound email address (D157): an email to another is not the deployment's, and an outbound email's replies go to it. */
+  /** The deployment's inbound email address (D157): shorthand for inboundAddresses: [inboundAddress], and default Reply-To for outbound emails. */
   readonly inboundAddress?: string;
+  /** Multiple deployment inbound email addresses; each also matches plus-addressed aliases (local+tag@domain). */
+  readonly inboundAddresses?: readonly string[];
   /** The permission sending to a party takes; parties.message unless set. */
   readonly sendPermission?: string;
   /** The permission reading and settling triage takes; parties.triage unless set. */
@@ -172,10 +223,10 @@ export interface InboundOptions {
   /** The approval policy of a send; every send is allowed unless set. */
   readonly approve?: (request: SendInput) => SendDecision | Promise<SendDecision>;
   /**
-   * Optional live mid-run steering hook ("commander updates"): routes free-form
+   * Optional live mid-run steering & suspended-run resume hook: routes free-form
    * messages from verified users or active-grant parties (including group-chat
-   * threads carrying `threadId`) directly into an active agent run's steering
-   * queue. Auth and permissions always resolve strictly to the individual sender.
+   * threads carrying `threadId` or inline replies carrying `inReplyTo`) directly into an active
+   * or suspended agent run. Auth and permissions always resolve strictly to the individual sender.
    */
   readonly steerRun?: (input: {
     readonly sender: { readonly kind: 'user' | 'party'; readonly subject: string; readonly table?: string };
@@ -184,9 +235,24 @@ export interface InboundOptions {
     readonly body: string;
     readonly threadId?: string;
     readonly isGroup?: boolean;
+    readonly inReplyTo?: string;
+    readonly providerMessageId?: string;
+    readonly subject?: string;
     readonly message?: string;
     readonly receivedAt?: Date;
   }) => Promise<{ readonly steered: true; readonly runId: string } | null | undefined>;
+  /**
+   * Optional pre-persistence hook: runs before persisting a Message row or uploading
+   * attachments for user-initiated intake and mailbox (`source: 'mailbox'`) messages.
+   * Returning `{ action: 'ignore', ... }` drops the message immediately with zero DB or bucket writes.
+   */
+  readonly beforeInbound?: (ctx: BeforeInboundContext) => Promise<BeforeInboundDecision | null | undefined>;
+  /**
+   * Optional user-initiated intake hook: called when a verified user sends an inbound
+   * message that neither resumes/steers a run nor matches a waiting notice, or when a
+   * mailbox message passes `options.beforeInbound`. The message and its attachments are persisted first.
+   */
+  readonly userIntake?: (ctx: UserIntakeContext) => Promise<UserIntakeResult | void>;
   /** How many messages a party may be sent within seconds; 20 an hour unless set. */
   readonly rateLimit?: { readonly messages: number; readonly seconds: number };
   /** The kind of address a channel kind uses; email to email, sms to phone, any other to handle unless set (the notifier's). */
@@ -295,6 +361,41 @@ const CODE = /^[0-9A-Za-z]{4,12}$/u;
 const STRUCTURED_REPLY_COMMAND = /^(?:approve|deny|undo|ack)\s+#?\d+\b/iu;
 const THREAD_REF_PREFIX = 'thread:';
 
+/**
+ * Matches recipient addresses against configured inbound email addresses, supporting
+ * multiple configured addresses and plus-addressing (`local+tag@domain` matches `local@domain`).
+ */
+export function matchInboundAddress(recipients: readonly string[], configured: readonly string[]): InboundAddressMatch {
+  const allowed = configured
+    .map(addr => normaliseAddress('email', addr))
+    .filter(Boolean)
+    .map(addr => {
+      const at = addr.lastIndexOf('@');
+      return { full: addr, local: at > 0 ? addr.slice(0, at) : addr, domain: at > 0 ? addr.slice(at + 1) : '' };
+    });
+  if (allowed.length === 0) return { matched: true };
+  for (const raw of recipients) {
+    const recipient = normaliseAddress('email', raw);
+    const at = recipient.lastIndexOf('@');
+    if (at <= 0) continue;
+    const local = recipient.slice(0, at);
+    const domain = recipient.slice(at + 1);
+    const plus = local.indexOf('+');
+    const baseLocal = plus > 0 ? local.slice(0, plus) : local;
+    const aliasTag = plus > 0 && plus < local.length - 1 ? local.slice(plus + 1) : undefined;
+    for (const candidate of allowed) {
+      if (candidate.domain !== domain) continue;
+      if (candidate.local === local) {
+        return { matched: true, matchedAddress: candidate.full, recipient };
+      }
+      if (aliasTag !== undefined && candidate.local === baseLocal) {
+        return { matched: true, matchedAddress: candidate.full, recipient, aliasTag };
+      }
+    }
+  }
+  return { matched: false };
+}
+
 function encodeThreadRefs(references: readonly string[] | undefined, threadId: string | undefined, isGroup: boolean | undefined): string[] | null {
   const out = references ? [...references] : [];
   if (threadId && !out.includes(`${THREAD_REF_PREFIX}${threadId}`)) out.push(`${THREAD_REF_PREFIX}${threadId}`);
@@ -324,7 +425,11 @@ export function createInbound(options: InboundOptions): Inbound {
   const rateLimit = options.rateLimit ?? { messages: 20, seconds: 3600 };
   const addressKinds = { ...DEFAULT_ADDRESS_KINDS, ...(options.addressKinds ?? {}) };
   const addressKindOf = (channel: string): 'email' | 'phone' | 'handle' => addressKinds[channel] ?? 'handle';
-  const inboundAddress = options.inboundAddress ? normaliseAddress('email', options.inboundAddress) : undefined;
+  const inboundAddresses = [
+    ...(options.inboundAddress ? [normaliseAddress('email', options.inboundAddress)] : []),
+    ...(options.inboundAddresses ?? []).map(addr => normaliseAddress('email', addr)),
+  ].filter((addr, i, arr) => Boolean(addr) && arr.indexOf(addr) === i);
+  const inboundAddress = inboundAddresses[0];
 
   const all = repositoriesOf(orm);
   const conversationsMember = all.find(([, r]) => r.def.conversations === 'conversations')?.[0];
@@ -497,6 +602,9 @@ export function createInbound(options: InboundOptions): Inbound {
         body: input.body,
         ...(input.threadId ? { threadId: input.threadId } : {}),
         ...(input.isGroup ? { isGroup: true } : {}),
+        ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
+        ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
+        ...(input.subject ? { subject: input.subject } : {}),
         message: String(message.id),
         ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
       });
@@ -618,10 +726,92 @@ export function createInbound(options: InboundOptions): Inbound {
   const receive = async (input: ReceivedMessage): Promise<InboundOutcome> => {
     const kind = addressKindOf(input.channel);
     const address = normaliseAddress(kind, input.from);
-    if (kind === 'email' && inboundAddress && input.to && input.to.length > 0 && !input.to.some(to => normaliseAddress('email', to) === inboundAddress)) {
-      return { outcome: 'ignored', detail: `not sent to the deployment's inbound address` };
+    const isMailbox = input.source === 'mailbox';
+    let aliasTag: string | undefined;
+    if (!isMailbox && kind === 'email' && inboundAddresses.length > 0 && input.to && input.to.length > 0) {
+      const matched = matchInboundAddress(input.to, inboundAddresses);
+      if (!matched.matched) {
+        return { outcome: 'ignored', detail: `not sent to the deployment's inbound address` };
+      }
+      aliasTag = matched.aliasTag;
     }
     if (input.optOut) return optOut(input, address, kind);
+
+    // Mailbox sync: resolve mailbox owner from recipient address and run optional beforeInbound hook
+    // BEFORE persisting any Message row or uploading attachments.
+    if (isMailbox && (options.beforeInbound || options.userIntake)) {
+      let ownerIdentity: ChannelIdentityRow | undefined;
+      for (const recipient of input.to ?? []) {
+        const normTo = normaliseAddress('email', recipient);
+        if (!normTo) continue;
+        const found = await options.notifier.resolveSender('email', normTo);
+        const userHit = found.find(i => i.principalKind === 'user');
+        if (userHit) {
+          ownerIdentity = userHit;
+          break;
+        }
+      }
+      const beforeDecision = options.beforeInbound
+        ? ((await options.beforeInbound({
+            ...(ownerIdentity ? { userId: String(ownerIdentity.principal), identity: ownerIdentity } : {}),
+            source: 'mailbox',
+            input,
+            address,
+          })) ?? undefined)
+        : undefined;
+      if (beforeDecision?.action === 'ignore') {
+        return {
+          outcome: 'ignored',
+          ...(beforeDecision.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+          ...(beforeDecision.reason ? { detail: beforeDecision.reason } : {}),
+        };
+      }
+      if (!ownerIdentity) {
+        return {
+          outcome: 'ignored',
+          ...(beforeDecision?.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+          detail: 'mailbox recipient resolved to no verified user',
+        };
+      }
+      const userId = String(ownerIdentity.principal);
+      const { message, conversation } = await recordInbound(
+        input,
+        address,
+        {
+          identity: ownerIdentity.id,
+          trust: ownerIdentity.trust,
+          disposition: 'intake',
+        },
+        undefined
+      );
+      const intakeResult = options.userIntake
+        ? await options.userIntake({
+            userId,
+            identity: ownerIdentity,
+            message: String(message.id),
+            conversation: String(conversation.id),
+            input,
+            address,
+            ...(beforeDecision?.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+          })
+        : undefined;
+      const finalOutcome = intakeResult?.outcome ?? 'intake';
+      if (intakeResult?.outcome && intakeResult.outcome !== 'intake') {
+        await messages().updateOne(message.id, {
+          disposition: intakeResult.outcome,
+          ...(intakeResult.detail ? { detail: intakeResult.detail } : {}),
+        });
+      }
+      return {
+        outcome: finalOutcome,
+        message: String(message.id),
+        conversation: String(conversation.id),
+        ...(beforeDecision?.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+        ...(intakeResult?.detail ? { detail: intakeResult.detail } : {}),
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      };
+    }
+
     if (kind === 'email' && !emailAuthenticated(input.authentication)) {
       // The adapter reports, the core decides: a sender an email cannot
       // prove is no one's.
@@ -631,33 +821,103 @@ export function createInbound(options: InboundOptions): Inbound {
     const users = resolved.filter(i => i.principalKind === 'user');
     const partyIdentities = resolved.filter(i => i.principalKind === 'party');
     if (users.length > 0 && partyIdentities.length === 0) {
-      // Group-chat / partner live steering: free-form messages (not explicit notice reply commands)
-      // can steer an active run first while auth & identity stay bound to the individual sender.
+      const distinctUsers = new Set(users.map(u => sameId(u.principal)));
+      // 1. Resume / steer waiting or active run before notice replies.
       const trimmedBody = input.body.trim();
       const looksLikeNoticeCmd = CODE.test(trimmedBody) || STRUCTURED_REPLY_COMMAND.test(trimmedBody);
-      if (options.steerRun && !looksLikeNoticeCmd) {
-        const distinctUsers = new Set(users.map(u => sameId(u.principal)));
-        if (distinctUsers.size === 1) {
-          const steered = await options.steerRun({
-            sender: { kind: 'user', subject: String(users[0]!.principal) },
-            channel: input.channel,
-            from: address,
-            body: input.body,
+      if (options.steerRun && !looksLikeNoticeCmd && distinctUsers.size === 1) {
+        const steered = await options.steerRun({
+          sender: { kind: 'user', subject: String(users[0]!.principal) },
+          channel: input.channel,
+          from: address,
+          body: input.body,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.isGroup ? { isGroup: true } : {}),
+          ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
+          ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
+          ...(input.subject ? { subject: input.subject } : {}),
+          ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+        });
+        if (steered?.steered) {
+          return {
+            outcome: 'steered',
+            steeredRun: steered.runId,
             ...(input.threadId ? { threadId: input.threadId } : {}),
-            ...(input.isGroup ? { isGroup: true } : {}),
-            ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
-          });
-          if (steered?.steered) {
-            return {
-              outcome: 'steered',
-              steeredRun: steered.runId,
-              ...(input.threadId ? { threadId: input.threadId } : {}),
-            };
-          }
+          };
         }
       }
-      const reply = await options.notifier.reply({ channel: input.channel, ...(input.slot ? { slot: input.slot } : {}), from: address, body: input.body, ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}), ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}) });
-      return { outcome: 'reply', reply, ...(input.threadId ? { threadId: input.threadId } : {}) };
+      // 2. Match explicit notice reply (silent fallback when userIntake or beforeInbound is enabled).
+      const hasIntakePath = Boolean(options.userIntake || options.beforeInbound);
+      const reply = await options.notifier.reply({
+        channel: input.channel,
+        ...(input.slot ? { slot: input.slot } : {}),
+        from: address,
+        body: input.body,
+        ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+        ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
+        ...(hasIntakePath && distinctUsers.size === 1 ? { silentIfUnmatched: true } : {}),
+      });
+      if (reply.outcome !== 'unmatched' || !hasIntakePath || distinctUsers.size !== 1) {
+        return { outcome: 'reply', reply, ...(input.threadId ? { threadId: input.threadId } : {}) };
+      }
+      // 3. User-initiated intake: run optional beforeInbound hook, then persist Message + attachments and hand off to userIntake.
+      const identity = users[0]!;
+      const userId = String(identity.principal);
+      const beforeDecision = options.beforeInbound
+        ? ((await options.beforeInbound({
+            userId,
+            identity,
+            source: 'channel',
+            input,
+            address,
+            ...(aliasTag ? { aliasTag } : {}),
+          })) ?? undefined)
+        : undefined;
+      if (beforeDecision?.action === 'ignore') {
+        return {
+          outcome: 'ignored',
+          ...(beforeDecision.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+          ...(beforeDecision.reason ? { detail: beforeDecision.reason } : {}),
+        };
+      }
+      const { message, conversation } = await recordInbound(
+        input,
+        address,
+        {
+          identity: identity.id,
+          trust: identity.trust,
+          disposition: 'intake',
+          ...(aliasTag ? { detail: `alias:${aliasTag}` } : {}),
+        },
+        undefined
+      );
+      const intakeResult = options.userIntake
+        ? await options.userIntake({
+            userId,
+            identity,
+            message: String(message.id),
+            conversation: String(conversation.id),
+            input,
+            address,
+            ...(aliasTag ? { aliasTag } : {}),
+            ...(beforeDecision?.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+          })
+        : undefined;
+      const finalOutcome = intakeResult?.outcome ?? 'intake';
+      if (intakeResult?.outcome && intakeResult.outcome !== 'intake') {
+        await messages().updateOne(message.id, {
+          disposition: intakeResult.outcome,
+          ...(intakeResult.detail ? { detail: intakeResult.detail } : {}),
+        });
+      }
+      return {
+        outcome: finalOutcome,
+        message: String(message.id),
+        conversation: String(conversation.id),
+        ...(beforeDecision?.data !== undefined ? { beforeData: beforeDecision.data } : {}),
+        ...(intakeResult?.detail ? { detail: intakeResult.detail } : {}),
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      };
     }
     if (users.length > 0) return held(input, address, 'unknown', "the address is a user's and a party's: it resolves to no one");
     const current: ChannelIdentityRow[] = [];

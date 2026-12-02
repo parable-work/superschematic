@@ -247,8 +247,8 @@ export interface NotifierOptions {
 
 /** What a reply came to. */
 export interface ReplyOutcome {
-  /** interpreting: an agent run reads it (NotifierOptions.interpret), and answers on its channel. */
-  readonly outcome: 'done' | 'refused' | 'unknown' | 'ambiguous' | 'failed' | 'verified' | 'interpreting';
+  /** interpreting: an agent run reads it (NotifierOptions.interpret), and answers on its channel; unmatched: silentIfUnmatched was set and no waiting notice matched. */
+  readonly outcome: 'done' | 'refused' | 'unknown' | 'ambiguous' | 'failed' | 'verified' | 'interpreting' | 'unmatched';
   /** The reply's row in the replies table. */
   readonly reply?: string;
   readonly notice?: string;
@@ -270,6 +270,37 @@ export interface ReplyInput {
   readonly body: string;
   readonly receivedAt?: Date;
   readonly providerMessageId?: string;
+  /** When true, return outcome 'unmatched' silently (no echo) if no waiting notice matches an unreferenced message, allowing user-initiated intake to handle it. */
+  readonly silentIfUnmatched?: boolean;
+}
+
+/** Input for sending a direct message on a channel without a notice (codes, reset links, conversational agent messages). */
+export interface DirectDeliveryInput {
+  readonly channel: string;
+  readonly to: string;
+  readonly subject?: string;
+  readonly body: string;
+  readonly recipient?: string;
+  readonly purpose?: string;
+  /** Optional chat thread identifier for 1:1 or multi-party group threads. */
+  readonly threadId?: string;
+  /** True when delivering to a multi-party group chat thread. */
+  readonly isGroup?: boolean;
+  /** Optional provider message ID to reply inline to. */
+  readonly inReplyTo?: string;
+  /** Optional Reply-To header for email channels. */
+  readonly replyTo?: string;
+}
+
+/** Result of deliverDirect: delivery row id plus adapter's providerMessageId for reply correlation. */
+export interface DirectDeliveryResult {
+  readonly deliveryId: string;
+  readonly providerMessageId: string;
+  readonly state: DeliveryState;
+  readonly channel: string;
+  readonly slot: string;
+  readonly to: string;
+  readonly threadId?: string;
 }
 
 /** A channel identity as the notifier reads it. */
@@ -331,8 +362,12 @@ export interface Notifier {
   confirmIdentity(identity: string, code: string): Promise<boolean>;
   /** The identities a sender's address resolves through: verified or entered, not revoked. */
   resolveSender(kind: 'email' | 'phone' | 'handle', address: string): Promise<ChannelIdentityRow[]>;
+  /** The active (non-revoked, non-opted-out) channel identities of a principal, optionally filtered by address kind. */
+  identitiesOf?(principal: RecipientRef, kind?: 'email' | 'phone' | 'handle'): Promise<ChannelIdentityRow[]>;
   /** Sends a message to an address on a channel kind with no notice: a code, a reset link. */
-  sendDirect(input: { readonly channel: string; readonly to: string; readonly subject?: string; readonly body: string; readonly recipient?: string; readonly purpose?: string }): Promise<string>;
+  sendDirect(input: DirectDeliveryInput): Promise<string>;
+  /** Sends a direct message on a channel and returns the delivery id and providerMessageId for inline reply threading. */
+  deliverDirect?(input: DirectDeliveryInput): Promise<DirectDeliveryResult>;
   /** Starts a subscription's brief at its next time. */
   scheduleSubscription(tx: any, subscription: string): Promise<void>;
   /** Deletes up to limit deliveries that ended past their retention, and resolves to how many. */
@@ -377,7 +412,10 @@ export function sameId(id: unknown): string {
 /** An address normalised as the kind of address it is: an email address in lower case, a phone number as + and its digits, a handle trimmed. */
 export function normaliseAddress(kind: string, address: string): string {
   const text = address.trim();
-  if (kind === 'email') return text.toLowerCase();
+  if (kind === 'email') {
+    const angled = /<([^<>@\s]+@[^<>@\s]+)>/u.exec(text);
+    return (angled?.[1] ?? text).trim().toLowerCase();
+  }
   if (kind === 'phone') {
     const digits = text.replace(/[^0-9]/gu, '');
     return text.startsWith('+') || text.startsWith('00') ? `+${digits.replace(/^00/u, '')}` : `+${digits}`;
@@ -1155,7 +1193,19 @@ export function createNotifier(options: NotifierOptions): Notifier {
     return rows as unknown as ChannelIdentityRow[];
   };
 
-  const sendDirect = async (input: { channel: string; to: string; subject?: string; body: string; recipient?: string; purpose?: string }): Promise<string> => {
+  const identitiesOf = async (principal: RecipientRef, kind?: 'email' | 'phone' | 'handle'): Promise<ChannelIdentityRow[]> => {
+    const filter: Values = {
+      principalKind: { eq: principal.kind },
+      principal: { eq: principal.id },
+      trust: { in: ['verified', 'entered'] },
+      revokedAt: { isNull: true },
+      ...(kind ? { kind: { eq: kind } } : {}),
+    };
+    const rows = (await identitiesRepo(orm).findMany(filter, { limit: 50, count: false })).rows as unknown as ChannelIdentityRow[];
+    return rows.filter(r => !r.optedOutAt);
+  };
+
+  const deliverDirect = async (input: DirectDeliveryInput): Promise<DirectDeliveryResult> => {
     const channel = await channelOfKind(input.channel);
     const deliveries = repo(sys(orm), parts.deliveries);
     const row = await deliveries.createOne({ purpose: input.purpose ?? 'code', recipient: input.recipient ?? null, channelKind: input.channel, address: input.to, attempt: 1, state: 'queued' });
@@ -1164,14 +1214,33 @@ export function createNotifier(options: NotifierOptions): Notifier {
       throw new NotifierError(`no ${input.channel} channel is up`);
     }
     try {
-      const sent = await channel.adapter.send({ to: input.to, subject: input.subject ?? '', body: input.body, idempotencyKey: String(row.id) });
+      const sent = await channel.adapter.send({
+        to: input.to,
+        subject: input.subject ?? '',
+        body: input.body,
+        idempotencyKey: String(row.id),
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.isGroup ? { isGroup: true } : {}),
+        ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      });
       await deliveries.updateOne(row.id, { state: sent.state === 'queued' ? 'sent' : sent.state, slot: channel.slot, providerMessageId: sent.providerMessageId, sentAt: now(), endedAt: now() });
+      return {
+        deliveryId: String(row.id),
+        providerMessageId: sent.providerMessageId,
+        state: sent.state,
+        channel: input.channel,
+        slot: channel.slot,
+        to: input.to,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      };
     } catch (err) {
       await deliveries.updateOne(row.id, { state: 'failed', slot: channel.slot, detail: err instanceof Error ? err.message : String(err), failedAt: now(), endedAt: now() });
       throw err;
     }
-    return String(row.id);
   };
+
+  const sendDirect = async (input: DirectDeliveryInput): Promise<string> => (await deliverDirect(input)).deliveryId;
 
   const channelKindOfAddress = (kind: string): string => Object.entries(addressKinds).find(([, a]) => a === kind)?.[0] ?? kind;
 
@@ -1334,6 +1403,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
         if (sent) waiting.push(candidate);
       }
       if (waiting.length !== 1) {
+        if (waiting.length === 0 && input.silentIfUnmatched) {
+          return { outcome: 'unmatched', principal: recipient, detail: 'Nothing is waiting on you here.' };
+        }
         return refuse('ambiguous', waiting.length === 0 ? 'Nothing is waiting on you here.' : `Name the reference: ${waiting.map(n => `#${n.reference}`).join(', ')}.`);
       }
       notice = waiting[0]!;
@@ -1500,7 +1572,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
       return identity ? checkCode(identity, code, 'verify') : false;
     },
     resolveSender,
+    identitiesOf,
     sendDirect,
+    deliverDirect,
     scheduleSubscription,
     prune,
     replyTool: interpreter.tool,
