@@ -192,7 +192,9 @@ output shaped: an associated constant per declared limit, such as
 struct and union, which checks the rules its fields declare with
 `Validate<>` on the typed value and returns the broken ones by field path
 (`validate_methods`). Both default to `off`, the crate this page
-describes.
+describes. Its `optional_json_null = "absent"` reads a null in an optional
+single `Generic.JSON` field as `None` rather than `Some(Value::Null)`, so
+the struct leaves the key out when it writes the document back.
 
 ### Repositories
 

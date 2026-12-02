@@ -75,7 +75,9 @@ type FieldInfo struct {
 	// KeepsJSONNull is true for an optional single Generic.JSON field, whose
 	// null is a value apart from absent: it decodes through
 	// OptionalJSONFieldAdapter, so a present null is Some(Value::Null) and
-	// only an absent key is None.
+	// only an absent key is None. It is false for every field under
+	// rust.optional_json_null = "absent", where such a field decodes
+	// through JSONFieldAdapter and a null is None.
 	KeepsJSONNull bool
 
 	// IsVersion marks the _version metadata field of a versioned table. It
@@ -171,9 +173,11 @@ type RustVariant struct {
 	By       string
 	Union    string
 	Required bool
-	// KeepsNull is whether the wire field reads a present null as
-	// Some(Value::Null), through the lossless JSON adapter a union that
-	// reaches a Generic.JSON field reads through.
+	// KeepsNull is whether the wire field reads through the lossless JSON
+	// adapter, as a union that reaches a Generic.JSON field does. An
+	// optional one then reads a present null as Some(Value::Null), or as
+	// None under rust.optional_json_null = "absent"; TryFrom reads both as
+	// no member.
 	KeepsNull bool
 }
 
@@ -537,6 +541,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)...)
 	if err := annotateVariantTypes(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
+	}
+	if opts.Naming.Rust.ReadsOptionalJSONNullAsAbsent() {
+		readOptionalJSONNullAsAbsent(output.Types)
 	}
 	validation, err := annotateValidation(output, imported.enumNames, opts.Naming.Rust)
 	if err != nil {

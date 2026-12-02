@@ -1321,6 +1321,36 @@ How a crate reaches the macro depends on where `config.rs` is:
 
 `off` writes no macro. Any other value fails the load.
 
+
+### `rust.optional_json_null`
+
+Default: `value`
+
+What a generated Rust struct reads JSON `null` as in an optional single
+`Generic.JSON` field, an `Option<serde_json::Value>`.
+
+`value` reads it as `Some(Value::Null)`, apart from an absent key, which
+is `None`
+([Null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)),
+and the struct writes it back as `null`.
+
+`absent` reads it as `None`, as the scalar crate's adapter reads a null
+into an `Option`. The field skips `None` on write, so a document with
+`"body": null` is written back without the key. A project whose stored
+documents, or digests over them, another compiler's Rust types wrote
+sets it.
+
+```toml
+[rust]
+optional_json_null = "absent"
+```
+
+The field's type is the same under either value, and so is every other
+shape of `Generic.JSON`: a required value, a list, a map. A variant
+field's wire field follows the key. The validators read a null and an
+absent key alike under either value. The key changes the types crate
+alone: the Rust API server's body arguments and the Rust SDK keep the
+two apart, as the reference page says. Any other value fails the load.
 ## `[go_api]`
 
 How the generated Go API routers answer a request they refuse, and the

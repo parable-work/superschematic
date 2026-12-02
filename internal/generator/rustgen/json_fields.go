@@ -30,6 +30,27 @@ func hasOptionalJSONFields(types []TypeInfo) bool {
 	return false
 }
 
+// readOptionalJSONNullAsAbsent makes each field that keeps JSON null read it
+// as None (rust.optional_json_null = "absent"). The field then decodes
+// through JSONFieldAdapter at its Option, as an optional list or map of
+// Generic.JSON does, and a null there is None, which the field's
+// skip_serializing_if leaves out on write. A variant field's wire field,
+// which named OptionalJSONFieldAdapter, reads through JSONFieldAdapter too.
+// No field keeps JSON null afterwards, so types.rs does not define
+// OptionalJSONFieldAdapter.
+func readOptionalJSONNullAsAbsent(types []TypeInfo) {
+	for i := range types {
+		for _, fields := range [][]FieldInfo{types[i].Fields, types[i].WireFields} {
+			for j := range fields {
+				if fields[j].KeepsJSONNull {
+					fields[j].KeepsJSONNull = false
+					fields[j].PreserveJSON = true
+				}
+			}
+		}
+	}
+}
+
 // containsGenericJSON reports whether the type, union or scalar named name
 // reaches a Generic.JSON field, following member and field types through
 // the schema and its dependencies (imported members and recursive types

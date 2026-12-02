@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -253,5 +254,395 @@ fn generated_missing_null_empty_and_non_json_semantics() {
 	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+filepath.Join(outDir, "target"))
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated Rust tests: %v\n%s", err, data)
+	}
+}
+
+// optionalJSONNullSchema is jsonFieldsSchema with the types
+// rust.optional_json_null bears on: Doc, whose one field is an optional
+// Generic.JSON; and Step, which holds an optional Generic.JSON beside a
+// variant field (D149) whose union reaches Generic.JSON through Blob, a
+// member with an optional Generic.JSON of its own.
+func optionalJSONNullSchema() *ir.Schema {
+	schema := jsonFieldsSchema()
+	schema.Name = "json-null"
+	schema.Types["Doc"] = &ir.TypeDef{Name: "Doc", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+		{Name: "body", TypeRef: ir.TypeRef{Name: "Generic.JSON"}},
+	}}
+	schema.Types["Blob"] = &ir.TypeDef{Name: "Blob", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+		{Name: "payload", TypeRef: ir.TypeRef{Name: "Generic.JSON"}, Required: true},
+		{Name: "meta", TypeRef: ir.TypeRef{Name: "Generic.JSON"}},
+	}}
+	schema.Types["Note"] = &ir.TypeDef{Name: "Note", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+		{Name: "text", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+	}}
+	schema.Unions["Detail"] = &ir.UnionDef{
+		Name: "Detail", Types: []string{"Blob", "Note"},
+		By: "kind", Arms: map[string]string{"blob": "Blob", "note": "Note"},
+	}
+	schema.Types["Step"] = &ir.TypeDef{Name: "Step", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+		{Name: "kind", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		{Name: "detail", TypeRef: ir.TypeRef{Name: "Detail"}},
+		{Name: "extra", TypeRef: ir.TypeRef{Name: "Generic.JSON"}},
+	}}
+	return schema
+}
+
+// fieldWithAttributes is the first field types.rs declares as decl, with
+// the attribute lines above it.
+func fieldWithAttributes(t *testing.T, types, decl string) string {
+	t.Helper()
+	lines := strings.Split(types, "\n")
+	for i, line := range lines {
+		if line != decl {
+			continue
+		}
+		first := i
+		for first > 0 && strings.HasPrefix(lines[first-1], "    #[") {
+			first--
+		}
+		return strings.Join(lines[first:i+1], "\n")
+	}
+	t.Fatalf("types.rs does not declare %q", decl)
+	return ""
+}
+
+// TestOptionalJSONNullKey pins what rust.optional_json_null changes in the
+// types crate. "value" written out is the core's crate, byte for byte.
+// "absent" changes src/types.rs alone, and there only this: each optional
+// single Generic.JSON field, and a variant field's wire field, names the
+// scalar crate's lossless adapter where it named the optional adapter, and
+// the optional adapter is not defined. A required value, a list and a map
+// keep their attributes.
+func TestOptionalJSONNullKey(t *testing.T) {
+	const (
+		lossless = `    #[serde(deserialize_with = "superscalar::scalars::json_scalar::serde::deserialize")]`
+		optional = `    #[serde(deserialize_with = "deserialize_optional_generic_json")]`
+	)
+	write := func(n naming.Naming) (*ModuleOutput, map[string]string) {
+		t.Helper()
+		output, err := Generate(optionalJSONNullSchema(), Options{SchemaName: "json-null", Naming: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outDir := t.TempDir()
+		if err := WriteTypes(output, outDir); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		err = filepath.WalkDir(outDir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(outDir, path)
+			files[filepath.ToSlash(rel)] = string(data)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output, files
+	}
+	coreOutput, core := write(naming.Naming{})
+	_, value := write(naming.Naming{Rust: naming.RustConfig{OptionalJSONNull: naming.RustOptionalJSONNullValue}})
+	absentOutput, absent := write(naming.Naming{Rust: naming.RustConfig{OptionalJSONNull: naming.RustOptionalJSONNullAbsent}})
+
+	for _, name := range []string{"src/types.rs", "src/unions.rs", "src/validators.rs"} {
+		if core[name] == "" {
+			t.Fatalf("the crate has no %s", name)
+		}
+	}
+	if len(value) != len(core) || len(absent) != len(core) {
+		t.Fatalf("the crate has %d files under the core, %d under \"value\" and %d under \"absent\"", len(core), len(value), len(absent))
+	}
+	for name, want := range core {
+		if value[name] != want {
+			t.Errorf("%s differs under optional_json_null = \"value\", the default written out", name)
+		}
+		if name != "src/types.rs" && absent[name] != want {
+			t.Errorf("%s differs under optional_json_null = \"absent\", which changes src/types.rs alone", name)
+		}
+	}
+
+	// The core's crate: the fields that keep null, and the adapter they
+	// name, defined once. The fields are JsonFields.optionalValue, Doc.body,
+	// Blob.meta, Step.extra in Step and in StepWire, and StepWire.detail.
+	const keepers = 6
+	coreTypes, absentTypes := core["src/types.rs"], absent["src/types.rs"]
+	if got := strings.Count(coreTypes, optional+"\n"); got != keepers {
+		t.Fatalf("the core's types.rs has %d optional JSON adapter attributes, want %d:\n%s", got, keepers, coreTypes)
+	}
+	const (
+		helperStart = "\n/// Reads a present optional Generic.JSON field through the lossless adapter.\n"
+		helperEnd   = "(deserializer).map(Some)\n}\n"
+	)
+	start, end := strings.Index(coreTypes, helperStart), strings.Index(coreTypes, helperEnd)
+	if start < 0 || end < start || !coreOutput.HasOptionalJSONFields {
+		t.Fatalf("the core's types.rs does not define the optional JSON adapter:\n%s", coreTypes)
+	}
+	end += len(helperEnd)
+	if got := strings.Count(coreTypes[start:end], "fn deserialize_optional_generic_json<"); got != 1 {
+		t.Fatalf("the optional JSON adapter's definition was not found whole:\n%s", coreTypes[start:end])
+	}
+
+	// "absent": no field keeps null, and nothing names the optional
+	// adapter, its definition included.
+	if absentOutput.HasOptionalJSONFields {
+		t.Error("HasOptionalJSONFields is true under \"absent\"")
+	}
+	for _, typ := range absentOutput.Types {
+		for _, field := range append(append([]FieldInfo{}, typ.Fields...), typ.WireFields...) {
+			if field.KeepsJSONNull {
+				t.Errorf("%s.%s keeps JSON null under \"absent\"", typ.Name, field.Name)
+			}
+		}
+	}
+	if strings.Contains(absentTypes, "deserialize_optional_generic_json") {
+		t.Errorf("types.rs names the optional JSON adapter under \"absent\":\n%s", absentTypes)
+	}
+	if got, want := strings.Count(absentTypes, lossless+"\n"), strings.Count(coreTypes, lossless+"\n")+keepers; got != want {
+		t.Errorf("types.rs has %d lossless adapter attributes under \"absent\", want the core's and %d more, %d", got, keepers, want)
+	}
+	// The whole file is the core's but for those attributes and the
+	// adapter's definition.
+	want := strings.ReplaceAll(coreTypes[:start]+coreTypes[end:], optional+"\n", lossless+"\n")
+	if absentTypes != want {
+		t.Errorf("types.rs under \"absent\" is not the core's with the optional adapter replaced and its definition left out.\n--- got ---\n%s\n--- want ---\n%s", absentTypes, want)
+	}
+
+	// The attributes of each field the key bears on, under each value.
+	const skipNone = `    #[serde(default, skip_serializing_if = "Option::is_none")]`
+	for _, tc := range []struct{ decl, serde string }{
+		{"    pub optional_value: Option<GenericJSON>,", `    #[serde(default, rename = "optionalValue", skip_serializing_if = "Option::is_none")]`},
+		{"    pub body: Option<GenericJSON>,", skipNone},
+		{"    pub meta: Option<GenericJSON>,", skipNone},
+		{"    pub extra: Option<GenericJSON>,", skipNone},
+		// The variant field as StepWire holds it; Step holds a Detail.
+		{"    pub detail: Option<serde_json::Value>,", skipNone},
+	} {
+		if got, want := fieldWithAttributes(t, coreTypes, tc.decl), tc.serde+"\n"+optional+"\n"+tc.decl; got != want {
+			t.Errorf("the core's field:\n%s\nwant:\n%s", got, want)
+		}
+		if got, want := fieldWithAttributes(t, absentTypes, tc.decl), tc.serde+"\n"+lossless+"\n"+tc.decl; got != want {
+			t.Errorf("the field under \"absent\":\n%s\nwant:\n%s", got, want)
+		}
+	}
+	if got, want := fieldWithAttributes(t, absentTypes, "    pub detail: Option<Detail>,"), skipNone+"\n    pub detail: Option<Detail>,"; got != want {
+		t.Errorf("Step's variant field under \"absent\":\n%s\nwant:\n%s", got, want)
+	}
+
+	// Every other shape of Generic.JSON reads through the lossless adapter
+	// under both values, with the attributes it had.
+	for _, decl := range []string{
+		"    pub value: GenericJSON,",
+		"    pub payload: GenericJSON,",
+		"    pub values: Vec<GenericJSON>,",
+		"    pub optional_values: Option<Vec<GenericJSON>>,",
+		"    pub mapping: HashMap<String, GenericJSON>,",
+		"    pub optional_mapping: Option<HashMap<String, Option<GenericJSON>>>,",
+		"    pub map_of_arrays: HashMap<String, Vec<GenericJSON>>,",
+	} {
+		got, want := fieldWithAttributes(t, absentTypes, decl), fieldWithAttributes(t, coreTypes, decl)
+		if got != want || !strings.Contains(got, lossless+"\n") {
+			t.Errorf("the field under \"absent\":\n%s\nthe core's:\n%s\nwant them equal, on the lossless adapter", got, want)
+		}
+	}
+
+	// The adapter is the one of the naming file's scalar crate.
+	renamed := naming.Naming{ScalarRustCrate: "acme-scalars", Rust: naming.RustConfig{OptionalJSONNull: naming.RustOptionalJSONNullAbsent}}
+	_, files := write(renamed)
+	wantField := skipNone + "\n" +
+		"    #[serde(deserialize_with = \"acme_scalars::scalars::json_scalar::serde::deserialize\")]\n" +
+		"    pub body: Option<GenericJSON>,"
+	if got := fieldWithAttributes(t, files["src/types.rs"], "    pub body: Option<GenericJSON>,"); got != wantField {
+		t.Errorf("the field under \"absent\" with scalar_rust_crate = \"acme-scalars\":\n%s\nwant:\n%s", got, wantField)
+	}
+}
+
+// optionalJSONNullRustTest is the Rust test of each crate
+// TestGeneratedOptionalJSONNull builds. NULL_READS is what a null optional
+// Generic.JSON reads as there, and NULL_DOC, NULL_STEP and NULL_MEMBER are
+// what a document that held one is written back as.
+const optionalJSONNullRustTest = `use TYPES_CRATE::{validators, Detail, Doc, JsonFields, Step};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{json, Value};
+use superschematic_schema_runtime::UnknownFields;
+
+/// What a null optional Generic.JSON reads as in this crate.
+fn null_reads() -> Option<Value> {
+    NULL_READS
+}
+
+/// Decodes text, from the text and from its Value alike, and returns what
+/// it reads as and what that is written back as.
+fn round_trip<T: DeserializeOwned + Serialize + PartialEq + std::fmt::Debug>(text: &str) -> (T, Value) {
+    let read: T = serde_json::from_str(text).unwrap();
+    let from_value: T = serde_json::from_value(serde_json::from_str(text).unwrap()).unwrap();
+    assert_eq!(read, from_value, "{text}");
+    let written = serde_json::to_value(&read).unwrap();
+    // What is written reads as the same value.
+    assert_eq!(serde_json::from_value::<T>(written.clone()).unwrap(), read, "{text}");
+    (read, written)
+}
+
+#[test]
+fn a_document_round_trips() {
+    let (doc, written) = round_trip::<Doc>("{}");
+    assert_eq!(doc.body, None);
+    assert_eq!(written, json!({}));
+
+    let (doc, written) = round_trip::<Doc>(r#"{"body":null}"#);
+    assert_eq!(doc.body, null_reads());
+    assert_eq!(written, NULL_DOC);
+
+    let (doc, written) = round_trip::<Doc>(r#"{"body":{"a":1}}"#);
+    assert_eq!(doc.body, Some(json!({"a":1})));
+    assert_eq!(written, json!({"body":{"a":1}}));
+
+    let (doc, written) = round_trip::<Doc>(r#"{"body":0}"#);
+    assert_eq!(doc.body, Some(json!(0)));
+    assert_eq!(written, json!({"body":0}));
+}
+
+// The key is about what a struct reads. A null set in code is written
+// under either value.
+#[test]
+fn a_null_set_in_code_is_written() {
+    let doc = Doc { body: Some(Value::Null) };
+    assert_eq!(serde_json::to_value(&doc).unwrap(), json!({"body":null}));
+    assert!(doc.validate().is_empty());
+}
+
+#[test]
+fn a_variant_field_and_its_member_follow() {
+    // A null variant field holds no member under either value.
+    let (step, written) = round_trip::<Step>(r#"{"kind":"blob","detail":null,"extra":null}"#);
+    assert_eq!(step.detail, None);
+    assert_eq!(step.extra, null_reads());
+    assert_eq!(written, NULL_STEP);
+
+    // The member the sibling names reads its own field as any struct does.
+    let (step, written) = round_trip::<Step>(r#"{"kind":"blob","detail":{"payload":{"n":1},"meta":null}}"#);
+    let Some(Detail::Blob(blob)) = &step.detail else { panic!("{step:?}") };
+    assert_eq!(blob.payload, json!({"n":1}));
+    assert_eq!(blob.meta, null_reads());
+    assert_eq!(written, NULL_MEMBER);
+
+    let (step, written) = round_trip::<Step>(r#"{"kind":"note","detail":{"text":"t"},"extra":[1]}"#);
+    assert!(matches!(step.detail, Some(Detail::Note(_))), "{step:?}");
+    assert_eq!(step.extra, Some(json!([1])));
+    assert_eq!(written, json!({"kind":"note","detail":{"text":"t"},"extra":[1]}));
+}
+
+// The validators of the JSON form pass a null and an absent one alike,
+// prepare returns the JSON it was given, and parse decodes it as the struct
+// reads it.
+#[test]
+fn the_validators_pass_null_and_parse_reads_it_as_the_struct_does() {
+    for value in [json!({}), json!({"body":null}), json!({"body":0})] {
+        assert!(validators::validate_doc(&value).is_empty(), "{value}");
+    }
+    let prepared = validators::prepare_doc(json!({"body":null}), UnknownFields::Refuse).unwrap();
+    assert_eq!(prepared, json!({"body":null}));
+    let doc = validators::parse_doc(json!({"body":null}), UnknownFields::Refuse).unwrap();
+    assert_eq!(doc.body, null_reads());
+    let doc = validators::parse_doc(json!({}), UnknownFields::Refuse).unwrap();
+    assert_eq!(doc.body, None);
+    let step = validators::parse_step(json!({"kind":"blob","detail":{"payload":1,"meta":null},"extra":null}), UnknownFields::Refuse).unwrap();
+    assert_eq!(step.extra, null_reads());
+    let Some(Detail::Blob(blob)) = &step.detail else { panic!("{step:?}") };
+    assert_eq!(blob.meta, null_reads());
+}
+
+// A required value, a list and a map read null as they do under the core.
+#[test]
+fn the_other_shapes_read_null_as_before() {
+    let input = json!({"value":null,"optionalValues":null,"optionalMapping":null,"values":[null,1],"mapping":{},"mapOfArrays":{},"children":[],"email":"test@example.com","count":0.0,"enabled":false});
+    let fields: JsonFields = serde_json::from_value(input).unwrap();
+    assert!(fields.value.is_null());
+    assert_eq!(fields.optional_value, None);
+    assert_eq!(fields.values, vec![Value::Null, json!(1)]);
+    assert!(fields.optional_values.is_none() && fields.optional_mapping.is_none());
+    let written = serde_json::to_value(&fields).unwrap();
+    assert_eq!(written["value"], Value::Null);
+    assert_eq!(written["values"], json!([null, 1]));
+    for absent in ["optionalValue", "optionalValues", "optionalMapping"] {
+        assert!(written.get(absent).is_none(), "{absent}");
+    }
+}
+`
+
+// TestGeneratedOptionalJSONNull builds the crate under each value of
+// rust.optional_json_null, with validate() on, against the real scalar
+// crate, and runs optionalJSONNullRustTest in it. Under "value" a null
+// optional Generic.JSON is Some(Value::Null) and is written back as null;
+// under "absent" it is None and its key is left out, so {"body":null}
+// round-trips as {}. An absent key and a value that is not null read and
+// write the same under both, as a variant field, a required value, a list
+// and a map do. Each crate passes clippy with warnings denied: under
+// "absent" nothing is left that only the optional adapter used.
+func TestGeneratedOptionalJSONNull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compiled optional JSON null contract in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not available; skipping compiled optional JSON null contract")
+	}
+	root := testpaths.TempDir(t)
+	for _, tc := range []struct{ value, nullReads, nullDoc, nullStep, nullMember string }{
+		{
+			value:      naming.RustOptionalJSONNullValue,
+			nullReads:  `Some(Value::Null)`,
+			nullDoc:    `json!({"body":null})`,
+			nullStep:   `json!({"kind":"blob","extra":null})`,
+			nullMember: `json!({"kind":"blob","detail":{"payload":{"n":1},"meta":null}})`,
+		},
+		{
+			value:      naming.RustOptionalJSONNullAbsent,
+			nullReads:  `None`,
+			nullDoc:    `json!({})`,
+			nullStep:   `json!({"kind":"blob"})`,
+			nullMember: `json!({"kind":"blob","detail":{"payload":{"n":1}}})`,
+		},
+	} {
+		output, err := Generate(optionalJSONNullSchema(), Options{
+			SchemaName: "json-null",
+			Naming:     naming.Naming{Rust: naming.RustConfig{ValidateMethods: naming.RustOn, OptionalJSONNull: tc.value}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outDir := filepath.Join(root, tc.value)
+		if err := SetLocalPaths(output, testpaths.Local(t), outDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteTypes(output, outDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(outDir, "tests"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		test := strings.NewReplacer(
+			"TYPES_CRATE", strings.ReplaceAll(output.CrateName, "-", "_"),
+			"NULL_READS", tc.nullReads,
+			"NULL_DOC", tc.nullDoc,
+			"NULL_STEP", tc.nullStep,
+			"NULL_MEMBER", tc.nullMember,
+		).Replace(optionalJSONNullRustTest)
+		if err := os.WriteFile(filepath.Join(outDir, "tests", "optional_json_null.rs"), []byte(test), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"clippy", "--quiet", "--all-targets", "--", "-D", "warnings"}, {"test", "--quiet"}} {
+			cmd := exec.Command(cargo, args...)
+			cmd.Dir = outDir
+			cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+filepath.Join(root, "target"))
+			if combined, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("cargo %s under optional_json_null = %q failed: %v\n%s", args[0], tc.value, err, combined)
+			}
+		}
 	}
 }

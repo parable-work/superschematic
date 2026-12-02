@@ -36,6 +36,16 @@ type RustConfig struct {
 	// crate that several services share reads the base's settings through
 	// such a trait, which no service implements by hand.
 	EnvFragmentMacros string `toml:"env_fragment_macros"`
+
+	// OptionalJSONNull is "value" (default) or "absent": what a generated
+	// Rust struct reads JSON null as in an optional single Generic.JSON
+	// field, an Option<serde_json::Value>. "value" reads it as
+	// Some(Value::Null), apart from an absent key, which is None (D14,
+	// amended), and the struct writes it back as null. "absent" reads it
+	// as None, as the scalar crate's adapter reads null into an Option,
+	// so the struct's writer leaves the key out. The field's type is the
+	// same under both, and so is every other shape of Generic.JSON.
+	OptionalJSONNull string `toml:"optional_json_null"`
 }
 
 // The values of the [rust] keys.
@@ -44,8 +54,14 @@ const (
 	RustOff = "off"
 )
 
+// The values of optional_json_null.
+const (
+	RustOptionalJSONNullValue  = "value"
+	RustOptionalJSONNullAbsent = "absent"
+)
+
 func defaultRustConfig() RustConfig {
-	return RustConfig{LimitConstants: RustOff, ValidateMethods: RustOff, EnvFragmentMacros: RustOff}
+	return RustConfig{LimitConstants: RustOff, ValidateMethods: RustOff, EnvFragmentMacros: RustOff, OptionalJSONNull: RustOptionalJSONNullValue}
 }
 
 // fill gives each empty key its default.
@@ -53,6 +69,7 @@ func (c *RustConfig) fill(d RustConfig, fill func(dst *string, def string)) {
 	fill(&c.LimitConstants, d.LimitConstants)
 	fill(&c.ValidateMethods, d.ValidateMethods)
 	fill(&c.EnvFragmentMacros, d.EnvFragmentMacros)
+	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
 }
 
 // check refuses a value the [rust] table does not take.
@@ -61,6 +78,9 @@ func (c RustConfig) check() error {
 		if kv[1] != "" && kv[1] != RustOn && kv[1] != RustOff {
 			return fmt.Errorf("rust.%s is %q: use %q or %q", kv[0], kv[1], RustOn, RustOff)
 		}
+	}
+	if c.OptionalJSONNull != "" && c.OptionalJSONNull != RustOptionalJSONNullValue && c.OptionalJSONNull != RustOptionalJSONNullAbsent {
+		return fmt.Errorf("rust.optional_json_null is %q: use %q or %q", c.OptionalJSONNull, RustOptionalJSONNullValue, RustOptionalJSONNullAbsent)
 	}
 	return nil
 }
@@ -73,3 +93,9 @@ func (c RustConfig) WritesValidateMethods() bool { return c.ValidateMethods == R
 
 // WritesEnvFragmentMacros reports whether env_fragment_macros is "on".
 func (c RustConfig) WritesEnvFragmentMacros() bool { return c.EnvFragmentMacros == RustOn }
+
+// ReadsOptionalJSONNullAsAbsent reports whether optional_json_null is
+// "absent".
+func (c RustConfig) ReadsOptionalJSONNullAsAbsent() bool {
+	return c.OptionalJSONNull == RustOptionalJSONNullAbsent
+}
