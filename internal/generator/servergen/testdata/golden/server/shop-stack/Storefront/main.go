@@ -8,9 +8,10 @@
 // settings and the fields its edges derive, one variable per member (section
 // 3.4). It listens on $PORT, 8080 when unset, answers GET /healthz while the
 // process runs and GET /readyz while its databases answer, and on SIGTERM or
-// SIGINT stops taking requests and lets those in flight finish. When the
-// environment names an OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT), it
-// exports a span per request and per call to another API (D67).
+// SIGINT stops taking requests and lets those in flight finish. It keeps an
+// idle connection open until the client closes it. When the environment
+// names an OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT), it exports a span per
+// request and per call to another API (D67).
 //
 // Each API's implementation is the package at the naming file's
 // [implementation_paths] go template, which the build scaffolded once when
@@ -306,7 +307,9 @@ func dispatch(apis []served) http.Handler {
 
 // serve listens on $PORT until ctx ends. Then it lets a second signal end
 // the process, answers /readyz 503, and gives the requests in flight
-// shutdownTimeout to finish.
+// shutdownTimeout to finish. The server has no idle timeout: it keeps an
+// idle connection open until the client closes it, so KeepAliveHint, which
+// states a server's idle timeout in Keep-Alive, states nothing here.
 func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, draining *atomic.Bool, handler http.Handler) error {
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -314,7 +317,7 @@ func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, dra
 	}
 	server := &http.Server{
 		Addr:              net.JoinHostPort("", port),
-		Handler:           handler,
+		Handler:           runtimemiddleware.KeepAliveHint(handler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
@@ -364,12 +367,13 @@ func connect(ctx context.Context, field string, db stackconfig.Database) (*pgxpo
 // request on each call's context (docs/stack-model.md, sections 9.4 and
 // 9.6).
 // With trace export on, each call is a client span that carries its trace
-// context (D67).
+// context (D67), around the SDK's shared transport, which keeps an idle
+// connection for less than the idle timeout the callee states.
 func newShopApiClient(endpoint stackconfig.Service) (*shopapisdk.ShopApiSDK, error) {
 	cfg := shopapisdk.SDKConfig{
 		BaseURL:   endpoint.URL,
 		Auth:      &shopapisdk.AuthConfig{GetToken: serviceauth.ForwardedToken},
-		Transport: telemetry.Transport(nil),
+		Transport: telemetry.Transport(shopapisdk.SharedTransport()),
 	}
 	token, headers, err := serviceCredential(endpoint)
 	if err != nil {

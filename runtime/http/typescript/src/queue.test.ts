@@ -1146,3 +1146,64 @@ describe('a queue with a key (D80)', () => {
     await expect(postgresQueue(twice, keyed()).release('id', 'token')).rejects.toThrow('duplicate key value');
   });
 });
+
+describe('a queue with Default<T, "now"> fields (#667)', () => {
+  interface Stamped {
+    label: string;
+    at: Date;
+    on: string;
+    clock: string;
+  }
+  type StampedEnqueue = Omit<Stamped, 'at' | 'on' | 'clock'> & Partial<Pick<Stamped, 'at' | 'on' | 'clock'>>;
+
+  const stamped: QueueDefinition<Stamped, StampedEnqueue> = {
+    ...definition(),
+    name: 'Stamped',
+    table: 'stamped_queue',
+    fields: [
+      { name: 'label', column: 'label' },
+      { name: 'at', column: 'at', timestamp: true, defaultNow: true },
+      { name: 'on', column: 'on_date', defaultNow: true },
+      { name: 'clock', column: 'clock', defaultNow: true },
+    ],
+    statements: {
+      ...definition().statements,
+      insert: 'INSERT INTO stamped_queue',
+    },
+  };
+
+  test('omits defaultNow columns when absent, null, or empty string, and writes explicit values', async () => {
+    const db = recorder();
+    // StampedEnqueue allows omitting at, on, and clock while QueueDefinition<Stamped, StampedEnqueue>
+    // still claims full Stamped messages.
+    await enqueue(db, stamped, { label: 'omitted' });
+    expect(db.queries[0]).toEqual({
+      text: 'INSERT INTO stamped_queue (label) VALUES ($1)',
+      values: ['omitted'],
+    });
+
+    await enqueue(db, stamped, { label: 'empty', at: null as unknown as Date, on: '', clock: '' });
+    expect(db.queries[1]).toEqual({
+      text: 'INSERT INTO stamped_queue (label) VALUES ($1)',
+      values: ['empty'],
+    });
+
+    const explicitAt = new Date('2026-01-02T03:04:05.000Z');
+    await enqueue(db, stamped, { label: 'explicit', at: explicitAt, on: '2026-01-02', clock: '03:04:05' });
+    expect(db.queries[2]).toEqual({
+      text: 'INSERT INTO stamped_queue (label, at, on_date, clock) VALUES ($1, $2, $3, $4)',
+      values: ['explicit', explicitAt, '2026-01-02', '03:04:05'],
+    });
+
+    // When every field defaults to now and is left unset, enqueue writes DEFAULT VALUES.
+    const onlyNow: QueueDefinition<{ at: Date }, { at?: Date }> = {
+      ...stamped,
+      fields: [{ name: 'at', column: 'at', timestamp: true, defaultNow: true }],
+    };
+    await enqueue(db, onlyNow, {});
+    expect(db.queries[3]).toEqual({
+      text: 'INSERT INTO stamped_queue DEFAULT VALUES',
+      values: [],
+    });
+  });
+});

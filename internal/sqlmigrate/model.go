@@ -384,6 +384,16 @@ type Trigger struct {
 	// SQLite the declaration's first trigger holds it. Empty for every
 	// other trigger.
 	Backfill string `json:"backfill,omitempty"`
+	// BackfillOnWhenChange is the statement an
+	// @enqueueOnChange({ backfillOnWhenChange: true }) runs when a plan
+	// changes its trigger's When predicate on a table the previous model
+	// has (D88, #667). On SQLite the declaration's first trigger holds it.
+	// Empty for every other trigger.
+	BackfillOnWhenChange string `json:"backfillOnWhenChange,omitempty"`
+	// When is the canonical predicate of an @enqueueOnChange's when
+	// conditions, in the trigger's table's column names (D88, #667). Empty
+	// when the declaration has no when conditions or for non-enqueue triggers.
+	When string `json:"when,omitempty"`
 	// BackfillNote is what a plan says of the step that runs Backfill, when
 	// the trigger's backfill is not @enqueueOnChange's: an @audience
 	// table's, which resolves every row's audience (D156).

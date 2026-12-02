@@ -205,12 +205,13 @@ func connect(ctx context.Context, field string, db stackconfig.Database) (*pgxpo
 // request on each call's context (docs/stack-model.md, sections 9.4 and
 // 9.6): a worker serves no request, so it forwards none.
 // With trace export on, each call is a client span that carries its trace
-// context (D67).
+// context (D67), around the SDK's shared transport, which keeps an idle
+// connection for less than the idle timeout the callee states.
 func newShopApiClient(endpoint stackconfig.Service) (*shopapisdk.ShopApiSDK, error) {
 	cfg := shopapisdk.SDKConfig{
 		BaseURL:   endpoint.URL,
 		Auth:      &shopapisdk.AuthConfig{GetToken: serviceauth.ForwardedToken},
-		Transport: telemetry.Transport(nil),
+		Transport: telemetry.Transport(shopapisdk.SharedTransport()),
 	}
 	token, headers, err := serviceCredential(endpoint)
 	if err != nil {

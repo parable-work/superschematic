@@ -356,3 +356,215 @@ func mustRead(t *testing.T, path string) []byte {
 	require.NoError(t, err)
 	return data
 }
+
+// writeJSONService writes a JSON-form schema service under servicesRoot.
+func writeJSONService(t *testing.T, servicesRoot, name, configJSON, schemaJSON string) string {
+	t.Helper()
+	dir := filepath.Join(servicesRoot, name)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "schema.config.json"), []byte(configJSON), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "src", "service.schema.json"), []byte(schemaJSON), 0o644))
+	return dir
+}
+
+// TestCheckCatchesGeneratorOnlyMistakes asserts that both `check` and
+// `check --json` exit 1 and report errors without writing anything under dist/
+// for mistakes that previously only surfaced during build (#649):
+//   - duplicate visible @mcp handle,
+//   - duplicate case-insensitive @mcp display name (@docs title),
+//   - handler name collision across operations,
+//   - a @worker referencing a non-@queue class of its DB,
+//   - a @deriver referencing a non-Derived table of its DB,
+//   - a missing dependency outputs.types.<lang> switch (both imported types
+//     and a TypeScript worker/deriver DB).
+func TestCheckCatchesGeneratorOnlyMistakes(t *testing.T) {
+	assertCheckFails := func(t *testing.T, servicesRoot, failingService, wantSubstring string) {
+		t.Helper()
+
+		report, err := checkJSON(t, servicesRoot)
+		var exit *ExitError
+		require.ErrorAs(t, err, &exit)
+		assert.Equal(t, 1, exit.Code)
+		assert.False(t, report.OK)
+		assert.GreaterOrEqual(t, report.Errors, 1)
+		assert.Equal(t, "error", serviceStatuses(report)[failingService])
+		found := false
+		for _, d := range report.Diagnostics {
+			if d.Service == failingService && d.Severity == "error" && strings.Contains(d.Message, wantSubstring) {
+				found = true
+			}
+		}
+		assert.True(t, found, "missing diagnostic containing %q for %s in %+v", wantSubstring, failingService, report.Diagnostics)
+		assert.NoDirExists(t, filepath.Join(filepath.Dir(servicesRoot), "dist"))
+
+		out, err := runCheckCommand(t, servicesRoot)
+		var textExit *ExitError
+		require.ErrorAs(t, err, &textExit)
+		assert.Equal(t, 1, textExit.Code)
+		assert.Contains(t, out, wantSubstring)
+		assert.NoDirExists(t, filepath.Join(filepath.Dir(servicesRoot), "dist"))
+	}
+
+	t.Run("duplicate MCP handle", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"operationSets": [{
+					"name": "OrderQueries",
+					"operations": [
+						{
+							"name": "getOrder",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "GET",
+							"restPath": "orders/{id}",
+							"arguments": [{"name": "id", "typeRef": {"name": "string"}, "required": true}],
+							"docs": {"title": "Get an order", "description": "Fetch an order.", "capability": "orders.read", "lifecycle": "active", "visibility": "public", "mappingStatus": "mapped", "replayMode": "read_only"},
+							"mcp": {"handle": "get_order", "hidden": false}
+						},
+						{
+							"name": "listOrders",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "GET",
+							"restPath": "orders",
+							"docs": {"title": "List orders", "description": "List orders.", "capability": "orders.read", "lifecycle": "active", "visibility": "public", "mappingStatus": "mapped", "replayMode": "read_only"},
+							"mcp": {"handle": "get_order", "hidden": false}
+						}
+					]
+				}]
+			}`)
+		assertCheckFails(t, servicesRoot, "shop-api", `MCP handle collision: "get_order"`)
+	})
+
+	t.Run("duplicate MCP display name", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"operationSets": [{
+					"name": "OrderQueries",
+					"operations": [
+						{
+							"name": "getOrder",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "GET",
+							"restPath": "orders/{id}",
+							"arguments": [{"name": "id", "typeRef": {"name": "string"}, "required": true}],
+							"docs": {"title": "Get an order", "description": "Fetch an order.", "capability": "orders.read", "lifecycle": "active", "visibility": "public", "mappingStatus": "mapped", "replayMode": "read_only"},
+							"mcp": {"handle": "get_order", "hidden": false}
+						},
+						{
+							"name": "listOrders",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "GET",
+							"restPath": "orders",
+							"docs": {"title": "GET AN ORDER", "description": "List orders.", "capability": "orders.read", "lifecycle": "active", "visibility": "public", "mappingStatus": "mapped", "replayMode": "read_only"},
+							"mcp": {"handle": "list_orders", "hidden": false}
+						}
+					]
+				}]
+			}`)
+		assertCheckFails(t, servicesRoot, "shop-api", `MCP display name collision: "GET AN ORDER"`)
+	})
+
+	t.Run("handler name collision", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"operationSets": [
+					{
+						"name": "OrderQueries",
+						"operations": [{
+							"name": "getOrder",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "GET",
+							"restPath": "orders/read"
+						}]
+					},
+					{
+						"name": "OrderMutations",
+						"operations": [{
+							"name": "getOrder",
+							"typeRef": {"name": "string"},
+							"required": true,
+							"httpMethod": "POST",
+							"restPath": "orders/fetch"
+						}]
+					}
+				]
+			}`)
+		assertCheckFails(t, servicesRoot, "shop-api", `handler name collision: "OrderGetOrderHandler"`)
+	})
+
+	t.Run("worker referencing non-queue class", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-db",
+			`{"name": "shop-db", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`,
+			`{
+				"types": {
+					"Order": {
+						"name": "Order",
+						"role": "DBTable",
+						"fields": [{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true}]
+					},
+					"OrderPlaced": {
+						"name": "OrderPlaced",
+						"role": "EmbeddedStruct",
+						"queue": {},
+						"fields": [{"name": "orderId", "typeRef": {"name": "string"}, "required": true}]
+					}
+				}
+			}`)
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "dependencies": [{"name": "shop-db", "kind": "DB"}], "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"imports": [{"package": "@schemas/shop-db", "types": ["Order"]}],
+				"workers": [{"name": "FulfilOrders", "queue": "Order"}]
+			}`)
+		assertCheckFails(t, servicesRoot, "shop-api", "worker FulfilOrders of shop-api handles Order, which is no @queue class of shop-db")
+	})
+
+	t.Run("deriver referencing non-Derived table", func(t *testing.T) {
+		servicesRoot := prepareTSServicesRoot(t, "fixture-derived-db", "fixture-derived-api")
+		ticketsFile := filepath.Join(servicesRoot, "fixture-derived-api", "src", "tickets.schema.ts")
+		data := mustRead(t, ticketsFile)
+		updated := strings.Replace(string(data), `schemas: ["Ticket"]`, `schemas: ["Note"]`, 1)
+		require.NotEqual(t, string(data), updated)
+		require.NoError(t, os.WriteFile(ticketsFile, []byte(updated), 0o644))
+		assertCheckFails(t, servicesRoot, "fixture-derived-api", "deriver TriageTickets of fixture-derived-api fills the derived fields of Note, which is no table of fixture-derived-db that implements Derived (its tables that do: Ticket)")
+	})
+
+	t.Run("missing dependency outputs.types switch for imported types", func(t *testing.T) {
+		servicesRoot := prepareDependencyTypesRoot(t)
+		assertCheckFails(t, servicesRoot, "shop-orders", "enable outputs.types.python and outputs.types.rust in shop-common")
+	})
+
+	t.Run("missing dependency outputs.types.typescript for TypeScript API worker", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-db",
+			`{"name": "shop-db", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`,
+			`{
+				"types": {
+					"OrderPlaced": {
+						"name": "OrderPlaced",
+						"role": "EmbeddedStruct",
+						"queue": {},
+						"fields": [{"name": "orderId", "typeRef": {"name": "string"}, "required": true}]
+					}
+				}
+			}`)
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "dependencies": [{"name": "shop-db", "kind": "DB"}], "outputs": {"types": {"typescript": {"enabled": true}}, "api": {"enabled": true, "language": "TYPESCRIPT"}}}`,
+			`{
+				"imports": [{"package": "@schemas/shop-db", "types": ["OrderPlaced"]}],
+				"workers": [{"name": "FulfilOrders", "queue": "OrderPlaced"}]
+			}`)
+		assertCheckFails(t, servicesRoot, "shop-api", "enable outputs.types.typescript in shop-db's config")
+	})
+}

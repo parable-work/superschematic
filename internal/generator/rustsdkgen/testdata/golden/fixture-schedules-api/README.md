@@ -170,6 +170,19 @@ let sdk = FixtureSchedulesApiSdk::new(ClientConfig {
 let no_retries = sdk.with_max_rate_limit_retries(0);
 ```
 
+## Idle Connections
+
+A server closes a connection that was idle for its idle timeout, and a request
+the client writes to the connection at that moment fails with "error sending
+request". So the client keeps an idle connection for 30 seconds
+(`client::POOL_IDLE_TIMEOUT`), where reqwest keeps one for 90. A server that
+states its idle timeout in the `Keep-Alive: timeout=N` header of an HTTP/1
+response, as a generated TypeScript server does and a Go server whose
+`http.Server` has one, is followed: the client then keeps an idle connection
+for half of N, and never longer than 30 seconds. The time only goes down, and
+every SDK made from one with a `with_` method shares it.
+`sdk.client().pool_idle_timeout()` is the time now.
+
 ## Redirects and Response Data
 
 `FixtureSchedulesApiSdk::new_without_redirects(config)` builds an SDK that follows

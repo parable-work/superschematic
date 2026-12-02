@@ -475,11 +475,62 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 | Service credential | `ServiceCredential` | `serviceCredential` | `service_credential` | `service_credential` |
 | Client name and version | `Client` | `client` | `client` | `client` |
 | Forward the end user | `AuthConfig.GetToken`, from the call's context | `{ forward: ctx }`, a method's last argument | no | `RequestOptions::forward` |
-| Retries a 429 | up to 3 times, after `Retry-After` (`MaxRateLimitRetries`) | no | up to 3 times, after `Retry-After` (`max_rate_limit_retries`) | no |
+| Retries a 429 | up to 3 times, after `Retry-After` (`MaxRateLimitRetries`) | no | up to 3 times, after `Retry-After` (`max_rate_limit_retries`) | up to 3 times, after `Retry-After` (`max_rate_limit_retries`, `with_max_rate_limit_retries`) |
+| Keeps an idle connection | half of the server's `Keep-Alive` timeout, 30 s at most | as the runtime's `fetch` does | never: a connection per request | half of the server's `Keep-Alive` timeout, 30 s at most |
 | Edit each request | `RequestInterceptor`, `Transport` | `requestInterceptor`, `fetch` | `request_interceptor`, `default_headers` | `request_interceptor` |
 
 The Python SDK also retries a `GET`, `HEAD` or `OPTIONS` that failed on the
 network, and logs each failed request through its logger.
+
+### Idle connections
+
+A server closes a connection that was idle for its idle timeout. A client
+that keeps the connection longer can write a request to it at the moment
+the server closes it, and the request fails: in Rust with reqwest's "error
+sending request". reqwest and Go's `net/http` keep an idle connection for
+90 seconds by default, longer than many servers do.
+
+So a server that has an idle timeout states it, in the `Keep-Alive:
+timeout=N` header of each HTTP/1 response, and the SDK follows it:
+
+- A generated Go server keeps an idle connection open until the client
+  closes it. It has no idle timeout, so it states no `Keep-Alive`.
+- A project that sets `IdleTimeout` on its own `http.Server`, in a `main`
+  of its own, gets the header. It is the HTTP runtime's
+  `middleware.KeepAliveHint`, which `RegisterRoutes` adds to the router: N
+  is the `IdleTimeout` of the `http.Server` that serves the request, or its
+  `ReadTimeout` when that is zero, so the header states the value you set,
+  and nothing when you set neither.
+- A generated TypeScript server closes a connection that was idle for 10
+  seconds, as Bun does by default, and states `Keep-Alive: timeout=10`.
+- A generated Rust server keeps an idle connection open and states nothing.
+- The Go and Rust SDKs keep an idle connection for 30 seconds at most
+  (`DefaultIdleConnTimeout`, `client::POOL_IDLE_TIMEOUT`), whether the
+  server states a time or not, and for half of N once a server states less
+  than 60. The time only goes down: two servers behind one name can state
+  different times while a release rolls out, and the shorter one is safe
+  for both. HTTP/2 has no such header.
+
+In Go the clients of one SDK package share one transport,
+`SharedTransport()`, which is where the time lives. A `Transport` in
+`SDKConfig` is your own: the SDK sends through it and never changes its idle
+timeout, so set an `IdleConnTimeout` below your server's there, or wrap
+`SharedTransport()` to keep the rule. A process that replaced
+`http.DefaultTransport` with a type of its own, as a test's stub does, still
+sends through it. In Rust the time belongs to an SDK and every SDK made from
+it with a `with_` method, `sdk.client().pool_idle_timeout()` reads it, and a
+`transport` is handed the reqwest client that keeps it.
+
+A load balancer between the two removes the header or ignores it, and keeps
+an idle connection to the server for a time of its own. A server that never
+closes an idle connection, as a generated Go server, is safe behind any. If
+you give your server an idle timeout, make it longer than the load
+balancer's.
+
+The TypeScript SDK calls `fetch`, whose connections the runtime owns. Node's
+`fetch` follows the header itself. Bun's keeps an idle connection whatever
+the server states, and sends a `GET` again when the server closed it, not a
+`POST`. The Python SDK opens a connection for each request.
 
 ## Service credentials
 

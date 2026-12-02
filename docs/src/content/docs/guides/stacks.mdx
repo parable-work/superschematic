@@ -1585,6 +1585,10 @@ whose handlers `RegisterRoutes` mounts behind the auth, traffic controls
 and request log of their routes, routes each request to the API that
 registers its method and path, answers `GET /healthz` and `GET /readyz`,
 listens on `$PORT` (8080 when unset), logs JSON, and drains on SIGTERM.
+It keeps an idle connection open until the client closes it, so it states
+no `Keep-Alive`, and a generated SDK keeps an idle connection for 30
+seconds at most either way
+([Idle connections](/superschematic/guides/client-sdks/#idle-connections)).
 The build refuses two served APIs that register one method and path, a
 manual route included.
 
@@ -1608,7 +1612,9 @@ names, calls each implementation's `create(deps)`, its
 `@manualRouteRegistration`, mounts each API's router on one Hono app,
 with the service authenticator over its callers field where an operation
 has a service clause and those handlers as its `manualRoutes`, answers
-`/healthz` and `/readyz`, and drains on SIGTERM. The package is a member of the output
+`/healthz` and `/readyz`, and drains on SIGTERM. It closes a connection
+that was idle for 10 seconds, as Bun does by default, and states that time
+in the `Keep-Alive` header of each response. The package is a member of the output
 root's Bun workspace, so `bun install` there links it to the API packages,
 the SDKs and the implementations. Its Dockerfile builds superscalar's Node
 addon in a Rust stage, from the checkout the naming file's `[paths]
@@ -1675,7 +1681,8 @@ from `<API>_CALLERS`; and joins them with the handlers through
 `Implementations::new`. It hands
 each request to the API whose operations take it, answers the site CORS
 of an API a site calls, serves `/healthz` and `/readyz`, logs JSON lines,
-and drains for ten seconds on SIGTERM.
+and drains for ten seconds on SIGTERM. It keeps an idle connection open,
+so it states no idle timeout.
 
 A Rust API's jobs and workers get crates beside it,
 `schemas/dist/server/<stack>/<job>/`, each named after its deployable

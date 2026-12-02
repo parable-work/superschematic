@@ -225,13 +225,12 @@ pub struct QueueStatements {
 /// A queue of a database, as its Rust types crate's `queues.rs` describes
 /// it, in TypeScript's `QueueDefinition`'s member names.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "WireQueueDefinition")]
 pub struct QueueDefinition {
     /// The `@queue` class.
     pub name: String,
     /// The DB service name, for keying `QUEUE_WAKES` by `<database>/<queue>`
     /// (D145). Absent in descriptors written before this field existed.
-    #[serde(default)]
     pub database: Option<String>,
     /// Its table, quoted for SQL where it must be.
     pub table: String,
@@ -253,17 +252,82 @@ pub struct QueueDefinition {
     pub statements: QueueStatements,
     /// Its statements on SQLite, for a database whose DB service lists the
     /// sqlite dialect, which [`SqliteQueue`] runs.
-    #[serde(default)]
     pub sqlite_statements: Option<QueueStatements>,
     /// Its statements on SQLite at a time each takes as its last
     /// parameter, which a worker's drain runs at the time its host gave it
     /// (D116); a descriptor written before them has none, and a drain then
     /// goes by the database's clock.
-    #[serde(default)]
     pub sqlite_at_statements: Option<QueueStatements>,
+    /// Message field names declaring `Default<T, "now">`, parsed from each
+    /// descriptor field's `defaultNow` flag (#667).
+    default_now_fields: std::collections::BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct WireQueueField {
+    #[serde(default, rename = "defaultNow")]
+    default_now: bool,
+    #[serde(flatten)]
+    field: QueueField,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireQueueDefinition {
+    name: String,
+    #[serde(default)]
+    database: Option<String>,
+    table: String,
+    retries: u32,
+    backoff_seconds: u64,
+    max_backoff_seconds: u64,
+    lease_seconds: u64,
+    retain_seconds: u64,
+    fields: Vec<WireQueueField>,
+    statements: QueueStatements,
+    #[serde(default)]
+    sqlite_statements: Option<QueueStatements>,
+    #[serde(default)]
+    sqlite_at_statements: Option<QueueStatements>,
+}
+
+impl From<WireQueueDefinition> for QueueDefinition {
+    fn from(wire: WireQueueDefinition) -> Self {
+        let mut default_now_fields = std::collections::BTreeSet::new();
+        let fields = wire
+            .fields
+            .into_iter()
+            .map(|wf| {
+                if wf.default_now {
+                    default_now_fields.insert(wf.field.name.clone());
+                }
+                wf.field
+            })
+            .collect();
+        QueueDefinition {
+            name: wire.name,
+            database: wire.database,
+            table: wire.table,
+            retries: wire.retries,
+            backoff_seconds: wire.backoff_seconds,
+            max_backoff_seconds: wire.max_backoff_seconds,
+            lease_seconds: wire.lease_seconds,
+            retain_seconds: wire.retain_seconds,
+            fields,
+            statements: wire.statements,
+            sqlite_statements: wire.sqlite_statements,
+            sqlite_at_statements: wire.sqlite_at_statements,
+            default_now_fields,
+        }
+    }
 }
 
 impl QueueDefinition {
+    /// Reports whether the named message field declares `Default<T, "now">`.
+    pub fn field_defaults_to_now(&self, field_name: &str) -> bool {
+        self.default_now_fields.contains(field_name)
+    }
+
     /// Reads a descriptor: the JSON a Rust types crate's `queues.rs` holds.
     /// It refuses one that is not a descriptor, or whose queue cannot run:
     /// no name, table or statement, a field without its name or column, a
@@ -417,11 +481,12 @@ fn key_held(err: &tokio_postgres::Error) -> bool {
 }
 
 /// Whether a message leaves a member unset: absent or null, or an enum
-/// with a default set to the empty string, as Go reads its zero value.
-fn unset(value: Option<&Value>, field: &QueueField) -> bool {
+/// with a default or a `Default<T, "now">` field set to the empty string,
+/// as Go reads its zero value.
+fn unset(value: Option<&Value>, field: &QueueField, default_now: bool) -> bool {
     match value {
         None | Some(Value::Null) => true,
-        Some(Value::String(text)) => field.default.is_some() && text.is_empty(),
+        Some(Value::String(text)) => (field.default.is_some() || default_now) && text.is_empty(),
         Some(_) => false,
     }
 }
@@ -514,8 +579,11 @@ where
     };
     let mut fields: Vec<(&QueueField, Cow<'_, Value>)> = Vec::new();
     for field in &queue.fields {
+        let default_now = queue.field_defaults_to_now(&field.name);
         match members.get(&field.name) {
-            Some(value) if !unset(Some(value), field) => fields.push((field, Cow::Borrowed(value))),
+            Some(value) if !unset(Some(value), field, default_now) => {
+                fields.push((field, Cow::Borrowed(value)))
+            }
             _ => {
                 if let Some(default) = &field.default {
                     fields.push((field, Cow::Owned(Value::String(default.clone()))));
@@ -1094,12 +1162,28 @@ mod tests {
     fn a_member_is_unset_when_absent_null_or_an_empty_enum_with_a_default() {
         let def = QueueDefinition::parse(DESCRIPTOR).unwrap();
         let (plain, with_default) = (&def.fields[0], &def.fields[1]);
-        assert!(unset(None, plain));
-        assert!(unset(Some(&Value::Null), plain));
-        assert!(!unset(Some(&Value::from("")), plain));
-        assert!(unset(Some(&Value::from("")), with_default));
-        assert!(!unset(Some(&Value::from("high")), with_default));
-        assert!(!unset(Some(&Value::from(false)), plain));
+        assert!(unset(None, plain, false));
+        assert!(unset(Some(&Value::Null), plain, false));
+        assert!(!unset(Some(&Value::from("")), plain, false));
+        assert!(unset(Some(&Value::from("")), with_default, false));
+        assert!(!unset(Some(&Value::from("high")), with_default, false));
+        assert!(!unset(Some(&Value::from(false)), plain, false));
+        // Default<T, "now"> treats absent, null, and empty string as unset (#667).
+        assert!(unset(None, plain, true));
+        assert!(unset(Some(&Value::Null), plain, true));
+        assert!(unset(Some(&Value::from("")), plain, true));
+        assert!(!unset(
+            Some(&Value::from("2026-01-02T03:04:05Z")),
+            plain,
+            true
+        ));
+        let stamped = DESCRIPTOR.replace(
+            r#"{ "name": "sentAt", "column": "sent_at" }"#,
+            r#"{ "name": "sentAt", "column": "sent_at", "timestamp": true, "defaultNow": true }"#,
+        );
+        let parsed = QueueDefinition::parse(&stamped).unwrap();
+        assert!(parsed.field_defaults_to_now("sentAt"));
+        assert!(!parsed.field_defaults_to_now("priority"));
     }
 
     #[cfg(any(feature = "postgres", feature = "sqlite"))]

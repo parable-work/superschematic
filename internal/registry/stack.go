@@ -67,10 +67,12 @@ type StackEnvironment struct {
 // PlatformContext is what a platform's NameOf, AddressOf and Lower
 // receive: the environment, and a copy of the deployable resolved so far.
 // NameOf sees no ResourceName, Address or Bindings; AddressOf sees the
-// ResourceName; Lower sees all three.
+// ResourceName; Lower sees all three. Identity is true when a server or an
+// app serves an API over the user model (Service.Identity, D50).
 type PlatformContext struct {
 	Environment StackEnvironment
 	Deployable  ir.ResolvedDeployable
+	Identity    bool
 }
 
 // Lowered is what a platform lowers one deployable to.

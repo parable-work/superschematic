@@ -63,6 +63,9 @@ type sqliteQueueField struct {
 	// def is the schema's default of an enum, which an unset member
 	// writes.
 	def string
+	// defaultNow is a Default<T, "now"> field (D88), whose empty or zero
+	// time value leaves the column to the database's clock.
+	defaultNow bool
 	// uuid, timestamp, boolean and interval mark a column, or each element
 	// of a list, that holds a UUID, a timestamp, a boolean or a duration.
 	uuid, timestamp, boolean, interval bool
@@ -300,14 +303,30 @@ func sqliteMembers(msg any) (map[string]any, error) {
 	return members, nil
 }
 
-// sqliteUnset reports whether a member is unset: null, or an enum with a
-// default set to the empty string, as the Go ORM reads its zero value.
+// sqliteUnset reports whether a member is unset: null, an enum with a
+// default set to the empty string, as the Go ORM reads its zero value, or
+// a Default<T, "now"> field set to the empty string or Go's zero time.
 func sqliteUnset(value any, f sqliteQueueField) bool {
 	if value == nil {
 		return true
 	}
 	text, ok := value.(string)
-	return ok && f.def != "" && text == ""
+	if !ok {
+		return false
+	}
+	if f.def != "" && text == "" {
+		return true
+	}
+	if f.defaultNow {
+		if text == "" {
+			return true
+		}
+		if f.timestamp {
+			at, err := time.Parse(time.RFC3339Nano, text)
+			return err == nil && at.IsZero()
+		}
+	}
+	return false
 }
 
 // sqliteColumnValue is what a member a message sets writes to its column.

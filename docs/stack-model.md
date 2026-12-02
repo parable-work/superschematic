@@ -1830,7 +1830,16 @@ only what the last build wrote.
   every database answers a ping and the server is not shutting down;
 - listens on `$PORT`, 8080 when unset, logs JSON through zap, and on
   SIGTERM or SIGINT stops taking requests and gives those in flight 10
-  seconds to finish.
+  seconds to finish;
+- sets no idle timeout on its `http.Server`, so it keeps an idle
+  connection open until the client closes it, and states no `Keep-Alive`.
+  The HTTP runtime's `middleware.KeepAliveHint` is around the handler, and
+  `RegisterRoutes` adds it to each API's router: it states the idle
+  timeout of the server that serves a request in `Keep-Alive: timeout=N`,
+  and nothing for a server without one. So a `main` of the engineer's own
+  that sets `IdleTimeout` on its server states the value it set. A
+  generated SDK keeps an idle connection for 30 seconds at most either
+  way.
 
 An API whose operations have a service clause also takes a service
 authenticator, a `serviceauth.Verifier` over the API's callers field
@@ -1859,7 +1868,8 @@ when the environment names an OTLP endpoint (section 8.11, D67): then the
 handler is wrapped in `telemetry.Handler`, a server span per request but
 the probes, and each client's `Transport` is `telemetry.Transport`, a
 client span per call that carries the trace context. Off, both are what
-they wrap.
+they wrap. What the client's wraps is its SDK's `SharedTransport()`, which
+keeps an idle connection for less than the idle timeout the callee states.
 
 A generated server opens no engine (D103's step 7). A DB service has no
 engine types: a table's behaviors run through its repositories, in the
@@ -2607,6 +2617,9 @@ as they are, with no build step (D51). The pieces mirror Go's:
     shutdown and 503 `unavailable` with each database whose ping fails
     within two seconds, through `Bun.serve`, which it hands Hono as the
     routes' bindings, so the runtime reads the peer's address from it;
+  - closes a connection that was idle for 10 seconds, Bun's default, which
+    it sets as `Bun.serve`'s `idleTimeout`, and states the same constant in
+    the `Keep-Alive: timeout=10` header of each response;
   - on SIGTERM or SIGINT stops taking requests, gives those in flight ten
     seconds, ends the pools and exits; a second signal exits at once.
 

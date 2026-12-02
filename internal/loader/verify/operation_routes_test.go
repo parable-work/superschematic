@@ -114,3 +114,66 @@ func TestTwoOperationsOnOneRouteAreRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestHandlerNameCollisionsAreRefused: two operations of an API that produce
+// the same handler factory name (even on distinct HTTP methods or paths) are
+// refused in verify.Run, mirroring apigen's validateHandlerNameCollisions.
+func TestHandlerNameCollisionsAreRefused(t *testing.T) {
+	handlerErrors := func(sets ...*ir.OperationSet) []string {
+		schema := ir.NewSchema("things", ir.SchemaKindAPI)
+		schema.OperationSets = sets
+		var got []string
+		for _, d := range Run(schema, Input{}).Errors {
+			if strings.Contains(d.Msg, "handler name collision") {
+				got = append(got, d.Msg)
+			}
+		}
+		return got
+	}
+	for _, test := range []struct {
+		name string
+		sets []*ir.OperationSet
+		want []string
+	}{
+		{
+			"same namespace from Queries and Mutations suffixes",
+			[]*ir.OperationSet{
+				{Name: "OrderQueries", Operations: []*ir.FieldDef{routed("getOrder", "GET", "orders/get")}},
+				{Name: "OrderMutations", Operations: []*ir.FieldDef{routed("getOrder", "POST", "orders/get")}},
+			},
+			[]string{`handler name collision: "OrderGetOrderHandler" is generated for both OrderQueries.getOrder and OrderMutations.getOrder; rename one of the operations or its operation set`},
+		},
+		{
+			"concatenated namespace and operation stem collision",
+			[]*ir.OperationSet{
+				{Name: "Order", Operations: []*ir.FieldDef{routed("itemGet", "GET", "order/item-get")}},
+				{Name: "OrderItem", Operations: []*ir.FieldDef{routed("get", "GET", "order-item/get")}},
+			},
+			[]string{`handler name collision: "OrderItemGetHandler" is generated for both Order.itemGet and OrderItem.get; rename one of the operations or its operation set`},
+		},
+		{
+			"snake_case and camelCase in one set",
+			[]*ir.OperationSet{
+				{Name: "OrderQueries", Operations: []*ir.FieldDef{
+					routed("get_order", "GET", "orders/by-snake"),
+					routed("getOrder", "GET", "orders/by-camel"),
+				}},
+			},
+			[]string{`handler name collision: "OrderGetOrderHandler" is generated for both OrderQueries.get_order and OrderQueries.getOrder; rename one of the operations or its operation set`},
+		},
+		{
+			"distinct handler names pass",
+			[]*ir.OperationSet{
+				{Name: "OrderQueries", Operations: []*ir.FieldDef{routed("getOrder", "GET", "orders/{id}", pathArgument("id"))}},
+				{Name: "OrderMutations", Operations: []*ir.FieldDef{routed("createOrder", "POST", "orders")}},
+			},
+			nil,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := handlerErrors(test.sets...); !slices.Equal(got, test.want) {
+				t.Errorf("errors = %q, want %q", got, test.want)
+			}
+		})
+	}
+}

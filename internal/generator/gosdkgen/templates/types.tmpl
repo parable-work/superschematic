@@ -33,6 +33,10 @@ type SDKConfig struct {
 	Encryption          *EncryptionConfig
 	RequestInterceptor  RequestInterceptor
 	ResponseInterceptor ResponseInterceptor
+	// Transport sends each request in place of the package's shared
+	// transport (SharedTransport), which keeps an idle connection for less
+	// than the idle timeout the server states. A Transport set here is the
+	// caller's own: the SDK never changes its idle timeout.
 	Transport           http.RoundTripper
 	MaxRateLimitRetries *int
 }

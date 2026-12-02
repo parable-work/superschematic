@@ -695,4 +695,58 @@ describe('the enqueue in an ORM transaction and the claims over a SqlDatabase (D
     const { nextDue: _, ...legacy } = orderPlaced.sqliteStatements!;
     expect(await sqliteQueue(db, { ...orderPlaced, sqliteStatements: legacy }).nextDue()).toBeUndefined();
   });
+
+  test('Default<T, "now"> fields omit unset values so SQLite stamps them and keep explicit ones (#667)', async () => {
+    interface Stamped {
+      seq: number;
+      at: Date;
+      on: string;
+      clock: string;
+    }
+    type StampedEnqueue = Omit<Stamped, 'at' | 'on' | 'clock'> & Partial<Pick<Stamped, 'at' | 'on' | 'clock'>>;
+    const [db] = database();
+    await db
+      .prepare(
+        createTable(
+          'stamped_queue',
+          `seq INTEGER NOT NULL,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  on_date TEXT NOT NULL DEFAULT (date('now')),
+  clock TEXT NOT NULL DEFAULT (time('now')),`
+        )
+      )
+      .run();
+    const def: QueueDefinition<Stamped, StampedEnqueue> = {
+      ...ping,
+      name: 'Stamped',
+      table: 'stamped_queue',
+      retainSeconds: 3600,
+      fields: [
+        { name: 'seq', column: 'seq' },
+        { name: 'at', column: 'at', timestamp: true, defaultNow: true },
+        { name: 'on', column: 'on_date', defaultNow: true },
+        { name: 'clock', column: 'clock', defaultNow: true },
+      ],
+      statements: statements('stamped_queue', ['seq', 'at', 'on_date', 'clock'], true),
+      sqliteStatements: statements('stamped_queue', ['seq', 'at', 'on_date', 'clock'], true),
+    };
+    await enqueueSqlite(db, def, { seq: 1 });
+    await enqueueSqlite(db, def, { seq: 2, at: null as unknown as Date, on: '', clock: '' });
+    await enqueueSqlite(db, def, { seq: 3, at: new Date('2026-01-02T03:04:05.500Z'), on: '2026-01-02', clock: '03:04:05' });
+
+    const claims = (await sqliteQueue(db, def).claim(10)).sort((a, b) => a.message.seq - b.message.seq);
+    expect(claims).toHaveLength(3);
+    for (const c of [claims[0]!, claims[1]!]) {
+      expect(c.message.at).toBeInstanceOf(Date);
+      expect(Number.isNaN(c.message.at.getTime())).toBe(false);
+      expect(c.message.on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(c.message.clock).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    }
+    expect(claims[2]!.message).toEqual({
+      seq: 3,
+      at: new Date('2026-01-02T03:04:05.500Z'),
+      on: '2026-01-02',
+      clock: '03:04:05',
+    });
+  });
 });

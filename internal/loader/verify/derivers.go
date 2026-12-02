@@ -1,20 +1,23 @@
 package verify
 
 import (
+	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// checkDerivers checks an API service's derivers (D74) in every form: only
-// an API declares one, each has a name no other deriver, worker, job, type
-// or operation set of the schema takes and whose member of the generated
-// Derivers no other deriver's takes, and each deriver's arguments are what
-// @deriver takes
-// (registry.CheckDeriver). Whether each names a table of the API's
-// database that implements Derived is the API's build's to check, and
-// resolution's: each reads that database's schema.
-func checkDerivers(schema *ir.Schema, r *Result) {
+// checkDerivers checks an API service's derivers (D74, D146) in every form:
+// only an API declares one, each has a name no other deriver, worker, job,
+// type or operation set of the schema takes and whose member of the generated
+// Derivers no other deriver's takes, each deriver's arguments are what
+// @deriver takes (registry.CheckDeriver), the API connects to one database
+// (its authDb or its one DB dependency), and when in.Database is loaded,
+// each deriver names tables of that database implementing Derived (or, with
+// no explicit schemas list, that database has at least one Derived table).
+func checkDerivers(schema *ir.Schema, in Input, r *Result) {
 	if len(schema.Derivers) == 0 {
 		return
 	}
@@ -30,6 +33,7 @@ func checkDerivers(schema *ir.Schema, r *Result) {
 	}
 	seen := map[string]bool{}
 	members := map[string]string{}
+	var formed []*ir.Deriver
 	for _, deriver := range schema.Derivers {
 		if deriver == nil {
 			continue
@@ -52,11 +56,59 @@ func checkDerivers(schema *ir.Schema, r *Result) {
 			r.errorf("", "deriver %s takes the name of a worker of the schema, and both would be the deployable %s; give one of them another name", deriver.Name, ir.DeriverDeployableName(schema.Name, deriver.Name))
 		}
 		seen[deriver.Name] = true
+		formed = append(formed, deriver)
 		member := tsutil.ToCamelCase(deriver.Name)
 		if other, clash := members[member]; clash {
 			r.errorf("", "derivers %s and %s are both the member %s of the API's Derivers; give one of them another name", other, deriver.Name, member)
 			continue
 		}
 		members[member] = deriver.Name
+	}
+	if len(formed) == 0 {
+		return
+	}
+	db, _, ok := schema.Database()
+	if !ok {
+		deps := 0
+		for _, dep := range schema.Dependencies {
+			if dep.Kind == ir.SchemaKindDB {
+				deps++
+			}
+		}
+		for _, deriver := range formed {
+			if deps > 1 {
+				r.errorf("", "deriver %s of %s fills the Derived fields of tables of its database, and %s names %d DB dependencies and no authDb: set its authDb to the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name, deps)
+				continue
+			}
+			r.errorf("", "deriver %s of %s fills the Derived fields of tables of its database, and %s connects to no database: set its authDb, or give it one DB dependency, the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name)
+		}
+		return
+	}
+	if in.Database == nil {
+		return
+	}
+	derivedTypes := codegen.DerivedTableTypes(in.Database)
+	byName := make(map[string]*ir.TypeDef, len(derivedTypes))
+	derived := make([]string, len(derivedTypes))
+	for i, td := range derivedTypes {
+		byName[td.Name] = td
+		derived[i] = td.Name
+	}
+	declared := "none"
+	if len(derived) > 0 {
+		declared = strings.Join(derived, ", ")
+	}
+	for _, deriver := range formed {
+		if len(deriver.Schemas) == 0 {
+			if len(derived) == 0 {
+				r.errorf("", "deriver %s of %s fills the derived fields of %s, and no table of %s implements Derived; implement Derived on a table, or remove the deriver (D146)", deriver.Name, schema.Name, db, db)
+			}
+			continue
+		}
+		for _, name := range deriver.Schemas {
+			if byName[name] == nil {
+				r.errorf("", "deriver %s of %s fills the derived fields of %s, which is no table of %s that implements Derived (its tables that do: %s) (D146)", deriver.Name, schema.Name, name, db, declared)
+			}
+		}
 	}
 }

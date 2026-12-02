@@ -3,6 +3,7 @@ package verify
 import (
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -26,11 +27,16 @@ import (
 // (orders/{id} and orders/latest), are two routes and stay allowed here.
 // The checks of the operations an expansion adds (checkTableRoutes,
 // checkGraphRoutes) refuse the overlaps with those.
+//
+// Also mirrors apigen's validateHandlerNameCollisions: no two operations in
+// an API may generate the same handler factory name
+// (ToPascalCase(namespace) + ToPascalCase(operation) + "Handler").
 func checkOperationRoutes(schema *ir.Schema, r *Result) {
 	type route struct {
 		owner, path string
 	}
 	first := map[string]route{}
+	handlers := map[string]string{}
 	for _, set := range schema.OperationSets {
 		if set == nil {
 			continue
@@ -40,6 +46,13 @@ func checkOperationRoutes(schema *ir.Schema, r *Result) {
 			if op == nil {
 				continue
 			}
+			owner := set.Name + "." + op.Name
+			handler := codegen.OperationLimitStem(set.Name, op.Name) + "Handler"
+			if existing, taken := handlers[handler]; taken {
+				r.errorf("", "handler name collision: %q is generated for both %s and %s; rename one of the operations or its operation set", handler, existing, owner)
+			} else {
+				handlers[handler] = owner
+			}
 			routed := *op
 			if routed.HTTPMethod == "" {
 				routed.HTTPMethod = defaultSetMethod(set.Name)
@@ -48,7 +61,7 @@ func checkOperationRoutes(schema *ir.Schema, r *Result) {
 			if !ok {
 				continue
 			}
-			owner, key := set.Name+"."+op.Name, method+" "+routeShape(path)
+			key := method + " " + routeShape(path)
 			held, taken := first[key]
 			if !taken {
 				first[key] = route{owner: owner, path: path}

@@ -108,6 +108,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		openAPIBaseURL = defaultOpenAPIBaseURL
 	}
 
+	// Tell an HTTP/1 caller how long the server keeps an idle connection,
+	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
+	// connection first.
+	r.Use(runtimemiddleware.KeepAliveHint)
+
 	// Request completion log: one authoritative line per request with identity,
 	// outcome, and performance fields. Sets http.route span attribute and records
 	// OTel span error events for 5xx responses.

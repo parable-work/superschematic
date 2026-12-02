@@ -56,7 +56,7 @@ one.
 */
 
 /** The statements on SQLite of queue, which a database that lists the sqlite dialect carries. */
-function sqliteStatementsOf<M>(queue: QueueDefinition<M>): QueueStatements {
+function sqliteStatementsOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>): QueueStatements {
   if (queue.sqliteStatements === undefined) {
     throw new Error(
       `queue ${queue.name} carries no statements on SQLite: its DB service lists no sqlite dialect, or its message holds a field SQLite's queue client cannot hold; see its types package's queues.ts`
@@ -74,7 +74,7 @@ function sqliteStatementsOf<M>(queue: QueueDefinition<M>): QueueStatements {
  * enqueue in an ORM's transaction (queue-orm.ts) runs it on the
  * transaction's connection; enqueueStatement prepares it on a SqlDatabase.
  */
-export function sqliteEnqueueOf<M>(queue: QueueDefinition<M>, message: M, options?: EnqueueOptions): { readonly text: string; readonly values: SqlValue[]; readonly delay: number } {
+export function sqliteEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, message: Enqueue, options?: EnqueueOptions): { readonly text: string; readonly values: SqlValue[]; readonly delay: number } {
   const statements = sqliteStatementsOf(queue);
   const delay = delayOf(queue.table, statements, options);
   const columns: string[] = [];
@@ -116,10 +116,10 @@ export function sqliteEnqueueOf<M>(queue: QueueDefinition<M>, message: M, option
  * to the batch whose writes caused the message, so it commits with them, or
  * runs alone: sqliteEnqueueOf's text and values, prepared on db.
  */
-export function enqueueStatement<M>(
+export function enqueueStatement<M, Enqueue = M>(
   db: SqlDatabase,
-  queue: QueueDefinition<M>,
-  message: M,
+  queue: QueueDefinition<M, Enqueue>,
+  message: Enqueue,
   options?: EnqueueOptions,
 ): SqlPreparedStatement {
   const { text, values } = sqliteEnqueueOf(queue, message, options);
@@ -127,10 +127,10 @@ export function enqueueStatement<M>(
 }
 
 /** Writes message into queue on db, in a statement of its own: enqueueStatement's statement, run alone. */
-export async function enqueueSqlite<M>(
+export async function enqueueSqlite<M, Enqueue = M>(
   db: SqlDatabase,
-  queue: QueueDefinition<M>,
-  message: M,
+  queue: QueueDefinition<M, Enqueue>,
+  message: Enqueue,
   options?: EnqueueOptions,
 ): Promise<void> {
   const statement = enqueueStatement(db, queue, message, options);
@@ -142,7 +142,7 @@ export async function enqueueSqlite<M>(
 }
 
 /** The claims of queue over db, for a worker, as postgresQueue's over a pool. */
-export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): SqliteQueue<M> {
+export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinition<M, Enqueue>): SqliteQueue<M> {
   const statements = sqliteStatementsOf(queue);
   const update = async (what: string, statement: string, id: string, token: string, extra: SqlValue[] = []): Promise<void> => {
     let changes: number;
@@ -287,7 +287,7 @@ export function utcTimestamp(value: string | Date): string {
 }
 
 /** A claimed row, [id, token, attempt, ...the message's columns], as its claim. */
-function sqliteClaimOf<M>(queue: QueueDefinition<M>, row: readonly unknown[]): QueueClaim<M> {
+function sqliteClaimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readonly unknown[]): QueueClaim<M> {
   const [id, token, attempt] = row;
   const message: Record<string, unknown> = {};
   queue.fields.forEach((field, i) => {

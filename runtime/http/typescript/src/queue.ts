@@ -88,7 +88,7 @@ async function onceMoreOnKeyHeld<T>(query: () => Promise<T>): Promise<T> {
 }
 
 /** The claims of queue over pool, for a worker. */
-export function postgresQueue<M>(pool: QueuePool, queue: QueueDefinition<M>): PostgresQueue<M> {
+export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefinition<M, Enqueue>): PostgresQueue<M> {
   const update = async (what: string, statement: string, id: string, token: string, extra: unknown[] = []): Promise<void> => {
     let result: { rowCount: number | null };
     try {
@@ -201,7 +201,7 @@ export function postgresQueue<M>(pool: QueuePool, queue: QueueDefinition<M>): Po
 }
 
 /** A claimed row, [id, token, attempt, ...the message's columns], as its claim. */
-function claimOf<M>(queue: QueueDefinition<M>, row: readonly unknown[]): QueueClaim<M> {
+function claimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readonly unknown[]): QueueClaim<M> {
   const [id, token, attempt] = row;
   const message: Record<string, unknown> = {};
   queue.fields.forEach((field, i) => {

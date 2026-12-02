@@ -1270,16 +1270,34 @@ func (r *resolver) stackEnvironment() registry.StackEnvironment {
 	}
 }
 
+// platformContext builds the PlatformContext handed to a deployable's platform.
+func (r *resolver) platformContext(d *deployable) registry.PlatformContext {
+	identity := false
+	if d.res.Kind == ir.DeployableServer || d.res.Kind == ir.DeployableApp {
+		for _, served := range d.res.Services {
+			if svc := r.services[served.Name]; svc != nil && svc.Identity {
+				identity = true
+				break
+			}
+		}
+	}
+	return registry.PlatformContext{
+		Environment: r.stackEnvironment(),
+		Deployable:  cloneDeployable(d.res),
+		Identity:    identity,
+	}
+}
+
 // nameDeployables asks each platform for its deployable's name and
 // address, and for an exposed deployable's public address.
 func (r *resolver) nameDeployables() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
-		ctx := registry.PlatformContext{Environment: r.stackEnvironment(), Deployable: cloneDeployable(d.res)}
+		ctx := r.platformContext(d)
 		where := fmt.Sprintf("platform %s names %s with", d.platform.Name, name)
 		d.res.ResourceName = r.normalize(where, d.platform.NameOf(ctx))
 		r.checkParameters(where, d.res.ResourceName)
-		ctx = registry.PlatformContext{Environment: r.stackEnvironment(), Deployable: cloneDeployable(d.res)}
+		ctx = r.platformContext(d)
 		where = fmt.Sprintf("platform %s addresses %s with", d.platform.Name, name)
 		d.res.Address = r.normalize(where, d.platform.AddressOf(ctx))
 		r.checkParameters(where, d.res.Address)
@@ -1288,7 +1306,7 @@ func (r *resolver) nameDeployables() {
 		}
 		// Where a browser reaches an exposed deployable: what a site edge
 		// to a server derives, and a site's origin (D55).
-		ctx = registry.PlatformContext{Environment: r.stackEnvironment(), Deployable: cloneDeployable(d.res)}
+		ctx = r.platformContext(d)
 		where = fmt.Sprintf("platform %s gives %s the public address", d.platform.Name, name)
 		d.res.PublicAddress = r.normalize(where, d.platform.PublicAddressOf(ctx))
 		r.checkParameters(where, d.res.PublicAddress)

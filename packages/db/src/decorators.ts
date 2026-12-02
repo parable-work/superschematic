@@ -436,6 +436,12 @@ export interface EnqueueOnChangeOptions<TMessage, TTable = any> {
    */
   readonly backfill?: boolean;
   /**
+   * When `when` changes on an existing trigger, the migration step that updates the trigger also enqueues one
+   * message for each row that meets the new `when`, under the queue's `onDuplicate`. Without it, changing `when`
+   * updates the trigger only, even when `backfill` is true. Needs an insert or an update among `on`.
+   */
+  readonly backfillOnWhenChange?: boolean;
+  /**
    * On a UserRole table, `"grants"`: the trigger is its grants', on the user model's UserRoleGrant table, whose
    * fields `fields`, `when` and `message` name (`id`, `user`, `role`, `grantedAt`), so granting a role and revoking
    * it raise the event whatever writes the grant (#625). The loader copies it onto UserRoleGrant.

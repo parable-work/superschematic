@@ -97,6 +97,11 @@ type QueueFieldInfo struct {
 	// that leaves the field unset writes, as the Go ORM writes it.
 	Default string
 
+	// DefaultNow is true for a required date, time or timestamp field that
+	// declares Default<T, "now"> (D88), whose column the database fills in
+	// when an enqueue leaves the member absent, null or empty.
+	DefaultNow bool
+
 	// Point is a location, {lat, lon}, or each element of a list, the
 	// column holds as a POINT or POINT[], which the client writes as
 	// (lon,lat), as the Go ORM writes a pgtype.Point.
@@ -212,7 +217,20 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if enum := schema.Enums[ref.Name]; enum != nil && f.Required && !ref.IsArray && !ref.IsMap && f.Default != nil {
 		field.Default = *f.Default
 	}
+	field.DefaultNow = f.Required && !ref.IsArray && !ref.IsMap && codegen.IsDefaultNow(ref.Name, f.Default)
 	return field, ""
+}
+
+// DefaultNowFields are the names of the message's fields that declare
+// Default<T, "now"> (D88), in declaration order.
+func (q QueueInfo) DefaultNowFields() []string {
+	var out []string
+	for _, f := range q.Fields {
+		if f.DefaultNow {
+			out = append(out, f.Name)
+		}
+	}
+	return out
 }
 
 // sqliteQueueRefusal says why the SQLite queue client cannot hold a field

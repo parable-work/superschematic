@@ -140,14 +140,15 @@ func schemaType(raw json.RawMessage) (string, error) {
 // jsonSchema is the part of a JSON Schema schemaType reads. Properties
 // keeps the order the schema lists them in.
 type jsonSchema struct {
-	Type       any               `json:"type"`
-	Enum       []any             `json:"enum"`
-	Const      any               `json:"const"`
-	Properties orderedProperties `json:"properties"`
-	Required   []string          `json:"required"`
-	Items      *jsonSchema       `json:"items"`
-	OneOf      []*jsonSchema     `json:"oneOf"`
-	AnyOf      []*jsonSchema     `json:"anyOf"`
+	Type                 any               `json:"type"`
+	Enum                 []any             `json:"enum"`
+	Const                any               `json:"const"`
+	Properties           orderedProperties `json:"properties"`
+	AdditionalProperties json.RawMessage   `json:"additionalProperties"`
+	Required             []string          `json:"required"`
+	Items                *jsonSchema       `json:"items"`
+	OneOf                []*jsonSchema     `json:"oneOf"`
+	AnyOf                []*jsonSchema     `json:"anyOf"`
 }
 
 // orderedProperties is a schema's properties, in order.
@@ -252,6 +253,17 @@ func (s *jsonSchema) typeOf(name string) (string, error) {
 		if len(s.Properties.names) == 0 {
 			if s.Properties.present {
 				return "{}", nil
+			}
+			if raw := bytes.TrimSpace(s.AdditionalProperties); len(raw) > 0 && raw[0] == '{' {
+				var value jsonSchema
+				if err := json.Unmarshal(raw, &value); err != nil {
+					return "", fmt.Errorf("additionalProperties: %w", err)
+				}
+				t, err := value.typeScript()
+				if err != nil {
+					return "", fmt.Errorf("additionalProperties: %w", err)
+				}
+				return "{ [key: string]: " + t + " }", nil
 			}
 			return "{ [key: string]: unknown }", nil
 		}

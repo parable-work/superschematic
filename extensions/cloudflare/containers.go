@@ -110,6 +110,11 @@ const containerWorkerSettings = `{
   "additionalProperties": false
 }`
 
+// noContainerIdentity is why a server on cloudflare.container serves an API
+// over the user model only when its authDb is on Hyperdrive: containers
+// connect to Postgres through Hyperdrive and have no D1 connector.
+const noContainerIdentity = "a Container's identity store runs on Postgres through Hyperdrive (" + HyperdrivePlatform + "), and containers do not bind D1; list postgres first in the authDb's DB service, which puts it on " + HyperdrivePlatform
+
 func containerPlatform() registry.PlatformSpec {
 	return registry.PlatformSpec{
 		Name:              Container,
@@ -118,7 +123,7 @@ func containerPlatform() registry.PlatformSpec {
 		Artifact:          ir.ArtifactImage,
 		NetworkModes:      []registry.NetworkMode{registry.NetworkModeInContainer},
 		Settings:          json.RawMessage(containerSettings),
-		NoIdentity:        noIdentity,
+		NoIdentity:        noContainerIdentity,
 		NameOf:            workerName,
 		AddressOf:         workerAddress,
 		PublicAddressOf:   workerPublicAddress,

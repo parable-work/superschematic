@@ -134,6 +134,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		openAPIBaseURL = defaultOpenAPIBaseURL
 	}
 
+	// Tell an HTTP/1 caller how long the server keeps an idle connection,
+	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
+	// connection first.
+	r.Use(runtimemiddleware.KeepAliveHint)
+
 	// The identity runtime authenticates the protected routes' callers
 	// unless the Config replaces its middleware.
 	if cfg.AuthMiddleware == nil {

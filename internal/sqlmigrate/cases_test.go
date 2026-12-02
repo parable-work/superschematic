@@ -688,6 +688,54 @@ var planCases = []planCase{
 				Message: map[string]string{"customerId": "customer", "note": "note"},
 			}}
 		}, rows: backfilledCustomers},
+	// Changing when with backfill: true alone does not re-backfill (#667).
+	{name: "change-enqueue-on-change-when-no-backfill",
+		before: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.When = true, []*ir.EnqueueCondition{{Field: "note", Equals: "rush"}}
+		},
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.When = true, []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+		}, rows: unbackfilledOrders},
+	// Changing when with backfillOnWhenChange: true backfills atomically with
+	// the updated trigger function / trigger (#667).
+	{name: "change-enqueue-on-change-when-backfill",
+		before: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.BackfillOnWhenChange = true, true
+			def.When = []*ir.EnqueueCondition{{Field: "note", Equals: "rush"}}
+		},
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.BackfillOnWhenChange = true, true
+			def.When = []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+		}, rows: whenBackfilledOrders},
+	// Changing fields without changing when does not re-backfill even when
+	// backfillOnWhenChange is true (#667).
+	{name: "change-enqueue-on-change-same-when-no-backfill",
+		before: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.BackfillOnWhenChange = true, true
+			def.When = []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+		},
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note", "total")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.BackfillOnWhenChange = true, true
+			def.When = []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+		}, rows: unchangedWhenOrders},
 
 	// Required timestamps default to now only when declared (D88): a plan
 	// from a database a compiler before D88 built drops the default it
@@ -926,6 +974,52 @@ var backfilledOrders = extraRows{
 			SQL: `SELECT count(*) = 2 AND count(DISTINCT q."order_id") = 2 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id" WHERE q."state" = 'ready' AND q."note" = o."note"`},
 		{Name: "the order with no note waits not at all",
 			SQL: `SELECT count(*) = 0 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id" WHERE o."code" = 'plain'`},
+	},
+}
+
+// unbackfilledOrders seeds two orders that do not match note = 'rush' and
+// checks that changing when without backfillOnWhenChange enqueues nothing.
+var unbackfilledOrders = extraRows{
+	seed: []string{
+		`INSERT INTO "order" ("code", "customer_id", "total", "note", "placed_at") SELECT 'gift', "id", 1, 'gift wrap', '2026-01-01T00:00:00.000Z' FROM "customer"`,
+		`INSERT INTO "order" ("code", "customer_id", "total", "placed_at") SELECT 'plain', "id", 2, '2026-01-01T00:00:00.000Z' FROM "customer"`,
+	},
+	checks: []seedCheck{
+		{Name: "no order is backfilled when backfillOnWhenChange is unset",
+			SQL: `SELECT count(*) = 0 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id"`},
+	},
+}
+
+// whenBackfilledOrders seeds a rush order (matched the old when), a gift order
+// (newly matches note IS NOT NULL), and a plain order (matches neither), and
+// checks that backfillOnWhenChange leaves every order with a note waiting once
+// and the plain order unqueued.
+var whenBackfilledOrders = extraRows{
+	seed: []string{
+		`INSERT INTO "order" ("code", "customer_id", "total", "note", "placed_at") SELECT 'rush', "id", 1, 'rush', '2026-01-01T00:00:00.000Z' FROM "customer"`,
+		`INSERT INTO "order" ("code", "customer_id", "total", "note", "placed_at") SELECT 'gift', "id", 1, 'gift wrap', '2026-01-01T00:00:00.000Z' FROM "customer"`,
+		`INSERT INTO "order" ("code", "customer_id", "total", "placed_at") SELECT 'plain', "id", 2, '2026-01-01T00:00:00.000Z' FROM "customer"`,
+	},
+	checks: []seedCheck{
+		{Name: "each order with a note waits once after when change backfill",
+			SQL: `SELECT count(*) = 3 AND count(DISTINCT q."order_id") = 3 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id" WHERE q."state" = 'ready' AND q."note" = o."note"`},
+		{Name: "the order with no note waits not at all after when change backfill",
+			SQL: `SELECT count(*) = 0 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id" WHERE o."code" = 'plain'`},
+	},
+}
+
+// unchangedWhenOrders seeds orders and clears any messages enqueued during
+// seeding so the post-migration check proves an unchanged when does not
+// re-backfill.
+var unchangedWhenOrders = extraRows{
+	seed: []string{
+		`INSERT INTO "order" ("code", "customer_id", "total", "note", "placed_at") SELECT 'gift', "id", 1, 'gift wrap', '2026-01-01T00:00:00.000Z' FROM "customer"`,
+		`INSERT INTO "order" ("code", "customer_id", "total", "placed_at") SELECT 'plain', "id", 2, '2026-01-01T00:00:00.000Z' FROM "customer"`,
+		`DELETE FROM "order_shipped_queue" WHERE "order_id" IN (SELECT "id" FROM "order")`,
+	},
+	checks: []seedCheck{
+		{Name: "unchanged when does not re-backfill",
+			SQL: `SELECT count(*) = 0 FROM "order_shipped_queue" q JOIN "order" o ON q."order_id" = o."id"`},
 	},
 }
 

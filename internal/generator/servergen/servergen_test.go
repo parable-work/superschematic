@@ -848,6 +848,20 @@ func (s *started) send(t *testing.T, method, path, body string, status int, cont
 	}
 }
 
+// expectKeepAlive checks the idle timeout the answer to a GET of path
+// states: Keep-Alive is want, which is empty for a server that states none.
+func (s *started) expectKeepAlive(t *testing.T, path, want string) {
+	t.Helper()
+	resp, err := http.Get(s.base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Keep-Alive"); got != want {
+		t.Errorf("GET %s answered Keep-Alive %q, want %q", path, got, want)
+	}
+}
+
 // checkCORS sends method to path from origin, a preflight asking for ask
 // when method is OPTIONS, and checks the status, unless status is 0, and
 // the Access-Control-Allow-Origin the answer carries, or none when
@@ -904,7 +918,8 @@ func (s *started) stop(t *testing.T) {
 // database up, answers /healthz and reports the database in /readyz, and
 // routes each API's requests to it, the scaffold answering 501, its
 // manual route's handler included, and its payload decryptor refusing an
-// encrypted body; shop-api's scaffolded auth middleware refuses its
+// encrypted body; no answer states an idle timeout in Keep-Alive, since
+// the server has none; shop-api's scaffolded auth middleware refuses its
 // protected route. Each stops cleanly on SIGTERM. Storefront, which no
 // environment places on Cloud SQL, refuses to start on a Cloud SQL
 // configuration. With shop-orders' manual route implemented, Storefront
@@ -967,6 +982,11 @@ func TestEntrypointCompilesAndServes(t *testing.T) {
 	storefront.send(t, http.MethodPost, "/api/orders", `{"algorithm":"RSA_OAEP_256","payload":"c2t1"}`, http.StatusBadRequest, "Failed to decrypt request payload")
 	storefront.expect(t, http.MethodGet, "/api/openapi.json", http.StatusOK, "/api/orders/{id}")
 	storefront.expect(t, http.MethodGet, "/api/nowhere", http.StatusNotFound)
+	// The server has no idle timeout, so no answer states one: a probe's,
+	// a route's or a path's no API registers.
+	for _, path := range []string{"/healthz", "/readyz", "/api/orders/o-1", "/api/nowhere"} {
+		storefront.expectKeepAlive(t, path, "")
+	}
 	storefront.stop(t)
 
 	shopAPI := start(t, binaries["shop-api"], "SHOP_DB_DATABASE_URL="+unreachable)

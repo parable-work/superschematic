@@ -19,6 +19,7 @@
 // the Worker's nodejs_als compatibility flag gives (D64, amended).
 //
 {{- if .NodeCompat }}
+{{- if .PostgresDatabases }}
 // The {{ .Kind }} reaches Postgres through Hyperdrive with node-postgres, which
 // imports Node's modules, by their bare names and through require (D92), so
 // its Worker runs with them: Node's modules come with the compatibility
@@ -26,6 +27,14 @@
 // under an earlier one. Each Node module is kept external by its node:
 // name, and a require of one resolves to a module that imports it, since an
 // ES module has no require.
+{{- else }}
+// The {{ .Kind }} runs the identity runtime, which imports Node's modules
+// (node:crypto, node:net, D92), so its Worker runs with them: Node's
+// modules come with the compatibility date the extension pins, and the
+// Worker's version names nodejs_compat under an earlier one. Each Node
+// module is kept external by its node: name, and a require of one resolves
+// to a module that imports it, since an ES module has no require.
+{{- end }}
 //
 // Either way it fails on what a Worker cannot run, which it reads from the
 // build's metafile: a bun: module, a WebAssembly module other than

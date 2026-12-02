@@ -329,7 +329,8 @@ func connect(ctx context.Context, field string, db stackconfig.Database) (*pgxpo
 // request on each call's context (docs/stack-model.md, sections 9.4 and
 // 9.6){{ if $.Background }}: a {{ $.Kind }} serves no request, so it forwards none{{ end }}.
 // With trace export on, each call is a client span that carries its trace
-// context (D67).
+// context (D67), around the SDK's shared transport, which keeps an idle
+// connection for less than the idle timeout the callee states.
 {{- if .Loopback }}
 // {{ .Service }} is an API the server serves itself, which no connector gives a
 // credential, so to a loopback endpoint without one the client sends the
@@ -339,7 +340,7 @@ func {{ .Constructor }}(endpoint stackconfig.Service{{ if .Loopback }}, {{ $.Loo
 	cfg := {{ .Package }}.SDKConfig{
 		BaseURL:   endpoint.URL,
 		Auth:      &{{ .Package }}.AuthConfig{GetToken: serviceauth.ForwardedToken},
-		Transport: telemetry.Transport(nil),
+		Transport: telemetry.Transport({{ .Package }}.SharedTransport()),
 	}
 	token, headers, err := serviceCredential(endpoint)
 	if err != nil {

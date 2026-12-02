@@ -91,10 +91,10 @@ export type QueueSource = QueuePool | SqlDatabase | Queue<unknown>;
  * SQLite's on an ORM or a transaction of sqliteOrm's, and Postgres's on
  * anything else.
  */
-export async function enqueue<M>(
+export async function enqueue<M, Enqueue = M>(
   client: QueueQueryable,
-  queue: QueueDefinition<M>,
-  message: M,
+  queue: QueueDefinition<M, Enqueue>,
+  message: Enqueue,
   options?: EnqueueOptions,
 ): Promise<void> {
   const { text, values, delay } = ormDialect(client) === 'sqlite' ? sqliteEnqueueOf(queue, message, options) : postgresEnqueueOf(queue, message, options);
@@ -113,7 +113,7 @@ export async function enqueue<M>(
 }
 
 /** The text and values of the statement that writes message into queue on Postgres, $1 the delay's seconds when it has one. */
-function postgresEnqueueOf<M>(queue: QueueDefinition<M>, message: M, options?: EnqueueOptions): { readonly text: string; readonly values: unknown[]; readonly delay: number } {
+function postgresEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, message: Enqueue, options?: EnqueueOptions): { readonly text: string; readonly values: unknown[]; readonly delay: number } {
   const delay = delayOf(queue.table, queue.statements, options);
   const columns: string[] = [];
   const placeholders: string[] = [];
@@ -172,7 +172,7 @@ function mapList(value: unknown, convert: (element: unknown) => string): string[
 }
 
 /** The claims of a queue over a pg pool, which ./postgres's queue client serves. */
-type PostgresClaims = <M>(pool: QueuePool, queue: QueueDefinition<M>) => Queue<M>;
+type PostgresClaims = <M, Enqueue = M>(pool: QueuePool, queue: QueueDefinition<M, Enqueue>) => Queue<M>;
 
 let postgresClaims: PostgresClaims | undefined;
 
@@ -196,9 +196,9 @@ function isSqlDatabase(source: QueueSource): source is SqlDatabase {
  * SqlDatabase, source itself when it is a queue's claims, and
  * postgresQueue's over a pg pool, which needs ./postgres loaded.
  */
-export function claimsOver<M>(source: SqlDatabase, queue: QueueDefinition<M>): SqliteQueue<M>;
-export function claimsOver<M>(source: QueueSource, queue: QueueDefinition<M>): Queue<M>;
-export function claimsOver<M>(source: QueueSource, queue: QueueDefinition<M>): Queue<M> {
+export function claimsOver<M, Enqueue = M>(source: SqlDatabase, queue: QueueDefinition<M, Enqueue>): SqliteQueue<M>;
+export function claimsOver<M, Enqueue = M>(source: QueueSource, queue: QueueDefinition<M, Enqueue>): Queue<M>;
+export function claimsOver<M, Enqueue = M>(source: QueueSource, queue: QueueDefinition<M, Enqueue>): Queue<M> {
   if (isQueue(source)) return source as Queue<M>;
   if (isSqlDatabase(source)) return inTurns(source, sqliteQueue(source, queue));
   if (postgresClaims === undefined) {

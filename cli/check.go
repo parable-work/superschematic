@@ -49,10 +49,13 @@ func newCheckCmd(a *app) *cobra.Command {
 		Long: `Check loads schema services through the loader every build command uses
 and reports what it finds, without running a generator: the TypeScript
 compiler's diagnostics, the data forms' schema checks, the config rules,
-the registry's decorator and kind checks and the verification pass, with
-the file, line, column and severity of each. It writes nothing under the
-output root. Like a build, it writes each service's sentinel
-(src/service.generated.ts), the handle other services' configs import.
+the registry's decorator and kind checks, the verification pass
+(including MCP tool and handler collisions, worker queues and deriver
+tables against the API's database), and cross-service output-language
+checks, with the file, line, column and severity of each. It writes
+nothing under the output root. Like a build, it writes each service's
+sentinel (src/service.generated.ts), the handle other services' configs
+import.
 
 Given a service directory, it checks that service and every service it
 depends on; given a services root, or a schemas root holding services/,
@@ -73,9 +76,10 @@ re-checks the services the edited files belong to and every service that
 depends on them, and prints each result as it lands; with --json, one
 document per line. It runs until interrupted and never exits on errors.
 
-Check covers what a load covers. A few mistakes only a generator sees,
-such as a worker whose queue is no @queue class of the database its API
-connects to, still surface in build.
+Check covers schema verification, query and projection locks, and
+cross-service output-language switches without writing under dist/.
+Checks that inspect generated scaffolds or stack-level implementation
+files still surface in build.
 
 Examples:
   superschematic check
@@ -451,10 +455,12 @@ func (c *checker) run(changed []string) checkReport {
 	// The catalog is build-all's: a reference to another service resolves
 	// against every discovered one.
 	catalog := make(map[string]registry.SchemaCatalogEntry, len(c.services))
+	configs := make(map[string]*schemaconfig.SchemaConfig, len(c.services))
 	for _, service := range c.services {
 		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
+		configs[service.Name] = service.Config
 	}
-	load := &checkLoad{checker: c, catalog: catalog, programs: programs, loading: map[string]bool{}, done: map[string]bool{}}
+	load := &checkLoad{checker: c, catalog: catalog, configs: configs, programs: programs, loading: map[string]bool{}, done: map[string]bool{}}
 	for _, service := range toCheck {
 		load.check(service)
 	}
@@ -557,6 +563,7 @@ func (c *checker) fill(report *checkReport, scope []buildplan.Service) {
 type checkLoad struct {
 	checker  *checker
 	catalog  map[string]registry.SchemaCatalogEntry
+	configs  map[string]*schemaconfig.SchemaConfig
 	programs *tsreader.ProgramCache
 	loading  map[string]bool
 	done     map[string]bool
@@ -619,6 +626,18 @@ func (l *checkLoad) check(service buildplan.Service) {
 		if err := c.checkProjectionStamps(service.Dir, schema, cfg); err != nil {
 			findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, generator.ProjectionsLockFile), Severity: string(verify.SeverityError), Message: err.Error()})
 		}
+		// Cross-service output-language switches (outputs.types and
+		// outputs.sdk) that generators depend on, checked without writing
+		// any files under dist/ (#649).
+		if err := l.checkDependencyOutputs(schema, cfg); err != nil {
+			result.failed = true
+			for _, d := range diagnosticsOf(err, service.Dir, result.blockedBy) {
+				if d.File == "" && service.ConfigPath != "" {
+					d.File = service.ConfigPath
+				}
+				findings = append(findings, d)
+			}
+		}
 		if hasServiceSentinel(service.Dir, cfg, c.reg) {
 			changed, err := sentinel.EmitHandle(service.Dir, cfg, c.reg, sentinel.HandleTypesOf(schema))
 			if err != nil {
@@ -644,6 +663,22 @@ func (l *checkLoad) check(service buildplan.Service) {
 		d.Service = owner
 		c.results[owner].add(d)
 	}
+}
+
+// checkDependencyOutputs verifies cross-service outputs.types and outputs.sdk
+// switches against the discovered services' configs and loaded schemas without
+// generating or writing any files under dist/.
+func (l *checkLoad) checkDependencyOutputs(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
+	c := l.checker
+	return generator.CheckDependencyOutputs(schema, cfg, generator.Options{
+		Naming:         c.names,
+		Registry:       c.reg,
+		LoadDependency: l.dependency,
+		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+			depCfg, ok := l.configs[name]
+			return depCfg, ok
+		},
+	})
 }
 
 // checkProjectionStamps renders the projection migrations a build of the

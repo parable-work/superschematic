@@ -112,6 +112,10 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		if e.Backfill {
 			trigger.Backfill = e.BackfillSQL()
 		}
+		if e.BackfillOnWhenChange {
+			trigger.BackfillOnWhenChange = e.BackfillSQL()
+		}
+		trigger.When = e.WhenSQL()
 		m.Triggers = append(m.Triggers, trigger)
 	}
 	// A @notifyChanges table's pg_notify trigger (#696): created after the

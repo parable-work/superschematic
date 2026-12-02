@@ -1,0 +1,22 @@
+{
+  "dialect": "sqlite",
+  "from": "72684f8537e7826ed91eca566bee385a7b764997536b12088d978f332185b4d5",
+  "hash": "782cb64d1ac03541410fce5bacb81e1adb876582beff065374ce27dcf1c336cb",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_update\"",
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\" OR OLD.\"total\" IS NOT NEW.\"total\") AND NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND"
+      ],
+      "subject": "trigger/order/trg_order_enqueue_order_shipped_update",
+      "transactional": true
+    }
+  ],
+  "to": "24bbaba141a056cf9fd67d962cda0b5ad24f959bf9ceee58b760db4020a0c555",
+  "toModel": null,
+  "version": 1
+}

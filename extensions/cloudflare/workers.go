@@ -74,9 +74,8 @@ var BundleModules = []struct{ Name, ContentType string }{
 const CompatibilityDate = "2026-09-15"
 
 // noIdentity is why a server on Workers serves an API over the user model
-// only when its authDb is on Hyperdrive (D92): the identity store runs on
-// Postgres, and D1 holds none.
-const noIdentity = "a Worker's identity store runs on Postgres through Hyperdrive (D92), and no identity store runs on D1 (D50); list postgres first in the authDb's DB service, which puts it on " + HyperdrivePlatform
+// only when its authDb is on Hyperdrive or D1 (D50, D92).
+const noIdentity = "a Worker's identity store runs on Postgres through Hyperdrive (" + HyperdrivePlatform + ") or on D1 (" + D1Platform + ") (D50, D92)"
 
 // workersSettings is the schema of a server's settings on Workers (section
 // 18.1):
@@ -116,8 +115,8 @@ func workersPlatform() registry.PlatformSpec {
 		Lower:           lowerServer,
 
 		// The identity runtime runs on Workers over Postgres through
-		// Hyperdrive, hashing with its portable argon2id (D92).
-		IdentityDatabases: []string{HyperdrivePlatform},
+		// Hyperdrive or over D1, hashing with its portable argon2id (D92).
+		IdentityDatabases: []string{HyperdrivePlatform, D1Platform},
 	}
 }
 
@@ -293,9 +292,9 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 	}
 	date := settingString(d.Settings, "compatibilityDate", CompatibilityDate)
 	flags := slices.Clone(WorkersCompatibilityFlags)
-	if date < NodeModulesDate && bindsHyperdrive(bindings) {
-		// node-postgres imports Node's modules, which an earlier date gives
-		// a Worker only under nodejs_compat (D92).
+	if date < NodeModulesDate && (bindsHyperdrive(bindings) || ctx.Identity) {
+		// node-postgres and the identity runtime import Node's modules,
+		// which an earlier date gives a Worker only under nodejs_compat (D92).
 		flags = append(flags, nodeCompatFlag)
 	}
 	version := map[string]any{

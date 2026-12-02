@@ -40,6 +40,13 @@ type EnqueueOnChange struct {
 	// an update among On.
 	Backfill bool `json:"backfill,omitempty" yaml:"backfill,omitempty"`
 
+	// BackfillOnWhenChange makes a migration step that changes When on an
+	// existing trigger also enqueue one message for each row that meets the
+	// new When, under the queue's onDuplicate (D88, #667). Without it,
+	// changing When updates the trigger only, even when Backfill is true.
+	// It needs an insert or an update among On.
+	BackfillOnWhenChange bool `json:"backfillOnWhenChange,omitempty" yaml:"backfillOnWhenChange,omitempty"`
+
 	// Of is EnqueueOfGrants on a UserRole table (#625): the trigger is its
 	// grants', on the user model's UserRoleGrant table, whose fields
 	// Fields, When and Message name (IdentityRoleGrantUserField and the

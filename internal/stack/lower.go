@@ -45,7 +45,7 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 	var records []*ir.DNSRecord
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
-		ctx := registry.PlatformContext{Environment: r.stackEnvironment(), Deployable: cloneDeployable(d.res)}
+		ctx := r.platformContext(d)
 		lowered, err := d.platform.Lower(ctx)
 		var unrealizable *registry.UnrealizableError
 		switch {

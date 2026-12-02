@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"example.com/schemas/sdk/go/fixture-seats-api/runtime"
@@ -136,6 +137,8 @@ func NewHTTPClient(config SDKConfig) (*HTTPClient, error) {
 	httpClient := &http.Client{Timeout: timeout}
 	if config.Transport != nil {
 		httpClient.Transport = config.Transport
+	} else {
+		httpClient.Transport = sharedPool()
 	}
 
 	clientVersion, err := clientVersionHeader(config.Client)
@@ -152,6 +155,130 @@ func NewHTTPClient(config SDKConfig) (*HTTPClient, error) {
 		clientVersion: clientVersion,
 		token:         token,
 	}, nil
+}
+
+// DefaultIdleConnTimeout is how long the shared transport keeps an idle
+// connection until a server states a shorter time. net/http keeps one for
+// 90 seconds by default, longer than many servers do: a server closes a
+// connection that was idle for its own idle timeout, and a request the
+// client writes to the connection at that moment fails.
+const DefaultIdleConnTimeout = 30 * time.Second
+
+// maxKeepAliveSeconds bounds the timeout a Keep-Alive header can state. A
+// larger value is read as this value.
+const maxKeepAliveSeconds = 3600
+
+// SharedTransport is the transport of every client of this package whose
+// SDKConfig has no Transport. It keeps an idle connection for half of the
+// time the server states in the "Keep-Alive: timeout=N" header of its
+// HTTP/1 responses, and for DefaultIdleConnTimeout at most, so the client
+// drops an idle connection before the server closes it. The time only goes
+// down: two servers behind one name can state different times while a
+// release rolls out, and the shorter one is safe for both.
+//
+// A caller that wraps a transport, to trace each call for one, wraps this
+// one to keep the rule:
+//
+//	SDKConfig{Transport: traced(SharedTransport())}
+//
+// Any other Transport is the caller's own. The SDK sends through it as it
+// is and never changes its idle timeout.
+func SharedTransport() http.RoundTripper {
+	return sharedPool()
+}
+
+// keepAlivePool is the connection pool SharedTransport returns. The
+// clients of this package call one API, so they share one pool, as they
+// shared http.DefaultTransport before.
+type keepAlivePool struct {
+	transport atomic.Pointer[http.Transport]
+	// idle is the idle time of transport, in nanoseconds.
+	idle atomic.Int64
+	// mu guards the replacement of transport.
+	mu sync.Mutex
+}
+
+var sharedPool = sync.OnceValue(newKeepAlivePool)
+
+func newKeepAlivePool() *keepAlivePool {
+	pool := &keepAlivePool{}
+	pool.transport.Store(newPoolTransport(DefaultIdleConnTimeout))
+	pool.idle.Store(int64(DefaultIdleConnTimeout))
+	return pool
+}
+
+// newPoolTransport is a copy of http.DefaultTransport with its own
+// connections and idle time.
+func newPoolTransport(idle time.Duration) *http.Transport {
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
+	transport.IdleConnTimeout = idle
+	return transport
+}
+
+// RoundTrip sends the request on the pool's transport and follows the idle
+// timeout the response states. A process that replaced http.DefaultTransport
+// with a type of its own, as a test's stub or a tracing library does, keeps
+// it: the request goes through it, as it did before the pool, and the pool
+// follows nothing.
+func (p *keepAlivePool) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := http.DefaultTransport.(*http.Transport); !ok {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	resp, err := p.transport.Load().RoundTrip(req)
+	if err == nil {
+		p.follow(resp)
+	}
+	return resp, err
+}
+
+// follow lowers the pool's idle time to half of the time the response
+// states. A transport's settings must not change once it is in use, so a
+// lower time is a new transport, and the idle connections of the old one
+// are closed. A request in flight ends on the transport it started on.
+// HTTP/2 has no such header.
+func (p *keepAlivePool) follow(resp *http.Response) {
+	if resp.ProtoMajor != 1 {
+		return
+	}
+	stated, ok := keepAliveTimeout(resp.Header)
+	if !ok {
+		return
+	}
+	idle := stated / 2
+	if int64(idle) >= p.idle.Load() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if int64(idle) >= p.idle.Load() {
+		return
+	}
+	previous := p.transport.Swap(newPoolTransport(idle))
+	p.idle.Store(int64(idle))
+	previous.CloseIdleConnections()
+}
+
+// keepAliveTimeout reads the timeout parameter of a Keep-Alive response
+// header, such as "Keep-Alive: timeout=60, max=100". The second result is
+// false when the header states no timeout of 1 second or more.
+func keepAliveTimeout(header http.Header) (time.Duration, bool) {
+	for _, value := range header.Values("Keep-Alive") {
+		for _, parameter := range strings.Split(value, ",") {
+			name, raw, found := strings.Cut(parameter, "=")
+			if !found || !strings.EqualFold(strings.TrimSpace(name), "timeout") {
+				continue
+			}
+			seconds, err := strconv.Atoi(strings.Trim(strings.TrimSpace(raw), `"`))
+			if err != nil || seconds < 1 {
+				return 0, false
+			}
+			return time.Duration(min(seconds, maxKeepAliveSeconds)) * time.Second, true
+		}
+	}
+	return 0, false
 }
 
 var (

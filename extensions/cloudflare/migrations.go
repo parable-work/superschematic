@@ -46,15 +46,16 @@ import (
 //
 // A database on Hyperdrive (D92) is migrated on its origin, from the same
 // machine, with the connection string the shell holds in OriginEnv(<db>):
-// the runner first reads the database's Hyperdrive config through
-// Cloudflare's API and refuses an origin it does not reach, a host, port,
-// database or user other than the connection string's, and a config that
-// caches reads while the database's settings do not say it may
-// (reachOrigin, checkOrigin); then it runs `superschematic-migrate apply`
-// per plan with steps, the connection string in DATABASE_URL, which no file
-// and no command line holds. The Workers connect as the config's user, the
-// migration's, so it gives no privileges either. `stack queue` reaches the
-// origin the same way (queues.go, D96).
+// the runner first reads every Hyperdrive config the database's settings
+// name (hyperdrive and hyperdriveByAPI) through Cloudflare's API and
+// refuses an origin it does not reach, a host, port or database other than
+// the connection string's, and a config that caches reads while the
+// database's settings do not say it may (reachOrigin, checkOrigin). The
+// origin connection string may connect as a separate DDL-privileged
+// migrator user while Hyperdrive configs connect as least-privilege app
+// roles. Then it runs `superschematic-migrate apply` per plan with steps,
+// the connection string in DATABASE_URL, which no file and no command line
+// holds. `stack queue` reaches the origin the same way (queues.go, D96).
 
 // The runner, as the local target finds it.
 const (
@@ -174,8 +175,13 @@ var (
 // hold: it names the variable and what its value must reach.
 func errNoOrigin(d ir.ResolvedDeployable, use originUse) error {
 	env := OriginEnv(d.Services[0].Name)
-	msg := fmt.Sprintf("cloudflare: database %s is on %s, and %s from this machine on its origin: set %s to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port, database and user of its Hyperdrive config, %s",
-		d.Name, HyperdrivePlatform, use.runs, env, hyperdriveConfigOf(d))
+	configs := hyperdriveConfigsOf(d)
+	which := "its Hyperdrive config, " + strings.Join(configs, ", ")
+	if len(configs) > 1 {
+		which = "its Hyperdrive configs, " + strings.Join(configs, ", ")
+	}
+	msg := fmt.Sprintf("cloudflare: database %s is on %s, and %s from this machine on its origin: set %s to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port and database of %s",
+		d.Name, HyperdrivePlatform, use.runs, env, which)
 	if use.ci {
 		msg += fmt.Sprintf(" (in CI, the deploy job reads it from the secret %s_<STACK>_<ENV>)", env)
 	}
@@ -184,8 +190,8 @@ func errNoOrigin(d ir.ResolvedDeployable, use originUse) error {
 
 // reachOrigin returns the connection string the shell holds for the origin
 // of d, a database on Hyperdrive, and where it reaches, which a log may
-// hold, once checkOrigin has found that d's Hyperdrive config reaches the
-// same database as the same user. Each refusal names use.
+// hold, once checkOrigin has found that every Hyperdrive config d names
+// reaches the same host, port and database. Each refusal names use.
 func (e Extension) reachOrigin(ctx context.Context, account string, d ir.ResolvedDeployable, use originUse) (origin, where string, err error) {
 	if len(d.Services) != 1 {
 		return "", "", fmt.Errorf("cloudflare: database %s on %s hosts %d DB services; a Hyperdrive config reaches one", d.Name, HyperdrivePlatform, len(d.Services))
@@ -321,7 +327,7 @@ func (r migrationRunner) migrateOrigin(ctx context.Context, req registry.Migrati
 		if err := os.WriteFile(path, plan.Plan, 0o600); err != nil {
 			return err
 		}
-		logf("%s: %d %s steps on %s, through Hyperdrive config %s", plan.Service, plan.Steps, req.Phase, where, hyperdriveConfigOf(d))
+		logf("%s: %d %s steps on %s, through %s", plan.Service, plan.Steps, req.Phase, where, hyperdriveConfigLabel(d))
 		cmd := exec.CommandContext(ctx, binary, "apply", "--plan", path, "--phase", string(req.Phase))
 		cmd.Env = withVariable(os.Environ(), databaseURLEnv, origin)
 		cmd.Stdout, cmd.Stderr = log, log
@@ -337,15 +343,17 @@ func (r migrationRunner) migrateOrigin(ctx context.Context, req registry.Migrati
 const databaseURLEnv = "DATABASE_URL"
 
 // checkOrigin refuses use of origin, the connection string the shell holds
-// for d's DB service db, that d's Hyperdrive config does not reach: a
-// config the account does not hold; an origin whose host, port, database or
-// user differ from the connection string's, so the deploy would migrate one
-// database, or stack queue change the queues of one, while the Workers read
-// another; and, for a use that checks caching, a config that caches reads
-// while d's settings do not say it may, which would answer a request with
-// what its database held before the request's own write. It returns where
-// the connection string reaches, its user, host and database, which a log
-// may hold: never its password.
+// for d's DB service db, that any Hyperdrive config named in d's settings
+// (hyperdrive and hyperdriveByAPI) does not reach: a config the account
+// does not hold; an origin whose host, port or database differ from the
+// connection string's, so the deploy would migrate one database, or stack
+// queue change the queues of one, while the Workers read another; and, for
+// a use that checks caching, a config that caches reads while d's settings
+// do not say it may, which would answer a request with what its database
+// held before the request's own write. The origin connection string may use
+// a separate DDL-privileged migrator user from the Hyperdrive configs'
+// runtime users (D92). It returns where the connection string reaches, its
+// user, host and database, which a log may hold: never its password.
 func checkOrigin(ctx context.Context, cloud Cloud, account string, d ir.ResolvedDeployable, db, origin string, use originUse) (string, error) {
 	u, err := url.Parse(origin)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" {
@@ -360,21 +368,26 @@ func checkOrigin(ctx context.Context, cloud Cloud, account string, d ir.Resolved
 	database := strings.TrimPrefix(u.Path, "/")
 	user := u.User.Username()
 	where := fmt.Sprintf("database %s of %s:%d as %s", database, u.Hostname(), port, user)
-	id := hyperdriveConfigOf(d)
-	config, err := cloud.HyperdriveConfig(ctx, account, id)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("cloudflare: database %s's settings name Hyperdrive config %s, which account %s does not hold; create it for %s, or correct the id", d.Name, id, account, where)
+	configs := hyperdriveConfigsOf(d)
+	if len(configs) == 0 {
+		return "", fmt.Errorf("cloudflare: database %s's settings name no Hyperdrive config", d.Name)
 	}
-	if err != nil {
-		return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s: %w", d.Name, id, err)
-	}
-	o := config.Origin
-	reached := fmt.Sprintf("database %s of %s:%d as %s", o.Database, o.Host, o.Port, o.User)
-	if !strings.EqualFold(o.Host, u.Hostname()) || o.Port != port || o.Database != database || o.User != user {
-		return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s reaches %s, and %s reaches %s: %s; point the config or the variable at the same database, as the same user", d.Name, id, reached, OriginEnv(db), where, use.across)
-	}
-	if use.caching && !config.Caching.Disabled && !settingBool(d.Settings, "caching", false) {
-		return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s caches reads, which can answer a request with what the database held before the request's own write; turn its caching off, or set caching: true in the database's settings to keep it", d.Name, id)
+	for _, id := range configs {
+		config, err := cloud.HyperdriveConfig(ctx, account, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("cloudflare: database %s's settings name Hyperdrive config %s, which account %s does not hold; create it for %s, or correct the id", d.Name, id, account, where)
+		}
+		if err != nil {
+			return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s: %w", d.Name, id, err)
+		}
+		o := config.Origin
+		reached := fmt.Sprintf("database %s of %s:%d as %s", o.Database, o.Host, o.Port, o.User)
+		if !strings.EqualFold(o.Host, u.Hostname()) || o.Port != port || o.Database != database {
+			return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s reaches %s, and %s reaches %s: %s; point the config or the variable at the same database", d.Name, id, reached, OriginEnv(db), where, use.across)
+		}
+		if use.caching && !config.Caching.Disabled && !settingBool(d.Settings, "caching", false) {
+			return "", fmt.Errorf("cloudflare: database %s's Hyperdrive config %s caches reads, which can answer a request with what the database held before the request's own write; turn its caching off, or set caching: true in the database's settings to keep it", d.Name, id)
+		}
 	}
 	return where, nil
 }

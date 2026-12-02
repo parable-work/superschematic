@@ -164,7 +164,10 @@ func TestRoundTrip(t *testing.T) {
 						wantSchema = withSourceLineageImports(schema)
 					}
 					want := normalizeIR(t, wantSchema)
-					reloaded := writeAndReload(t, schema, target)
+					deps := loader.WithDependencyLoader(func(name string) (*ir.Schema, error) {
+						return loader.LoadService(filepath.Join(tsFixtures, name))
+					})
+					reloaded := writeAndReloadWith(t, schema, target, deps)
 					got := normalizeIR(t, reloaded)
 					if got != want {
 						t.Errorf("IR mismatch after %s -> %s round trip\nwant:\n%s\ngot:\n%s",
@@ -632,23 +635,36 @@ var fixtureDependencyKinds = map[string]ir.SchemaKind{
 }
 
 // writeServiceConfig writes the minimal data-form service config, declaring
-// a dependency for every cross-service import the schema carries.
+// a dependency for every cross-service import and service dependency the
+// schema carries, and preserving authDb when set.
 func writeServiceConfig(t *testing.T, dir string, schema *ir.Schema) {
 	t.Helper()
-	deps := ""
-	for i, imp := range schema.Imports {
+	seen := map[string]bool{}
+	var depEntries []string
+	addDep := func(service string, kind ir.SchemaKind) {
+		if seen[service] {
+			return
+		}
+		seen[service] = true
+		depEntries = append(depEntries, fmt.Sprintf("{\"name\": %q, \"kind\": %q}", service, kind))
+	}
+	for _, dep := range schema.Dependencies {
+		addDep(dep.Name, dep.Kind)
+	}
+	for _, imp := range schema.Imports {
 		service := imp.Package[strings.LastIndex(imp.Package, "/")+1:]
 		kind, ok := fixtureDependencyKinds[service]
 		if !ok {
 			t.Fatalf("fixture imports unknown service %q; add it to fixtureDependencyKinds", service)
 		}
-		if i > 0 {
-			deps += ", "
-		}
-		deps += fmt.Sprintf("{\"name\": %q, \"kind\": %q}", service, kind)
+		addDep(service, kind)
 	}
-	cfg := fmt.Sprintf("{\n  \"name\": %q,\n  \"kind\": %q,\n  \"dependencies\": [%s],\n  \"outputs\": {}\n}\n",
-		schema.Name, schema.Kind, deps)
+	authDBLine := ""
+	if schema.AuthDB != "" {
+		authDBLine = fmt.Sprintf("  \"authDb\": %q,\n", schema.AuthDB)
+	}
+	cfg := fmt.Sprintf("{\n  \"name\": %q,\n  \"kind\": %q,\n%s  \"dependencies\": [%s],\n  \"outputs\": {}\n}\n",
+		schema.Name, schema.Kind, authDBLine, strings.Join(depEntries, ", "))
 	if err := os.WriteFile(filepath.Join(dir, "schema.config.json"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}

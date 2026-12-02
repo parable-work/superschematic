@@ -10,7 +10,7 @@ depends on a generated type.
 | `apperror` | the error taxonomy generated handlers return and the response writer maps to status codes |
 | `response` | JSON response and problem writers, each answer `Cache-Control: no-store` unless its handler set one, as the TypeScript and Rust runtimes answer |
 | `requestctx` | request-scoped values (request id, database handle) with typed accessors |
-| `middleware` | request logging, recovery, AES-GCM payload decryption and the `PayloadDecryptor` seam |
+| `middleware` | request logging, recovery, AES-GCM payload decryption and the `PayloadDecryptor` seam, and `KeepAliveHint`, which states the idle timeout of the `http.Server` that serves a request in the `Keep-Alive: timeout=N` header of its HTTP/1 response, so a generated SDK drops its idle connection before the server closes it |
 | `routing` | route registration and handler adapter scaffolding |
 | `session` | the principal on the request context, `RequireAuth` and the permission checks every provider's routes run, and the store interfaces a provider of its own may build on; the core user model's sessions are `identity`'s |
 | `serviceauth` | the service step (D37): the `Authenticator` seam and `Caller`, the standard JWT `Verifier` over a `Config` of issuers, keys and callers (RS256, ES256, EdDSA, with a JWKS cache), the route gate (`Authenticate`, `Require`, `AllowOr`), end-user forwarding (`ForwardedToken`), and the client credential sources (`GoogleIDToken`, `TokenFile`, `SignedToken`) |

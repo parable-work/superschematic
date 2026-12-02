@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-queue-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 9b485a5f66de08156373cfd98d42645667b12ddebde5a4edcf29ce4f9ffc954c.
+-- It is the migration plan from an empty database to model 308d71748ded2253acd1bb96e9f6183ee78c110c098509e0c2b312ac1a0f42cd.
 
 CREATE TABLE "order" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,

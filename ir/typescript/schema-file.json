@@ -4732,6 +4732,10 @@
           "default": false,
           "type": "boolean"
         },
+        "backfillOnWhenChange": {
+          "default": false,
+          "type": "boolean"
+        },
         "fields": {
           "default": [],
           "items": {

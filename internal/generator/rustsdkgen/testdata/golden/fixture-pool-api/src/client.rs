@@ -12,6 +12,19 @@ use std::time::{Duration, SystemTime};
 use crate::errors::SDKError;
 use crate::runtime::{BinaryStream, MultipartBody, RequestInterceptor, RequestOptions};
 
+/// How long the client keeps an idle connection for reuse, until a server
+/// states a shorter time. reqwest keeps one for 90 seconds by default,
+/// longer than many servers do: a server closes a connection that was idle
+/// for its own idle timeout, and a request the client writes to the
+/// connection at that moment fails with "error sending request".
+///
+/// A server states its idle timeout in the `Keep-Alive: timeout=N` header
+/// of an HTTP/1 response, as a generated TypeScript server does, and a Go
+/// server whose `http.Server` has one. The client then keeps an idle
+/// connection for half of N, and never longer than this value
+/// ([`HttpClient::pool_idle_timeout`]).
+pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How many times a call is sent again after a 429 unless
 /// [`ClientConfig::max_rate_limit_retries`] says otherwise, as in the Go and
 /// Python SDKs.
@@ -169,7 +182,13 @@ impl ClientConfig {
 
 #[derive(Clone)]
 pub struct HttpClient {
-    client: reqwest::Client,
+    /// The reqwest client and its idle time, which every clone of this
+    /// client shares.
+    pool: Arc<RwLock<ConnectionPool>>,
+    /// What the pool's reqwest client is built with again when its idle
+    /// time changes.
+    timeout: Duration,
+    follow_redirects: bool,
     base_url: Url,
     auth: Arc<AuthState>,
     service: Option<Arc<ServiceState>>,
@@ -180,6 +199,54 @@ pub struct HttpClient {
     max_rate_limit_retries: u32,
     json_response_observer: Option<JsonResponseObserver>,
     response_observer: Option<ResponseObserver>,
+}
+
+/// The reqwest client and the idle time its connection pool was built with.
+/// reqwest fixes the idle time when it builds a client, so a new idle time
+/// is a new client.
+struct ConnectionPool {
+    client: reqwest::Client,
+    idle_timeout: Duration,
+}
+
+fn build_client(
+    timeout: Duration,
+    pool_idle_timeout: Duration,
+    follow_redirects: bool,
+) -> reqwest::Result<reqwest::Client> {
+    let redirects = if follow_redirects {
+        reqwest::redirect::Policy::default()
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .pool_idle_timeout(pool_idle_timeout)
+        .redirect(redirects)
+        .build()
+}
+
+/// The `timeout` parameter of a `Keep-Alive` response header, such as
+/// `Keep-Alive: timeout=60, max=100`: how long the server keeps an idle
+/// connection. `None` when the header states no timeout of 1 second or
+/// more.
+fn keep_alive_timeout(headers: &HeaderMap) -> Option<Duration> {
+    for value in headers.get_all("keep-alive") {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for parameter in value.split(',') {
+            let Some((name, seconds)) = parameter.split_once('=') else {
+                continue;
+            };
+            if !name.trim().eq_ignore_ascii_case("timeout") {
+                continue;
+            }
+            let seconds: u64 = seconds.trim().trim_matches('"').parse().ok()?;
+            return (seconds >= 1).then_some(Duration::from_secs(seconds));
+        }
+    }
+    None
 }
 
 struct AuthState {
@@ -228,17 +295,17 @@ struct Retries {
 
 impl HttpClient {
     pub fn new(config: ClientConfig) -> Result<Self, SDKError> {
-        Self::build(config, reqwest::redirect::Policy::default())
+        Self::build(config, true)
     }
 
     /// A client that follows no redirect, so a 3xx is the call's error. For
     /// a caller whose requests carry a credential that must reach no host
     /// but the one `base_url` names.
     pub fn new_without_redirects(config: ClientConfig) -> Result<Self, SDKError> {
-        Self::build(config, reqwest::redirect::Policy::none())
+        Self::build(config, false)
     }
 
-    fn build(config: ClientConfig, redirects: reqwest::redirect::Policy) -> Result<Self, SDKError> {
+    fn build(config: ClientConfig, follow_redirects: bool) -> Result<Self, SDKError> {
         let base_url = config.base_url.trim();
         if base_url.is_empty() {
             return Err(SDKError::config("base_url is required"));
@@ -249,10 +316,7 @@ impl HttpClient {
             .map_err(|err| SDKError::config(format!("invalid base_url: {err}")))?;
 
         let timeout = Duration::from_millis(config.timeout_ms.unwrap_or(30_000));
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(redirects)
-            .build()
+        let client = build_client(timeout, POOL_IDLE_TIMEOUT, follow_redirects)
             .map_err(|err| SDKError::request(format!("failed to build http client: {err}")))?;
 
         let auth_header_raw = config
@@ -289,7 +353,12 @@ impl HttpClient {
         let client_version = config.client.as_ref().map(ClientIdentity::header).transpose()?;
 
         Ok(Self {
-            client,
+            pool: Arc::new(RwLock::new(ConnectionPool {
+                client,
+                idle_timeout: POOL_IDLE_TIMEOUT,
+            })),
+            timeout,
+            follow_redirects,
             base_url: parsed_base_url,
             auth: Arc::new(AuthState {
                 token: RwLock::new(config.auth_token),
@@ -334,6 +403,61 @@ impl HttpClient {
         Self {
             response_observer: Some(observer),
             ..self.clone()
+        }
+    }
+
+    /// How long the client keeps an idle connection now:
+    /// [`POOL_IDLE_TIMEOUT`], or half of the shortest idle timeout a server
+    /// has stated when that is less. Every clone of this client, and every
+    /// SDK made from one with a `with_` method, shares it.
+    pub fn pool_idle_timeout(&self) -> Duration {
+        self.pool
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .idle_timeout
+    }
+
+    /// The reqwest client of the current connection pool.
+    fn reqwest_client(&self) -> reqwest::Client {
+        self.pool
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .client
+            .clone()
+    }
+
+    /// Lowers the pool's idle time to half of the time the server states in
+    /// the `Keep-Alive: timeout=N` header of a response, so the client drops
+    /// an idle connection before the server closes it, with no setting on
+    /// the caller's side. The time only goes down: two servers behind one
+    /// name can state different times while a release rolls out, and the
+    /// shorter one is safe for both. The new pool has the client's timeout
+    /// and its redirect rule. A request in flight ends on the pool it
+    /// started on. HTTP/2 has no such header.
+    fn follow_keep_alive(&self, version: reqwest::Version, headers: &HeaderMap) {
+        if !matches!(version, reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11) {
+            return;
+        }
+        let Some(stated) = keep_alive_timeout(headers) else {
+            return;
+        };
+        let idle_timeout = stated / 2;
+        if idle_timeout >= self.pool_idle_timeout() {
+            return;
+        }
+        // A client that cannot be built leaves the current pool in use.
+        let Ok(client) = build_client(self.timeout, idle_timeout, self.follow_redirects) else {
+            return;
+        };
+        let mut pool = self
+            .pool
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if idle_timeout < pool.idle_timeout {
+            *pool = ConnectionPool {
+                client,
+                idle_timeout,
+            };
         }
     }
 
@@ -515,18 +639,21 @@ impl HttpClient {
     }
 
     /// Sends a request through the configured [`Transport`], or the
-    /// client's own `send` without one, and shows the response to the
-    /// response observer.
+    /// client's own `send` without one, follows the idle timeout the
+    /// response states, and shows the response to the response observer.
+    /// The transport is handed the reqwest client the request was built on,
+    /// the pool's at that time.
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, SDKError> {
         let response = match &self.transport {
             Some(transport) => {
-                let request = request.build().map_err(SDKError::from)?;
-                transport(self.client.clone(), request)
+                let (client, request) = request.build_split();
+                transport(client, request.map_err(SDKError::from)?)
                     .await
                     .map_err(SDKError::from)
             }
             None => request.send().await.map_err(SDKError::from),
         }?;
+        self.follow_keep_alive(response.version(), response.headers());
         if let Some(observer) = &self.response_observer {
             observer(response.status().as_u16(), response.headers());
         }
@@ -650,7 +777,7 @@ impl HttpClient {
         let endpoint_path = path.strip_prefix('/').unwrap_or(path);
         url.set_path(&format!("{base_path}/{endpoint_path}"));
 
-        let mut request = self.client.request(parsed_method, url);
+        let mut request = self.reqwest_client().request(parsed_method, url);
         if !query.is_empty() {
             request = request.query(query);
         }

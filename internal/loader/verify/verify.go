@@ -201,9 +201,10 @@ type Input struct {
 
 	// Database is the loaded schema of the API's database
 	// (ir.Schema.Database), which @behaviorOperations sets read their
-	// tables from (D103) and @tableOperation operations theirs (D106). The
-	// loader reads it for an API with such a set or operation and leaves
-	// it nil otherwise.
+	// tables from (D103), @tableOperation operations theirs (D106),
+	// @worker classes their @queue classes from (D53), and @deriver
+	// classes their Derived tables from (D146). The loader reads it for
+	// an API with any of those and leaves it nil otherwise.
 	Database *ir.Schema
 
 	// DependencySchemas holds the loaded schemas of the dependencies whose
@@ -349,9 +350,9 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSQLiteVersioned(schema, in, r)
 	checkGoFeatures(schema, in, r)
 	checkRustFeatures(schema, in, r)
-	checkWorkers(schema, r)
+	checkWorkers(schema, in, r)
 	checkBehaviorWorkers(schema, in, r)
-	checkDerivers(schema, r)
+	checkDerivers(schema, in, r)
 	checkMemoryStore(schema, in, r)
 	checkApps(schema, r)
 	checkEnvVarsTypes(schema, r)
@@ -377,6 +378,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSorts(schema, in, r)
 	checkFilters(schema, in, r)
 	checkTableOperations(schema, in, r)
+	checkMCPCollisions(schema, r)
 	checkSubscribable(schema, in, r)
 	checkVariants(schema, in, r)
 	if kind, ok := reg.Kind(string(schema.Kind)); ok && kind.Verify != nil {

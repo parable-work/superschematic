@@ -95,6 +95,68 @@ func TestRunLogsUncheckedDependencyTypes(t *testing.T) {
 	}
 }
 
+// TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting:
+// CheckDependencyOutputs reports missing dependency outputs.types.<lang>
+// switches (both for imported types and for TS/Rust API workers/derivers)
+// without requiring an OutputRoot or writing any files.
+func TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting(t *testing.T) {
+	schema, cfg, opts := loadDependencyTypesFixture(t, false)
+	outDir := opts.OutputRoot
+	opts.OutputRoot = ""
+	err := CheckDependencyOutputs(schema, cfg, opts)
+	want := "shop-orders generates Python and Rust types, which use shop-common's Python and Rust types; enable outputs.types.python and outputs.types.rust in shop-common\n" +
+		"shop-orders generates Python and Rust types, which use shop-db's Python and Rust types; enable outputs.types.python and outputs.types.rust in shop-db"
+	if err == nil || err.Error() != want {
+		t.Fatalf("CheckDependencyOutputs = %v, want %q", err, want)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("CheckDependencyOutputs wrote %v", entries)
+	}
+
+	// Enabling every language on dependencies passes cleanly.
+	schema, cfg, opts = loadDependencyTypesFixture(t, true)
+	opts.OutputRoot = ""
+	if err := CheckDependencyOutputs(schema, cfg, opts); err != nil {
+		t.Fatalf("CheckDependencyOutputs with all languages enabled: %v", err)
+	}
+
+	// TypeScript API with a worker whose DB lacks outputs.types.typescript.
+	tsAPI := ir.NewSchema("orders-ts-api", ir.SchemaKindAPI)
+	tsAPI.Dependencies = []ir.ServiceRef{{Name: "orders-db", Kind: ir.SchemaKindDB}}
+	tsAPI.Workers = []*ir.Worker{{Name: "HandleOrders", Queue: "OrderPlaced"}}
+	tsCfg := &schemaconfig.SchemaConfig{
+		Name: "orders-ts-api",
+		Kind: ir.SchemaKindAPI,
+		Outputs: map[string]any{
+			"types": map[string]any{"typescript": map[string]any{"enabled": true}},
+			"api":   map[string]any{"enabled": true, "language": "TYPESCRIPT"},
+		},
+	}
+	dbCfg := &schemaconfig.SchemaConfig{
+		Name: "orders-db",
+		Kind: ir.SchemaKindDB,
+		Outputs: map[string]any{
+			"types": map[string]any{"go": map[string]any{"enabled": true}},
+		},
+	}
+	err = CheckDependencyOutputs(tsAPI, tsCfg, Options{
+		Naming: naming.Default(),
+		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+			if name == "orders-db" {
+				return dbCfg, true
+			}
+			return nil, false
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "enable outputs.types.typescript in orders-db's config") {
+		t.Fatalf("CheckDependencyOutputs(TS worker) = %v, want outputs.types.typescript refusal", err)
+	}
+}
+
 // TypeDependencies is the check's view of what the type generators import;
 // each generator decides it on its own. Every dependency package a
 // generated manifest or module names must be one TypeDependencies reports,

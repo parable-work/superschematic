@@ -23,6 +23,9 @@ import (
 const (
 	stagingHyperdrive    = "a76a99bc342644deb02c38d66082262a"
 	productionHyperdrive = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	reportingHyperdrive  = "11223344556677889900aabbccddeeff"
+	embedHyperdrive      = "fedcba98765432100123456789abcdef"
+	coreHyperdrive       = "00112233445566778899aabbccddeeff"
 )
 
 var (
@@ -348,17 +351,23 @@ func TestHyperdriveRefusals(t *testing.T) {
 			code: stack.CodeInvalidSettings,
 			want: "settings of finances-db on platform cloudflare.hyperdrive",
 		},
-		"an identity store on D1": {
+		"invalid hyperdriveByAPI id": {
 			env: "Staging",
 			edit: func(s *ir.Stack, services []stack.Service) []stack.Service {
-				services = withMembers(services)
-				services[0].Dialects = []string{registry.SQLDialectPostgres, registry.SQLDialectSQLite}
-				services[0].Vectors = false
-				s.Environments[0].Settings[0] = &ir.DeployableSettings{Of: s.Environments[0].Settings[0].Of, Platform: cloudflare.D1Platform}
+				s.Environments[0].Settings[0].Values["hyperdriveByAPI"] = map[string]any{"finances-api": "not-32-hex"}
 				return services
 			},
-			code: stack.CodeUnrealizable,
-			want: "server finances-api serves finances-api, an API over the user model, which authenticates with the identity runtime (D50) over finances-db, and environment Staging places finances-db on cloudflare.d1, where platform cloudflare.workers runs none: a Worker's identity store runs on Postgres through Hyperdrive (D92), and no identity store runs on D1 (D50); list postgres first in the authDb's DB service, which puts it on cloudflare.hyperdrive",
+			code: stack.CodeInvalidSettings,
+			want: "settings of finances-db on platform cloudflare.hyperdrive",
+		},
+		"empty hyperdriveByAPI key": {
+			env: "Staging",
+			edit: func(s *ir.Stack, services []stack.Service) []stack.Service {
+				s.Environments[0].Settings[0].Values["hyperdriveByAPI"] = map[string]any{"": reportingHyperdrive}
+				return services
+			},
+			code: stack.CodeInvalidSettings,
+			want: "settings of finances-db on platform cloudflare.hyperdrive",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -402,5 +411,186 @@ func TestWorkersDrainAQueueOnD1(t *testing.T) {
 		}
 		node(t, env, from+".schedule")
 		node(t, env, from+".workflow")
+	}
+}
+
+// TestWorkersServeTheUserModelOverD1 (D92, #670): a server on Workers over an
+// authDb placed on D1 resolves cleanly, leaves its identity config unbound,
+// binds the D1 database, keeps nodejs_als alone at CompatibilityDate, and adds
+// nodejs_compat when compatibilityDate predates NodeModulesDate (while a
+// non-identity D1 Worker does not).
+func TestWorkersServeTheUserModelOverD1(t *testing.T) {
+	reg := assemble(t)
+	d1Stack := func(compatDate string) (*ir.Stack, []stack.Service) {
+		s := ledgerStack()
+		services := withMembers(ledgerServices())
+		services[0].Dialects = []string{registry.SQLDialectSQLite, registry.SQLDialectPostgres}
+		services[0].Vectors = false
+		s.Environments[0].Settings = s.Environments[0].Settings[1:]
+		if compatDate != "" {
+			s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+				Of:     stacktest.Of(financesAPI),
+				Values: map[string]any{"compatibilityDate": compatDate},
+			})
+		}
+		return s, services
+	}
+
+	s, services := d1Stack("")
+	env, errs := resolveOver(t, reg, s, services, "Staging")
+	if errs != nil {
+		t.Fatalf("D1 identity at default date: %v", errs)
+	}
+	server := env.Deployable("finances-api")
+	db := env.Deployable("finances-db")
+	if server == nil || server.Platform != cloudflare.Workers || db == nil || db.Platform != cloudflare.D1Platform {
+		t.Fatalf("finances-api = %+v, finances-db = %+v, want Workers over D1", server, db)
+	}
+	for _, b := range server.Bindings {
+		if b.IdentityOf != "" {
+			t.Errorf("finances-api binds its identity config %+v, want it unbound", b)
+		}
+	}
+	version := node(t, env, "finances-api.version")
+	if b := versionBindings(t, version)["FINANCES_DB_DATABASE"]; b == nil || b["type"] != "d1" {
+		t.Errorf("finances-api binds FINANCES_DB_DATABASE as %v, want a d1 binding", b)
+	}
+	if flags := version.Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als"}) && !reflect.DeepEqual(flags, []string{"nodejs_als"}) {
+		t.Errorf("D1 identity at %s names %v, want nodejs_als alone", cloudflare.CompatibilityDate, flags)
+	}
+
+	// Earlier than NodeModulesDate, the identity runtime needs nodejs_compat.
+	sOld, servicesOld := d1Stack("2026-06-01")
+	envOld, errs := resolveOver(t, reg, sOld, servicesOld, "Staging")
+	if errs != nil {
+		t.Fatalf("D1 identity at 2026-06-01: %v", errs)
+	}
+	if flags := node(t, envOld, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "nodejs_compat"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "nodejs_compat"}) {
+		t.Errorf("D1 identity at 2026-06-01 names %v, want nodejs_als and nodejs_compat", flags)
+	}
+
+	// Without identity, a D1 Worker at 2026-06-01 does not add nodejs_compat.
+	sPlain, _ := d1Stack("2026-06-01")
+	plainServices := ledgerServices()
+	plainServices[0].Dialects = []string{registry.SQLDialectSQLite, registry.SQLDialectPostgres}
+	plainServices[0].Vectors = false
+	envPlain, errs := resolveOver(t, reg, sPlain, plainServices, "Staging")
+	if errs != nil {
+		t.Fatalf("plain D1 at 2026-06-01: %v", errs)
+	}
+	if flags := node(t, envPlain, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als"}) && !reflect.DeepEqual(flags, []string{"nodejs_als"}) {
+		t.Errorf("plain D1 Worker at 2026-06-01 names %v, want nodejs_als alone", flags)
+	}
+}
+
+// TestHyperdrivePerAPIConfigs (D92, #670): hyperdriveByAPI lets each API or
+// deployable bind its own least-privilege Hyperdrive config, falling back to
+// hyperdrive, letting jobs and workers inherit their API's config or override
+// by deployable name, and refusing conflicting configs on a multi-API server
+// unless the server itself is mapped.
+func TestHyperdrivePerAPIConfigs(t *testing.T) {
+	reg := assemble(t)
+	reportingAPI := ir.ServiceRef{Name: "reporting-api", Kind: ir.SchemaKindAPI}
+	twoAPIServices := func() []stack.Service {
+		return append(ledgerServices(), stack.Service{
+			Name:         reportingAPI.Name,
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageTypeScript,
+			Dependencies: []ir.ServiceRef{financesDB},
+			Operations:   []stack.Operation{{Name: "Reports.summary"}},
+		})
+	}
+	twoAPIStack := func(dbSettings map[string]any, multiServer bool) *ir.Stack {
+		s := ledgerStack()
+		s.Deploy = append(s.Deploy, reportingAPI)
+		s.Environments[0].Settings[0].Values = dbSettings
+		if multiServer {
+			s.Deployables = []*ir.DeployableDecl{{
+				Name:   "Core",
+				Kind:   ir.DeployableServer,
+				Serves: []ir.ServiceRef{financesAPI, reportingAPI},
+			}}
+			s.Expose = []ir.DeployableRef{{Deployable: "Core"}}
+		}
+		return s
+	}
+
+	// Default fallback + per-API override + per-worker deployable override.
+	env, errs := resolveOver(t, reg, twoAPIStack(map[string]any{
+		"hyperdrive": stagingHyperdrive,
+		"hyperdriveByAPI": map[string]any{
+			"reporting-api":                 reportingHyperdrive,
+			"finances-api-embed-line-items": embedHyperdrive,
+		},
+	}, false), twoAPIServices(), "Staging")
+	if errs != nil {
+		t.Fatalf("per-API configs with default fallback: %v", errs)
+	}
+	for deployable, wantID := range map[string]string{
+		"finances-api":                      stagingHyperdrive,
+		"finances-api-sync-all-plaid-items": stagingHyperdrive,
+		"finances-api-sync-plaid-item":      stagingHyperdrive,
+		"finances-api-embed-line-items":     embedHyperdrive,
+		"reporting-api":                     reportingHyperdrive,
+	} {
+		bindings := versionBindings(t, node(t, env, deployable+".version"))
+		if got := bindings["FINANCES_DB_DATABASE"]["id"]; got != wantID {
+			t.Errorf("%s bound hyperdrive id %v, want %s", deployable, got, wantID)
+		}
+		if got := bindings["FINANCES_DB_DATABASE_HYPERDRIVE_CONFIG"]["text"]; got != wantID {
+			t.Errorf("%s bound FINANCES_DB_DATABASE_HYPERDRIVE_CONFIG %v, want %s", deployable, got, wantID)
+		}
+	}
+
+	// No default hyperdrive: jobs and workers inherit their API's config from hyperdriveByAPI.
+	envNoDefault, errs := resolveOver(t, reg, twoAPIStack(map[string]any{
+		"hyperdriveByAPI": map[string]any{
+			"finances-api":  stagingHyperdrive,
+			"reporting-api": reportingHyperdrive,
+		},
+	}, false), twoAPIServices(), "Staging")
+	if errs != nil {
+		t.Fatalf("hyperdriveByAPI without default: %v", errs)
+	}
+	for deployable, wantID := range map[string]string{
+		"finances-api":                      stagingHyperdrive,
+		"finances-api-sync-all-plaid-items": stagingHyperdrive,
+		"finances-api-sync-plaid-item":      stagingHyperdrive,
+		"finances-api-embed-line-items":     stagingHyperdrive,
+		"reporting-api":                     reportingHyperdrive,
+	} {
+		if got := versionBindings(t, node(t, envNoDefault, deployable+".version"))["FINANCES_DB_DATABASE"]["id"]; got != wantID {
+			t.Errorf("no-default %s bound %v, want %s", deployable, got, wantID)
+		}
+	}
+
+	// Missing caller when hyperdrive default is omitted is refused.
+	_, errs = resolveOver(t, reg, twoAPIStack(map[string]any{
+		"hyperdriveByAPI": map[string]any{"finances-api": stagingHyperdrive},
+	}, false), twoAPIServices(), "Staging")
+	refusedWith(t, errs, stack.CodeLowering, "hyperdriveByAPI does not name it and hyperdrive is unset")
+
+	// Multi-API server with conflicting per-API configs is refused unless the server is mapped.
+	_, errs = resolveOver(t, reg, twoAPIStack(map[string]any{
+		"hyperdrive": stagingHyperdrive,
+		"hyperdriveByAPI": map[string]any{
+			"reporting-api": reportingHyperdrive,
+		},
+	}, true), twoAPIServices(), "Staging")
+	refusedWith(t, errs, stack.CodeLowering, "conflicting Hyperdrive configs for server Core")
+
+	// Mapping the multi-API server explicitly in hyperdriveByAPI resolves cleanly.
+	envCore, errs := resolveOver(t, reg, twoAPIStack(map[string]any{
+		"hyperdrive": stagingHyperdrive,
+		"hyperdriveByAPI": map[string]any{
+			"reporting-api": reportingHyperdrive,
+			"Core":          coreHyperdrive,
+		},
+	}, true), twoAPIServices(), "Staging")
+	if errs != nil {
+		t.Fatalf("multi-API server override: %v", errs)
+	}
+	if got := versionBindings(t, node(t, envCore, "Core.version"))["FINANCES_DB_DATABASE"]["id"]; got != coreHyperdrive {
+		t.Errorf("Core bound %v, want %s", got, coreHyperdrive)
 	}
 }

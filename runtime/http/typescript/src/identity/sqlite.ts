@@ -1,6 +1,16 @@
 import type { SqlDatabase } from '../d1.js';
-import { inSqliteTurn } from '../orm-sqlite.js';
-import { SqlIdentityStore, driveAsync, driveSync, type SqlParam, type SqlRow, type SqlRunner, type SqlWork } from './sqlstore.js';
+import { D1_NO_TRANSACTIONS, inSqliteTurn } from '../orm-sqlite.js';
+import {
+  SqlIdentityStore,
+  driveAsync,
+  driveSync,
+  type SqlBatchResult,
+  type SqlParam,
+  type SqlRow,
+  type SqlRunner,
+  type SqlStatement,
+  type SqlWork,
+} from './sqlstore.js';
 
 /*
 The identity store's SQLite binding. It reaches SQLite through
@@ -22,9 +32,13 @@ file (openSqlite, openNodeSqlite), the one a server's repositories run on
 (D116): each operation awaits its statements in the file's turn
 (inSqliteTurn, the turns the repositories' pool takes, D182), its
 transaction too, so it never meets a transaction of the repositories open
-on the same connection. A D1 binding has no
-interactive transaction, and an operation's transaction reads before it
-writes, so no store runs over one.
+on the same connection.
+
+d1IdentityStore is the store over a Cloudflare D1 binding (D92): D1 rejects
+interactive transactions (BEGIN/COMMIT/ROLLBACK) and provides atomicity
+through db.batch([...]) alone, so d1Runner exposes batch(...) and rejects
+interactive run(..., true) calls, letting SqlIdentityStore and SqlOAuthStore
+execute every transactional mutation as one atomic D1 batch.
 */
 
 /** A value bound to a placeholder or read from a column. */
@@ -173,4 +187,43 @@ export function sqlDatabaseRunner(db: SqlDatabase): SqlRunner {
  */
 export function sqlDatabaseIdentityStore(db: SqlDatabase, descriptor: string | unknown): SqlIdentityStore {
   return new SqlIdentityStore(sqlDatabaseRunner(db), descriptor);
+}
+
+/**
+ * The SqlRunner over a Cloudflare D1 binding (D92): never issues BEGIN,
+ * COMMIT or ROLLBACK, rejects interactive run(..., true) calls, and executes
+ * multi-statement mutations atomically through db.batch([...]).
+ */
+export function d1Runner(db: SqlDatabase): SqlRunner {
+  const execute = async (statement: SqlStatement): Promise<SqlRow[] | number> => {
+    const { results, meta } = await db
+      .prepare(statement.sql)
+      .bind(...statement.params)
+      .all<SqlRow>();
+    return statement.kind === 'rows' ? results : Number(meta.changes);
+  };
+  return {
+    dialect: 'sqlite',
+    run<T>(work: () => SqlWork<T>, transaction: boolean): Promise<T> {
+      if (transaction) return Promise.reject(new Error(D1_NO_TRANSACTIONS));
+      return inSqliteTurn(db, () => driveAsync(work(), execute));
+    },
+    batch(statements: readonly SqlStatement[]): Promise<SqlBatchResult[]> {
+      if (statements.length === 0) return Promise.resolve([]);
+      return inSqliteTurn(db, async () => {
+        const prepared = statements.map(statement => db.prepare(statement.sql).bind(...statement.params));
+        const results = await db.batch<SqlRow>(prepared);
+        return results.map(result => ({ rows: result.results, changes: Number(result.meta.changes) }));
+      });
+    },
+  };
+}
+
+/**
+ * The identity store over db, a Cloudflare D1 binding holding the schema's
+ * tables (D92). Every transactional operation runs as one atomic db.batch
+ * with no interactive BEGIN/COMMIT statements.
+ */
+export function d1IdentityStore(db: SqlDatabase, descriptor: string | unknown): SqlIdentityStore {
+  return new SqlIdentityStore(d1Runner(db), descriptor);
 }

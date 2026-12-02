@@ -59,7 +59,7 @@ func queues(t *testing.T, reg *registry.Registry) registry.QueueRunner {
 
 // TestQueueOperationOnTheOrigin: a queue operation on finances-db reads its
 // Hyperdrive config through Cloudflare's API, finds it reaches the
-// database, host, port and user of the connection string the shell holds,
+// database, host and port of the connection string the shell holds,
 // and runs superschematic-migrate queue on the document, the connection
 // string in DATABASE_URL alone, and returns what the runner printed. The
 // log says where it ran and holds neither the result, whose messages may
@@ -106,19 +106,26 @@ func TestQueueOperationOnTheOrigin(t *testing.T) {
 	if _, err := queues(t, f.reg).RunQueue(context.Background(), f.queueRequest(t, "Staging", plaidDead)); err != nil || len(f.runs) != 1 {
 		t.Errorf("a queue operation through a config that caches reads = %v, %d runs", err, len(f.runs))
 	}
+
+	// A separate origin user (such as a migrator/operator role) passes when host, port and database match.
+	f.runs = nil
+	f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "app"
+	if _, err := queues(t, f.reg).RunQueue(context.Background(), f.queueRequest(t, "Staging", plaidDead)); err != nil || len(f.runs) != 1 {
+		t.Errorf("a queue operation with a separate origin user = %v, %d runs", err, len(f.runs))
+	}
 }
 
 // TestQueueOperationOnTheOriginRefusals: the runner refuses, before it runs
 // anything, an origin the shell does not hold, naming the variable and the
 // config its value must match, one that is no postgres:// connection
 // string, a Hyperdrive config the account does not hold, and one that
-// reaches another database, user, host or port than the variable. A
+// reaches another database, host or port than the variable. A
 // runner's refusal comes back as its own line, with where it ran, and a
 // queue on D1 is refused.
 func TestQueueOperationOnTheOriginRefusals(t *testing.T) {
 	mismatch := func(reached string) string {
 		return "cloudflare: database finances-db's Hyperdrive config " + stagingHyperdrive + " reaches " + reached +
-			", and HYPERDRIVE_ORIGIN_FINANCES_DB reaches database finances of db.example.com:5432 as finances: stack queue would read and change the queues of one database while its Workers drain another's; point the config or the variable at the same database, as the same user"
+			", and HYPERDRIVE_ORIGIN_FINANCES_DB reaches database finances of db.example.com:5432 as finances: stack queue would read and change the queues of one database while its Workers drain another's; point the config or the variable at the same database"
 	}
 	for name, tc := range map[string]struct {
 		edit func(*originFixture)
@@ -126,7 +133,7 @@ func TestQueueOperationOnTheOriginRefusals(t *testing.T) {
 	}{
 		"no origin": {
 			edit: func(f *originFixture) { delete(f.shell, cloudflare.OriginEnv("finances-db")) },
-			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port, database and user of its Hyperdrive config, " + stagingHyperdrive,
+			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port and database of its Hyperdrive config, " + stagingHyperdrive,
 		},
 		"no connection string": {
 			edit: func(f *originFixture) { f.shell[cloudflare.OriginEnv("finances-db")] = "finances.example.com" },
@@ -139,10 +146,6 @@ func TestQueueOperationOnTheOriginRefusals(t *testing.T) {
 		"another database": {
 			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.Database = "finances_old" },
 			want: mismatch("database finances_old of db.example.com:5432 as finances"),
-		},
-		"another user": {
-			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.User = "app" },
-			want: mismatch("database finances of db.example.com:5432 as app"),
 		},
 		"another host": {
 			edit: func(f *originFixture) { f.cloud.hyperdrive[stagingHyperdrive].Origin.Host = "replica.example.com" },
