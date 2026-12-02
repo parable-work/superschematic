@@ -238,6 +238,7 @@ CREATE TABLE recipe_committed_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_recipe_committed_queue_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
@@ -257,6 +258,7 @@ CREATE TABLE recipe_published_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_recipe_published_queue_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)

@@ -154,6 +154,12 @@ impl JsonLines {
         self.now = Arc::new(now);
         self
     }
+
+    /// The minimum level this layer records.
+    #[cfg(feature = "otel")]
+    pub(crate) fn level(&self) -> LevelFilter {
+        self.level
+    }
 }
 
 impl fmt::Debug for JsonLines {
@@ -307,6 +313,15 @@ where
         for (name, value) in own {
             set(&mut fields, &name, value);
         }
+        #[cfg(feature = "otel")]
+        if let Some((trace_id, span_id)) = active_trace_context() {
+            if !fields.iter().any(|(name, _)| name == "trace_id") {
+                set(&mut fields, "trace_id", Value::from(trace_id));
+            }
+            if !fields.iter().any(|(name, _)| name == "span_id") {
+                set(&mut fields, "span_id", Value::from(span_id));
+            }
+        }
         let msg = msg.unwrap_or_default();
         let head = [
             ("level", Value::from(level_name(*event.metadata().level()))),
@@ -331,6 +346,17 @@ where
         line.push('}');
         (self.write)(&line);
     }
+}
+
+#[cfg(feature = "otel")]
+fn active_trace_context() -> Option<(String, String)> {
+    use opentelemetry::trace::TraceContextExt as _;
+    opentelemetry::Context::map_current(|cx| {
+        let span = cx.span();
+        let sc = span.span_context();
+        sc.is_valid()
+            .then(|| (sc.trace_id().to_string(), sc.span_id().to_string()))
+    })
 }
 
 fn level_name(level: Level) -> &'static str {

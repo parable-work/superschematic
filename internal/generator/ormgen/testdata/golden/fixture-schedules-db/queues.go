@@ -121,6 +121,10 @@ func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string
 		columns = append([]string{"due_at"}, columns...)
 		values = append([]any{delay.Seconds()}, values...)
 	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
+	}
 	sql := t.statements.insert + " DEFAULT VALUES"
 	if len(columns) > 0 {
 		placeholders := make([]string, len(columns))
@@ -186,6 +190,27 @@ func wakeQueue(queue string) {
 		}
 		(*f)(queue)
 	}
+}
+
+// traceparentFromContext is what TraceparentFromContext last gave, or nil.
+var traceparentFromContext atomic.Pointer[func(context.Context) string]
+
+// TraceparentFromContext registers the hook that extracts a W3C traceparent
+// from the enqueue context so claimed queue messages can continue the trace
+// without importing OpenTelemetry into the generated ORM package.
+func TraceparentFromContext(f func(context.Context) string) {
+	if f == nil {
+		traceparentFromContext.Store(nil)
+		return
+	}
+	traceparentFromContext.Store(&f)
+}
+
+func enqueueTraceparent(ctx context.Context) string {
+	if f := traceparentFromContext.Load(); f != nil {
+		return (*f)(ctx)
+	}
+	return ""
 }
 
 // slot takes one of slots locks named for the table, the first that is
@@ -358,7 +383,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE problem_change_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after", q.traceparent`,
 		complete: `DELETE FROM problem_change_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE problem_change_queue SET
@@ -442,12 +467,14 @@ func (db *Database) ProblemChangeQueue() *ProblemChangeQueue {
 }
 
 // ProblemChangeClaim is a claimed message of ProblemChange: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type ProblemChangeClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.ProblemChange
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.ProblemChange
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -460,8 +487,12 @@ func (q *ProblemChangeQueue) Claim(ctx context.Context, n int, lease time.Durati
 		msg := &claim.Message
 		var tempBefore []byte
 		var tempAfter []byte
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.Write, &msg.At, &tempBefore, &tempAfter); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.Write, &msg.At, &tempBefore, &tempAfter, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if len(tempBefore) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempBefore, &msg.Before); err != nil {
@@ -556,7 +587,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE problem_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
 		complete: `DELETE FROM problem_deadline_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE problem_deadline_queue SET
@@ -634,12 +665,14 @@ func (db *Database) ProblemDeadlineQueue() *ProblemDeadlineQueue {
 }
 
 // ProblemDeadlineClaim is a claimed message of ProblemDeadline: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type ProblemDeadlineClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.ProblemDeadline
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.ProblemDeadline
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -651,8 +684,12 @@ func (q *ProblemDeadlineQueue) Claim(ctx context.Context, n int, lease time.Dura
 		var claim ProblemDeadlineClaim
 		msg := &claim.Message
 		var tempPayload []byte
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.UseId, &msg.Name, &msg.At, &tempPayload); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.UseId, &msg.Name, &msg.At, &tempPayload, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if len(tempPayload) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempPayload, &msg.Payload); err != nil {
@@ -744,7 +781,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE problem_event_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q.kind, q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q.kind, q.at, q.payload, q.traceparent`,
 		complete: `DELETE FROM problem_event_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE problem_event_queue SET
@@ -822,12 +859,14 @@ func (db *Database) ProblemEventQueue() *ProblemEventQueue {
 }
 
 // ProblemEventClaim is a claimed message of ProblemEvent: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type ProblemEventClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.ProblemEvent
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.ProblemEvent
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -839,8 +878,12 @@ func (q *ProblemEventQueue) Claim(ctx context.Context, n int, lease time.Duratio
 		var claim ProblemEventClaim
 		msg := &claim.Message
 		var tempPayload []byte
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.UseId, &msg.Kind, &msg.At, &tempPayload); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.RowKey, &msg.UseId, &msg.Kind, &msg.At, &tempPayload, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if len(tempPayload) > 0 {
 			if err := unmarshalGenericJSONFieldValue(tempPayload, &msg.Payload); err != nil {

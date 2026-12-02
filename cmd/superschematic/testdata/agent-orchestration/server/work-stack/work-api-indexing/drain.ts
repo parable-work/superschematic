@@ -183,6 +183,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
             id: claim.id,
             token: claim.token,
             attempt: claim.attempt,
+            ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
             handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workApiApi.indexSearchMessage(workApiDeps, claim.message, workApiRuntimeOptions)),
           })),
         extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),

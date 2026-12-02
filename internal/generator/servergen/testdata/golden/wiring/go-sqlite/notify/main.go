@@ -68,12 +68,13 @@ func run(logger *zap.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// Trace export, on when the environment names an OTLP endpoint (D67).
+	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "workflow-notify", Stack: "workflow-stack", Kind: "worker", Logger: logger})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
 	defer stopTelemetry()
+	logger = telemetry.WrapLogger(logger)
 
 	fixtureWorkflowApiConfig, err := fixtureworkflowapi.LoadEnvConfig()
 	if err != nil {

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
-  "hash": "2faf525df8cf1a997ab7cef154af5a4800c6a81d6a5075ecf1d5d62823aab6c7",
+  "hash": "f66ecc102f50a3bfe040ea318191f16289db102d9e988fa5c71cdb2d0a0dba10",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_change_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
+        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  traceparent TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_change_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_change_queue IS 'The writes of Product''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).'"
       ],
       "subject": "table/product_change_queue",
@@ -20,7 +20,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_deadline_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_deadline_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_deadline_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
+        "CREATE TABLE product_deadline_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  traceparent TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_deadline_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_deadline_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_deadline_queue IS 'The deadlines Product''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).'"
       ],
       "subject": "table/product_deadline_queue",
@@ -208,7 +208,7 @@
       "transactional": true
     }
   ],
-  "to": "714141f486eca41f9a003e6e50c473daf0108c2e10c15c56f5d8a920ee9f606b",
+  "to": "e462b9df63b25e9c535c4c44b771580d39cf1316f97f3a2a3c8d6ff6b0afb83d",
   "toModel": null,
   "version": 1
 }

@@ -143,7 +143,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE invoice_change_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after", q.traceparent`,
     complete: `DELETE FROM invoice_change_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE invoice_change_queue SET
@@ -207,7 +207,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE invoice_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
     complete: `DELETE FROM invoice_deadline_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE invoice_deadline_queue SET
@@ -273,7 +273,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE ticket_change_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after"`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.write, q.at, q.before, q."after", q.traceparent`,
     complete: `DELETE FROM ticket_change_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE ticket_change_queue SET
@@ -337,7 +337,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE ticket_deadline_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.row_key, q.use_id, q."name", q.at, q.payload, q.traceparent`,
     complete: `DELETE FROM ticket_deadline_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE ticket_deadline_queue SET

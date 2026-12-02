@@ -448,13 +448,24 @@ impl fmt::Debug for Slot {
 }
 
 /// A claimed message: its ID, the token of the claim, which attempt this
-/// is, from 1, and the message.
+/// is, from 1, optional W3C traceparent captured at enqueue, and the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim<M> {
     pub id: String,
     pub token: String,
     pub attempt: u32,
+    pub traceparent: Option<String>,
     pub message: M,
+}
+
+#[cfg(all(feature = "otel", any(feature = "postgres", feature = "sqlite")))]
+pub(crate) fn current_traceparent() -> Option<String> {
+    crate::telemetry::current_traceparent()
+}
+
+#[cfg(all(not(feature = "otel"), any(feature = "postgres", feature = "sqlite")))]
+pub(crate) fn current_traceparent() -> Option<String> {
+    None
 }
 
 /// What an enqueue ends with after its VALUES: a space and the queue's
@@ -591,11 +602,13 @@ where
             }
         }
     }
-    let sql = if fields.is_empty() && due.is_none() {
+    let traceparent = current_traceparent();
+    let tp_count = usize::from(traceparent.is_some());
+    let sql = if fields.is_empty() && due.is_none() && traceparent.is_none() {
         format!("{} DEFAULT VALUES", queue.statements.insert)
     } else {
-        let mut columns: Vec<&str> = Vec::with_capacity(fields.len() + offset);
-        let mut placeholders: Vec<String> = Vec::with_capacity(fields.len() + offset);
+        let mut columns: Vec<&str> = Vec::with_capacity(fields.len() + offset + tp_count);
+        let mut placeholders: Vec<String> = Vec::with_capacity(fields.len() + offset + tp_count);
         if let Some(due) = due {
             columns.push("due_at");
             placeholders.push(due.to_owned());
@@ -603,6 +616,10 @@ where
         for (i, (field, _)) in fields.iter().enumerate() {
             columns.push(field.column.as_str());
             placeholders.push(format!("${}", i + 1 + offset));
+        }
+        if traceparent.is_some() {
+            columns.push("traceparent");
+            placeholders.push(format!("${}", fields.len() + 1 + offset));
         }
         format!(
             "{} ({}) VALUES ({}){}",
@@ -616,15 +633,16 @@ where
         .prepare_cached(&sql)
         .await
         .map_err(|err| QueueError::failed(&context(), &err))?;
-    if statement.params().len() != fields.len() + offset {
+    let expected = fields.len() + offset + tp_count;
+    if statement.params().len() != expected {
         return Err(QueueError::Failed(format!(
             "{}: the insert takes {} values, and the message sets {}",
             context(),
             statement.params().len(),
-            fields.len() + offset
+            expected
         )));
     }
-    let mut params = Vec::with_capacity(fields.len() + offset);
+    let mut params = Vec::with_capacity(expected);
     if due.is_some() {
         params.push(Text::of(delay.as_secs_f64()));
     }
@@ -633,6 +651,9 @@ where
             QueueError::Failed(format!("{}: field {}: {err}", context(), field.name))
         })?;
         params.push(Text(text));
+    }
+    if let Some(tp) = traceparent {
+        params.push(Text(Some(tp)));
     }
     let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
     client
@@ -789,10 +810,19 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
         }
         let message = serde_json::from_value(Value::Object(members))
             .map_err(|err| message_error(err.to_string()))?;
+        let tp_idx = 3 + self.definition.fields.len();
+        let traceparent = if row.len() > tp_idx {
+            row.try_get::<_, Option<String>>(tp_idx)
+                .map_err(read)?
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         Ok(Claim {
             attempt: u32::try_from(attempt).unwrap_or(0),
             id,
             token,
+            traceparent,
             message,
         })
     }

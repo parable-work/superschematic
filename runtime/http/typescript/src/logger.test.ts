@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createLogger, type LoggerOptions } from './index';
+import { setLogRecordSink, setLogTraceContextReader, withoutLogSink, type LogSinkRecord } from './logger.js';
 
 const NOW = Date.UTC(2026, 9, 7, 12, 30, 0, 250);
 
@@ -68,5 +69,36 @@ describe('createLogger', () => {
     }
     expect(seen).toHaveLength(1);
     expect(JSON.parse(seen[0] as string)).toMatchObject({ level: 'info', msg: 'hello' });
+  });
+
+  test('appends active trace_id and span_id and forwards to registered log sink unless suppressed', () => {
+    const { lines, options } = capture();
+    const records: LogSinkRecord[] = [];
+    setLogTraceContextReader(() => ({ traceId: '4bf92f3577b34da6a3ce929d0e0e4736', spanId: '00f067aa0ba902b7' }));
+    setLogRecordSink(record => records.push(record));
+    try {
+      const logger = createLogger({ service: 'storefront' }, options);
+      logger.info('request handled', { orderId: '42' });
+      withoutLogSink(() => logger.warn('suppressed warning', { detail: 'internal' }));
+    } finally {
+      setLogRecordSink(undefined);
+      setLogTraceContextReader(undefined);
+    }
+    expect(JSON.parse(lines[0]!)).toEqual({
+      level: 'info',
+      time: '2026-10-07T12:30:00.250Z',
+      msg: 'request handled',
+      service: 'storefront',
+      orderId: '42',
+      trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+      span_id: '00f067aa0ba902b7',
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toEqual({
+      level: 'info',
+      timeMs: NOW,
+      msg: 'request handled',
+      fields: { service: 'storefront', orderId: '42' },
+    });
   });
 });

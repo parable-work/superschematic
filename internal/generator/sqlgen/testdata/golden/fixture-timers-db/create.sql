@@ -77,6 +77,7 @@ CREATE TABLE invoice_change_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_invoice_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -97,6 +98,7 @@ CREATE TABLE invoice_deadline_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_invoice_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -117,6 +119,7 @@ CREATE TABLE ticket_change_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_ticket_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -137,6 +140,7 @@ CREATE TABLE ticket_deadline_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_ticket_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)

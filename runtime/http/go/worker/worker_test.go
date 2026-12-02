@@ -11,6 +11,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -540,5 +541,74 @@ func TestRunReleasesAClaimInFlightAtAStop(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.claimed != 1 || fmt.Sprint(f.released) != "[late]" {
 		t.Fatalf("claimed %d, released %v; want the claim answered and its message released", f.claimed, f.released)
+	}
+}
+
+// TestMessageContinuesEnqueuerTrace: when a claimed message carries a W3C
+// traceparent, its consumer span continues the enqueuer's trace and logs
+// carry the message span's W3C hex trace_id and span_id.
+func TestMessageContinuesEnqueuerTrace(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	}()
+
+	const parentTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const parentSpan = "00f067aa0ba902b7"
+
+	f := newFake()
+	f.mu.Lock()
+	f.ready = append(f.ready, Message{
+		ID:          "traced-1",
+		Token:       "token-traced-1",
+		Attempt:     1,
+		Traceparent: "00-" + parentTrace + "-" + parentSpan + "-01",
+		Handle:      func(context.Context) error { return nil },
+	})
+	f.mu.Unlock()
+
+	core, logs := observer.New(zap.InfoLevel)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- Run(ctx, f.queue(time.Minute), Options{Concurrency: 1, Idle: 5 * time.Millisecond, Logger: zap.New(core)})
+	}()
+	waitFor(t, "traced message handled", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.completed) == 1
+	})
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+
+	spans := exporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+	s := spans[0]
+	if s.SpanContext.TraceID().String() != parentTrace {
+		t.Errorf("span trace_id = %s, want %s", s.SpanContext.TraceID(), parentTrace)
+	}
+	if s.Parent.SpanID().String() != parentSpan {
+		t.Errorf("span parent_span_id = %s, want %s", s.Parent.SpanID(), parentSpan)
+	}
+
+	handled := logs.FilterMessage("message handled").All()
+	if len(handled) != 1 {
+		t.Fatalf("got %d 'message handled' logs, want 1", len(handled))
+	}
+	if got := handled[0].ContextMap()["trace_id"]; got != parentTrace {
+		t.Errorf("log trace_id = %v, want %s", got, parentTrace)
+	}
+	if got := handled[0].ContextMap()["span_id"]; got != s.SpanContext.SpanID().String() {
+		t.Errorf("log span_id = %v, want %s", got, s.SpanContext.SpanID())
 	}
 }

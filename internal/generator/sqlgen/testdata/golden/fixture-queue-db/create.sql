@@ -47,6 +47,7 @@ CREATE TABLE order_changed_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_order_changed_queue_priority CHECK (priority IN ('low', 'high'))
@@ -70,6 +71,7 @@ CREATE TABLE order_placed_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_order_placed_queue_priority CHECK (priority IN ('low', 'high')),
@@ -88,6 +90,7 @@ CREATE TABLE ping_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
@@ -104,6 +107,7 @@ CREATE TABLE stock_checked_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_stock_checked_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
@@ -123,6 +127,7 @@ CREATE TABLE stock_moved_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_stock_moved_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
@@ -143,6 +148,7 @@ CREATE TABLE sync_requested_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
@@ -228,13 +234,13 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.product_id IS NOT NULL THEN
       INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (OLD.order_id, OLD.id, 'low')
-        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();
+        ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
     END IF;
     RETURN NULL;
   END IF;
   IF NEW.product_id IS NOT NULL THEN
     INSERT INTO order_changed_queue (order_id, line_id, priority) VALUES (NEW.order_id, NEW.id, 'low')
-      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();
+      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();
   END IF;
   RETURN NULL;
 END;

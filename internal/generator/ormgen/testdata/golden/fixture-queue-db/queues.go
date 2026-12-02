@@ -123,6 +123,10 @@ func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string
 		columns = append([]string{"due_at"}, columns...)
 		values = append([]any{delay.Seconds()}, values...)
 	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
+	}
 	sql := t.statements.insert + " DEFAULT VALUES"
 	if len(columns) > 0 {
 		placeholders := make([]string, len(columns))
@@ -188,6 +192,27 @@ func wakeQueue(queue string) {
 		}
 		(*f)(queue)
 	}
+}
+
+// traceparentFromContext is what TraceparentFromContext last gave, or nil.
+var traceparentFromContext atomic.Pointer[func(context.Context) string]
+
+// TraceparentFromContext registers the hook that extracts a W3C traceparent
+// from the enqueue context so claimed queue messages can continue the trace
+// without importing OpenTelemetry into the generated ORM package.
+func TraceparentFromContext(f func(context.Context) string) {
+	if f == nil {
+		traceparentFromContext.Store(nil)
+		return
+	}
+	traceparentFromContext.Store(&f)
+}
+
+func enqueueTraceparent(ctx context.Context) string {
+	if f := traceparentFromContext.Load(); f != nil {
+		return (*f)(ctx)
+	}
+	return ""
 }
 
 // slot takes one of slots locks named for the table, the first that is
@@ -345,7 +370,7 @@ var orderChangedQueue = queueTable{
 	statements: queueStatements{
 		insert:   `INSERT INTO order_changed_queue`,
 		dueIn:    `clock_timestamp() + make_interval(secs => $1)`,
-		conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()`,
+		conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()`,
 		expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
 WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
@@ -361,7 +386,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE order_changed_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.line_id, q.priority`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.line_id, q.priority, q.traceparent`,
 		complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE order_changed_queue SET
@@ -440,12 +465,14 @@ func (db *Database) OrderChangedQueue() *OrderChangedQueue {
 }
 
 // OrderChangedClaim is a claimed message of OrderChanged: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type OrderChangedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.OrderChanged
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.OrderChanged
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -457,8 +484,12 @@ func (q *OrderChangedQueue) Claim(ctx context.Context, n int, lease time.Duratio
 		var claim OrderChangedClaim
 		msg := &claim.Message
 		var tempLineId *types.IdentityUUID
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.OrderId, &tempLineId, &msg.Priority); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.OrderId, &tempLineId, &msg.Priority, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempLineId != nil {
 			msg.LineId = tempLineId
@@ -545,7 +576,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE order_placed_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.placed_at, q.priority, q.quantity, q.note, q.ship_to, q.tags`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.placed_at, q.priority, q.quantity, q.note, q.ship_to, q.tags, q.traceparent`,
 		complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE order_placed_queue SET
@@ -637,12 +668,14 @@ func (db *Database) OrderPlacedQueue() *OrderPlacedQueue {
 }
 
 // OrderPlacedClaim is a claimed message of OrderPlaced: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type OrderPlacedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.OrderPlaced
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.OrderPlaced
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -656,8 +689,12 @@ func (q *OrderPlacedQueue) Claim(ctx context.Context, n int, lease time.Duration
 		var tempNote sql.NullString
 		var tempShipTo []byte
 		var tempTags []*string
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.OrderId, &msg.PlacedAt, &msg.Priority, &msg.Quantity, &tempNote, &tempShipTo, &tempTags); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.OrderId, &msg.PlacedAt, &msg.Priority, &msg.Quantity, &tempNote, &tempShipTo, &tempTags, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempNote.Valid {
 			msg.Note = tempNote.String
@@ -752,7 +789,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE ping_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.sent_at`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.sent_at, q.traceparent`,
 		complete: `DELETE FROM ping_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE ping_queue SET
@@ -818,12 +855,14 @@ func (db *Database) PingQueue() *PingQueue {
 }
 
 // PingClaim is a claimed message of Ping: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type PingClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.Ping
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.Ping
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -835,8 +874,12 @@ func (q *PingQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]Pi
 		var claim PingClaim
 		msg := &claim.Message
 		var tempSentAt *types.TemporalDateTime
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &tempSentAt); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &tempSentAt, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempSentAt != nil {
 			msg.SentAt = tempSentAt
@@ -925,7 +968,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE stock_checked_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.sku, q.quantity`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.sku, q.quantity, q.traceparent`,
 		complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE stock_checked_queue SET
@@ -995,12 +1038,14 @@ func (db *Database) StockCheckedQueue() *StockCheckedQueue {
 }
 
 // StockCheckedClaim is a claimed message of StockChecked: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type StockCheckedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.StockChecked
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.StockChecked
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -1011,8 +1056,12 @@ func (q *StockCheckedQueue) Claim(ctx context.Context, n int, lease time.Duratio
 	err := stockCheckedQueue.claim(ctx, q.pool, n, lease, func(rows pgx.Rows) error {
 		var claim StockCheckedClaim
 		msg := &claim.Message
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Sku, &msg.Quantity); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Sku, &msg.Quantity, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		claims = append(claims, claim)
 		return nil
@@ -1083,7 +1132,7 @@ var stockMovedQueue = queueTable{
 	statements: queueStatements{
 		insert:   `INSERT INTO stock_moved_queue`,
 		dueIn:    `clock_timestamp() + make_interval(secs => $1)`,
-		conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()`,
+		conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()`,
 		expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
 WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
@@ -1099,7 +1148,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE stock_moved_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.warehouse, q.sku, q.quantity`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.warehouse, q.sku, q.quantity, q.traceparent`,
 		complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE stock_moved_queue SET
@@ -1173,12 +1222,14 @@ func (db *Database) StockMovedQueue() *StockMovedQueue {
 }
 
 // StockMovedClaim is a claimed message of StockMoved: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type StockMovedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.StockMoved
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.StockMoved
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -1189,8 +1240,12 @@ func (q *StockMovedQueue) Claim(ctx context.Context, n int, lease time.Duration)
 	err := stockMovedQueue.claim(ctx, q.pool, n, lease, func(rows pgx.Rows) error {
 		var claim StockMovedClaim
 		msg := &claim.Message
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Warehouse, &msg.Sku, &msg.Quantity); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.Warehouse, &msg.Sku, &msg.Quantity, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		claims = append(claims, claim)
 		return nil
@@ -1276,7 +1331,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE sync_requested_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.account_id, q.reason`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.account_id, q.reason, q.traceparent`,
 		complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
 		fail: `UPDATE sync_requested_queue SET
@@ -1345,12 +1400,14 @@ func (db *Database) SyncRequestedQueue() *SyncRequestedQueue {
 }
 
 // SyncRequestedClaim is a claimed message of SyncRequested: its ID, the token of
-// the claim, which attempt this is, from 1, and the message.
+// the claim, which attempt this is, from 1, optional W3C traceparent, and
+// the message.
 type SyncRequestedClaim struct {
-	ID      string
-	Token   string
-	Attempt int
-	Message types.SyncRequested
+	ID          string
+	Token       string
+	Attempt     int
+	Traceparent string
+	Message     types.SyncRequested
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -1362,8 +1419,12 @@ func (q *SyncRequestedQueue) Claim(ctx context.Context, n int, lease time.Durati
 		var claim SyncRequestedClaim
 		msg := &claim.Message
 		var tempReason sql.NullString
-		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.AccountId, &tempReason); err != nil {
+		var traceparent *string
+		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt, &msg.AccountId, &tempReason, &traceparent); err != nil {
 			return err
+		}
+		if traceparent != nil {
+			claim.Traceparent = *traceparent
 		}
 		if tempReason.Valid {
 			msg.Reason = tempReason.String

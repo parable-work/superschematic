@@ -565,6 +565,7 @@ impl<Q: WorkerQueue> WorkerQueue for SelfCompleting<Q> {
                 id: claim.id,
                 token: claim.token,
                 attempt: claim.attempt,
+                traceparent: claim.traceparent,
             })
             .collect())
     }
@@ -932,6 +933,7 @@ where
             let claims = match claimed {
                 Ok(claims) => claims,
                 Err(err) => {
+                    record_claim(self.queue.name(), 1, "error");
                     let since = *failing_since.get_or_insert_with(Instant::now);
                     if !self.claim_failed(&err, since, wait, stop).await? {
                         return Ok(());
@@ -943,6 +945,9 @@ where
             wait = self.options.idle;
             failing_since = None;
             let found = claims.len();
+            if found > 0 {
+                record_claim(self.queue.name(), found as u64, "ok");
+            }
             for claim in claims {
                 self.start(claim);
             }
@@ -1098,6 +1103,7 @@ where
             id,
             token,
             attempt,
+            traceparent,
             message,
         } = claim;
         self.running().insert(
@@ -1115,7 +1121,7 @@ where
         let key = token.clone();
         let task = self.tracker.spawn(
             async move {
-                let span = message_span(worker.queue.name(), &id, attempt);
+                let span = message_span(worker.queue.name(), &id, attempt, traceparent.as_deref());
                 let outcome = tokio::select! {
                     outcome = worker.handle(message).instrument(span.clone()) => outcome,
                     never = worker.extend(&id, &token, attempt) => match never {},
@@ -1183,6 +1189,11 @@ where
             );
             return;
         }
+        record_process_duration(
+            self.queue.name(),
+            took,
+            if outcome.is_ok() { "ok" } else { "error" },
+        );
         match outcome {
             Ok(()) => self.complete(id, token, attempt, took).await,
             Err(cause) => self.fail(id, token, attempt, took, &cap(cause)).await,
@@ -1192,42 +1203,57 @@ where
     /// Completes a message whose handler returned `Ok`.
     async fn complete(&self, id: &str, token: &str, attempt: u32, took: f64) {
         match timed(self.queue.complete(id, token)).await {
-            Ok(()) => tracing::info!(message = id, attempt, took, "message handled"),
-            Err(err) => tracing::error!(
-                message = id,
-                attempt,
-                took,
-                error = %err,
-                "message handled, but completing it failed"
-            ),
+            Ok(()) => {
+                record_outcome(self.queue.name(), "completed");
+                tracing::info!(message = id, attempt, took, "message handled");
+            }
+            Err(err) => {
+                record_outcome(self.queue.name(), "error");
+                tracing::error!(
+                    message = id,
+                    attempt,
+                    took,
+                    error = %err,
+                    "message handled, but completing it failed"
+                );
+            }
         }
     }
 
     /// Fails a message whose handler returned an error or panicked.
     async fn fail(&self, id: &str, token: &str, attempt: u32, took: f64, cause: &str) {
         match timed(self.queue.fail(id, token, cause)).await {
-            Ok(true) => tracing::error!(
-                message = id,
-                attempt,
-                took,
-                error = cause,
-                "message failed and is dead: its retries are spent"
-            ),
-            Ok(false) => tracing::warn!(
-                message = id,
-                attempt,
-                took,
-                error = cause,
-                "message failed and will be retried"
-            ),
-            Err(err) => tracing::error!(
-                message = id,
-                attempt,
-                took,
-                error = cause,
-                recordError = %err,
-                "message failed, and recording the failure failed"
-            ),
+            Ok(true) => {
+                record_outcome(self.queue.name(), "dead");
+                tracing::error!(
+                    message = id,
+                    attempt,
+                    took,
+                    error = cause,
+                    "message failed and is dead: its retries are spent"
+                );
+            }
+            Ok(false) => {
+                record_outcome(self.queue.name(), "retried");
+                tracing::warn!(
+                    message = id,
+                    attempt,
+                    took,
+                    error = cause,
+                    "message failed and will be retried"
+                );
+            }
+            Err(err) => {
+                record_outcome(self.queue.name(), "error");
+                tracing::error!(
+                    message = id,
+                    attempt,
+                    took,
+                    error = cause,
+                    recordError = %err,
+                    "message failed, and recording the failure failed"
+                );
+            }
         }
     }
 
@@ -1287,12 +1313,18 @@ where
         let mut released = 0;
         for (id, token) in &unfinished {
             match timed(self.queue.release(id, token)).await {
-                Ok(()) => released += 1,
-                Err(err) => tracing::error!(
-                    message = id.as_str(),
-                    error = %err,
-                    "release failed: the message is due again when its claim expires"
-                ),
+                Ok(()) => {
+                    record_outcome(self.queue.name(), "released");
+                    released += 1;
+                }
+                Err(err) => {
+                    record_outcome(self.queue.name(), "error");
+                    tracing::error!(
+                        message = id.as_str(),
+                        error = %err,
+                        "release failed: the message is due again when its claim expires"
+                    );
+                }
             }
         }
         tracing::info!(
@@ -1306,12 +1338,17 @@ where
 /// The span of a message's handling, which trace export makes a consumer
 /// span (D67): none without the `otel` feature, or with export off.
 #[cfg(feature = "otel")]
-fn message_span(queue: &str, id: &str, attempt: u32) -> tracing::Span {
-    crate::telemetry::message_span(queue, id, attempt)
+fn message_span(queue: &str, id: &str, attempt: u32, traceparent: Option<&str>) -> tracing::Span {
+    crate::telemetry::message_span(queue, id, attempt, traceparent)
 }
 
 #[cfg(not(feature = "otel"))]
-fn message_span(_queue: &str, _id: &str, _attempt: u32) -> tracing::Span {
+fn message_span(
+    _queue: &str,
+    _id: &str,
+    _attempt: u32,
+    _traceparent: Option<&str>,
+) -> tracing::Span {
     tracing::Span::none()
 }
 
@@ -1323,6 +1360,33 @@ fn message_failed(span: &tracing::Span, cause: &str) {
 
 #[cfg(not(feature = "otel"))]
 fn message_failed(_span: &tracing::Span, _cause: &str) {}
+
+/// Records a queue claim attempt on OpenTelemetry metrics.
+#[cfg(feature = "otel")]
+fn record_claim(queue: &str, count: u64, outcome: &'static str) {
+    crate::telemetry::record_queue_claim(queue, count, outcome);
+}
+
+#[cfg(not(feature = "otel"))]
+fn record_claim(_queue: &str, _count: u64, _outcome: &'static str) {}
+
+/// Records a queue message terminal or retry outcome on OpenTelemetry metrics.
+#[cfg(feature = "otel")]
+fn record_outcome(queue: &str, outcome: &'static str) {
+    crate::telemetry::record_queue_outcome(queue, outcome);
+}
+
+#[cfg(not(feature = "otel"))]
+fn record_outcome(_queue: &str, _outcome: &'static str) {}
+
+/// Records a queue message handler execution duration on OpenTelemetry metrics.
+#[cfg(feature = "otel")]
+fn record_process_duration(queue: &str, secs: f64, outcome: &'static str) {
+    crate::telemetry::record_queue_process_duration(queue, secs, outcome);
+}
+
+#[cfg(not(feature = "otel"))]
+fn record_process_duration(_queue: &str, _secs: f64, _outcome: &'static str) {}
 
 /// A queue operation, given [`OP_TIMEOUT`] to answer.
 async fn timed<T>(operation: impl Future<Output = Result<T, QueueError>>) -> Result<T, QueueError> {

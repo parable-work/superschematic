@@ -61,6 +61,7 @@ CREATE TABLE problem_change_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_problem_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -81,6 +82,7 @@ CREATE TABLE problem_deadline_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_problem_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -101,6 +103,7 @@ CREATE TABLE problem_event_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_problem_event_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)

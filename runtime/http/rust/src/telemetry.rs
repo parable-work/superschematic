@@ -51,6 +51,8 @@
 //! current-thread runtime of its own, from the batch processor's thread, so
 //! export runs on whatever runtime the deployable runs.
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -62,11 +64,15 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{Request, Response};
+use opentelemetry::metrics::NoopMeterProvider;
 use opentelemetry::propagation::{TextMapCompositePropagator, TextMapPropagator};
 use opentelemetry::trace::{Status, TracerProvider as _};
 use opentelemetry::{global, KeyValue};
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_http::{HeaderExtractor, HeaderInjector, HttpClient, HttpError};
 use opentelemetry_otlp::{Protocol, WithExportConfig as _, WithHttpConfig as _};
+use opentelemetry_sdk::logs::SdkLoggerProvider;
+use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
 use opentelemetry_sdk::resource::{EnvResourceDetector, TelemetryResourceDetector};
 use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
@@ -93,21 +99,48 @@ pub const KIND_ATTRIBUTE: &str = "superschematic.deployable.kind";
 /// The span attribute that names the job a job's span runs.
 pub const JOB_ATTRIBUTE: &str = "superschematic.job";
 
+/// Metric name for HTTP server request duration in seconds.
+pub const METRIC_HTTP_SERVER_DURATION: &str = "http.server.request.duration";
+
+/// Metric name for queue claim counts by queue and outcome.
+pub const METRIC_QUEUE_CLAIMS: &str = "superschematic.queue.claims";
+
+/// Metric name for queue message terminal or retry outcomes by queue and outcome.
+pub const METRIC_QUEUE_OUTCOMES: &str = "superschematic.queue.outcomes";
+
+/// Metric name for queue message handler execution duration in seconds.
+pub const METRIC_QUEUE_PROCESS_DURATION: &str = "superschematic.queue.process.duration";
+
 /// The target of the runtime's spans, which the OpenTelemetry layer takes.
 const TARGET: &str = module_path!();
 
-/// The instrumentation scope of the spans.
+/// The instrumentation scope of the spans and metrics.
 const SCOPE: &str = "superschematic-http-runtime";
 
-/// How long dropping [`Telemetry`] waits for the spans still buffered to
-/// reach the collector.
+/// How long dropping [`Telemetry`] waits for buffered telemetry to reach the
+/// collector.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long one export may take when `OTEL_EXPORTER_OTLP_TIMEOUT` does not
 /// say: OpenTelemetry's default.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The paths [`ServerLayer`] makes no span for: the platform's probes.
+/// Internal exporter and transport log targets excluded from the OTLP log
+/// bridge to prevent recursive export feedback loops.
+const INTERNAL_LOG_TARGETS: [&str; 10] = [
+    "opentelemetry",
+    "reqwest",
+    "hyper",
+    "hyper_util",
+    "h2",
+    "rustls",
+    "tower",
+    "native_tls",
+    "mio",
+    "want",
+];
+
+/// The paths [`ServerLayer`] makes no span or metric for: the platform's probes.
 #[cfg(feature = "server")]
 const HEALTH_PATHS: [&str; 2] = ["/healthz", "/readyz"];
 
@@ -119,8 +152,14 @@ const PROCESS_SPANS: [(&str, &str); 2] = [
     ("superschematic_http_runtime::worker", "worker"),
 ];
 
-/// Whether [`start`] turned export on.
+/// Whether [`start`] turned any telemetry signal on.
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether trace export is on.
+static TRACES_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether metric export is on.
+static METRICS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// What the generated entrypoint knows of its deployable: the log's fields
 /// and the resource's defaults, which `OTEL_SERVICE_NAME` and
@@ -160,42 +199,67 @@ impl fmt::Display for TelemetryError {
 
 impl std::error::Error for TelemetryError {}
 
-/// Trace export while it runs: dropping it, or [`Telemetry::shutdown`],
-/// flushes the spans still buffered and stops the exporter.
-#[must_use = "dropping it stops trace export"]
+/// Telemetry export while it runs: dropping it, or [`Telemetry::shutdown`],
+/// flushes buffered spans, metrics, and logs and stops the exporters.
+#[must_use = "dropping it stops telemetry export"]
 pub struct Telemetry {
-    provider: Option<SdkTracerProvider>,
+    tracer_provider: Option<SdkTracerProvider>,
+    meter_provider: Option<SdkMeterProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
 }
 
 impl fmt::Debug for Telemetry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Telemetry")
-            .field("enabled", &self.provider.is_some())
+            .field("enabled", &self.enabled())
             .finish()
     }
 }
 
 impl Telemetry {
-    /// Whether export is on.
+    /// Whether any telemetry export signal is on.
     pub fn enabled(&self) -> bool {
-        self.provider.is_some()
+        self.tracer_provider.is_some()
+            || self.meter_provider.is_some()
+            || self.logger_provider.is_some()
     }
 
-    /// Flushes the spans still buffered, within five seconds, and stops the
-    /// exporter. It blocks the thread it runs on.
+    /// Flushes buffered telemetry within five seconds and stops the exporters.
+    /// It blocks the thread it runs on.
     pub fn shutdown(mut self) {
         self.stop();
     }
 
     fn stop(&mut self) {
-        let Some(provider) = self.provider.take() else {
+        let tracer = self.tracer_provider.take();
+        let meter = self.meter_provider.take();
+        let logger = self.logger_provider.take();
+        if tracer.is_none() && meter.is_none() && logger.is_none() {
             return;
-        };
-        if let Err(err) = provider.shutdown_with_timeout(FLUSH_TIMEOUT) {
-            tracing::warn!(error = %err, "flush the traces");
         }
         ENABLED.store(false, Ordering::SeqCst);
+        TRACES_ENABLED.store(false, Ordering::SeqCst);
+        METRICS_ENABLED.store(false, Ordering::SeqCst);
         global::set_text_map_propagator(TextMapCompositePropagator::new(Vec::new()));
+        global::set_meter_provider(NoopMeterProvider::new());
+        shutdown_provider(
+            "flush the logs",
+            logger.map(|p| p.shutdown_with_timeout(FLUSH_TIMEOUT)),
+        );
+        shutdown_provider(
+            "flush the metrics",
+            meter.map(|p| p.shutdown_with_timeout(FLUSH_TIMEOUT)),
+        );
+        shutdown_provider(
+            "flush the traces",
+            tracer.map(|p| p.shutdown_with_timeout(FLUSH_TIMEOUT)),
+        );
+    }
+}
+
+fn shutdown_provider<E: fmt::Display>(message: &'static str, result: Option<Result<(), E>>) {
+    if let Some(Err(err)) = result {
+        tracing::warn!(error = %err, "{message}");
     }
 }
 
@@ -206,22 +270,40 @@ impl Drop for Telemetry {
 }
 
 /// Installs the deployable's log, [`logging::json_lines_as`], for the
-/// process, with the OpenTelemetry layer beside it when the environment
+/// process, with the OpenTelemetry layers beside it when the environment
 /// turns export on. It fails when a variable holds a value the runtime does
 /// not support, or when the process already has a subscriber.
 pub fn start(defaults: Defaults<'_>) -> Result<Telemetry, TelemetryError> {
     let json = logging::json_lines_as(defaults.stack, defaults.kind, defaults.name);
     let (telemetry, dispatch) = dispatch(defaults, json)?;
     tracing::dispatcher::set_global_default(dispatch).map_err(TelemetryError::Subscriber)?;
-    if telemetry.enabled() {
-        tracing::info!(endpoint = %endpoint(&env), protocol = PROTOCOL, "exporting traces");
+    if telemetry.tracer_provider.is_some() {
+        tracing::info!(
+            endpoint = %signal_endpoint(&env, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").unwrap_or_default(),
+            protocol = PROTOCOL,
+            "exporting traces"
+        );
+    }
+    if telemetry.meter_provider.is_some() {
+        tracing::info!(
+            endpoint = %signal_endpoint(&env, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT").unwrap_or_default(),
+            protocol = PROTOCOL,
+            "exporting metrics"
+        );
+    }
+    if telemetry.logger_provider.is_some() {
+        tracing::info!(
+            endpoint = %signal_endpoint(&env, "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT").unwrap_or_default(),
+            protocol = PROTOCOL,
+            "exporting logs"
+        );
     }
     Ok(telemetry)
 }
 
-/// [`start`] without installing the subscriber: the [`Dispatch`] of `json`
-/// and, with export on, the OpenTelemetry layer, for a test or a process
-/// that installs its subscriber itself.
+/// [`start`] without installing the subscriber: the [`Dispatch`] of the
+/// OpenTelemetry span layer, `json`, and the OpenTelemetry log bridge when
+/// export is on, for a test or a process that installs its subscriber itself.
 pub fn dispatch(
     defaults: Defaults<'_>,
     json: JsonLines,
@@ -229,8 +311,73 @@ pub fn dispatch(
     let config = read_config(&env)?;
     let Some(config) = config else {
         let dispatch = Dispatch::new(tracing_subscriber::registry().with(json));
-        return Ok((Telemetry { provider: None }, dispatch));
+        return Ok((
+            Telemetry {
+                tracer_provider: None,
+                meter_provider: None,
+                logger_provider: None,
+            },
+            dispatch,
+        ));
     };
+    let resource = build_resource(defaults);
+    let tracer_provider = match config.traces {
+        Some(sig) => Some(build_tracer_provider(
+            sig,
+            config.sampler,
+            resource.clone(),
+        )?),
+        None => None,
+    };
+    let meter_provider = match config.metrics {
+        Some(sig) => Some(build_meter_provider(sig, resource.clone())?),
+        None => None,
+    };
+    let logger_provider = match config.logs {
+        Some(sig) => Some(build_logger_provider(sig, resource)?),
+        None => None,
+    };
+    let otel_layer = tracer_provider.as_ref().map(|provider| {
+        tracing_opentelemetry::layer()
+            .with_tracer(provider.tracer(SCOPE))
+            .with_location(false)
+            .with_threads(false)
+            .with_tracked_inactivity(false)
+            .with_level(false)
+            .with_target(false)
+            .with_filter(filter_fn(takes))
+    });
+    let min_level = json.level();
+    let log_bridge = logger_provider.as_ref().map(|provider| {
+        OpenTelemetryTracingBridge::new(provider)
+            .with_filter(filter_fn(move |meta| takes_log(meta, min_level)))
+    });
+    // Register the OpenTelemetry span layer before `json` and `log_bridge` so
+    // active span context is attached before either reads trace_id/span_id.
+    let dispatch = Dispatch::new(
+        tracing_subscriber::registry()
+            .with(otel_layer)
+            .with(json)
+            .with(log_bridge),
+    );
+    global::set_text_map_propagator(config.propagator);
+    if let Some(provider) = &meter_provider {
+        global::set_meter_provider(provider.clone());
+    }
+    TRACES_ENABLED.store(tracer_provider.is_some(), Ordering::SeqCst);
+    METRICS_ENABLED.store(meter_provider.is_some(), Ordering::SeqCst);
+    ENABLED.store(true, Ordering::SeqCst);
+    Ok((
+        Telemetry {
+            tracer_provider,
+            meter_provider,
+            logger_provider,
+        },
+        dispatch,
+    ))
+}
+
+fn build_resource(defaults: Defaults<'_>) -> Resource {
     let mut resource = Resource::builder_empty()
         .with_detector(Box::new(TelemetryResourceDetector))
         .with_attributes([
@@ -242,37 +389,69 @@ pub fn dispatch(
     if let Some(name) = env("OTEL_SERVICE_NAME") {
         resource = resource.with_service_name(name);
     }
+    resource.build()
+}
+
+fn build_tracer_provider(
+    sig: SignalConfig,
+    sampler: Sampler,
+    resource: Resource,
+) -> Result<SdkTracerProvider, TelemetryError> {
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
         .with_protocol(Protocol::HttpBinary)
         .with_http_client(ExportClient::new(
-            config.timeout,
-            google_auth(&endpoint(&env), &env).then(|| GoogleToken::new(&metadata_host())),
+            sig.timeout,
+            google_auth(&sig.endpoint, &env, "OTEL_EXPORTER_OTLP_TRACES_HEADERS")
+                .then(|| GoogleToken::new(&metadata_host())),
         )?)
         .build()
         .map_err(|err| TelemetryError::Exporter(err.to_string()))?;
-    let provider = SdkTracerProvider::builder()
+    Ok(SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
-        .with_sampler(config.sampler)
-        .with_resource(resource.build())
-        .build();
-    let otel = tracing_opentelemetry::layer()
-        .with_tracer(provider.tracer(SCOPE))
-        .with_location(false)
-        .with_threads(false)
-        .with_tracked_inactivity(false)
-        .with_level(false)
-        .with_target(false)
-        .with_filter(filter_fn(takes));
-    let dispatch = Dispatch::new(tracing_subscriber::registry().with(json).with(otel));
-    global::set_text_map_propagator(config.propagator);
-    ENABLED.store(true, Ordering::SeqCst);
-    Ok((
-        Telemetry {
-            provider: Some(provider),
-        },
-        dispatch,
-    ))
+        .with_sampler(sampler)
+        .with_resource(resource)
+        .build())
+}
+
+fn build_meter_provider(
+    sig: SignalConfig,
+    resource: Resource,
+) -> Result<SdkMeterProvider, TelemetryError> {
+    let exporter = opentelemetry_otlp::MetricExporter::builder()
+        .with_http()
+        .with_protocol(Protocol::HttpBinary)
+        .with_http_client(ExportClient::new(
+            sig.timeout,
+            google_auth(&sig.endpoint, &env, "OTEL_EXPORTER_OTLP_METRICS_HEADERS")
+                .then(|| GoogleToken::new(&metadata_host())),
+        )?)
+        .build()
+        .map_err(|err| TelemetryError::Exporter(err.to_string()))?;
+    Ok(SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter)
+        .with_resource(resource)
+        .build())
+}
+
+fn build_logger_provider(
+    sig: SignalConfig,
+    resource: Resource,
+) -> Result<SdkLoggerProvider, TelemetryError> {
+    let exporter = opentelemetry_otlp::LogExporter::builder()
+        .with_http()
+        .with_protocol(Protocol::HttpBinary)
+        .with_http_client(ExportClient::new(
+            sig.timeout,
+            google_auth(&sig.endpoint, &env, "OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+                .then(|| GoogleToken::new(&metadata_host())),
+        )?)
+        .build()
+        .map_err(|err| TelemetryError::Exporter(err.to_string()))?;
+    Ok(SdkLoggerProvider::builder()
+        .with_batch_exporter(exporter)
+        .with_resource(resource)
+        .build())
 }
 
 /// Whether [`start`] turned export on.
@@ -289,6 +468,20 @@ fn takes(metadata: &Metadata<'_>) -> bool {
             .any(|(target, name)| metadata.target() == *target && metadata.name() == *name)
 }
 
+/// Whether the OTLP log bridge takes a callsite: an event at or above the
+/// configured level, excluding exporter and HTTP transport targets.
+fn takes_log(metadata: &Metadata<'_>, min_level: tracing::level_filters::LevelFilter) -> bool {
+    metadata.is_event()
+        && min_level >= *metadata.level()
+        && !INTERNAL_LOG_TARGETS.iter().any(|prefix| {
+            metadata.target() == *prefix
+                || metadata
+                    .target()
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with("::"))
+        })
+}
+
 /// A set variable's value, trimmed; `None` when it is unset or blank.
 fn env(name: &str) -> Option<String> {
     std::env::var(name)
@@ -297,53 +490,110 @@ fn env(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The endpoint export sends to, as its variable names it.
-fn endpoint(env: &dyn Fn(&str) -> Option<String>) -> String {
-    env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-        .or_else(|| env("OTEL_EXPORTER_OTLP_ENDPOINT"))
-        .unwrap_or_default()
+/// The endpoint a signal sends to: its specific variable when set, else the
+/// shared endpoint.
+fn signal_endpoint(env: &dyn Fn(&str) -> Option<String>, specific: &str) -> Option<String> {
+    env(specific).or_else(|| env("OTEL_EXPORTER_OTLP_ENDPOINT"))
+}
+
+/// Endpoint and timeout configuration for one enabled signal.
+struct SignalConfig {
+    endpoint: String,
+    timeout: Duration,
 }
 
 /// What [`dispatch`] reads from the environment when export is on.
 struct Config {
+    traces: Option<SignalConfig>,
+    metrics: Option<SignalConfig>,
+    logs: Option<SignalConfig>,
     sampler: Sampler,
     propagator: TextMapCompositePropagator,
-    timeout: Duration,
+}
+
+fn read_signal(
+    env: &dyn Fn(&str) -> Option<String>,
+    endpoint_var: &str,
+    protocol_var: &str,
+    timeout_var: &str,
+    checked_base: &mut bool,
+    problems: &mut Vec<String>,
+) -> Option<SignalConfig> {
+    let (var, endpoint) = match env(endpoint_var) {
+        Some(ep) => (endpoint_var, ep),
+        None => (
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            env("OTEL_EXPORTER_OTLP_ENDPOINT")?,
+        ),
+    };
+    let should_check = var != "OTEL_EXPORTER_OTLP_ENDPOINT" || !*checked_base;
+    if var == "OTEL_EXPORTER_OTLP_ENDPOINT" {
+        *checked_base = true;
+    }
+    if should_check && !valid_http_url(&endpoint) {
+        problems.push(format!("{var} is {endpoint:?}: it is no http or https URL"));
+    }
+    if let Some(value) = env(protocol_var) {
+        if value != PROTOCOL {
+            problems.push(format!(
+                "{protocol_var} is {value:?}; the runtime exports over {PROTOCOL} alone"
+            ));
+        }
+    }
+    let timeout = [timeout_var, "OTEL_EXPORTER_OTLP_TIMEOUT"]
+        .into_iter()
+        .find_map(|name| env(name).and_then(|value| value.parse::<u64>().ok()))
+        .map_or(EXPORT_TIMEOUT, Duration::from_millis);
+    Some(SignalConfig { endpoint, timeout })
+}
+
+fn valid_http_url(endpoint: &str) -> bool {
+    endpoint.parse::<http::Uri>().ok().is_some_and(|uri| {
+        matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.host().is_some_and(|host| !host.is_empty())
+    })
 }
 
 /// Reads the variables the module lists: `None` with export off, and each
 /// value the runtime does not support refused, naming its variable.
 fn read_config(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Config>, TelemetryError> {
-    let (variable, endpoint) = match env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
-        Some(endpoint) => ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint),
-        None => match env("OTEL_EXPORTER_OTLP_ENDPOINT") {
-            Some(endpoint) => ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint),
-            None => return Ok(None),
-        },
-    };
     if env("OTEL_SDK_DISABLED").is_some_and(|value| value.eq_ignore_ascii_case("true")) {
         return Ok(None);
     }
     let mut problems = Vec::new();
-    let url_ok = endpoint.parse::<http::Uri>().ok().is_some_and(|uri| {
-        matches!(uri.scheme_str(), Some("http" | "https"))
-            && uri.host().is_some_and(|host| !host.is_empty())
-    });
-    if !url_ok {
-        problems.push(format!(
-            "{variable} is {endpoint:?}: it is no http or https URL"
-        ));
-    }
-    for name in [
+    let mut checked_base = false;
+    let traces = read_signal(
+        env,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-        "OTEL_EXPORTER_OTLP_PROTOCOL",
-    ] {
-        if let Some(value) = env(name) {
-            if value != PROTOCOL {
-                problems.push(format!(
-                    "{name} is {value:?}; the runtime exports over {PROTOCOL} alone"
-                ));
-            }
+        "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
+        &mut checked_base,
+        &mut problems,
+    );
+    let metrics = read_signal(
+        env,
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+        &mut checked_base,
+        &mut problems,
+    );
+    let logs = read_signal(
+        env,
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT",
+        &mut checked_base,
+        &mut problems,
+    );
+    if traces.is_none() && metrics.is_none() && logs.is_none() {
+        return Ok(None);
+    }
+    if let Some(value) = env("OTEL_EXPORTER_OTLP_PROTOCOL") {
+        if value != PROTOCOL {
+            problems.push(format!(
+                "OTEL_EXPORTER_OTLP_PROTOCOL is {value:?}; the runtime exports over {PROTOCOL} alone"
+            ));
         }
     }
     if let Some(value) = env("OTEL_RESOURCE_ATTRIBUTES") {
@@ -360,20 +610,15 @@ fn read_config(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Config>, T
     }
     let sampler = read_sampler(env, &mut problems);
     let propagator = read_propagators(env, &mut problems);
-    let timeout = [
-        "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
-        "OTEL_EXPORTER_OTLP_TIMEOUT",
-    ]
-    .into_iter()
-    .find_map(|name| env(name).and_then(|value| value.parse::<u64>().ok()))
-    .map_or(EXPORT_TIMEOUT, Duration::from_millis);
     if !problems.is_empty() {
         return Err(TelemetryError::Config(problems));
     }
     Ok(Some(Config {
+        traces,
+        metrics,
+        logs,
         sampler,
         propagator,
-        timeout,
     }))
 }
 
@@ -443,9 +688,14 @@ fn read_propagators(
 
 /// Whether export to `endpoint` sends the access token of the workload's
 /// account (D67, amended): whether it is an `https` URL, so the token never
-/// goes in the clear, whose host is `googleapis.com` or under it, and neither `OTEL_EXPORTER_OTLP_TRACES_HEADERS` nor
-/// `OTEL_EXPORTER_OTLP_HEADERS` names an `authorization` header.
-fn google_auth(endpoint: &str, env: &dyn Fn(&str) -> Option<String>) -> bool {
+/// goes in the clear, whose host is `googleapis.com` or under it, and neither
+/// `signal_headers_var` nor `OTEL_EXPORTER_OTLP_HEADERS` names an
+/// `authorization` header.
+fn google_auth(
+    endpoint: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    signal_headers_var: &str,
+) -> bool {
     let Some(host) = endpoint
         .parse::<http::Uri>()
         .ok()
@@ -457,18 +707,15 @@ fn google_auth(endpoint: &str, env: &dyn Fn(&str) -> Option<String>) -> bool {
     if host != "googleapis.com" && !host.ends_with(".googleapis.com") {
         return false;
     }
-    ![
-        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-        "OTEL_EXPORTER_OTLP_HEADERS",
-    ]
-    .into_iter()
-    .filter_map(env)
-    .any(|headers| {
-        headers.split(',').any(|pair| {
-            let key = pair.split('=').next().unwrap_or_default().trim();
-            key.eq_ignore_ascii_case("authorization")
+    ![signal_headers_var, "OTEL_EXPORTER_OTLP_HEADERS"]
+        .into_iter()
+        .filter_map(env)
+        .any(|headers| {
+            headers.split(',').any(|pair| {
+                let key = pair.split('=').next().unwrap_or_default().trim();
+                key.eq_ignore_ascii_case("authorization")
+            })
         })
-    })
 }
 
 /// The metadata server's path for the account's access token.
@@ -705,39 +952,96 @@ where
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
         let path = request.uri().path();
-        if !enabled() || HEALTH_PATHS.contains(&path) {
+        let traces = TRACES_ENABLED.load(Ordering::SeqCst);
+        let metrics_on = METRICS_ENABLED.load(Ordering::SeqCst);
+        if (!traces && !metrics_on) || HEALTH_PATHS.contains(&path) {
             return Box::pin(self.inner.call(request));
         }
+        let started = std::time::Instant::now();
         let method = request.method().as_str().to_string();
+        let scheme = request.uri().scheme_str().map(str::to_string);
         let route = self.layer.route(&method, path);
-        let name = route.map_or_else(|| method.clone(), |route| format!("{method} {route}"));
-        let span =
-            tracing::info_span!(target: TARGET, "request", otel.name = %name, otel.kind = "server");
-        let parent = global::get_text_map_propagator(|propagator| {
-            propagator.extract(&HeaderExtractor(request.headers()))
-        });
-        let _ = span.set_parent(parent);
-        span.set_attribute("http.request.method", method);
-        span.set_attribute("url.path", path.to_string());
-        if let Some(scheme) = request.uri().scheme_str() {
-            span.set_attribute("url.scheme", scheme.to_string());
-        }
-        if let Some(route) = route {
-            span.set_attribute("http.route", route);
-        }
+        let span = if traces {
+            let name = route.map_or_else(|| method.clone(), |route| format!("{method} {route}"));
+            let span = tracing::info_span!(
+                target: TARGET,
+                "request",
+                otel.name = %name,
+                otel.kind = "server"
+            );
+            let parent = global::get_text_map_propagator(|propagator| {
+                propagator.extract(&HeaderExtractor(request.headers()))
+            });
+            let _ = span.set_parent(parent);
+            span.set_attribute("http.request.method", method.clone());
+            span.set_attribute("url.path", path.to_string());
+            if let Some(scheme) = &scheme {
+                span.set_attribute("url.scheme", scheme.clone());
+            }
+            if let Some(route) = route {
+                span.set_attribute("http.route", route);
+            }
+            span
+        } else {
+            tracing::Span::none()
+        };
         let served = self.inner.call(request).instrument(span.clone());
         Box::pin(async move {
             let result = served.await;
-            if let Ok(response) = &result {
-                let status = response.status().as_u16();
-                span.set_attribute("http.response.status_code", i64::from(status));
-                if status >= 500 {
-                    span.set_status(Status::error(""));
+            let status = result
+                .as_ref()
+                .ok()
+                .map(|response| response.status().as_u16());
+            if let Some(status) = status {
+                if !span.is_none() {
+                    span.set_attribute("http.response.status_code", i64::from(status));
+                    if status >= 500 {
+                        span.set_status(Status::error(""));
+                    }
                 }
+            }
+            if metrics_on {
+                record_http_duration(
+                    started.elapsed().as_secs_f64(),
+                    method,
+                    route,
+                    status,
+                    scheme,
+                );
             }
             result
         })
     }
+}
+
+#[cfg(feature = "server")]
+fn record_http_duration(
+    secs: f64,
+    method: String,
+    route: Option<&'static str>,
+    status: Option<u16>,
+    scheme: Option<String>,
+) {
+    let mut attrs = Vec::with_capacity(4);
+    attrs.push(KeyValue::new("http.request.method", method));
+    if let Some(route) = route {
+        attrs.push(KeyValue::new("http.route", route));
+    }
+    if let Some(status) = status {
+        attrs.push(KeyValue::new(
+            "http.response.status_code",
+            i64::from(status),
+        ));
+    }
+    if let Some(scheme) = scheme {
+        attrs.push(KeyValue::new("url.scheme", scheme));
+    }
+    global::meter(SCOPE)
+        .f64_histogram(METRIC_HTTP_SERVER_DURATION)
+        .with_unit("s")
+        .with_description("Duration of inbound HTTP server requests.")
+        .build()
+        .record(secs, &attrs);
 }
 
 /// An operation's route, as [`ServerLayer`] matches it: the method, and
@@ -798,7 +1102,7 @@ pub type Transport = Arc<
 /// carries in `traceparent` and `tracestate`. With export off it is `None`,
 /// and the client sends as it would without one.
 pub fn transport() -> Option<Transport> {
-    if !enabled() {
+    if !TRACES_ENABLED.load(Ordering::SeqCst) {
         return None;
     }
     Some(Arc::new(|client, request| Box::pin(send(client, request))))
@@ -857,7 +1161,7 @@ pub async fn job<T, E: fmt::Display>(
     name: &str,
     run: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
-    if !enabled() {
+    if !TRACES_ENABLED.load(Ordering::SeqCst) {
         return run.await;
     }
     let span = tracing::info_span!(target: TARGET, "job", otel.name = name, otel.kind = "internal");
@@ -869,17 +1173,51 @@ pub async fn job<T, E: fmt::Display>(
     result
 }
 
-/// The span of a worker's handling of a message of `queue` (D67),
-/// `process <queue>`: [`Span::none`](tracing::Span::none) with export off.
-/// It opens in the worker loop's span, whose `queue` its lines keep, and
-/// which the OpenTelemetry layer leaves out, so it is the root of a trace
-/// of its own.
+/// Returns the W3C `traceparent` for the currently active OpenTelemetry span,
+/// or `None` when trace export is off or no valid span is active.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn message_span(queue: &str, id: &str, attempt: u32) -> tracing::Span {
-    if !enabled() {
+pub(crate) fn current_traceparent() -> Option<String> {
+    if !TRACES_ENABLED.load(Ordering::SeqCst) {
+        return None;
+    }
+    use opentelemetry::trace::TraceContextExt as _;
+    let cx = opentelemetry::Context::current();
+    if !cx.span().span_context().is_valid() {
+        return None;
+    }
+    let mut carrier = HashMap::new();
+    global::get_text_map_propagator(|propagator| {
+        propagator.inject_context(&cx, &mut carrier);
+    });
+    carrier.remove("traceparent").filter(|tp| !tp.is_empty())
+}
+
+/// The span of a worker's handling of a message of `queue` (D67, #645),
+/// `process <queue>`: [`Span::none`](tracing::Span::none) with trace export off.
+/// When `traceparent` carries a valid W3C trace context, the consumer span
+/// continues that trace; otherwise it starts a fresh root trace.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn message_span(
+    queue: &str,
+    id: &str,
+    attempt: u32,
+    traceparent: Option<&str>,
+) -> tracing::Span {
+    if !TRACES_ENABLED.load(Ordering::SeqCst) {
         return tracing::Span::none();
     }
     let span = tracing::info_span!(target: TARGET, "message", otel.name = %format_args!("process {queue}"), otel.kind = "consumer");
+    let mut parent = opentelemetry::Context::new();
+    if let Some(tp) = traceparent.filter(|s| !s.is_empty()) {
+        use opentelemetry::trace::TraceContextExt as _;
+        let mut carrier = HashMap::new();
+        carrier.insert("traceparent".to_string(), tp.to_string());
+        let extracted = global::get_text_map_propagator(|propagator| propagator.extract(&carrier));
+        if extracted.span().span_context().is_valid() {
+            parent = extracted;
+        }
+    }
+    let _ = span.set_parent(parent);
     span.set_attribute("messaging.system", "superschematic");
     span.set_attribute("messaging.operation.name", "process");
     span.set_attribute("messaging.operation.type", "process");
@@ -895,6 +1233,66 @@ pub(crate) fn message_failed(span: &tracing::Span, cause: &str) {
     if !span.is_none() {
         span.set_status(Status::error(cause.to_string()));
     }
+}
+
+/// Records a queue claim count on OpenTelemetry metrics.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn record_queue_claim(queue: &str, count: u64, outcome: &'static str) {
+    if !METRICS_ENABLED.load(Ordering::SeqCst) {
+        return;
+    }
+    global::meter(SCOPE)
+        .u64_counter(METRIC_QUEUE_CLAIMS)
+        .with_unit("{message}")
+        .with_description("Number of queue messages claimed by workers.")
+        .build()
+        .add(
+            count,
+            &[
+                KeyValue::new("messaging.destination.name", queue.to_string()),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+}
+
+/// Records a queue message terminal or retry outcome on OpenTelemetry metrics.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn record_queue_outcome(queue: &str, outcome: &'static str) {
+    if !METRICS_ENABLED.load(Ordering::SeqCst) {
+        return;
+    }
+    global::meter(SCOPE)
+        .u64_counter(METRIC_QUEUE_OUTCOMES)
+        .with_unit("{message}")
+        .with_description("Number of queue messages reaching a terminal or retry outcome.")
+        .build()
+        .add(
+            1,
+            &[
+                KeyValue::new("messaging.destination.name", queue.to_string()),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+}
+
+/// Records a queue message handler execution duration on OpenTelemetry metrics.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn record_queue_process_duration(queue: &str, secs: f64, outcome: &'static str) {
+    if !METRICS_ENABLED.load(Ordering::SeqCst) {
+        return;
+    }
+    global::meter(SCOPE)
+        .f64_histogram(METRIC_QUEUE_PROCESS_DURATION)
+        .with_unit("s")
+        .with_description("Duration of queue message handler executions.")
+        .build()
+        .record(
+            secs,
+            &[
+                KeyValue::new("messaging.destination.name", queue.to_string()),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
 }
 
 #[cfg(test)]
@@ -933,25 +1331,48 @@ mod tests {
             ("http://telemetry.googleapis.com", false),
             ("http://telemetry.googleapis.com:443/v1/traces", false),
         ] {
-            assert_eq!(google_auth(endpoint, &none), want, "{endpoint}");
+            assert_eq!(
+                google_auth(endpoint, &none, "OTEL_EXPORTER_OTLP_TRACES_HEADERS"),
+                want,
+                "{endpoint}"
+            );
         }
-        for (name, value) in [
-            ("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20abc"),
+        for (signal_var, name, value) in [
             (
                 "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "Authorization=Bearer%20abc",
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
                 "x-a=1, authorization = Basic%20x",
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+                "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+                "Authorization=Bearer%20metrics",
+            ),
+            (
+                "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                "Authorization=Bearer%20logs",
             ),
         ] {
             let env = |n: &str| (n == name).then(|| value.to_string());
             assert!(
-                !google_auth("https://telemetry.googleapis.com", &env),
+                !google_auth("https://telemetry.googleapis.com", &env, signal_var),
                 "{name}={value}"
             );
         }
         let project = |n: &str| {
             (n == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "x-goog-user-project=p".to_string())
         };
-        assert!(google_auth("https://telemetry.googleapis.com", &project));
+        assert!(google_auth(
+            "https://telemetry.googleapis.com",
+            &project,
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+        ));
     }
 
     static FETCHED: AtomicU32 = AtomicU32::new(0);

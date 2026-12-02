@@ -3,7 +3,6 @@ package middleware
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -60,11 +60,9 @@ func Logger(baseLogger *zap.Logger, setLogger LoggerSetter) func(http.Handler) h
 
 			if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
 				sc := span.SpanContext()
-				traceID := sc.TraceID()
-				spanID := sc.SpanID()
 				requestLogger = requestLogger.With(
-					zap.String("dd.trace_id", strconv.FormatUint(binary.BigEndian.Uint64(traceID[8:]), 10)),
-					zap.String("dd.span_id", strconv.FormatUint(binary.BigEndian.Uint64(spanID[:]), 10)),
+					zap.String("trace_id", sc.TraceID().String()),
+					zap.String("span_id", sc.SpanID().String()),
 				)
 			}
 
@@ -357,6 +355,9 @@ func RequestLogMiddleware(getLogger LoggerGetter) func(http.Handler) http.Handle
 				route := chiRoutePattern(r)
 				if route != "" {
 					fields = append(fields, zap.String("http_route", route))
+					if labeler, ok := otelhttp.LabelerFromContext(ctx); ok {
+						labeler.Add(attribute.String("http.route", route))
+					}
 				}
 
 				span := trace.SpanFromContext(ctx)

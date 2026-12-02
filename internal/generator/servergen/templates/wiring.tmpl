@@ -66,12 +66,13 @@ exactly as a server does.
 
 {{- define "telemetry" }}
 
-	// Trace export, on when the environment names an OTLP endpoint (D67).
+	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: {{ quote .Name }}, Stack: {{ quote .Stack }}, Kind: {{ quote .Kind }}, Logger: logger})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
 	defer stopTelemetry()
+	logger = telemetry.WrapLogger(logger)
 {{- end }}
 
 {{- define "connections" }}
@@ -118,6 +119,7 @@ exactly as a server does.
 	}
 {{- if .Queues }}
 	{{ .Package }}.OnEnqueue(wakes.Enqueued)
+	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)
 {{- end }}
 {{- if .Identity }}
 	// The identity store of the user model in {{ .Service }} (D50), on the
@@ -147,6 +149,7 @@ exactly as a server does.
 	}
 {{- if .Queues }}
 	{{ .Package }}.OnEnqueue(wakes.Enqueued)
+	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)
 {{- end }}
 {{- if and .Idempotency (not .Identity) }}
 	// The handle the idempotency keys in {{ .Service }} are read and written

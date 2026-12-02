@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-queue-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 308d71748ded2253acd1bb96e9f6183ee78c110c098509e0c2b312ac1a0f42cd.
+-- It is the migration plan from an empty database to model 7b5ccf04d10fbc8df877d610fbee45700432731aec3edbb9ba31e19a3cf1d922.
 
 CREATE TABLE "order" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -19,6 +19,7 @@ CREATE TABLE "order_changed_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -50,6 +51,7 @@ CREATE TABLE "order_placed_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -64,6 +66,7 @@ CREATE TABLE "ping_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -85,6 +88,7 @@ CREATE TABLE "stock_checked_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -101,6 +105,7 @@ CREATE TABLE "stock_moved_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -116,6 +121,7 @@ CREATE TABLE "sync_requested_queue" (
   "claim_expires_at" TEXT,
   "claim_token" TEXT,
   "last_error" TEXT,
+  "traceparent" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   PRIMARY KEY ("id")
@@ -175,19 +181,19 @@ CREATE TRIGGER "trg_order_line_enqueue_order_changed_delete" AFTER DELETE ON "or
 WHEN OLD."product_id" IS NOT NULL
 BEGIN
   INSERT INTO "order_changed_queue" ("order_id", "line_id", "priority") VALUES (OLD."order_id", OLD."id", 'low')
-    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 END;
 
 CREATE TRIGGER "trg_order_line_enqueue_order_changed_insert" AFTER INSERT ON "order_line" FOR EACH ROW
 WHEN NEW."product_id" IS NOT NULL
 BEGIN
   INSERT INTO "order_changed_queue" ("order_id", "line_id", "priority") VALUES (NEW."order_id", NEW."id", 'low')
-    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 END;
 
 CREATE TRIGGER "trg_order_line_enqueue_order_changed_update" AFTER UPDATE ON "order_line" FOR EACH ROW
 WHEN (OLD."product_id" IS NOT NEW."product_id" OR OLD."quantity" IS NOT NEW."quantity") AND NEW."product_id" IS NOT NULL
 BEGIN
   INSERT INTO "order_changed_queue" ("order_id", "line_id", "priority") VALUES (NEW."order_id", NEW."id", 'low')
-    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 END;

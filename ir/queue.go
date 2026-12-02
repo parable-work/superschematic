@@ -272,6 +272,7 @@ const (
 	QueueColumnClaimExpiresAt = "claim_expires_at"
 	QueueColumnClaimToken     = "claim_token"
 	QueueColumnLastError      = "last_error"
+	QueueColumnTraceparent    = "traceparent"
 	QueueColumnCreatedAt      = "created_at"
 	QueueColumnUpdatedAt      = "updated_at"
 )
@@ -281,7 +282,7 @@ const (
 func QueueColumns() []string {
 	return []string{
 		QueueColumnID, QueueColumnState, QueueColumnAttempts, QueueColumnDueAt, QueueColumnClaimExpiresAt,
-		QueueColumnClaimToken, QueueColumnLastError, QueueColumnCreatedAt, QueueColumnUpdatedAt,
+		QueueColumnClaimToken, QueueColumnLastError, QueueColumnTraceparent, QueueColumnCreatedAt, QueueColumnUpdatedAt,
 	}
 }
 

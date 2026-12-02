@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "3e9be3f3d30ffce53905a1e75e0455365077339266069d055d835331da0276b0",
-  "hash": "c634fa479619d76b9ac717d1a832b0d08b8ed9ed2522e6db6440d7ef29138058",
+  "from": "ecf1b64ee227c307a145557150b97d77c4b63f81f656783a4a3f6561b9d5ec78",
+  "hash": "4f1c11e64a4e27a3861e39560d1d1aafe1519c7cf0d192ab98875b5fd1e6b325",
   "service": "shop-db",
   "steps": [
     {
@@ -17,8 +17,8 @@
       "op": "createTrigger",
       "phase": "expand",
       "statements": [
-        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nWHEN NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
-        "INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\")\nSELECT src.\"id\", src.\"note\"\nFROM \"order\" AS src\nWHERE src.\"note\" IS NOT NULL\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nWHEN NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
+        "INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\")\nSELECT src.\"id\", src.\"note\"\nFROM \"order\" AS src\nWHERE src.\"note\" IS NOT NULL\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
       ],
       "subject": "trigger/order/trg_order_enqueue_order_shipped_insert",
       "transactional": true
@@ -28,13 +28,13 @@
       "op": "createTrigger",
       "phase": "expand",
       "statements": [
-        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\") AND NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND"
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\") AND NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND"
       ],
       "subject": "trigger/order/trg_order_enqueue_order_shipped_update",
       "transactional": true
     }
   ],
-  "to": "d45f3cf25eabc9470899c3416d16c1c1acbb43462601ed7c15d852c865eec66b",
+  "to": "a93a197bb7065ee5e39f1eb29508e4f902b434427f6ef5974b01f901c81155d1",
   "toModel": null,
   "version": 1
 }

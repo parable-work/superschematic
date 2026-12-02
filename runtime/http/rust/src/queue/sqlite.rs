@@ -185,6 +185,11 @@ where
         values.push(column);
         placeholders.push(format!("?{}", values.len()));
     }
+    if let Some(tp) = super::current_traceparent() {
+        columns.push("traceparent");
+        values.push(SqlValue::Text(tp));
+        placeholders.push(format!("?{}", values.len()));
+    }
     let sql = if columns.is_empty() {
         format!("{} DEFAULT VALUES", statements.insert)
     } else {
@@ -702,10 +707,19 @@ fn claim_of<M: DeserializeOwned>(
             token: token.clone(),
             reason: format!("message {id} of {table}: {err}"),
         })?;
+    let tp_idx = 3 + definition.fields.len();
+    let traceparent = if row.as_ref().column_count() > tp_idx {
+        row.get::<_, Option<String>>(tp_idx)
+            .map_err(ClaimRead::Sql)?
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     Ok(Claim {
         attempt: u32::try_from(attempt).unwrap_or(0),
         id,
         token,
+        traceparent,
         message,
     })
 }

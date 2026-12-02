@@ -71,7 +71,7 @@ func TestQueueStatementsOfAKeyOverSeveralFields(t *testing.T) {
 		if name == "sqlite" {
 			now = SQLiteNow
 		}
-		if want := "ON CONFLICT (tenant_id, sku) WHERE state = 'ready' DO UPDATE SET count = excluded.count, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = " + now; s.Conflict != want {
+		if want := "ON CONFLICT (tenant_id, sku) WHERE state = 'ready' DO UPDATE SET count = excluded.count, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = " + now; s.Conflict != want {
 			t.Errorf("%s: conflict =\n%s\nwant\n%s", name, s.Conflict, want)
 		}
 		pending := "EXISTS (SELECT 1 FROM stock_moved_queue AS p WHERE p.tenant_id = stock_moved_queue.tenant_id AND p.sku = stock_moved_queue.sku AND p.state = 'ready')"
@@ -136,7 +136,7 @@ func TestQueueStatementsWithoutAKeyAreUnchanged(t *testing.T) {
 // partial index of the ready messages by key.
 func TestQueueConflictReplacesOrSkips(t *testing.T) {
 	spec := QueueSpec{Table: "order_changed_queue", Columns: []string{"order_id", "line_id", "priority"}, KeepDone: true, Keys: []string{"order_id"}, OnDuplicate: ir.QueueOnDuplicateReplace}
-	want := "ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()"
+	want := "ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()"
 	if got := PostgresQueueStatements(spec).Conflict; got != want {
 		t.Errorf("Postgres replace:\n%s\nwant\n%s", got, want)
 	}
@@ -318,5 +318,17 @@ func TestQueueNextDue(t *testing.T) {
 	sqliteAll := SQLiteQueueStatements(spec).All()
 	if n := len(sqliteAll); n < 2 || sqliteAll[n-2].Name != "nextDue" || sqliteAll[n-2].SQL != wantSQLite || sqliteAll[n-1].Name != "due" {
 		t.Errorf("SQLite All ends %v, want nextDue then due", sqliteAll[max(0, len(sqliteAll)-2):])
+	}
+}
+
+func TestQueueClaimReturnsTraceparent(t *testing.T) {
+	spec := QueueSpec{Table: "order_placed_queue", Columns: []string{"order_id", "note"}, KeepDone: true}
+	pg := PostgresQueueStatements(spec)
+	if !strings.HasSuffix(pg.Claim, "RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.note, q.traceparent") {
+		t.Errorf("Postgres claim does not return q.traceparent last:\n%s", pg.Claim)
+	}
+	sq := SQLiteQueueStatements(spec)
+	if !strings.HasSuffix(sq.Claim, "RETURNING id, claim_token, attempts, order_id, note, traceparent") {
+		t.Errorf("SQLite claim does not return traceparent last:\n%s", sq.Claim)
 	}
 }

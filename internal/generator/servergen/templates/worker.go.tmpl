@@ -274,9 +274,10 @@ func run(logger *zap.Logger) error {
 			messages := make([]worker.Message, len(claims))
 			for i, claim := range claims {
 				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
+					ID:          claim.ID,
+					Token:       claim.Token,
+					Attempt:     claim.Attempt,
+					Traceparent: claim.Traceparent,
 					Handle: func(ctx context.Context) error {
 						return workers.{{ .Worker.Method }}(ctx, claim.Message)
 					},

@@ -16,24 +16,38 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::Router;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
 use opentelemetry_proto::tonic::common::v1::KeyValue;
+use opentelemetry_proto::tonic::metrics::v1::metric::Data as MetricData;
+use opentelemetry_proto::tonic::metrics::v1::number_data_point::Value as NumberValue;
 use prost::Message as _;
 use superschematic_http_runtime::logging::{self, json_lines_as};
-use superschematic_http_runtime::telemetry::{self, Defaults, ServerLayer, Telemetry};
+use superschematic_http_runtime::memorystore::{InProcessMemoryStore, MemoryStore as _, Ref};
+use superschematic_http_runtime::telemetry::{
+    self, Defaults, ServerLayer, Telemetry, METRIC_HTTP_SERVER_DURATION,
+};
 use superschematic_http_runtime::OperationInfo;
 use tokio::sync::MutexGuard;
 use tower::{Layer as _, ServiceExt as _};
 
 /// The variables a test clears, so the developer's shell does not turn
 /// export on or change it.
-const VARIABLES: [&str; 11] = [
+const VARIABLES: [&str; 18] = [
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
     "OTEL_EXPORTER_OTLP_PROTOCOL",
     "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
     "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
     "OTEL_SERVICE_NAME",
     "OTEL_RESOURCE_ATTRIBUTES",
     "OTEL_TRACES_SAMPLER",
@@ -86,39 +100,94 @@ struct Span {
 const KIND_INTERNAL: i32 = 1;
 const KIND_SERVER: i32 = 2;
 const KIND_CLIENT: i32 = 3;
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 const KIND_CONSUMER: i32 = 5;
 const STATUS_ERROR: i32 = 2;
+
+/// One data point of a received metric.
+#[derive(Clone, Debug)]
+struct MetricPoint {
+    attributes: HashMap<String, String>,
+    value: f64,
+    count: u64,
+}
+
+/// A metric the receiver took.
+#[derive(Clone, Debug)]
+struct ReceivedMetric {
+    name: String,
+    unit: String,
+    kind: &'static str,
+    points: Vec<MetricPoint>,
+    resource: HashMap<String, String>,
+}
+
+/// A log record the receiver took, its IDs in lower-case hex.
+#[derive(Clone, Debug)]
+struct ReceivedLog {
+    severity_text: String,
+    body: String,
+    trace_id: String,
+    span_id: String,
+    attributes: HashMap<String, String>,
+    resource: HashMap<String, String>,
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn any_value_text(value: Option<&opentelemetry_proto::tonic::common::v1::AnyValue>) -> String {
+    match value.and_then(|v| v.value.as_ref()) {
+        Some(AnyValue::StringValue(s)) => s.clone(),
+        Some(AnyValue::IntValue(i)) => i.to_string(),
+        Some(AnyValue::BoolValue(b)) => b.to_string(),
+        Some(AnyValue::DoubleValue(d)) => d.to_string(),
+        None => String::new(),
+        other => format!("{other:?}"),
+    }
+}
+
 fn attributes(kvs: &[KeyValue]) -> HashMap<String, String> {
     kvs.iter()
-        .map(|kv| {
-            let value = match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
-                Some(AnyValue::StringValue(s)) => s.clone(),
-                Some(AnyValue::IntValue(i)) => i.to_string(),
-                Some(AnyValue::BoolValue(b)) => b.to_string(),
-                Some(AnyValue::DoubleValue(d)) => d.to_string(),
-                other => format!("{other:?}"),
-            };
-            (kv.key.clone(), value)
-        })
+        .map(|kv| (kv.key.clone(), any_value_text(kv.value.as_ref())))
         .collect()
+}
+
+#[derive(Clone, Default)]
+struct ReceiverState {
+    spans: Arc<Mutex<Vec<Span>>>,
+    metrics: Arc<Mutex<Vec<ReceivedMetric>>>,
+    logs: Arc<Mutex<Vec<ReceivedLog>>>,
 }
 
 /// An OTLP/HTTP receiver on a thread and runtime of its own, so it answers
 /// while a test's thread blocks on the flush.
 struct Receiver {
     url: String,
-    spans: Arc<Mutex<Vec<Span>>>,
+    state: ReceiverState,
 }
 
 impl Receiver {
     fn spans(&self) -> Vec<Span> {
-        self.spans
+        self.state
+            .spans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn metrics(&self) -> Vec<ReceivedMetric> {
+        self.state
+            .metrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn logs(&self) -> Vec<ReceivedLog> {
+        self.state
+            .logs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -135,8 +204,8 @@ impl Receiver {
     }
 }
 
-async fn take(
-    State(spans): State<Arc<Mutex<Vec<Span>>>>,
+async fn take_traces(
+    State(state): State<ReceiverState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
@@ -146,7 +215,7 @@ async fn take(
     let Ok(export) = ExportTraceServiceRequest::decode(body) else {
         return StatusCode::BAD_REQUEST;
     };
-    let mut taken = spans.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut taken = state.spans.lock().unwrap_or_else(PoisonError::into_inner);
     for resource_spans in export.resource_spans {
         let resource = attributes(
             resource_spans
@@ -164,6 +233,120 @@ async fn take(
                     kind: span.kind,
                     status: span.status.as_ref().map_or(0, |s| s.code),
                     attributes: attributes(&span.attributes),
+                    resource: resource.clone(),
+                });
+            }
+        }
+    }
+    StatusCode::OK
+}
+
+async fn take_metrics(
+    State(state): State<ReceiverState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    if headers.get("content-type").and_then(|v| v.to_str().ok()) != Some("application/x-protobuf") {
+        return StatusCode::BAD_REQUEST;
+    }
+    let Ok(export) = ExportMetricsServiceRequest::decode(body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let mut taken = state.metrics.lock().unwrap_or_else(PoisonError::into_inner);
+    for resource_metrics in export.resource_metrics {
+        let resource = attributes(
+            resource_metrics
+                .resource
+                .as_ref()
+                .map_or(&[][..], |r| &r.attributes[..]),
+        );
+        for scope_metrics in resource_metrics.scope_metrics {
+            for metric in scope_metrics.metrics {
+                let (kind, points) = match metric.data {
+                    Some(MetricData::Sum(sum)) => (
+                        "sum",
+                        sum.data_points
+                            .into_iter()
+                            .map(|dp| MetricPoint {
+                                attributes: attributes(&dp.attributes),
+                                value: match dp.value {
+                                    Some(NumberValue::AsInt(i)) => i as f64,
+                                    Some(NumberValue::AsDouble(d)) => d,
+                                    None => 0.0,
+                                },
+                                count: 1,
+                            })
+                            .collect(),
+                    ),
+                    Some(MetricData::Gauge(gauge)) => (
+                        "gauge",
+                        gauge
+                            .data_points
+                            .into_iter()
+                            .map(|dp| MetricPoint {
+                                attributes: attributes(&dp.attributes),
+                                value: match dp.value {
+                                    Some(NumberValue::AsInt(i)) => i as f64,
+                                    Some(NumberValue::AsDouble(d)) => d,
+                                    None => 0.0,
+                                },
+                                count: 1,
+                            })
+                            .collect(),
+                    ),
+                    Some(MetricData::Histogram(hist)) => (
+                        "histogram",
+                        hist.data_points
+                            .into_iter()
+                            .map(|dp| MetricPoint {
+                                attributes: attributes(&dp.attributes),
+                                value: dp.sum.unwrap_or(0.0),
+                                count: dp.count,
+                            })
+                            .collect(),
+                    ),
+                    _ => ("other", Vec::new()),
+                };
+                taken.push(ReceivedMetric {
+                    name: metric.name,
+                    unit: metric.unit,
+                    kind,
+                    points,
+                    resource: resource.clone(),
+                });
+            }
+        }
+    }
+    StatusCode::OK
+}
+
+async fn take_logs(
+    State(state): State<ReceiverState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    if headers.get("content-type").and_then(|v| v.to_str().ok()) != Some("application/x-protobuf") {
+        return StatusCode::BAD_REQUEST;
+    }
+    let Ok(export) = ExportLogsServiceRequest::decode(body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let mut taken = state.logs.lock().unwrap_or_else(PoisonError::into_inner);
+    for resource_logs in export.resource_logs {
+        let resource = attributes(
+            resource_logs
+                .resource
+                .as_ref()
+                .map_or(&[][..], |r| &r.attributes[..]),
+        );
+        for scope_logs in resource_logs.scope_logs {
+            for record in scope_logs.log_records {
+                taken.push(ReceivedLog {
+                    severity_text: record.severity_text,
+                    body: any_value_text(record.body.as_ref()),
+                    trace_id: hex(&record.trace_id),
+                    span_id: hex(&record.span_id),
+                    attributes: attributes(&record.attributes),
                     resource: resource.clone(),
                 });
             }
@@ -193,13 +376,15 @@ fn serve(app: Router) -> SocketAddr {
 }
 
 fn receiver() -> Receiver {
-    let spans = Arc::new(Mutex::new(Vec::new()));
+    let state = ReceiverState::default();
     let app = Router::new()
-        .route("/v1/traces", post(take))
-        .with_state(Arc::clone(&spans));
+        .route("/v1/traces", post(take_traces))
+        .route("/v1/metrics", post(take_metrics))
+        .route("/v1/logs", post(take_logs))
+        .with_state(state.clone());
     Receiver {
         url: format!("http://{}", serve(app)),
-        spans,
+        state,
     }
 }
 
@@ -375,7 +560,7 @@ async fn a_request_is_a_server_span_named_by_its_route() {
     );
     assert_eq!(by_path("/api/nothing").name, "GET");
 
-    // The log's line in the span carries none of OpenTelemetry's fields.
+    // The log's line in the span carries trace_id and span_id (W3C hex) and none of OpenTelemetry's internal fields.
     let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
     let handled: Vec<&String> = lines
         .iter()
@@ -383,6 +568,54 @@ async fn a_request_is_a_server_span_named_by_its_route() {
         .collect();
     assert_eq!(handled.len(), 1, "{lines:#?}");
     assert!(!handled[0].contains("otel."), "{}", handled[0]);
+    let parsed: serde_json::Value = serde_json::from_str(handled[0]).expect("json line");
+    assert_eq!(parsed["trace_id"], span.trace_id);
+    assert_eq!(parsed["span_id"], span.span_id);
+
+    // OTLP log export carries the same event and W3C trace correlation.
+    let logs = receiver.logs();
+    let exported = logs
+        .iter()
+        .find(|record| record.body == "handled")
+        .unwrap_or_else(|| panic!("no exported log record for 'handled': {logs:#?}"));
+    assert_eq!(exported.severity_text, "INFO");
+    assert_eq!(exported.trace_id, span.trace_id);
+    assert_eq!(exported.span_id, span.span_id);
+    assert_eq!(
+        exported.attributes.get("order").map(String::as_str),
+        Some("42")
+    );
+    assert_eq!(exported.resource["service.name"], "shop-stock");
+
+    // HTTP server request duration metric is exported with route and status attributes.
+    let metrics = receiver.metrics();
+    let duration = metrics
+        .iter()
+        .find(|m| m.name == METRIC_HTTP_SERVER_DURATION)
+        .unwrap_or_else(|| panic!("no {METRIC_HTTP_SERVER_DURATION} metric: {metrics:#?}"));
+    assert_eq!(duration.unit, "s");
+    assert_eq!(duration.kind, "histogram");
+    assert_eq!(duration.resource["service.name"], "shop-stock");
+    let order_point = duration
+        .points
+        .iter()
+        .find(|p| p.attributes.get("http.route").map(String::as_str) == Some("/api/orders/{id}"))
+        .unwrap_or_else(|| panic!("no /api/orders/{{id}} metric point: {duration:#?}"));
+    assert_eq!(order_point.count, 1);
+    assert_eq!(
+        order_point
+            .attributes
+            .get("http.request.method")
+            .map(String::as_str),
+        Some("GET")
+    );
+    assert_eq!(
+        order_point
+            .attributes
+            .get("http.response.status_code")
+            .map(String::as_str),
+        Some("204")
+    );
 }
 
 #[tokio::test]
@@ -560,14 +793,18 @@ async fn each_message_is_a_consumer_span() {
         name: "shop-stock-reorder-stock",
     });
     let settled = Arc::new(Mutex::new(Vec::new()));
-    let claim = |id: &str, message: &str| Claim {
+    let claim = |id: &str, message: &str, traceparent: Option<&str>| Claim {
         id: id.to_string(),
         token: format!("token-{id}"),
         attempt: 1,
+        traceparent: traceparent.map(str::to_string),
         message: message.to_string(),
     };
     let queue = Memory {
-        ready: Mutex::new(VecDeque::from([claim("m-1", "ok"), claim("m-2", "fail")])),
+        ready: Mutex::new(VecDeque::from([
+            claim("m-1", "ok", None),
+            claim("m-2", "fail", Some(TRACEPARENT)),
+        ])),
         settled: Arc::clone(&settled),
     };
     let shutdown = Shutdown::new();
@@ -604,17 +841,52 @@ async fn each_message_is_a_consumer_span() {
     assert_eq!(spans.len(), 2, "one span per message: {spans:#?}");
     for span in &spans {
         assert_eq!(span.name, "process StockLow");
-        assert_eq!(
-            span.parent_span_id, "",
-            "a message's span is a trace's root"
-        );
         assert_eq!(span.attributes["messaging.destination.name"], "StockLow");
     }
-    let failed = spans
+    let root = spans
+        .iter()
+        .find(|s| s.attributes["messaging.message.id"] == "m-1")
+        .expect("m-1's span");
+    assert_eq!(
+        root.parent_span_id, "",
+        "a message without traceparent starts a root trace"
+    );
+    let linked = spans
         .iter()
         .find(|s| s.attributes["messaging.message.id"] == "m-2")
         .expect("m-2's span");
-    assert_eq!(failed.status, STATUS_ERROR);
+    assert_eq!(linked.status, STATUS_ERROR);
+    assert_eq!(linked.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_eq!(linked.parent_span_id, "00f067aa0ba902b7");
+
+    let metrics = receiver.metrics();
+    let claims_metric = metrics
+        .iter()
+        .find(|m| m.name == telemetry::METRIC_QUEUE_CLAIMS)
+        .unwrap_or_else(|| panic!("no queue claims metric: {metrics:#?}"));
+    assert!(claims_metric.points.iter().any(|p| {
+        p.attributes
+            .get("messaging.destination.name")
+            .map(String::as_str)
+            == Some("StockLow")
+            && p.attributes.get("outcome").map(String::as_str) == Some("ok")
+            && p.value >= 2.0
+    }));
+    let outcomes_metric = metrics
+        .iter()
+        .find(|m| m.name == telemetry::METRIC_QUEUE_OUTCOMES)
+        .unwrap_or_else(|| panic!("no queue outcomes metric: {metrics:#?}"));
+    assert!(outcomes_metric.points.iter().any(|p| {
+        p.attributes.get("outcome").map(String::as_str) == Some("completed") && p.value >= 1.0
+    }));
+    assert!(outcomes_metric.points.iter().any(|p| {
+        p.attributes.get("outcome").map(String::as_str) == Some("retried") && p.value >= 1.0
+    }));
+    let duration_metric = metrics
+        .iter()
+        .find(|m| m.name == telemetry::METRIC_QUEUE_PROCESS_DURATION)
+        .unwrap_or_else(|| panic!("no queue process duration metric: {metrics:#?}"));
+    assert!(duration_metric.points.iter().map(|p| p.count).sum::<u64>() >= 2);
 }
 
 #[test]
@@ -632,6 +904,16 @@ fn unsupported_values_are_refused_naming_the_variable() {
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL is \"http/json\"",
         ),
         (
+            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+            "grpc",
+            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL is \"grpc\"",
+        ),
+        (
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            "http/json",
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL is \"http/json\"",
+        ),
+        (
             "OTEL_PROPAGATORS",
             "tracecontext,b3",
             "OTEL_PROPAGATORS names \"b3\"",
@@ -645,6 +927,16 @@ fn unsupported_values_are_refused_naming_the_variable() {
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "localhost:4318",
             "OTEL_EXPORTER_OTLP_ENDPOINT is \"localhost:4318\"",
+        ),
+        (
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            "ftp://localhost:4318",
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is \"ftp://localhost:4318\"",
+        ),
+        (
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            "not-a-url",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT is \"not-a-url\"",
         ),
         (
             "OTEL_RESOURCE_ATTRIBUTES",
@@ -707,4 +999,152 @@ async fn the_sampler_and_the_propagators_are_read() {
         "none propagates nothing"
     );
     assert!(receiver.spans().is_empty(), "always_off samples nothing");
+}
+
+#[tokio::test]
+async fn memorystore_and_signal_specific_metrics_export_over_otlp() {
+    let _serial = serial().await;
+    let receiver = receiver();
+    std::env::set_var(
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        format!("{}/v1/metrics", receiver.url),
+    );
+    let json = json_lines_as("shop-stack", logging::SERVER, "shop-stock");
+    let (telemetry, dispatch) = telemetry::dispatch(DEFAULTS, json).expect("telemetry");
+    let guard = tracing::dispatcher::set_default(&dispatch);
+    assert!(telemetry.enabled());
+
+    let store = InProcessMemoryStore::new("shop-cache");
+    let _ = store.count(&Ref::new("views", "views:p1")).await;
+    let app = Router::new().route("/api/orders/{id}", get(|| async { StatusCode::OK }));
+    assert_eq!(send(app, "/api/orders/5").await, StatusCode::OK);
+
+    drop(guard);
+    drop(telemetry);
+
+    assert!(receiver.spans().is_empty(), "metrics-only exports no spans");
+    assert!(receiver.logs().is_empty(), "metrics-only exports no logs");
+    let metrics = receiver.metrics();
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == METRIC_HTTP_SERVER_DURATION),
+        "expected HTTP duration metric: {metrics:#?}"
+    );
+    let key_metric = metrics
+        .iter()
+        .find(|m| m.name == superschematic_http_runtime::memorystore::METRIC_KEY)
+        .unwrap_or_else(|| panic!("expected memorystore.key metric: {metrics:#?}"));
+    assert!(
+        key_metric
+            .points
+            .iter()
+            .any(
+                |p| p.attributes.get("store").map(String::as_str) == Some("shop-cache")
+                    && p.value >= 1.0
+            ),
+        "expected memorystore.key count >= 1 for shop-cache: {key_metric:#?}"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_queue_enqueue_and_drain_continue_trace() {
+    use std::time::{Duration, SystemTime};
+
+    use superschematic_http_runtime::queue::{enqueue_sqlite, QueueDefinition};
+    use superschematic_http_runtime::worker::SqliteWorker;
+
+    let _serial = serial().await;
+    let (receiver, telemetry, guard, _lines) = start(DEFAULTS);
+
+    let conn = rusqlite::Connection::open_in_memory().expect("sqlite in memory");
+    conn.execute_batch(
+        "CREATE TABLE order_placed_queue (
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+            state TEXT NOT NULL DEFAULT 'ready',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            due_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            claim_expires_at TEXT,
+            claim_token TEXT,
+            last_error TEXT,
+            traceparent TEXT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            order_id TEXT NOT NULL
+        );",
+    )
+    .expect("create queue table");
+    let def = QueueDefinition::parse(
+        r#"{
+            "name": "OrderPlaced",
+            "table": "order_placed_queue",
+            "retries": 3,
+            "backoffSeconds": 1,
+            "maxBackoffSeconds": 60,
+            "leaseSeconds": 30,
+            "retainSeconds": 0,
+            "fields": [{"name": "orderId", "column": "order_id"}],
+            "statements": {
+                "insert": "INSERT INTO order_placed_queue",
+                "expire": "SELECT 1",
+                "claim": "SELECT 1",
+                "complete": "SELECT 1",
+                "fail": "SELECT 1",
+                "extend": "SELECT 1",
+                "release": "SELECT 1",
+                "prune": "SELECT 1"
+            },
+            "sqliteStatements": {
+                "insert": "INSERT INTO order_placed_queue",
+                "expire": "UPDATE order_placed_queue SET state = 'dead' WHERE state = 'claimed' AND attempts > ?1 AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                "claim": "UPDATE order_placed_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(16))), claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds') WHERE id IN (SELECT id FROM order_placed_queue WHERE state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ORDER BY due_at, id LIMIT ?1) RETURNING id, claim_token, attempts, order_id, traceparent",
+                "complete": "DELETE FROM order_placed_queue WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
+                "fail": "UPDATE order_placed_queue SET state = 'ready', last_error = ?5 WHERE id = ?1 AND claim_token = ?2 RETURNING state",
+                "extend": "UPDATE order_placed_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds') WHERE id = ?1 AND claim_token = ?2",
+                "release": "UPDATE order_placed_queue SET state = 'ready', claim_token = NULL WHERE id = ?1 AND claim_token = ?2",
+                "prune": "DELETE FROM order_placed_queue WHERE state = 'done' LIMIT ?2"
+            }
+        }"#,
+    )
+    .expect("queue definition");
+
+    let conn = Arc::new(Mutex::new(conn));
+    let conn_for_route = Arc::clone(&conn);
+    let def_for_route = def.clone();
+    let app = Router::new().route(
+        "/api/orders/{id}",
+        get(move || {
+            let conn = Arc::clone(&conn_for_route);
+            let def = def_for_route.clone();
+            async move {
+                let guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
+                enqueue_sqlite(&guard, &def, &serde_json::json!({"orderId": "ord-99"}))
+                    .expect("enqueue");
+                StatusCode::ACCEPTED
+            }
+        }),
+    );
+    assert_eq!(send(app, "/api/orders/99").await, StatusCode::ACCEPTED);
+
+    let worker = SqliteWorker::new()
+        .queue::<serde_json::Value, _>(def, |_msg| Ok(()))
+        .expect("sqlite worker");
+    let mut conn_guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
+    let drained = worker
+        .drain(
+            &mut conn_guard,
+            SystemTime::now() + Duration::from_secs(1),
+            10,
+        )
+        .expect("drain");
+    assert_eq!(drained.ran, 1);
+
+    drop(guard);
+    drop(telemetry);
+
+    let server_span = receiver.only(KIND_SERVER);
+    let consumer_span = receiver.only(KIND_CONSUMER);
+    assert_eq!(consumer_span.trace_id, server_span.trace_id);
+    assert_eq!(consumer_span.parent_span_id, server_span.span_id);
 }

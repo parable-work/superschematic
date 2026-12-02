@@ -84,11 +84,12 @@ type sqliteQueueTable struct {
 }
 
 // sqliteClaimed is a claimed row: its ID, the claim's token, the attempt,
-// and the message as its JSON.
+// optional W3C traceparent, and the message as its JSON.
 type sqliteClaimed struct {
-	id, token string
-	attempt   int
-	message   []byte
+	id, token   string
+	attempt     int
+	traceparent string
+	message     []byte
 }
 
 // insert writes msg into the table through tx: each member its JSON sets
@@ -123,6 +124,11 @@ func (t sqliteQueueTable) insert(ctx context.Context, tx SQLiteExecer, msg any, 
 		}
 		columns = append(columns, f.column)
 		values = append(values, column)
+		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
+	}
+	if tp := enqueueTraceparent(ctx); tp != "" {
+		columns = append(columns, "traceparent")
+		values = append(values, tp)
 		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
 	}
 	query := t.statements.insert + " DEFAULT VALUES"
@@ -167,15 +173,20 @@ func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease ti
 	for rows.Next() {
 		var c sqliteClaimed
 		var attempt int64
+		var traceparent sql.NullString
 		columns := make([]any, len(t.fields))
 		dest := []any{&c.id, &c.token, &attempt}
 		for i := range columns {
 			dest = append(dest, &columns[i])
 		}
+		dest = append(dest, &traceparent)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("claim on %s: %w", t.name, err)
 		}
 		c.attempt = int(attempt)
+		if traceparent.Valid {
+			c.traceparent = traceparent.String
+		}
 		if c.message, err = t.messageOf(c.id, columns); err != nil {
 			unreadable = append(unreadable, &queueUnreadable{id: c.id, token: c.token, err: err})
 			continue
@@ -488,7 +499,7 @@ var orderChangedSQLiteQueue = sqliteQueueTable{
 	statements: queueStatements{
 		insert:   `INSERT INTO order_changed_queue`,
 		dueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
@@ -502,7 +513,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, order_id, line_id, priority`,
+RETURNING id, claim_token, attempts, order_id, line_id, priority, traceparent`,
 		complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE order_changed_queue SET
@@ -565,7 +576,7 @@ func (q *OrderChangedSQLiteQueue) Claim(ctx context.Context, n int, lease time.D
 	}
 	claims := make([]OrderChangedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := OrderChangedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := OrderChangedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			orderChangedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -644,7 +655,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, order_id, placed_at, priority, quantity, note, ship_to, tags`,
+RETURNING id, claim_token, attempts, order_id, placed_at, priority, quantity, note, ship_to, tags, traceparent`,
 		complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE order_placed_queue SET
@@ -704,7 +715,7 @@ func (q *OrderPlacedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Du
 	}
 	claims := make([]OrderPlacedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := OrderPlacedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := OrderPlacedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			orderPlacedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -777,7 +788,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, sent_at`,
+RETURNING id, claim_token, attempts, sent_at, traceparent`,
 		complete: `DELETE FROM ping_queue
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE ping_queue SET
@@ -837,7 +848,7 @@ func (q *PingSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration)
 	}
 	claims := make([]PingClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := PingClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := PingClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			pingSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -913,7 +924,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, sku, quantity`,
+RETURNING id, claim_token, attempts, sku, quantity, traceparent`,
 		complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE stock_checked_queue SET
@@ -974,7 +985,7 @@ func (q *StockCheckedSQLiteQueue) Claim(ctx context.Context, n int, lease time.D
 	}
 	claims := make([]StockCheckedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := StockCheckedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := StockCheckedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			stockCheckedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -1038,7 +1049,7 @@ var stockMovedSQLiteQueue = sqliteQueueTable{
 	statements: queueStatements{
 		insert:   `INSERT INTO stock_moved_queue`,
 		dueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
@@ -1052,7 +1063,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, warehouse, sku, quantity`,
+RETURNING id, claim_token, attempts, warehouse, sku, quantity, traceparent`,
 		complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE stock_moved_queue SET
@@ -1115,7 +1126,7 @@ func (q *StockMovedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Dur
 	}
 	claims := make([]StockMovedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := StockMovedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := StockMovedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			stockMovedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
@@ -1191,7 +1202,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, account_id, reason`,
+RETURNING id, claim_token, attempts, account_id, reason, traceparent`,
 		complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
 		fail: `UPDATE sync_requested_queue SET
@@ -1253,7 +1264,7 @@ func (q *SyncRequestedSQLiteQueue) Claim(ctx context.Context, n int, lease time.
 	}
 	claims := make([]SyncRequestedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := SyncRequestedClaim{ID: row.id, Token: row.token, Attempt: row.attempt}
+		claim := SyncRequestedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			syncRequestedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})

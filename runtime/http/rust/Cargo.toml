@@ -77,15 +77,16 @@ http-body = { version = "1.0.1", optional = true }
 # The logging feature's subscriber (D57): its registry alone, since the
 # runtime writes the JSON lines itself, in the TypeScript logger's shape.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"], optional = true }
-# The otel feature's trace export (D67) and memory store metrics (D75): the API
-# and SDK with traces and metrics, the OTLP exporter over HTTP in protobuf with
-# no HTTP client of its own, since it sends through the http-client feature's
-# reqwest, and the layer that makes a tracing span an OpenTelemetry one. No
-# tonic, and no logs SDK.
-opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics"], optional = true }
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics"], optional = true }
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace"], optional = true }
+# The otel feature's trace, metric, and log export (D67, #645) and memory store
+# metrics (D75): the API and SDK with traces, metrics, and logs, the OTLP
+# exporter over HTTP in protobuf with no HTTP client of its own, since it sends
+# through the http-client feature's reqwest, the layer that makes a tracing
+# span an OpenTelemetry one, and the tracing appender for OTLP log export.
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"], optional = true }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "logs"], optional = true }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace", "metrics", "logs"], optional = true }
 opentelemetry-http = { version = "0.33.1", default-features = false, optional = true }
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false, optional = true }
 tracing-opentelemetry = { version = "0.34.0", default-features = false, optional = true }
 # The memorystore-redis feature's client (D75): the redis crate's async
 # client on tokio, without its default features, so it sends no command a
@@ -157,14 +158,14 @@ logging = ["dep:tracing-subscriber"]
 # server and client spans, and a worker's loop a span per message. The
 # exporter sends through the http-client feature's reqwest, on a runtime of
 # its own.
-otel = ["logging", "http-client", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:tracing-opentelemetry", "tokio/rt", "tokio/sync"]
+otel = ["logging", "http-client", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:opentelemetry-appender-tracing", "dep:tracing-opentelemetry", "tokio/rt", "tokio/sync"]
 
 [dev-dependencies]
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # The telemetry test's OTLP receiver decodes the export requests with the
 # exporter's own message types.
-opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 prost = { version = "0.14.1", default-features = false, features = ["std"] }
 
 # Tests that build axum routers or test server-only middleware require the

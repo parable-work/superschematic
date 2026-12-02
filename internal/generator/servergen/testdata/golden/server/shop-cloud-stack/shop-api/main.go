@@ -82,12 +82,13 @@ func run(logger *zap.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// Trace export, on when the environment names an OTLP endpoint (D67).
+	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "shop-api", Stack: "shop-cloud-stack", Kind: "server", Logger: logger})
 	if err != nil {
 		return fmt.Errorf("telemetry: %w", err)
 	}
 	defer stopTelemetry()
+	logger = telemetry.WrapLogger(logger)
 
 	shopApiConfig, err := shopapi.LoadEnvConfig()
 	if err != nil {
@@ -115,6 +116,7 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("database shop-db: %w", err)
 	}
 	shopdborm.OnEnqueue(wakes.Enqueued)
+	shopdborm.TraceparentFromContext(telemetry.Traceparent)
 
 	// shop-api: its implementation, built from its Deps, and its routes.
 	shopApiLogger := logger.With(zap.String("api", "shop-api"))

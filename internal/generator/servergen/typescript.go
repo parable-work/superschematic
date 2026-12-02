@@ -91,12 +91,17 @@ const (
 // depends on (D67): the runtime's optional peer dependencies, at the
 // versions its tests run with.
 var TelemetryPackages = map[string]string{
-	"@opentelemetry/api":                       "1.9.1",
-	"@opentelemetry/context-async-hooks":       "2.12.0",
-	"@opentelemetry/core":                      "2.12.0",
-	"@opentelemetry/exporter-trace-otlp-proto": "0.223.0",
-	"@opentelemetry/resources":                 "2.12.0",
-	"@opentelemetry/sdk-trace":                 "2.12.0",
+	"@opentelemetry/api":                         "1.9.1",
+	"@opentelemetry/api-logs":                    "0.223.0",
+	"@opentelemetry/context-async-hooks":         "2.12.0",
+	"@opentelemetry/core":                        "2.12.0",
+	"@opentelemetry/exporter-logs-otlp-proto":    "0.223.0",
+	"@opentelemetry/exporter-metrics-otlp-proto": "0.223.0",
+	"@opentelemetry/exporter-trace-otlp-proto":   "0.223.0",
+	"@opentelemetry/resources":                   "2.12.0",
+	"@opentelemetry/sdk-logs":                    "0.223.0",
+	"@opentelemetry/sdk-metrics":                 "2.12.0",
+	"@opentelemetry/sdk-trace":                   "2.12.0",
 }
 
 // WorkersTelemetryPackages are the OpenTelemetry packages the HTTP

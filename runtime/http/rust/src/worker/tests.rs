@@ -134,6 +134,7 @@ impl WorkerQueue for Memory {
                 id,
                 token: format!("t{}", state.next_token),
                 attempt: 1,
+                traceparent: None,
                 message,
             });
         }

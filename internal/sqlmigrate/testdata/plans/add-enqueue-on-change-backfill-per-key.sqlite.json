@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "250d080c924e9ec5d1367d87535bcd824e4dd64a0a0a4de3a2df2c8fcfded4d6",
-  "hash": "e7256a70b0d0cb078f03b2a46f7410e528d47ed3a769cdf3c0655231d76c4a99",
+  "from": "36bd3a91c768c5ca2076b34fcdd6f324ff679358c295676128bf0b2aa98663dc",
+  "hash": "8bbcb4609f579ed56cce022120223a322a98fe9d33a711bb579706f5704d2a19",
   "service": "shop-db",
   "steps": [
     {
@@ -17,14 +17,14 @@
       "op": "createTrigger",
       "phase": "expand",
       "statements": [
-        "CREATE TRIGGER \"trg_order_enqueue_customer_ordered_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"customer_ordered_queue\" (\"customer_id\", \"note\") VALUES (NEW.\"customer_id\", NEW.\"note\")\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
-        "INSERT INTO \"customer_ordered_queue\" (\"customer_id\", \"note\")\nSELECT src.\"customer_id\", src.\"note\"\nFROM \"order\" AS src\nWHERE 1\nON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+        "CREATE TRIGGER \"trg_order_enqueue_customer_ordered_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"customer_ordered_queue\" (\"customer_id\", \"note\") VALUES (NEW.\"customer_id\", NEW.\"note\")\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
+        "INSERT INTO \"customer_ordered_queue\" (\"customer_id\", \"note\")\nSELECT src.\"customer_id\", src.\"note\"\nFROM \"order\" AS src\nWHERE 1\nON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
       ],
       "subject": "trigger/order/trg_order_enqueue_customer_ordered_insert",
       "transactional": true
     }
   ],
-  "to": "6dfc85f1ec53c41024ff52fbb91117e5086df79e6ea7bcaf2c9225da0160038b",
+  "to": "e9c64583688936ee003d0c0fc6c9d7b2aa8ff3ebf4d838db4dab5c67d584cf97",
   "toModel": null,
   "version": 1
 }

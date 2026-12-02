@@ -302,6 +302,7 @@ async fn a_message_commits_with_its_transaction_and_reads_back_as_it_was_written
         id,
         token,
         attempt,
+        traceparent: _,
         message,
     } = &claims[0];
     assert_eq!(*attempt, 1);

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "d572e8a7116235fc41069be1dac576c4631f03ee0f6954fcf1219eb8867758fd",
-  "hash": "ce70acc169cfcf586bc0289979a4492564f9dd0df245eeff65184f072ada134b",
+  "from": "a81d1fa484c15a39274733ad04f644d17686434c94ec6150305b61b962509452",
+  "hash": "b73942947dbe9da03c453a5bf1660aa6593941e76e92b2ebd55e1a97acc457db",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/order_enqueue_order_shipped",
       "transactional": true
@@ -25,7 +25,7 @@
       "transactional": true
     }
   ],
-  "to": "11cc110bbfbc18c15b49a2607e500092718fd78532450afb5da2b65ffba1ee9f",
+  "to": "402597d43bc3a26c69a99e8ad326f591b09420a33112a2e58976914ed31f83fa",
   "toModel": null,
   "version": 1
 }

@@ -224,7 +224,14 @@ function claimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readon
     if (field.uuid && !field.json) value = messageUUID(value, field.list);
     message[field.name] = value;
   });
-  return { id: String(id), token: String(token), attempt: Number(attempt), message: message as M };
+  const traceparent = row[3 + queue.fields.length];
+  return {
+    id: String(id),
+    token: String(token),
+    attempt: Number(attempt),
+    ...(typeof traceparent === 'string' && traceparent !== '' ? { traceparent } : {}),
+    message: message as M,
+  };
 }
 
 /**

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "7b7a96c59890b96b0dc7804d2596f09935dc174683529620bfb08781d3e2f5a1",
-  "hash": "048d7ff07be8712d931a0fe221b37cab565e6ab5bce05d03b6960946f7acc88c",
+  "from": "39809b1509f8bbddf48d6417f04f024c7875959a8b4482951904bac1604c6fc9",
+  "hash": "2878e02dd1e3aadc9cb1dc022a9f11efb6ddabd2f5a26bcc68d6fdd621f4765d",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_enqueue_customer_ordered() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of CustomerOrdered after a write to order (D80).\n  INSERT INTO customer_ordered_queue (customer_id, note) VALUES (NEW.customer_id, NEW.note)\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_enqueue_customer_ordered() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of CustomerOrdered after a write to order (D80).\n  INSERT INTO customer_ordered_queue (customer_id, note) VALUES (NEW.customer_id, NEW.note)\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
       ],
       "subject": "function/order_enqueue_customer_ordered",
       "transactional": true
@@ -28,13 +28,13 @@
       "phase": "expand",
       "statements": [
         "CREATE TRIGGER trg_order_enqueue_customer_ordered\n  AFTER INSERT ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_enqueue_customer_ordered()",
-        "INSERT INTO customer_ordered_queue (customer_id, note)\nSELECT DISTINCT ON (src.customer_id) src.customer_id, src.note\nFROM \"order\" AS src\nWHERE TRUE\nORDER BY src.customer_id, src.id\nON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()"
+        "INSERT INTO customer_ordered_queue (customer_id, note)\nSELECT DISTINCT ON (src.customer_id) src.customer_id, src.note\nFROM \"order\" AS src\nWHERE TRUE\nORDER BY src.customer_id, src.id\nON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()"
       ],
       "subject": "trigger/order/trg_order_enqueue_customer_ordered",
       "transactional": true
     }
   ],
-  "to": "90d60b1444352a446e3979686102723c24e0e682afa80d87dbca7bb55825fccd",
+  "to": "ca9b415b23c27c4386f22d32d38038a537dc7b1c79ac2b43c3dd8fd237ed7534",
   "toModel": null,
   "version": 1
 }

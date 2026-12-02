@@ -132,7 +132,7 @@ export const orderChangedQueue: QueueDefinition<OrderChanged> = {
   statements: {
     insert: `INSERT INTO order_changed_queue`,
     dueIn: `clock_timestamp() + make_interval(secs => $1)`,
-    conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()`,
+    conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()`,
     expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
 WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
@@ -148,7 +148,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE order_changed_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.line_id, q.priority`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.line_id, q.priority, q.traceparent`,
     complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE order_changed_queue SET
@@ -175,7 +175,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
   sqliteStatements: {
     insert: `INSERT INTO order_changed_queue`,
     dueIn: `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-    conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
@@ -189,7 +189,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, order_id, line_id, priority`,
+RETURNING id, claim_token, attempts, order_id, line_id, priority, traceparent`,
     complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE order_changed_queue SET
@@ -259,7 +259,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE order_placed_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.placed_at, q.priority, q.quantity, q.note, q.ship_to, q.tags`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.order_id, q.placed_at, q.priority, q.quantity, q.note, q.ship_to, q.tags, q.traceparent`,
     complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE order_placed_queue SET
@@ -296,7 +296,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, order_id, placed_at, priority, quantity, note, ship_to, tags`,
+RETURNING id, claim_token, attempts, order_id, placed_at, priority, quantity, note, ship_to, tags, traceparent`,
     complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE order_placed_queue SET
@@ -357,7 +357,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE ping_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.sent_at`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.sent_at, q.traceparent`,
     complete: `DELETE FROM ping_queue
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE ping_queue SET
@@ -394,7 +394,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, sent_at`,
+RETURNING id, claim_token, attempts, sent_at, traceparent`,
     complete: `DELETE FROM ping_queue
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE ping_queue SET
@@ -458,7 +458,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE stock_checked_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.sku, q.quantity`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.sku, q.quantity, q.traceparent`,
     complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE stock_checked_queue SET
@@ -497,7 +497,7 @@ WHERE id IN (
   ORDER BY due_at, id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, sku, quantity`,
+RETURNING id, claim_token, attempts, sku, quantity, traceparent`,
     complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE stock_checked_queue SET
@@ -551,7 +551,7 @@ export const stockMovedQueue: QueueDefinition<StockMoved> = {
   statements: {
     insert: `INSERT INTO stock_moved_queue`,
     dueIn: `clock_timestamp() + make_interval(secs => $1)`,
-    conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = now()`,
+    conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()`,
     expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = now()
 WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
@@ -567,7 +567,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE stock_moved_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.warehouse, q.sku, q.quantity`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.warehouse, q.sku, q.quantity, q.traceparent`,
     complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE stock_moved_queue SET
@@ -594,7 +594,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
   sqliteStatements: {
     insert: `INSERT INTO stock_moved_queue`,
     dueIn: `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-    conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
@@ -608,7 +608,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, warehouse, sku, quantity`,
+RETURNING id, claim_token, attempts, warehouse, sku, quantity, traceparent`,
     complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE stock_moved_queue SET
@@ -676,7 +676,7 @@ WHERE state = 'claimed' AND claim_expires_at <= now() AND attempts > $1`,
 UPDATE sync_requested_queue AS q SET state = 'claimed', attempts = q.attempts + 1, claim_token = gen_random_uuid(),
   claim_expires_at = now() + make_interval(secs => $2), updated_at = now()
 FROM due WHERE q.id = due.id
-RETURNING q.id::text, q.claim_token::text, q.attempts, q.account_id, q.reason`,
+RETURNING q.id::text, q.claim_token::text, q.attempts, q.account_id, q.reason, q.traceparent`,
     complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = now()
 WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
     fail: `UPDATE sync_requested_queue SET
@@ -715,7 +715,7 @@ WHERE id IN (
   ORDER BY m.due_at, m.id
   LIMIT ?1
 )
-RETURNING id, claim_token, attempts, account_id, reason`,
+RETURNING id, claim_token, attempts, account_id, reason, traceparent`,
     complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
     fail: `UPDATE sync_requested_queue SET
