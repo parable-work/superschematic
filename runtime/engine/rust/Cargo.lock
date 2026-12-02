@@ -1695,17 +1695,25 @@ dependencies = [
 name = "superschematic-rules-runtime"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "futures-util",
+ "http",
  "postgres",
  "rusqlite",
  "serde",
  "serde_json",
  "superschematic-engine-pg",
+ "superschematic-http-runtime",
  "superschematic-migrate",
  "superschematic-rules",
  "superschematic-rules-adapter",
  "superschematic-rules-behaviors",
  "superschematic-rules-dev",
  "superschematic-rules-handler",
+ "tokio",
+ "tower",
  "uuid",
 ]
 

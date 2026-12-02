@@ -2,6 +2,7 @@ package migrateplan
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -9,6 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/queryverify"
+	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -378,4 +383,326 @@ func TestResponseJSON(t *testing.T) {
 	line, err = ErrorResponse(assert.AnError).JSON()
 	require.NoError(t, err)
 	assert.Equal(t, `{"version":1,"error":"`+assert.AnError.Error()+`"}`+"\n", string(line))
+}
+
+// TestSQLConfigViewOwnerSourceSchemaAndSidecars verifies optional SQL settings
+// (viewOwner, sourceSchema), registered sidecar documents, and composite
+// defaults in Load, Model, and Request/Answer.
+func TestSQLConfigViewOwnerSourceSchemaAndSidecars(t *testing.T) {
+	projDoc := `{
+		"name": "shop-db", "kind": "DB",
+		"types": {
+			"Address": {"name": "Address", "role": "EmbeddedStruct", "fields": [
+				{"name": "city", "typeRef": {"name": "string"}, "required": true}
+			]},
+			"Order": {"name": "Order", "role": "DBTable", "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "total", "typeRef": {"name": "number"}, "required": true},
+				{"name": "shipping", "typeRef": {"name": "Address"}, "required": true, "jsonField": true, "platformDefault": "Address"}
+			]},
+			"OrderSummary": {
+				"name": "OrderSummary", "role": "Projection",
+				"projection": {"name": "order_summary", "pool": "analytics", "source": "Order", "migration": "20260101000000"},
+				"fields": [
+					{"name": "id", "typeRef": {"name": "string"}, "required": true},
+					{"name": "total", "typeRef": {"name": "number"}, "required": true}
+				]
+			}
+		}
+	}`
+
+	reg := registry.New(naming.Default())
+	require.NoError(t, generator.RegisterCore(reg))
+	require.NoError(t, reg.RegisterDocument(registry.DocumentSpec{
+		Name:   "manifest",
+		Kinds:  []string{"DB"},
+		Schema: json.RawMessage(`{"type":"object","required":["replicas"],"properties":{"replicas":{"type":"integer"}}}`),
+	}))
+	reg.Finalize()
+
+	env := Env{
+		Registry: reg,
+		SQL: &SQLConfig{
+			ViewOwner:    "shop_view_owner",
+			SourceSchema: "shop",
+		},
+		Sidecars: map[string]json.RawMessage{
+			"manifest": json.RawMessage(`{ "replicas": 2 }`),
+		},
+		CompositeDefaults: map[string]json.RawMessage{
+			"Address": json.RawMessage(`{"city":"Seattle"}`),
+		},
+	}
+
+	schema, model, err := Documents(sources(projDoc), sqlmigrate.Postgres, env)
+	require.NoError(t, err)
+	require.Contains(t, schema.Documents, "manifest")
+	assert.Equal(t, `{"replicas":2}`, string(schema.Documents["manifest"]))
+	require.Contains(t, schema.CompositeDefaults, "Address")
+	assert.Equal(t, `{"city":"Seattle"}`, schema.CompositeDefaults["Address"].CanonicalJSON)
+
+	require.Len(t, model.Views, 1)
+	assert.Equal(t, "shop_view_owner", model.Views[0].Owner)
+	assert.Contains(t, strings.Join(model.Views[0].Definition, "\n"), `FROM shop."order"`)
+
+	var shippingDefault string
+	for _, tbl := range model.Tables {
+		if tbl.Name == "order" {
+			for _, col := range tbl.Columns {
+				if col.Name == "shipping" {
+					shippingDefault = col.Default
+				}
+			}
+		}
+	}
+	assert.Contains(t, shippingDefault, `Seattle`, "composite default should appear on shipping column")
+
+	// Invalid viewOwner is refused by sqlgen.
+	_, _, err = Documents(sources(projDoc), sqlmigrate.Postgres, Env{
+		SQL:               &SQLConfig{ViewOwner: "bad; DROP ROLE postgres"},
+		CompositeDefaults: env.CompositeDefaults,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outputs.sql.viewOwner")
+
+	// Unregistered sidecar is refused.
+	_, err = Load(sources(orderDocument), sqlmigrate.Postgres, Env{
+		Registry: reg,
+		Sidecars: map[string]json.RawMessage{"unknown": json.RawMessage(`{}`)},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `sidecar "unknown" is not a registered document`)
+
+	// Request JSON carries sql, sidecars, and compositeDefaults.
+	reqBody := `{
+		"version": 1,
+		"dialect": "postgres",
+		"documents": [` + projDoc + `],
+		"from": null,
+		"sql": {"viewOwner": "shop_view_owner", "sourceSchema": "shop"},
+		"sidecars": {"manifest": {"replicas": 3}},
+		"compositeDefaults": {"Address": {"city": "Portland"}}
+	}`
+	req, err := ReadRequest(strings.NewReader(reqBody))
+	require.NoError(t, err)
+	resp, err := Answer(req, Env{Registry: reg})
+	require.NoError(t, err)
+	assert.Contains(t, string(resp.Plan), `FROM shop.\"order\"`)
+	assert.Contains(t, string(resp.Plan), `SET LOCAL ROLE shop_view_owner`)
+	assert.Contains(t, string(resp.Plan), `Portland`)
+}
+
+// TestCrossServiceDependencies verifies resolving cross-service dependency
+// documents in Load, Model, Documents, and Request/Answer.
+func TestCrossServiceDependencies(t *testing.T) {
+	commonDoc := `{
+		"name": "shop-common", "kind": "General",
+		"enums": {
+			"OrderStatus": {
+				"name": "OrderStatus",
+				"values": [{"name": "OPEN"}, {"name": "PAID"}]
+			}
+		},
+		"types": {
+			"Money": {
+				"name": "Money", "role": "EmbeddedStruct",
+				"fields": [
+					{"name": "cents", "typeRef": {"name": "number"}, "required": true},
+					{"name": "currency", "typeRef": {"name": "string"}, "required": true}
+				]
+			}
+		}
+	}`
+	dbDoc := `{
+		"name": "shop-db", "kind": "DB",
+		"imports": [{"package": "@schemas/shop-common", "types": ["OrderStatus", "Money"]}],
+		"types": {
+			"Order": {
+				"name": "Order", "role": "DBTable",
+				"fields": [
+					{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+					{"name": "status", "typeRef": {"name": "OrderStatus"}, "required": true, "default": "OPEN"},
+					{"name": "price", "typeRef": {"name": "Money"}, "required": true}
+				]
+			}
+		}
+	}`
+
+	env := Env{
+		Dependencies: map[string][]Source{
+			"shop-common": {{Name: "common.schema.json", Data: []byte(commonDoc)}},
+		},
+	}
+	schema, model, err := Documents(sources(dbDoc), sqlmigrate.Postgres, env)
+	require.NoError(t, err)
+	assert.Equal(t, "shop-db", schema.Name)
+	assert.Contains(t, tableNames(model), "order")
+
+	// Via Request JSON.
+	reqBody := `{
+		"version": 1,
+		"dialect": "postgres",
+		"documents": [` + dbDoc + `],
+		"dependencies": {"shop-common": [` + commonDoc + `]},
+		"from": null
+	}`
+	resp, err := answer(t, reqBody)
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.Plan)
+
+	// Missing imported type in dependency is refused.
+	badImportDoc := strings.Replace(dbDoc, `"Money"`, `"MissingType"`, 1)
+	_, err = Load(sources(badImportDoc), sqlmigrate.Postgres, env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "imported type MissingType is not declared by dependency service shop-common")
+
+	// Cross-kind rule still holds: DB cannot reference an API service.
+	apiDep := `{"name": "shop-api", "kind": "API", "types": {"Money": {"name": "Money", "role": "APIView", "fields": [{"name": "cents", "typeRef": {"name": "number"}, "required": true}]}}}`
+	dbImportingAPI := `{
+		"name": "shop-db", "kind": "DB",
+		"imports": [{"package": "@schemas/shop-api", "types": ["Money"]}],
+		"types": {"Order": {"name": "Order", "role": "DBTable", "fields": [
+			{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+			{"name": "price", "typeRef": {"name": "Money"}, "required": true}
+		]}}
+	}`
+	_, err = Load(sources(dbImportingAPI), sqlmigrate.Postgres, Env{
+		Dependencies: map[string][]Source{
+			"shop-api": {{Name: "api.schema.json", Data: []byte(apiDep)}},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot reference types from API service")
+}
+
+// TestPostgresQueryPreparation verifies Postgres @query preparation via
+// Env.QueryCheck (passing when Postgres describes matching types and failing
+// with the query's problems when Postgres refuses or mismatches).
+func TestPostgresQueryPreparation(t *testing.T) {
+	doc := `{
+		"name": "ledger-db", "kind": "DB",
+		"types": {
+			"Line": {"name": "Line", "role": "DBTable", "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "amount", "typeRef": {"name": "number"}, "required": true}
+			]},
+			"TotalsParams": {"name": "TotalsParams", "role": "EmbeddedStruct", "fields": [
+				{"name": "least", "typeRef": {"name": "number"}, "required": true}
+			]},
+			"TotalsRow": {"name": "TotalsRow", "role": "EmbeddedStruct", "fields": [
+				{"name": "total", "typeRef": {"name": "number"}, "required": false}
+			]},
+			"Totals": {"name": "Totals", "role": "Query", "query": {
+				"name": "totals", "params": "TotalsParams", "row": "TotalsRow",
+				"sql": "SELECT SUM(amount) AS total FROM line WHERE amount >= :least"
+			}}
+		}
+	}`
+
+	var captured queryverify.Document
+	goodEnv := Env{
+		QueryCheck: &QueryCheck{
+			Describe: func(_ context.Context, qdoc queryverify.Document) (*queryverify.Result, error) {
+				captured = qdoc
+				return &queryverify.Result{
+					Version: queryverify.DescribeVersion,
+					Statements: []queryverify.Description{
+						{
+							ID: "totals/0",
+							Params: []queryverify.Type{
+								{Type: "double precision", Name: "float8"},
+							},
+							Columns: []queryverify.Column{
+								{Name: "total", Type: queryverify.Type{Type: "double precision", Name: "float8"}},
+							},
+						},
+					},
+				}, nil
+			},
+		},
+	}
+
+	schema, model, err := Documents(sources(doc), sqlmigrate.Postgres, goodEnv)
+	require.NoError(t, err)
+	assert.Equal(t, "ledger-db", schema.Name)
+	assert.Contains(t, tableNames(model), "line")
+	assert.Contains(t, captured.DDL, `CREATE TABLE`)
+	require.Len(t, captured.Statements, 1)
+	assert.Equal(t, "totals/0", captured.Statements[0].ID)
+
+	// Postgres refusal fails Documents naming the query problem.
+	badEnv := Env{
+		QueryCheck: &QueryCheck{
+			Describe: func(_ context.Context, _ queryverify.Document) (*queryverify.Result, error) {
+				return &queryverify.Result{
+					Version: queryverify.DescribeVersion,
+					Statements: []queryverify.Description{
+						{ID: "totals/0", Error: `column "amount" does not exist`},
+					},
+				}, nil
+			},
+		},
+	}
+	_, _, err = Documents(sources(doc), sqlmigrate.Postgres, badEnv)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `the queries of ledger-db do not hold against its model`)
+	assert.Contains(t, err.Error(), `column "amount" does not exist`)
+}
+
+// TestReaderSchemasEmitAPIBreakingHazards verifies that supplying reader
+// schemas (via Env.Readers, Env.ReaderSchemas, or Request.Readers) emits
+// api-breaking hazards when a migration drops a column a reader's @source view
+// reads.
+func TestReaderSchemasEmitAPIBreakingHazards(t *testing.T) {
+	readerDoc := `{
+		"name": "shop-api", "kind": "API",
+		"imports": [{"package": "@schemas/shop-db", "types": ["Order"]}],
+		"types": {
+			"OrderView": {
+				"name": "OrderView", "role": "APIView",
+				"source": {"target": "shop-db.Order"},
+				"fields": [
+					{"name": "id", "typeRef": {"name": "string"}, "required": true},
+					{"name": "total", "typeRef": {"name": "number"}, "required": true}
+				]
+			}
+		}
+	}`
+
+	_, fromModel, err := Documents(sources(orderDocument), sqlmigrate.Postgres, Env{})
+	require.NoError(t, err)
+	nextDoc := orderWith(`{"name": "amount", "typeRef": {"name": "number"}, "required": true}`)
+
+	plan, err := Plan(sources(nextDoc), fromModel, sqlmigrate.Postgres, nil, Env{
+		Readers: [][]Source{{{Name: "order-view.schema.json", Data: []byte(readerDoc)}}},
+	})
+	require.NoError(t, err)
+	const wantHazard = "api-breaking:table/order/column/total@shop-api/OrderView.total"
+	var hazardIDs []string
+	for _, h := range plan.Hazards() {
+		hazardIDs = append(hazardIDs, h.ID)
+	}
+	assert.Contains(t, hazardIDs, wantHazard)
+
+	// Same via Request JSON with failOn: ["api-breaking"].
+	fromJSON, err := fromModel.CanonicalJSON()
+	require.NoError(t, err)
+	reqBody := `{
+		"version": 1,
+		"dialect": "postgres",
+		"documents": [` + nextDoc + `],
+		"from": ` + string(fromJSON) + `,
+		"readers": [[` + readerDoc + `]],
+		"failOn": ["api-breaking"]
+	}`
+	resp, err := answer(t, reqBody)
+	require.NoError(t, err)
+	assert.Equal(t, []string{wantHazard}, resp.Refused)
+
+	// A DB service is refused as a reader.
+	_, err = Plan(sources(nextDoc), fromModel, sqlmigrate.Postgres, nil, Env{
+		Readers: [][]Source{sources(orderDocument)},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reader shop-db is of kind DB; a reader is an API or General service")
 }

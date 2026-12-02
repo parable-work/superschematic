@@ -179,23 +179,34 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 	// bare holds each behavior field's qualified names by its bare name,
 	// for the hint a summary field named bare gets.
 	bare := map[string][]string{}
-	// A field-anchored use's fields are the type's own columns, which the
-	// loader adds before this check (D103), so own finds them and only a
-	// type-anchored use's sit under its name here.
+	// Collect both type-anchored and field-anchored behavior uses so @display
+	// states, transitions, and qualified summaryFields entries such as
+	// Workflow.status stay valid after lowering a behavior (for example
+	// Workflow) to a field anchor.
 	var workflow *ir.BehaviorRef
-	onType := td.TypeBehaviors()
-	for i, ref := range onType {
-		if ref.Name == workflowBehavior {
-			workflow = &onType[i]
-		}
-		if behavior, ok := reg.Behavior(ref.Name); ok {
-			for _, field := range behavior.Fields {
-				path := registry.BehaviorFieldPath(ref.Name, field.Name)
-				behaviorField[path] = ref.Name
-				bare[field.Name] = append(bare[field.Name], path)
+	collect := func(refs []ir.BehaviorRef) {
+		for i := range refs {
+			ref := &refs[i]
+			if ref.Name == workflowBehavior && workflow == nil {
+				workflow = ref
+			}
+			if behavior, ok := reg.Behavior(ref.Name); ok {
+				for _, field := range behavior.Fields {
+					path := registry.BehaviorFieldPath(ref.Name, field.Name)
+					behaviorField[path] = ref.Name
+					if !slices.Contains(bare[field.Name], path) {
+						bare[field.Name] = append(bare[field.Name], path)
+					}
+				}
 			}
 		}
 	}
+	onType := td.TypeBehaviors()
+	onImplements := td.ImplementsBehaviors()
+	onField := td.FieldBehaviors()
+	collect(onType)
+	collect(onImplements)
+	collect(onField)
 
 	if name := display.TitleField; name != "" {
 		switch f := own(name); {

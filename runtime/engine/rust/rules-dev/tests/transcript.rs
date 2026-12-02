@@ -393,6 +393,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             hearing: &hearing,
             own: None,
             readable: None,
+            reading: superschematic_rules_handler::Reading::Rows,
         };
         for _ in 0..8 {
             store.begin()?;

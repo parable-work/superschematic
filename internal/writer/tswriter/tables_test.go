@@ -1,14 +1,17 @@
 package tswriter
 
 import (
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -147,5 +150,77 @@ func TestWritesRoleReviewOptions(t *testing.T) {
 	}
 	if !strings.Contains(string(apiOut), `review: { permission: "roles.review" }`) {
 		t.Errorf("api output missing userAdministration review config:\n%s", apiOut)
+	}
+}
+
+// TestTablesLowersExtensionBehaviorWithValueField checks that WriteContext
+// lowers an extension behavior whose declaration names a value field to field
+// form when ctx.Registry is supplied (matching migrateplan's lowering).
+func TestTablesLowersExtensionBehaviorWithValueField(t *testing.T) {
+	reg := registry.New(naming.Default())
+	if err := reg.RegisterBehavior(registry.BehaviorSpec{
+		Declaration: json.RawMessage(`{
+			"name": "Rating",
+			"value": "score",
+			"configSchema": {"type": "object", "properties": {"max": {"type": "integer"}}},
+			"fields": [{"name": "score", "type": "Generic.Int64"}]
+		}`),
+	}); err != nil {
+		t.Fatalf("RegisterBehavior: %v", err)
+	}
+	doc := &schemafile.Document{
+		Name: "reviews",
+		Kind: ir.SchemaKindGeneral,
+		Types: map[string]*ir.TypeDef{
+			"Review": {
+				Name: "Review",
+				Role: ir.RoleEmbeddedStruct,
+				Behaviors: []ir.BehaviorRef{
+					{Name: "Rating", Config: json.RawMessage(`{"max":5}`)},
+				},
+				Fields: []*ir.FieldDef{
+					{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				},
+			},
+		},
+	}
+
+	got, err := WriteContext(doc, &Context{Registry: reg, Tables: true})
+	if err != nil {
+		t.Fatalf("WriteContext with registry: %v", err)
+	}
+	text := string(got)
+	if !strings.Contains(text, "score: Rating<{ max: 5 }>;") {
+		t.Errorf("expected extension behavior lowered to field form score: Rating<{ max: 5 }>;\ngot:\n%s", text)
+	}
+	if strings.Contains(text, "implements Rating") {
+		t.Errorf("expected field form rather than implements:\n%s", text)
+	}
+
+	// Without ctx.Registry, CoreValues knows no value field for Rating and
+	// falls back to implements form.
+	withoutReg, err := WriteContext(doc, &Context{Tables: true})
+	if err != nil {
+		t.Fatalf("WriteContext without registry: %v", err)
+	}
+	if !strings.Contains(string(withoutReg), "implements Rating<") {
+		t.Errorf("expected implements fallback without registry:\n%s", withoutReg)
+	}
+
+	// Conflicting own field named after the extension behavior's value field is refused.
+	conflict := &schemafile.Document{
+		Name: "reviews",
+		Kind: ir.SchemaKindGeneral,
+		Types: map[string]*ir.TypeDef{
+			"Review": {
+				Name:      "Review",
+				Role:      ir.RoleEmbeddedStruct,
+				Behaviors: []ir.BehaviorRef{{Name: "Rating"}},
+				Fields:    []*ir.FieldDef{{Name: "score", TypeRef: ir.TypeRef{Name: "string"}}},
+			},
+		},
+	}
+	if _, err := WriteContext(conflict, &Context{Registry: reg, Tables: true}); err == nil || !strings.Contains(err.Error(), "has a field score") {
+		t.Fatalf("expected conflict error for own score field, got: %v", err)
 	}
 }

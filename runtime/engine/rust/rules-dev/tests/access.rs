@@ -17,11 +17,10 @@
 //!
 //! - a step in a namespace other than `default`, which development mode
 //!   keeps alone;
-//! - a refusal of the engine's for a read of another type than the step's
-//!   own, which held a behavior's reads to the policy as its caller's
-//!   (Dependencies' blockers, Rollups' linked rows); a table's API
-//!   authorizes the request alone (D103), and development mode answers as
-//!   it does;
+//! - a refusal of the engine's for a cross-type follow-up write call run
+//!   synchronously as the caller (for example delete cascade calling
+//!   `removeBlocker`); cross-type behavior reads are held to the policy
+//!   and replayed;
 //! - a step whose answer is not access's: one the host refuses where the
 //!   engine took it, which the transcripts compare already.
 //!
@@ -44,8 +43,8 @@ use superschematic_rules_handler::{Policy, Request};
 const FILES: [(&str, usize, usize); 5] = [
     ("access", 81, 14),
     ("core-rollups", 0, 0),
-    ("core-dependencies", 44, 0),
-    ("core-revisions", 55, 0),
+    ("core-dependencies", 47, 2),
+    ("core-revisions", 57, 1),
     ("core-timers", 2, 0),
 ];
 
@@ -283,11 +282,13 @@ impl Replay {
                 id: text(args, 1),
                 patch: object(args.get(2)),
                 preconditions: Map::new(),
+                expected_version: None,
             },
             "instances.delete" => Request::Delete {
                 type_name: text(args, 0),
                 id: text(args, 1),
                 preconditions: Map::new(),
+                expected_version: None,
             },
             "instances.invoke" => {
                 let type_name = text(args, 0);
@@ -314,6 +315,7 @@ impl Replay {
                     operation,
                     params: args.get(3).cloned().unwrap_or(Value::Null),
                     preconditions: Map::new(),
+                    expected_version: None,
                 }
             }
             other => return Err(format!("{other} maps onto no request")),
@@ -408,10 +410,12 @@ impl Replay {
                     .unwrap_or_default()
                     .to_owned(),
             };
-            if !message.contains(&format!(" {own} in namespace")) {
+            if !message.contains(&format!(" {own} in namespace"))
+                && message.contains(" may not call ")
+            {
                 skip(
                     counts,
-                    format!("the engine held a behavior's read of another type to the policy: {message}"),
+                    format!("the engine ran a cross-type follow-up call as the caller: {message}"),
                 );
                 return false;
             }

@@ -93,7 +93,11 @@ func WriteContext(doc *schemafile.Document, ctx *Context) ([]byte, error) {
 		ctx = &Context{}
 	}
 	if ctx.Tables {
-		lowered, err := lower.Document(doc, lower.CoreValues())
+		values := lower.CoreValues()
+		if ctx.Registry != nil {
+			values = lower.RegistryValues(ctx.Registry)
+		}
+		lowered, err := lower.Document(doc, values)
 		if err != nil {
 			return nil, err
 		}

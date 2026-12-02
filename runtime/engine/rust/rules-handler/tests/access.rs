@@ -65,6 +65,7 @@ fn operation(id: &str, use_id: &str, name: &str, params: Value) -> Request {
         operation: name.into(),
         params,
         preconditions: Map::new(),
+        expected_version: None,
     }
 }
 
@@ -219,6 +220,7 @@ fn the_permission_shorthand_asks_for_the_types_action() {
         type_name: "Task".into(),
         id: "t1".into(),
         preconditions: Map::new(),
+        expected_version: None,
     };
     assert_eq!(
         host.as_(&reader, &delete).unwrap_err().code,
@@ -437,6 +439,7 @@ fn seed_ticket_and_note(host: &mut Guarded, admin: &Caller) {
                 operation: "post".into(),
                 params: json!({"id": "m1", "body": format!("hello from {schema}")}),
                 preconditions: Map::new(),
+                expected_version: None,
             },
         )
         .expect("post");
@@ -491,6 +494,7 @@ fn refusing_list_messages_hides_schema_from_comments_namespace_operations() {
                 operation: "listMessages".into(),
                 params: json!({}),
                 preconditions: Map::new(),
+                expected_version: None,
             },
         )
         .unwrap_err()
@@ -507,6 +511,7 @@ fn refusing_list_messages_hides_schema_from_comments_namespace_operations() {
                 operation: "listMessages".into(),
                 params: json!({}),
                 preconditions: Map::new(),
+                expected_version: None,
             },
         )
         .expect("Note listMessages")["items"]

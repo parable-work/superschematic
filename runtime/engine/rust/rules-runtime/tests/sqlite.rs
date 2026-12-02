@@ -422,3 +422,43 @@ fn a_runtime_file_exports_to_compiled() {
     let url = path.to_str().expect("a path").to_owned();
     common::moves::exports_to_compiled(&opener(path), &binaries, &url, "sqlite");
 }
+
+#[test]
+fn targeted_behavior_reads_answer_as_development_mode() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::parity::targeted_behavior_reads_answer_as_development_mode(
+        &opener(file("targeted-reads")),
+        &binaries,
+    );
+}
+
+#[test]
+fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let path = file("partial-unique-audit");
+    let (active_id, deleted_id) =
+        common::parity::partial_unique_indexes_and_audit_actors(&opener(path.clone()), &binaries);
+    let conn = Connection::open(&path).expect("the file");
+    let created_by: Option<String> = conn
+        .query_row(
+            "SELECT created_by FROM account WHERE id = ?1",
+            [uuid_text(&active_id)],
+            |row| row.get(0),
+        )
+        .expect("active row");
+    assert_eq!(created_by.as_deref(), Some("alice"));
+    let (created_by_2, deleted_at, deleted_by): (Option<String>, Option<String>, Option<String>) =
+        conn.query_row(
+            "SELECT created_by, deleted_at, deleted_by FROM account WHERE id = ?1",
+            [uuid_text(&deleted_id)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("deleted row");
+    assert_eq!(created_by_2.as_deref(), Some("alice"));
+    assert!(deleted_at.is_some());
+    assert_eq!(deleted_by.as_deref(), Some("bob"));
+}

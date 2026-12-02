@@ -40,6 +40,7 @@ fn operation(type_name: &str, id: &str, use_id: &str, name: &str, params: Value)
         operation: name.into(),
         params,
         preconditions: Map::new(),
+        expected_version: None,
     }
 }
 
@@ -123,6 +124,7 @@ fn a_read_shows_rollups_values_over_the_rows_that_point_at_it() {
         type_name: "Task".into(),
         id: "t1".into(),
         preconditions: Map::new(),
+        expected_version: None,
     })
     .expect("deleted");
     let p1 = host.get("Project", "p1").expect("read");

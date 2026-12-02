@@ -358,6 +358,45 @@ fn a_development_store_moves_with_its_rows() {
     common::moves::development_moves_with_its_rows(&database.open(), &binaries, &mut dev);
 }
 
+scenario!(
+    targeted_behavior_reads_answer_as_development_mode,
+    "targeted_reads",
+    common::parity::targeted_behavior_reads_answer_as_development_mode
+);
+
+#[test]
+fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("partial_unique_audit") else {
+        return;
+    };
+    let (active_id, deleted_id) =
+        common::parity::partial_unique_indexes_and_audit_actors(&database.open(), &binaries);
+    let mut client = database.client();
+    let hyphenated = |id: &str| {
+        let n = superschematic_rules_handler::values::uuid_of(id).expect("a UUID");
+        superschematic_rules_runtime::values::hyphenate(n)
+    };
+    let row = client
+        .query_one(
+            "SELECT created_by FROM account WHERE id = $1::text::uuid",
+            &[&hyphenated(&active_id)],
+        )
+        .expect("active row");
+    assert_eq!(row.get::<_, Option<String>>(0).as_deref(), Some("alice"));
+    let row = client
+        .query_one(
+            "SELECT created_by, deleted_at IS NOT NULL, deleted_by FROM account WHERE id = $1::text::uuid",
+            &[&hyphenated(&deleted_id)],
+        )
+        .expect("deleted row");
+    assert_eq!(row.get::<_, Option<String>>(0).as_deref(), Some("alice"));
+    assert!(row.get::<_, bool>(1));
+    assert_eq!(row.get::<_, Option<String>>(2).as_deref(), Some("bob"));
+}
+
 /// A runtime database exports as a compiled DB service whose first plan
 /// from the recorded model is empty.
 #[test]

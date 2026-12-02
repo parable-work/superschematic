@@ -1,0 +1,357 @@
+//! Runtime mode's routes over HTTP as an axum router (the `server` feature,
+//! D117): [`crate::Runtime::http`] behind one fallback route, each call of
+//! the store on tokio's blocking pool, the event and signal stream as SSE,
+//! and the MCP endpoint through the HTTP runtime's stateless transport
+//! (`superschematic_http_runtime::mcp`), over the caller's live-type tools
+//! plus `plan` and `publish`.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::extract::{Request as AxumRequest, State};
+use axum::response::Response;
+use axum::Router;
+use bytes::Bytes;
+use serde_json::{Map, Value};
+use superschematic_http_runtime::mcp::{
+    self, CallOutcome, Options as McpOptions, ServerInfo, Tool, ToolError, ToolSet,
+};
+use superschematic_rules::Caller;
+use superschematic_rules_handler::events::{self, EventsQuery};
+use superschematic_rules_handler::http::{refusal_problem, HttpRequest, HttpResponse};
+
+use crate::{Runtime, Served};
+
+/// The runtime host shared by every request: one store, one writer at a time.
+pub type Shared = Arc<Mutex<Runtime>>;
+
+/// Reads the caller a request's headers establish; `None` for none (401).
+pub type Authenticate = Arc<dyn Fn(&http::HeaderMap) -> Option<Caller> + Send + Sync>;
+
+/// The largest body a route other than MCP's reads: 1 MiB.
+pub const BODY_LIMIT: usize = 1024 * 1024;
+
+/// The header local/dev callers name a subject by.
+pub const SUBJECT_HEADER: &str = "x-superschematic-subject";
+/// The header local/dev callers name their permissions by, separated by commas.
+pub const PERMISSIONS_HEADER: &str = "x-superschematic-permissions";
+
+/// How the router serves.
+#[derive(Clone)]
+pub struct Options {
+    pub authenticate: Authenticate,
+    /// How long a waiting stream goes between reads of the queue.
+    pub poll: Duration,
+    /// How long a waiting stream goes between heartbeats.
+    pub heartbeat: Duration,
+    /// The name and version the MCP endpoint reports.
+    pub server_info: ServerInfo,
+}
+
+impl Options {
+    /// The options with a caller from `authenticate`, a read every 200
+    /// milliseconds and a heartbeat every 5 seconds.
+    pub fn new(authenticate: Authenticate) -> Self {
+        Options {
+            authenticate,
+            poll: Duration::from_millis(200),
+            heartbeat: Duration::from_millis(5_000),
+            server_info: ServerInfo::new("superschematic-runtime", env!("CARGO_PKG_VERSION")),
+        }
+    }
+}
+
+/// Header-based caller authenticator for local/test servers: reads
+/// [`SUBJECT_HEADER`] and [`PERMISSIONS_HEADER`], or falls back to `default`.
+pub fn dev_callers(default: Option<Caller>) -> Authenticate {
+    Arc::new(move |headers: &http::HeaderMap| {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        match header(SUBJECT_HEADER) {
+            Some(subject) => {
+                let permissions: Vec<String> = header(PERMISSIONS_HEADER)
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|permission| !permission.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Some(Caller::new(subject, permissions))
+            }
+            None => default.clone(),
+        }
+    })
+}
+
+#[derive(Clone)]
+struct Routes {
+    runtime: Shared,
+    options: Options,
+}
+
+/// The router: every path to runtime mode's HTTP routes, a path no route
+/// serves the handler's 404.
+pub fn router(runtime: Shared, options: Options) -> Router {
+    Router::new()
+        .fallback(serve)
+        .with_state(Routes { runtime, options })
+}
+
+async fn blocking<T>(runtime: &Shared, call: impl FnOnce(&mut Runtime) -> T + Send + 'static) -> T
+where
+    T: Send + 'static,
+{
+    let runtime = Arc::clone(runtime);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
+        call(&mut guard)
+    })
+    .await
+    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
+
+fn response_of(answer: HttpResponse) -> Response {
+    let mut builder = Response::builder().status(answer.status);
+    for (name, value) in &answer.headers {
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(Body::from(answer.body))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn serve(State(routes): State<Routes>, request: AxumRequest) -> Response {
+    let (parts, body) = request.into_parts();
+    let request_id = parts
+        .headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+    let mcp_path = parts.uri.path().ends_with("/mcp");
+    let limit = if mcp_path {
+        mcp::MCP_MAX_BODY_BYTES
+    } else {
+        BODY_LIMIT
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
+        return response_of(superschematic_rules_handler::http::problem(
+            413,
+            "Request body exceeds the accepted size",
+            "payload_too_large",
+            None,
+            &request_id,
+        ));
+    };
+    let caller = (routes.options.authenticate)(&parts.headers);
+    let http_request = HttpRequest {
+        method: parts.method.as_str().to_owned(),
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or_default().to_owned(),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
+            })
+            .collect(),
+        body: (!bytes.is_empty()).then(|| bytes.to_vec()),
+    };
+    let id = request_id.clone();
+    let served = blocking(&routes.runtime, move |runtime| {
+        runtime.http(caller.as_ref(), &http_request, &id)
+    })
+    .await;
+    match served {
+        Served::Response(answer) => response_of(answer),
+        Served::Stream { query, caller } => stream(routes, query, caller).await,
+        Served::Mcp { caller } => {
+            let mut request = http::Request::builder()
+                .method(parts.method.clone())
+                .uri(parts.uri.clone());
+            for (name, value) in &parts.headers {
+                request = request.header(name, value);
+            }
+            let Ok(request) = request.body(bytes) else {
+                return response_of(superschematic_rules_handler::http::problem(
+                    400,
+                    "The request is not one MCP reads",
+                    "bad_request",
+                    None,
+                    &request_id,
+                ));
+            };
+            let tools = RuntimeTools {
+                runtime: Arc::clone(&routes.runtime),
+                caller: caller.clone(),
+                request_id: request_id.clone(),
+            };
+            let options = McpOptions::new(routes.options.server_info.clone())
+                .with_caller(caller.subject.clone())
+                .with_request_id(request_id);
+            let answer = mcp::serve(&request, &tools, &options).await;
+            let (parts, body) = answer.into_parts();
+            Response::from_parts(parts, Body::from(body))
+        }
+    }
+}
+
+struct Pull {
+    cursor: i64,
+    ready: bool,
+    beat: Instant,
+    done: bool,
+    signals: Option<crate::hub::Subscription>,
+}
+
+async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response {
+    let signals = if query.signals {
+        let hub = {
+            let runtime = Arc::clone(&routes.runtime);
+            tokio::task::spawn_blocking(move || {
+                let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
+                Arc::clone(guard.hub())
+            })
+            .await
+            .ok()
+        };
+        hub.map(|hub| crate::hub::Subscription::open(&hub, &caller, &query))
+    } else {
+        None
+    };
+    let start = {
+        let query = query.clone();
+        blocking(&routes.runtime, move |runtime| {
+            runtime.events_head().map(|head| query.start(head))
+        })
+        .await
+    };
+    let start = match start {
+        Ok(start) => start,
+        Err(refusal) => return response_of(refusal_problem(&refusal, "")),
+    };
+    let state = Pull {
+        cursor: start,
+        ready: false,
+        beat: Instant::now(),
+        done: false,
+        signals,
+    };
+    let frames = futures_util::stream::unfold(state, move |mut state| {
+        let routes = routes.clone();
+        let query = query.clone();
+        let caller = caller.clone();
+        async move {
+            if state.done {
+                return None;
+            }
+            loop {
+                let (cursor, query_now, caller_now) = (state.cursor, query.clone(), caller.clone());
+                let read = blocking(&routes.runtime, move |runtime| {
+                    runtime.events_since(&caller_now, &query_now, cursor)
+                })
+                .await;
+                let (events, next) = match read {
+                    Ok(read) => read,
+                    Err(_) => return None,
+                };
+                state.cursor = next;
+                if !events.is_empty() {
+                    let text: String = events.iter().map(events::frame).collect();
+                    state.beat = Instant::now();
+                    return Some((Ok::<Bytes, std::io::Error>(Bytes::from(text)), state));
+                }
+                if !state.ready {
+                    state.ready = true;
+                    state.beat = Instant::now();
+                    let frame = events::ready_frame(state.cursor);
+                    return Some((Ok(Bytes::from(frame)), state));
+                }
+                let held = state
+                    .signals
+                    .as_ref()
+                    .map(crate::hub::Subscription::drain)
+                    .unwrap_or_default();
+                if !held.is_empty() {
+                    let text: String = held
+                        .iter()
+                        .map(superschematic_rules_handler::signals::frame)
+                        .collect();
+                    state.beat = Instant::now();
+                    return Some((Ok(Bytes::from(text)), state));
+                }
+                if state.beat.elapsed() >= routes.options.heartbeat {
+                    state.beat = Instant::now();
+                    return Some((Ok(Bytes::from_static(events::HEARTBEAT.as_bytes())), state));
+                }
+                tokio::time::sleep(routes.options.poll).await;
+            }
+        }
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-store")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(frames))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+struct RuntimeTools {
+    runtime: Shared,
+    caller: Caller,
+    request_id: String,
+}
+
+fn failed(message: String) -> ToolError {
+    ToolError::Failed(message.into())
+}
+
+#[async_trait]
+impl ToolSet for RuntimeTools {
+    async fn list(&self) -> Result<Vec<Tool>, ToolError> {
+        let caller = self.caller.clone();
+        let tools = blocking(&self.runtime, move |runtime| runtime.tools(&caller))
+            .await
+            .map_err(|refusal| failed(refusal.message))?;
+        tools
+            .into_iter()
+            .map(|entry| {
+                serde_json::from_value::<Tool>(entry["tool"].clone())
+                    .map_err(|error| failed(format!("a tool reads as no MCP tool: {error}")))
+            })
+            .collect()
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<CallOutcome, ToolError> {
+        let (caller, handle, given) = (self.caller.clone(), name.to_owned(), arguments.clone());
+        let called = blocking(&self.runtime, move |runtime| {
+            runtime.call_tool(&caller, &handle, &given)
+        })
+        .await
+        .map_err(|refusal| failed(refusal.message))?;
+        match called {
+            None => Err(ToolError::unknown(format!(
+                "runtime mode has no tool \"{name}\""
+            ))),
+            Some(Ok(value)) => Ok(CallOutcome::Result(value)),
+            Some(Err(refusal)) => Ok(CallOutcome::Problem(
+                refusal_problem(&refusal, &self.request_id).json(),
+            )),
+        }
+    }
+}

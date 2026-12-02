@@ -88,6 +88,7 @@ impl Host {
             id: id.into(),
             patch: object(patch),
             preconditions: Map::new(),
+            expected_version: None,
         })
     }
 

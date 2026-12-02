@@ -89,6 +89,8 @@ pub enum Request {
         patch: Map<String, Value>,
         #[serde(default)]
         preconditions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<i64>,
     },
     Delete {
         #[serde(rename = "type")]
@@ -96,6 +98,8 @@ pub enum Request {
         id: String,
         #[serde(default)]
         preconditions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<i64>,
     },
     /// A page of a type's rows a filter keeps, in a sort's order.
     List {
@@ -123,6 +127,8 @@ pub enum Request {
         params: Value,
         #[serde(default)]
         preconditions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<i64>,
     },
     /// A use's operation of the table as a whole (D104), its use resolved
     /// as an operation's of a row is.
@@ -330,25 +336,53 @@ impl<'a> Reads<'a> {
             return Some(Vec::new());
         }
         if reading == Reading::Rows {
+            let needs_scan = model
+                .uniques
+                .iter()
+                .any(|unique| unique.predicate.is_none());
+            if !needs_scan {
+                return Some(vec![&[][..]; model.uniques.len()]);
+            }
             let rows = self.rows(&model.name)?;
-            return Some(vec![rows; model.uniques.len()]);
+            return Some(
+                model
+                    .uniques
+                    .iter()
+                    .map(|unique| {
+                        if unique.predicate.is_some() {
+                            &[][..]
+                        } else {
+                            rows
+                        }
+                    })
+                    .collect(),
+            );
         }
         let asked: Vec<Option<&'a [StoredRow]>> = model
             .uniques
             .iter()
             .map(|unique| {
                 let mut values = Map::new();
-                for name in unique {
+                for name in &unique.fields {
                     let value = data.get(name).filter(|value| !value.is_null())?;
                     values.insert(name.clone(), value.clone());
                 }
-                Some(values)
+                Some((values, unique.predicate.clone()))
             })
-            .map(|values| match values {
-                Some(values) => self.queried(StoreRead::Holders {
-                    type_name: model.name.clone(),
-                    values,
-                }),
+            .map(|found| match found {
+                Some((values, predicate)) => {
+                    let row = if predicate.is_some() {
+                        data.clone()
+                    } else {
+                        Map::new()
+                    };
+                    self.queried(StoreRead::Holders {
+                        type_name: model.name.clone(),
+                        values,
+                        predicate,
+                        row,
+                    })
+                }
                 None => Some(&[][..]),
             })
             .collect();
@@ -551,12 +585,29 @@ impl<'a> Handler<'a> {
                 id,
                 patch,
                 preconditions,
-            } => self.update(type_name, id, patch, preconditions, context, &mut reads),
+                expected_version,
+            } => self.update(
+                type_name,
+                id,
+                patch,
+                preconditions,
+                *expected_version,
+                context,
+                &mut reads,
+            ),
             Request::Delete {
                 type_name,
                 id,
                 preconditions,
-            } => self.delete(type_name, id, preconditions, context, &mut reads),
+                expected_version,
+            } => self.delete(
+                type_name,
+                id,
+                preconditions,
+                *expected_version,
+                context,
+                &mut reads,
+            ),
             Request::List {
                 type_name,
                 filter,
@@ -578,6 +629,7 @@ impl<'a> Handler<'a> {
                 operation,
                 params,
                 preconditions,
+                expected_version,
             } => self.command(
                 type_name,
                 Action::Operation {
@@ -587,6 +639,7 @@ impl<'a> Handler<'a> {
                     params: object_or_empty(params),
                 },
                 preconditions,
+                *expected_version,
                 context,
                 &mut reads,
             ),
@@ -603,6 +656,7 @@ impl<'a> Handler<'a> {
                     params: object_or_empty(params),
                 },
                 &Map::new(),
+                None,
                 context,
                 &mut reads,
             ),
@@ -808,6 +862,7 @@ impl<'a> Handler<'a> {
         for (index, unique) in model.uniques.iter().enumerate() {
             let rows = rows.get(index).copied().unwrap_or_default();
             let values: Option<Vec<&Value>> = unique
+                .fields
                 .iter()
                 .map(|name| data.get(name).filter(|value| !value.is_null()))
                 .collect();
@@ -818,7 +873,7 @@ impl<'a> Handler<'a> {
             };
             let holder = rows.iter().find(|row| {
                 row.id != id
-                    && unique.iter().zip(&values).all(|(name, value)| {
+                    && unique.fields.iter().zip(&values).all(|(name, value)| {
                         row.data
                             .get(name)
                             .is_some_and(|held| crate::values::same(held, value))
@@ -826,12 +881,13 @@ impl<'a> Handler<'a> {
             });
             if let Some(holder) = holder {
                 let shown: Vec<String> = unique
+                    .fields
                     .iter()
                     .zip(&values)
                     .map(|(name, value)| format!("{name} {value}"))
                     .collect();
                 let mut details = Map::new();
-                details.insert("fields".into(), json!(unique));
+                details.insert("fields".into(), json!(unique.fields));
                 details.insert("holder".into(), Value::String(holder.id.clone()));
                 return Some(Refusal {
                     details: Some(Box::new(details)),
@@ -865,6 +921,25 @@ impl<'a> Handler<'a> {
         let mut own_data = data.clone();
         let key = Self::key_of(model, data, context);
         own_data.shift_remove(&model.key.name);
+        if own_data.get("createdBy").is_none_or(Value::is_null)
+            && !context.caller.subject.is_empty()
+        {
+            if let Some(field) = model.field("createdBy") {
+                if !field.list && field.relation.is_none() {
+                    let valid = match field.kind {
+                        Kind::Text => true,
+                        Kind::Uuid => uuid_of(&context.caller.subject).is_some(),
+                        _ => false,
+                    };
+                    if valid {
+                        own_data.insert(
+                            "createdBy".into(),
+                            Value::String(context.caller.subject.clone()),
+                        );
+                    }
+                }
+            }
+        }
         let (own, mut issues) = validate::own_fields(model, &own_data, Mode::Create);
         let id = match key {
             Ok(id) => id,
@@ -910,12 +985,14 @@ impl<'a> Handler<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &self,
         type_name: &str,
         id: &str,
         patch: &Map<String, Value>,
         preconditions: &Map<String, Value>,
+        expected_version: Option<i64>,
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
@@ -926,16 +1003,16 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let row = row.ok_or_else(|| not_found(type_name, id))?;
+        check_version(type_name, id, row.version, expected_version)?;
         let validate::Patched {
             patch,
             fields: merged,
         } = validate::patched(model, &row.data, patch)
             .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
         let relation = Self::relation_issues(model, &patch, reads);
-        let touches_unique = model
-            .uniques
-            .iter()
-            .any(|unique| unique.iter().any(|name| patch.contains_key(name)));
+        let touches_unique = model.uniques.iter().any(|unique| {
+            unique.predicate.is_some() || unique.fields.iter().any(|name| patch.contains_key(name))
+        });
         let rows = if touches_unique {
             reads.unique_rows(self.reading, model, &merged)
         } else {
@@ -1040,7 +1117,12 @@ impl<'a> Handler<'a> {
 
     /// The writes of a cascade: each row it deletes and each it clears, and
     /// the changes their types' change queues hear.
-    pub(crate) fn cascade_writes(live: &Live, cascade: &Cascade, at: i64) -> Vec<StoreWrite> {
+    pub(crate) fn cascade_writes(
+        live: &Live,
+        cascade: &Cascade,
+        at: i64,
+        by: Option<&str>,
+    ) -> Vec<StoreWrite> {
         let mut writes = Vec::new();
         let mut heard = Vec::new();
         for (type_name, row) in &cascade.deleted {
@@ -1048,6 +1130,7 @@ impl<'a> Handler<'a> {
                 type_name: type_name.clone(),
                 id: row.id.clone(),
                 expected: Some(row.version),
+                by: by.map(str::to_owned),
             });
             if live.hearing.contains(type_name) {
                 heard.push(bridge::change_of(type_name, &row.id, at, Some(row), None));
@@ -1077,11 +1160,13 @@ impl<'a> Handler<'a> {
         writes
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn delete(
         &self,
         type_name: &str,
         id: &str,
         preconditions: &Map<String, Value>,
+        expected_version: Option<i64>,
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
@@ -1091,7 +1176,8 @@ impl<'a> Handler<'a> {
             return Ok(take(reads).wait());
         };
         let model = live.model(type_name)?;
-        row.ok_or_else(|| not_found(type_name, id))?;
+        let row = row.ok_or_else(|| not_found(type_name, id))?;
+        check_version(type_name, id, row.version, expected_version)?;
         let start = [(type_name.to_owned(), id.to_owned())];
         let Some(cascade) = Self::cascade(&live, &start, &BTreeSet::new(), self.reading, reads)?
         else {
@@ -1113,8 +1199,10 @@ impl<'a> Handler<'a> {
                 response: Ok(response),
                 mut unit,
             }) => {
+                let by =
+                    (!context.caller.subject.is_empty()).then_some(context.caller.subject.as_str());
                 unit.writes
-                    .extend(Self::cascade_writes(&live, &cascade, context.now));
+                    .extend(Self::cascade_writes(&live, &cascade, context.now, by));
                 HandlerStep::Done(Done {
                     response: Ok(response),
                     unit,
@@ -1221,6 +1309,7 @@ impl<'a> Handler<'a> {
         type_name: &str,
         action: Action,
         preconditions: &Map<String, Value>,
+        expected_version: Option<i64>,
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
@@ -1230,6 +1319,15 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let action = self.resolve_use(model, action)?;
         self.ask_operation(model, &action, &context.caller)?;
+        if expected_version.is_some() {
+            if let Action::Operation { key, .. } = &action {
+                let Some(row) = reads.row(type_name, key) else {
+                    return Ok(take(reads).wait());
+                };
+                let row = row.ok_or_else(|| not_found(type_name, key))?;
+                check_version(type_name, key, row.version, expected_version)?;
+            }
+        }
         self.run_core(
             &live,
             model,
@@ -1305,6 +1403,7 @@ impl<'a> Handler<'a> {
             hearing: &live.hearing,
             own: None,
             readable: Some(&readable),
+            reading: self.reading,
         };
         Ok(
             match bridge.run(&TypeSpec::new(""), &command, reads.answers) {
@@ -1390,6 +1489,39 @@ impl<'a> Handler<'a> {
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
+        // Run under the dedicated system principal at the later of the host's
+        // clock and the arming, so the policy sees `system` and a fire never
+        // runs before it falls due in the core.
+        let context = Context {
+            now: context.now.max(at),
+            ..system_context(context)
+        };
+        if let Err(refusal) = self.ask(&context.caller, AccessAction::Write, type_name, None) {
+            let read = StoreRead::Armed {
+                type_name: type_name.to_owned(),
+                id: id.to_owned(),
+                use_id: use_id.to_owned(),
+                name: name.to_owned(),
+            };
+            let Some(StoreAnswer::Armed(armed)) = reads.ask(read) else {
+                return Ok(take(reads).wait());
+            };
+            let writes = if armed.is_some() {
+                vec![StoreWrite::Release {
+                    type_name: type_name.to_owned(),
+                    id: id.to_owned(),
+                    use_id: use_id.to_owned(),
+                    name: name.to_owned(),
+                    due: context.now + VETOED_RETRY_MS,
+                }]
+            } else {
+                Vec::new()
+            };
+            return Ok(HandlerStep::Done(Done {
+                response: Err(refusal),
+                unit: Unit::of(writes),
+            }));
+        }
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
@@ -1414,12 +1546,6 @@ impl<'a> Handler<'a> {
             at,
             payload: payload.clone(),
         };
-        // Run at the later of the host's clock and the arming, so a fire
-        // never runs before it falls due in the core.
-        let context = Context {
-            now: context.now.max(at),
-            ..context.clone()
-        };
         let step = self.run_core(
             &live,
             model,
@@ -1439,7 +1565,7 @@ impl<'a> Handler<'a> {
                         || matches!(row_of(reads.answers, type_name, id), Some(None)));
                 let writes = if gone {
                     vec![spend]
-                } else if refusal.code == Code::Vetoed {
+                } else if refusal.code == Code::Vetoed || refusal.code == Code::Forbidden {
                     vec![StoreWrite::Release {
                         type_name: type_name.to_owned(),
                         id: id.to_owned(),
@@ -1468,10 +1594,17 @@ impl<'a> Handler<'a> {
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
+        let context = system_context(context);
+        let dequeue = seq.map(|seq| StoreWrite::Dequeue { seq });
+        if let Err(refusal) = self.ask(&context.caller, AccessAction::Write, type_name, None) {
+            return Ok(HandlerStep::Done(Done {
+                response: Err(refusal),
+                unit: Unit::of(dequeue.into_iter().collect()),
+            }));
+        }
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
-        let dequeue = seq.map(|seq| StoreWrite::Dequeue { seq });
         let Ok(model) = live.model(type_name) else {
             return Ok(done(Value::Null, dequeue.into_iter().collect()));
         };
@@ -1479,7 +1612,7 @@ impl<'a> Handler<'a> {
             key: id.to_owned(),
             change: change.clone(),
         };
-        let step = self.run_core(&live, model, action, &Map::new(), context, reads, |_| {
+        let step = self.run_core(&live, model, action, &Map::new(), &context, reads, |_| {
             Value::Null
         })?;
         Ok(match step {
@@ -1526,12 +1659,14 @@ impl<'a> Handler<'a> {
                 .map(|patched| patched.fields)
                 .map_err(|issues| Refusal::invalid_instance(type_name, issues))
         };
+        let readable = |schema: &str| self.allows(&context.caller, AccessAction::Read, schema);
         let bridge = Bridge {
             core: self.core,
             specs: &live.specs,
             hearing: &live.hearing,
             own: Some(&own),
-            readable: None,
+            readable: Some(&readable),
+            reading: self.reading,
         };
         Ok(match bridge.run(&spec, &command, reads.answers) {
             Ran::Read(need) => {
@@ -1593,10 +1728,10 @@ impl<'a> Handler<'a> {
             if !relation.is_empty() {
                 return Some(Refusal::invalid_instance(type_name, relation));
             }
-            let touches_unique = model
-                .uniques
-                .iter()
-                .any(|unique| unique.iter().any(|name| patch.contains_key(name)));
+            let touches_unique = model.uniques.iter().any(|unique| {
+                unique.predicate.is_some()
+                    || unique.fields.iter().any(|name| patch.contains_key(name))
+            });
             if !touches_unique {
                 continue;
             }
@@ -1638,6 +1773,44 @@ fn object_or_empty(params: &Value) -> Value {
 
 fn not_found(type_name: &str, id: &str) -> Refusal {
     Refusal::not_found(format!("{type_name} {id} does not exist"))
+}
+
+fn check_version(
+    type_name: &str,
+    id: &str,
+    actual: i64,
+    expected: Option<i64>,
+) -> Result<(), Refusal> {
+    if let Some(expected) = expected {
+        if actual != expected {
+            let mut details = Map::new();
+            details.insert("expected".into(), Value::from(expected));
+            details.insert("actual".into(), Value::from(actual));
+            return Err(Refusal {
+                status: 412,
+                class: "PreconditionFailedError".to_owned(),
+                details: Some(Box::new(details)),
+                ..Refusal::new(
+                    Code::Conflict,
+                    format!(
+                        "{type_name} {id} is at version {actual}, not expected version {expected}"
+                    ),
+                )
+            });
+        }
+    }
+    Ok(())
+}
+
+fn system_context(context: &Context) -> Context {
+    if crate::access::is_system(&context.caller) {
+        context.clone()
+    } else {
+        Context {
+            caller: crate::access::system_caller(),
+            ..context.clone()
+        }
+    }
 }
 
 fn render_written(model: &Model, rows: &[(String, String, Option<StoredRow>)], id: &str) -> Value {

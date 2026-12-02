@@ -26,6 +26,8 @@ use superschematic_rules::{
     Code, Refusal, RowChange, RowImage, SharedRow, SharedRowChange, SubRow, SubRowChange, WriteKind,
 };
 use superschematic_rules_adapter::{SharedTable, SubTable};
+use superschematic_rules_handler::document::{Field, Kind};
+use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
     Armed, Declarations, DueDeadline, HeldSubRow, QueuedChange, QueuedEvent, Store, StoreAnswer,
     StoreRead, StoreWrite, StoredRow, Unit, Version,
@@ -132,6 +134,10 @@ impl RuntimeStore {
 
     pub(crate) fn dialect(&self) -> Dialect {
         self.db.dialect()
+    }
+
+    pub(crate) fn live_types(&self) -> Vec<String> {
+        self.types.types.keys().cloned().collect()
     }
 
     /// The record of the database's last publish, read in the caller's
@@ -296,6 +302,12 @@ impl RuntimeStore {
         Ok(())
     }
 
+    /// Refreshes the cached types from the database's published record when
+    /// the recorded model has moved since last read.
+    pub(crate) fn refresh(&mut self) -> Result<(), Refusal> {
+        self.follow()
+    }
+
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
@@ -405,18 +417,28 @@ impl RuntimeStore {
         served: &Served,
         query: Option<(String, Vec<Value>)>,
     ) -> Result<Vec<StoredRow>, Refusal> {
-        let Some((sql, params)) = query else {
-            return Ok(Vec::new());
-        };
-        let rows = self.db.query(&sql, &params)?;
-        let mut out = rows
-            .iter()
-            .map(|row| self.stored_row(served, row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = self.queried_in_order(served, query)?;
         // In id order, as every row of a type reads, so a delete reaches
         // its rows in the order development mode's does.
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
+    }
+
+    /// The rows of a targeted query preserving SQL `ORDER BY` order, so
+    /// cursor-paged queries (`Linked`, `Holding`, `Matching`) match the SQL
+    /// cursor predicate on the next page.
+    fn queried_in_order(
+        &mut self,
+        served: &Served,
+        query: Option<(String, Vec<Value>)>,
+    ) -> Result<Vec<StoredRow>, Refusal> {
+        let Some((sql, params)) = query else {
+            return Ok(Vec::new());
+        };
+        let rows = self.db.query(&sql, &params)?;
+        rows.iter()
+            .map(|row| self.stored_row(served, row))
+            .collect()
     }
 
     /// The columns a whole row's write sets: each own field the model holds
@@ -688,6 +710,7 @@ impl RuntimeStore {
                 id,
                 data,
                 owned,
+                by,
             } => {
                 let served = types.get(type_name)?;
                 // A soft-deleted row keeps its key.
@@ -700,6 +723,18 @@ impl RuntimeStore {
                 let mut columns = Map::new();
                 columns.insert(served.table.key.column.clone(), Self::key(served, id)?);
                 columns.extend(self.row_columns(served, data, owned, false)?);
+                if let Some(actor) = by.as_deref() {
+                    if let Some((field, col)) =
+                        served.own.iter().find(|(f, _)| f.name == "createdBy")
+                    {
+                        if !columns.contains_key(&col.column) {
+                            let what = format!("{}.createdBy", served.table.type_name);
+                            if let Some(val) = stamp_actor(field, actor, dialect, &what)? {
+                                columns.insert(col.column.clone(), val);
+                            }
+                        }
+                    }
+                }
                 insert_row(&mut self.db, &served.table.table, &columns)?;
             }
             StoreWrite::Update {
@@ -724,13 +759,16 @@ impl RuntimeStore {
                     return Err(Stop::Moved);
                 }
             }
-            StoreWrite::Delete { type_name, id, .. } => {
+            StoreWrite::Delete {
+                type_name, id, by, ..
+            } => {
                 let served = types.get(type_name)?;
                 let key = Self::key(served, id)?;
                 match Self::live_column(served) {
-                    // A soft delete stamps the live row and keeps its
-                    // sub-table rows, its state for a restore, as the
-                    // compiled adapter's does; its deadlines go.
+                    // A soft delete stamps the live row (and deletedBy when the
+                    // table declares it) and keeps its sub-table rows, its
+                    // state for a restore, as the compiled adapter's does; its
+                    // deadlines go.
                     Some(live) => {
                         if let Some(queue) = &served.table.deadlines {
                             delete_rows(&mut self.db, &queue.table, &[(&queue.row_key, key.clone())])?;
@@ -739,20 +777,39 @@ impl RuntimeStore {
                             Dialect::Sqlite => "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
                             Dialect::Postgres => "now()",
                         };
+                        let mut params: Vec<Value> = Vec::new();
                         let mut sets = vec![format!("{} = {stamp}", quote(live))];
+                        if let Some(actor) = by.as_deref() {
+                            if let Some((field, col)) =
+                                served.own.iter().find(|(f, _)| f.name == "deletedBy")
+                            {
+                                let what = format!("{}.deletedBy", served.table.type_name);
+                                if let Some(val) = stamp_actor(field, actor, dialect, &what)? {
+                                    params.push(val);
+                                    let bound = match (dialect, &field.kind) {
+                                        (Dialect::Postgres, Kind::Uuid) => {
+                                            format!("{}::uuid", placeholder(dialect, params.len()))
+                                        }
+                                        _ => placeholder(dialect, params.len()),
+                                    };
+                                    sets.push(format!("{} = {bound}", quote(&col.column)));
+                                }
+                            }
+                        }
                         if !served.table.version.is_empty() {
                             sets.push(format!("{v} = {v} + 1", v = quote(&served.table.version)));
                         }
+                        params.push(key);
                         self.db.execute(
                             &format!(
                                 "UPDATE {} SET {} WHERE {} = {} AND {} IS NULL",
                                 quote(&served.table.table),
                                 sets.join(", "),
                                 quote(&served.table.key.column),
-                                placeholder(dialect, 1),
+                                placeholder(dialect, params.len()),
                                 quote(live)
                             ),
-                            &[key],
+                            &params,
                         )?;
                     }
                     None => {
@@ -1128,6 +1185,29 @@ impl RuntimeStore {
     }
 }
 
+/// Converts a caller subject into the column form of an audit actor field
+/// (`createdBy` or `deletedBy`); `Ok(None)` when the field does not accept
+/// the subject (e.g. a non-UUID subject for a UUID column).
+fn stamp_actor(
+    field: &Field,
+    actor: &str,
+    dialect: Dialect,
+    what: &str,
+) -> Result<Option<Value>, Refusal> {
+    if actor.is_empty() || field.list || field.relation.is_some() {
+        return Ok(None);
+    }
+    match field.kind {
+        Kind::Text => {
+            own_to_column(field, &Value::String(actor.to_owned()), dialect, what).map(Some)
+        }
+        Kind::Uuid if uuid_of(actor).is_some() => {
+            own_to_column(field, &Value::String(actor.to_owned()), dialect, what).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// A JSON column's value as the dialect read it: SQLite's text parsed, a
 /// NULL null.
 fn json_value(dialect: Dialect, value: Option<&Value>) -> Value {
@@ -1456,9 +1536,25 @@ impl Store for RuntimeStore {
                 let rows = self.queried(served, Some(page))?;
                 StoreAnswer::Rows(query::sorted(&served.model, sort, rows)?)
             }
-            StoreRead::Holders { type_name, values } => {
+            StoreRead::Holders {
+                type_name,
+                values,
+                predicate,
+                row,
+            } => {
                 let served = types.get(type_name)?;
-                let holders = query::holders(served, self.dialect(), values)?;
+                if let Some(predicate) = predicate.as_deref() {
+                    if !row.is_empty() {
+                        if let Some((sql, params)) =
+                            query::candidate_matches(served, self.dialect(), predicate, row)?
+                        {
+                            if self.db.query(&sql, &params)?.is_empty() {
+                                return Ok(StoreAnswer::Rows(Vec::new()));
+                            }
+                        }
+                    }
+                }
+                let holders = query::holders(served, self.dialect(), values, predicate.as_deref())?;
                 StoreAnswer::Rows(self.queried(served, holders)?)
             }
             StoreRead::Reached {
@@ -1471,6 +1567,61 @@ impl Store for RuntimeStore {
                 let reached = query::reached(&types, served, member, target, id, self.dialect())?;
                 StoreAnswer::Rows(self.queried(served, reached)?)
             }
+            StoreRead::Linked {
+                type_name,
+                field,
+                key,
+                after,
+                limit,
+            } => match types.types.get(type_name) {
+                Some(served) => {
+                    let linked = query::linked(
+                        served,
+                        field,
+                        key,
+                        after.as_deref(),
+                        *limit,
+                        self.dialect(),
+                    )?;
+                    StoreAnswer::Rows(self.queried_in_order(served, linked)?)
+                }
+                None => StoreAnswer::Rows(Vec::new()),
+            },
+            StoreRead::Holding {
+                type_name,
+                use_id,
+                field,
+                value,
+                after,
+                limit,
+            } => match types.types.get(type_name) {
+                Some(served) => {
+                    let holding = query::holding(
+                        served,
+                        use_id,
+                        field,
+                        value,
+                        after.as_deref(),
+                        *limit,
+                        self.dialect(),
+                    )?;
+                    StoreAnswer::Rows(self.queried_in_order(served, holding)?)
+                }
+                None => StoreAnswer::Rows(Vec::new()),
+            },
+            StoreRead::Matching {
+                type_name,
+                equal,
+                after,
+                limit,
+            } => match types.types.get(type_name) {
+                Some(served) => {
+                    let matching =
+                        query::matching(served, equal, after.as_deref(), *limit, self.dialect())?;
+                    StoreAnswer::Rows(self.queried_in_order(served, matching)?)
+                }
+                None => StoreAnswer::Rows(Vec::new()),
+            },
         })
     }
 

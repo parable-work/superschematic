@@ -13,6 +13,9 @@ default = []
 # The runtime store in a Postgres database, whose publish runs the Go runner,
 # superschematic-migrate, beside it.
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]
+# The routes over HTTP as an axum router (rules_runtime::server), with the
+# event stream and the MCP endpoint (including plan and publish tools).
+server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
@@ -40,12 +43,24 @@ postgres = { version = "0.19.14", optional = true }
 superschematic-engine-pg = { path = "../pg", features = ["tls"], optional = true }
 # A request's id and a create's key when it names none.
 uuid = { version = "1.28.0", features = ["v4"] }
+# The server feature's router, event stream, and MCP endpoint.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "original-uri"], optional = true }
+tokio = { version = "1.52.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }
+futures-util = { version = "0.3.34", default-features = false, optional = true }
+bytes = { version = "1.12.1", optional = true }
+http = { version = "1", optional = true }
+async-trait = { version = "0.1.89", optional = true }
+superschematic-http-runtime = { path = "../../../http/rust", optional = true }
 
 [dev-dependencies]
 # Development mode, which answers a list from every row: the parity test
 # holds runtime mode's queries to its answers, and a development store, on
 # SQLite or in a Postgres schema, moves to runtime mode with its rows.
 superschematic-rules-dev = { path = "../rules-dev", features = ["postgres"] }
+# The server feature's tests: requests through the router in process.
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
+futures-util = { version = "0.3.34", default-features = false }
 
 [lints]
 workspace = true

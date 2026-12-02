@@ -624,3 +624,583 @@ export class SqliteStore implements Store {
     }
   }
 }
+
+interface MemoryVersion {
+  type: string;
+  version: number;
+  document: string;
+}
+
+interface MemoryRow {
+  id: string;
+  version: number;
+  data: string;
+  owned: string;
+}
+
+interface MemorySubRow {
+  behavior: string;
+  type: string;
+  id: string;
+  useId: string;
+  table: string;
+  key: string;
+  data: string;
+}
+
+interface MemorySharedRow {
+  type: string;
+  useId: string;
+  table: string;
+  key: string;
+  data: string;
+  version: number;
+}
+
+interface MemoryDeadline {
+  type: string;
+  id: string;
+  useId: string;
+  name: string;
+  at: number;
+  due: number;
+  payload: string;
+}
+
+interface MemoryEvent {
+  seq: number;
+  type: string;
+  id: string;
+  useId: string;
+  kind: string;
+  at: number;
+  payload: string;
+}
+
+interface MemoryChange {
+  seq: number;
+  type: string;
+  id: string;
+  change: string;
+}
+
+interface MemoryState {
+  versions: Map<string, MemoryVersion[]>;
+  drafts: Map<string, string>;
+  rows: Map<string, Map<string, MemoryRow>>;
+  subRows: Map<string, MemorySubRow>;
+  shared: Map<string, MemorySharedRow>;
+  deadlines: Map<string, MemoryDeadline>;
+  events: MemoryEvent[];
+  changes: Map<number, MemoryChange>;
+  nextSeq: number;
+}
+
+function emptyMemoryState(): MemoryState {
+  return {
+    versions: new Map(),
+    drafts: new Map(),
+    rows: new Map(),
+    subRows: new Map(),
+    shared: new Map(),
+    deadlines: new Map(),
+    events: [],
+    changes: new Map(),
+    nextSeq: 0,
+  };
+}
+
+function cloneMemoryState(state: MemoryState): MemoryState {
+  const versions = new Map<string, MemoryVersion[]>();
+  for (const [k, list] of state.versions) {
+    versions.set(k, list.map(entry => ({ ...entry })));
+  }
+  const rows = new Map<string, Map<string, MemoryRow>>();
+  for (const [type, map] of state.rows) {
+    const copy = new Map<string, MemoryRow>();
+    for (const [id, row] of map) {
+      copy.set(id, { ...row });
+    }
+    rows.set(type, copy);
+  }
+  const subRows = new Map<string, MemorySubRow>();
+  for (const [k, v] of state.subRows) {
+    subRows.set(k, { ...v });
+  }
+  const shared = new Map<string, MemorySharedRow>();
+  for (const [k, v] of state.shared) {
+    shared.set(k, { ...v });
+  }
+  const deadlines = new Map<string, MemoryDeadline>();
+  for (const [k, v] of state.deadlines) {
+    deadlines.set(k, { ...v });
+  }
+  const changes = new Map<number, MemoryChange>();
+  for (const [k, v] of state.changes) {
+    changes.set(k, { ...v });
+  }
+  return {
+    versions,
+    drafts: new Map(state.drafts),
+    rows,
+    subRows,
+    shared,
+    deadlines,
+    events: state.events.map(e => ({ ...e })),
+    changes,
+    nextSeq: state.nextSeq,
+  };
+}
+
+function tupleKey(...parts: string[]): string {
+  return JSON.stringify(parts);
+}
+
+/**
+ * The development layout in memory, with no SQLite dependency: suitable for
+ * tests, browsers, Workers, and wrapping as an AsyncStore. Transactions
+ * snapshot the state on begin, keep changes on commit, and restore on
+ * rollback; units apply atomically via a cloned state.
+ */
+export class MemoryStore implements Store {
+  readonly #codec: Codec;
+  #state: MemoryState = emptyMemoryState();
+  #saved: MemoryState | undefined;
+
+  constructor(codec: Codec = JSON_CODEC) {
+    this.#codec = codec;
+  }
+
+  #text(value: unknown): string {
+    return encode(value, this.#codec);
+  }
+
+  #rowJson(row: MemoryRow): string {
+    return `{"id":${JSON.stringify(row.id)},"version":${row.version},"data":${row.data},"owned":${row.owned}}`;
+  }
+
+  /** A stored row, parsed, for tests and inspection. */
+  row(type: string, id: string): { id: string; version: number; data: Record<string, unknown>; owned: Record<string, Record<string, unknown>> } | undefined {
+    const found = this.#state.rows.get(type)?.get(id);
+    if (found === undefined) return undefined;
+    return this.#codec.parse(this.#rowJson(found)) as {
+      id: string;
+      version: number;
+      data: Record<string, unknown>;
+      owned: Record<string, Record<string, unknown>>;
+    };
+  }
+
+  /** A row's rows of one use's sub-table, in key order. */
+  subRows(type: string, id: string, useId: string, table: string): { key: string; values: Record<string, unknown> }[] {
+    return this.#subRowsEntries(type, id, useId, table).map(entry => ({
+      key: entry.key,
+      values: this.#codec.parse(entry.data) as Record<string, unknown>,
+    }));
+  }
+
+  /** The row of a key of a use's shared table, with its version. */
+  sharedRow(type: string, useId: string, table: string, key: string): { key: string; values: Record<string, unknown>; version: number } | undefined {
+    const held = this.#state.shared.get(tupleKey(type, useId, table, key));
+    if (held === undefined) return undefined;
+    const values = this.#codec.parse(held.data) as Record<string, unknown>;
+    for (const [name, value] of Object.entries(values)) {
+      if (value === null) delete values[name];
+    }
+    return { key: held.key, values, version: held.version };
+  }
+
+  /** A row's armed deadlines: each its use, name, time and payload, by use and name. */
+  armed(type: string, id: string): { useId: string; name: string; at: number; payload: unknown }[] {
+    return [...this.#state.deadlines.values()]
+      .filter(entry => entry.type === type && entry.id === id)
+      .sort((a, b) => byCodePoint(a.useId, b.useId) || byCodePoint(a.name, b.name))
+      .map(entry => ({
+        useId: entry.useId,
+        name: entry.name,
+        at: entry.at,
+        payload: this.#codec.parse(entry.payload),
+      }));
+  }
+
+  #subRowsEntries(type: string, id: string, useId: string, table: string): MemorySubRow[] {
+    return [...this.#state.subRows.values()]
+      .filter(entry => entry.type === type && entry.id === id && entry.useId === useId && entry.table === table)
+      .sort((a, b) => byCodePoint(a.key, b.key));
+  }
+
+  due(now: number): DueDeadline[] {
+    return [...this.#state.deadlines.values()]
+      .filter(entry => entry.due <= now)
+      .sort(
+        (a, b) =>
+          a.due - b.due ||
+          byCodePoint(a.type, b.type) ||
+          byCodePoint(a.id, b.id) ||
+          byCodePoint(a.useId, b.useId) ||
+          byCodePoint(a.name, b.name),
+      )
+      .map(entry => ({
+        type: entry.type,
+        id: entry.id,
+        useId: entry.useId,
+        name: entry.name,
+        at: entry.at,
+        payload: raw(entry.payload),
+      }));
+  }
+
+  queued(): QueuedChange[] {
+    return [...this.#state.changes.values()]
+      .sort((a, b) => a.seq - b.seq)
+      .map(entry => ({
+        seq: entry.seq,
+        type: entry.type,
+        id: entry.id,
+        change: raw(entry.change),
+      }));
+  }
+
+  events(after: number): QueuedEvent[] {
+    return this.#state.events
+      .filter(entry => entry.seq > after)
+      .map(entry => ({
+        seq: entry.seq,
+        type: entry.type,
+        id: entry.id,
+        useId: entry.useId,
+        kind: entry.kind,
+        at: entry.at,
+        payload: raw(entry.payload),
+      }));
+  }
+
+  begin(): void {
+    this.#saved = cloneMemoryState(this.#state);
+  }
+
+  commit(): void {
+    this.#saved = undefined;
+  }
+
+  rollback(): void {
+    if (this.#saved !== undefined) {
+      this.#state = this.#saved;
+      this.#saved = undefined;
+    }
+  }
+
+  read(read: StoreRead): RawJson {
+    return raw(this.#read(read));
+  }
+
+  #read(read: StoreRead): string {
+    switch (read.kind) {
+      case 'live': {
+        const versions = [...this.#state.versions.entries()]
+          .sort(([a], [b]) => byCodePoint(a, b))
+          .map(([, list]) => list[list.length - 1])
+          .filter((entry): entry is MemoryVersion => entry !== undefined)
+          .map(entry => `{"type":${JSON.stringify(entry.type)},"version":${entry.version},"document":${entry.document}}`);
+        return `{"live":[${versions.join(',')}]}`;
+      }
+      case 'draft': {
+        const doc = this.#state.drafts.get(read.type);
+        return doc === undefined ? '{"draft":null}' : `{"draft":{"type":${JSON.stringify(read.type)},"document":${doc}}}`;
+      }
+      case 'row': {
+        const found = this.#state.rows.get(read.type)?.get(read.id);
+        return `{"row":${found === undefined ? 'null' : this.#rowJson(found)}}`;
+      }
+      case 'rows': {
+        const map = this.#state.rows.get(read.type);
+        const list = map === undefined ? [] : [...map.values()].sort((a, b) => byCodePoint(a.id, b.id)).map(row => this.#rowJson(row));
+        return `{"rows":[${list.join(',')}]}`;
+      }
+      case 'subRows': {
+        const list = this.#subRowsEntries(read.type, read.id, read.useId, read.table).map(
+          entry => `{"key":${JSON.stringify(entry.key)},"values":${entry.data}}`,
+        );
+        return `{"subRows":[${list.join(',')}]}`;
+      }
+      case 'tableSubRows': {
+        const list = [...this.#state.subRows.values()]
+          .filter(entry => entry.type === read.type && entry.useId === read.useId && entry.table === read.table)
+          .sort((a, b) => byCodePoint(a.id, b.id) || byCodePoint(a.key, b.key))
+          .map(entry => `{"id":${JSON.stringify(entry.id)},"row":{"key":${JSON.stringify(entry.key)},"values":${entry.data}}}`);
+        return `{"tableSubRows":[${list.join(',')}]}`;
+      }
+      case 'sharedRow': {
+        const held = this.sharedRow(read.type, read.useId, read.table, read.key);
+        return held === undefined ? '{"sharedRow":null}' : `{"sharedRow":${this.#text(held)}}`;
+      }
+      case 'armed': {
+        const entry = this.#state.deadlines.get(tupleKey(read.type, read.id, read.useId, read.name));
+        return entry === undefined ? '{"armed":null}' : `{"armed":{"at":${entry.at},"payload":${entry.payload}}}`;
+      }
+      default:
+        throw new RefusalError(refusalOf('internal', `the development store answers no read of this kind: ${JSON.stringify(read)}`));
+    }
+  }
+
+  apply(unit: Unit): boolean {
+    const next = cloneMemoryState(this.#state);
+    try {
+      for (const write of unit.writes) {
+        this.#applyOne(next, write);
+      }
+    } catch (error) {
+      if (error instanceof Moved) {
+        return false;
+      }
+      throw error;
+    }
+    this.#state = next;
+    return true;
+  }
+
+  #dropRow(state: MemoryState, type: string, id: string): void {
+    for (const [key, entry] of state.subRows) {
+      if (entry.type === type && entry.id === id) {
+        state.subRows.delete(key);
+      }
+    }
+    for (const [key, entry] of state.deadlines) {
+      if (entry.type === type && entry.id === id) {
+        state.deadlines.delete(key);
+      }
+    }
+  }
+
+  #applyOne(state: MemoryState, write: StoreWrite): void {
+    switch (write.write) {
+      case 'putDraft':
+        state.drafts.set(write.type, this.#text(write.document));
+        return;
+      case 'putVersion': {
+        const list = state.versions.get(write.type) ?? [];
+        const live = list.length === 0 ? 0 : list[list.length - 1]!.version;
+        if (live !== write.version - 1) {
+          throw new Moved();
+        }
+        list.push({ type: write.type, version: write.version, document: this.#text(write.document) });
+        state.versions.set(write.type, list);
+        state.drafts.delete(write.type);
+        return;
+      }
+      case 'insert': {
+        let rows = state.rows.get(write.type);
+        if (rows === undefined) {
+          rows = new Map();
+          state.rows.set(write.type, rows);
+        }
+        if (rows.has(write.id)) {
+          throw new RefusalError(refusalOf('conflict', `${write.type} ${write.id} already exists`));
+        }
+        rows.set(write.id, { id: write.id, version: 1, data: this.#text(write.data), owned: this.#text(write.owned) });
+        return;
+      }
+      case 'update': {
+        const row = state.rows.get(write.type)?.get(write.id);
+        if (row === undefined || row.version !== write.expected) {
+          throw new Moved();
+        }
+        row.data = this.#text(write.data);
+        row.owned = this.#text(write.owned);
+        row.version += 1;
+        return;
+      }
+      case 'rewrite': {
+        const row = state.rows.get(write.type)?.get(write.id);
+        if (row === undefined) {
+          throw new Moved();
+        }
+        row.data = this.#text(write.data);
+        row.owned = this.#text(write.owned);
+        return;
+      }
+      case 'delete': {
+        const rows = state.rows.get(write.type);
+        const row = rows?.get(write.id);
+        if (row === undefined || (write.expected !== undefined && write.expected !== null && row.version !== write.expected)) {
+          throw new Moved();
+        }
+        rows!.delete(write.id);
+        this.#dropRow(state, write.type, write.id);
+        return;
+      }
+      case 'gone':
+        if (state.rows.get(write.type)?.get(write.id) === undefined) {
+          this.#dropRow(state, write.type, write.id);
+        }
+        return;
+      case 'subRow': {
+        const at = tupleKey(write.behavior, write.type, write.id, write.useId, write.table, write.key);
+        const change = write.change;
+        switch (change.kind) {
+          case 'insert': {
+            if (state.subRows.has(at)) {
+              throw new Moved();
+            }
+            const values: Record<string, unknown> = {};
+            for (const [name, value] of Object.entries(change.values)) {
+              if (value !== null) values[name] = value;
+            }
+            state.subRows.set(at, {
+              behavior: write.behavior,
+              type: write.type,
+              id: write.id,
+              useId: write.useId,
+              table: write.table,
+              key: write.key,
+              data: this.#text(values),
+            });
+            return;
+          }
+          case 'update': {
+            const held = state.subRows.get(at);
+            if (held === undefined) {
+              throw new Moved();
+            }
+            const data = this.#codec.parse(held.data) as Record<string, unknown>;
+            for (const [name, value] of Object.entries(change.values)) {
+              if (value === null) delete data[name];
+              else data[name] = value;
+            }
+            held.data = this.#text(data);
+            return;
+          }
+          case 'delete':
+            if (!state.subRows.delete(at)) {
+              throw new Moved();
+            }
+            return;
+          default:
+            throw new RefusalError(refusalOf('internal', `the development store takes no sub-table change of this kind: ${JSON.stringify(change)}`));
+        }
+      }
+      case 'sharedRow': {
+        const at = tupleKey(write.type, write.useId, write.table, write.key);
+        const change = write.change;
+        switch (change.kind) {
+          case 'insert': {
+            if (state.shared.has(at)) {
+              throw new Moved();
+            }
+            state.shared.set(at, {
+              type: write.type,
+              useId: write.useId,
+              table: write.table,
+              key: write.key,
+              data: this.#text(change.values),
+              version: 1,
+            });
+            return;
+          }
+          case 'update': {
+            const held = state.shared.get(at);
+            if (held === undefined || held.version !== change.expectedVersion) {
+              throw new Moved();
+            }
+            const data = this.#codec.parse(held.data) as Record<string, unknown>;
+            for (const [name, value] of Object.entries(change.values)) {
+              if (value === null) delete data[name];
+              else data[name] = value;
+            }
+            held.data = this.#text(data);
+            held.version += 1;
+            return;
+          }
+          case 'delete': {
+            const held = state.shared.get(at);
+            if (held === undefined || held.version !== change.expectedVersion) {
+              throw new Moved();
+            }
+            state.shared.delete(at);
+            return;
+          }
+          default:
+            throw new RefusalError(refusalOf('internal', `the development store takes no shared-table change of this kind: ${JSON.stringify(change)}`));
+        }
+      }
+      case 'dropUse':
+        for (const [key, entry] of state.subRows) {
+          if (entry.behavior === write.behavior && entry.type === write.type && entry.useId === write.useId) {
+            state.subRows.delete(key);
+          }
+        }
+        for (const [key, entry] of state.shared) {
+          if (entry.type === write.type && entry.useId === write.useId) {
+            state.shared.delete(key);
+          }
+        }
+        return;
+      case 'arm':
+        state.deadlines.set(tupleKey(write.type, write.id, write.useId, write.name), {
+          type: write.type,
+          id: write.id,
+          useId: write.useId,
+          name: write.name,
+          at: write.at,
+          due: write.at,
+          payload: this.#text(write.payload ?? null),
+        });
+        return;
+      case 'clear':
+        state.deadlines.delete(tupleKey(write.type, write.id, write.useId, write.name));
+        return;
+      case 'clearUse':
+        for (const [key, entry] of state.deadlines) {
+          if (entry.type === write.type && entry.useId === write.useId) {
+            state.deadlines.delete(key);
+          }
+        }
+        return;
+      case 'spend': {
+        const at = tupleKey(write.type, write.id, write.useId, write.name);
+        const held = state.deadlines.get(at);
+        if (held === undefined || held.at !== write.at) {
+          throw new Moved();
+        }
+        state.deadlines.delete(at);
+        return;
+      }
+      case 'release': {
+        const held = state.deadlines.get(tupleKey(write.type, write.id, write.useId, write.name));
+        if (held === undefined) {
+          throw new Moved();
+        }
+        held.due = write.due;
+        return;
+      }
+      case 'event':
+        state.nextSeq += 1;
+        state.events.push({
+          seq: state.nextSeq,
+          type: write.type,
+          id: write.id,
+          useId: write.useId,
+          kind: write.kind,
+          at: write.at,
+          payload: this.#text(write.payload ?? null),
+        });
+        return;
+      case 'change':
+        state.nextSeq += 1;
+        state.changes.set(state.nextSeq, {
+          seq: state.nextSeq,
+          type: write.type,
+          id: write.id,
+          change: this.#text(write.change),
+        });
+        return;
+      case 'dequeue':
+        if (!state.changes.delete(write.seq)) {
+          throw new Moved();
+        }
+        return;
+      default:
+        throw new RefusalError(refusalOf('internal', `the development store takes no write of this kind: ${JSON.stringify(write)}`));
+    }
+  }
+}

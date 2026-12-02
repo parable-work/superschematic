@@ -149,6 +149,7 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
             id,
             data,
             owned,
+            ..
         } => {
             let rows = state.rows.entry(type_name.clone()).or_default();
             if rows.contains_key(id) {
@@ -202,6 +203,7 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
             type_name,
             id,
             expected,
+            ..
         } => {
             let rows = state.rows.entry(type_name.clone()).or_default();
             let held = rows
@@ -583,9 +585,12 @@ impl Store for MemoryStore {
                         payload: payload.clone(),
                     }),
             ),
-            StoreRead::Page { .. } | StoreRead::Holders { .. } | StoreRead::Reached { .. } => {
-                return Err(crate::store::unqueried(read))
-            }
+            StoreRead::Page { .. }
+            | StoreRead::Holders { .. }
+            | StoreRead::Reached { .. }
+            | StoreRead::Linked { .. }
+            | StoreRead::Holding { .. }
+            | StoreRead::Matching { .. } => return Err(crate::store::unqueried(read)),
         })
     }
 

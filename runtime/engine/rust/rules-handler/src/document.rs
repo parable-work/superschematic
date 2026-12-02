@@ -163,6 +163,14 @@ impl Use {
     }
 }
 
+/// One unique key of a type: its own field names and, for a partial unique
+/// index, the raw SQL `where` predicate over the table's columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unique {
+    pub fields: Vec<String>,
+    pub predicate: Option<String>,
+}
+
 /// A type as development mode runs it: its name, the document it was read
 /// from, its key, its own fields, its uses and their owned fields, its
 /// unique keys, and the type as the core runs it.
@@ -176,9 +184,9 @@ pub struct Model {
     pub fields: Vec<Field>,
     pub uses: Vec<Use>,
     pub owned: Vec<Owned>,
-    /// Each unique key, by own field names: a field's `unique` and an
-    /// index's `unique`.
-    pub uniques: Vec<Vec<String>>,
+    /// Each unique key, by own field names (and optional partial index
+    /// predicate): a field's `unique` and an index's `unique`.
+    pub uniques: Vec<Unique>,
 }
 
 impl Model {
@@ -689,7 +697,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
 
     let mut key: Option<Key> = None;
     let mut fields: Vec<Field> = Vec::new();
-    let mut uniques: Vec<Vec<String>> = Vec::new();
+    let mut uniques: Vec<Unique> = Vec::new();
     let entries = match type_def.get("fields") {
         None => &[][..],
         Some(Value::Array(entries)) => entries.as_slice(),
@@ -728,7 +736,10 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             ));
         }
         if field.unique {
-            uniques.push(vec![field.name.clone()]);
+            uniques.push(Unique {
+                fields: vec![field.name.clone()],
+                predicate: None,
+            });
         }
     }
 
@@ -840,8 +851,18 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
                 ));
                 continue;
             }
-            if !uniques.contains(&keys) {
-                uniques.push(keys);
+            let predicate = entry
+                .get("where")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|where_sql| !where_sql.is_empty())
+                .map(str::to_owned);
+            let unique = Unique {
+                fields: keys,
+                predicate,
+            };
+            if !uniques.contains(&unique) {
+                uniques.push(unique);
             }
         }
     }
@@ -905,7 +926,13 @@ mod tests {
             .collect();
         assert_eq!(owned, ["status", "statusEnteredAt"]);
         assert!(!model.owned[0].optional, "a value field holds a value");
-        assert_eq!(model.uniques, [vec!["reference".to_owned()]]);
+        assert_eq!(
+            model.uniques,
+            [Unique {
+                fields: vec!["reference".to_owned()],
+                predicate: None,
+            }]
+        );
         let spec = model.spec();
         assert_eq!(spec.uses.len(), 2);
         assert!(spec.field("placedAt").is_some_and(|field| field.date_time));

@@ -25,8 +25,22 @@ fn call(
     path: &str,
     body: Option<(&str, Value)>,
 ) -> HttpResponse {
+    call_with_headers(dev, caller, method, path, body, &[])
+}
+
+fn call_with_headers(
+    dev: &mut Dev,
+    caller: Option<&Caller>,
+    method: &str,
+    path: &str,
+    body: Option<(&str, Value)>,
+    extra: &[(&str, &str)],
+) -> HttpResponse {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let mut headers = Vec::new();
+    let mut headers: Vec<(String, String)> = extra
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
     let body = body.map(|(media, value)| {
         headers.push(("Content-Type".to_owned(), media.to_owned()));
         serde_json::to_vec(&value).expect("JSON")
@@ -739,4 +753,557 @@ fn ids_of(response: &HttpResponse, member: &str) -> Vec<String> {
 
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().expect("an object")
+}
+
+#[test]
+fn if_match_refuses_stale_versions_with_412_before_writes() {
+    let mut dev = dev();
+    let me = alice();
+    published(&mut dev);
+
+    let created = call(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Desk"}}))),
+    );
+    assert_eq!(created.status, 201);
+    assert_eq!(created.header("etag"), Some("\"1\""));
+
+    // Stale If-Match on PATCH -> 412 and row untouched.
+    let stale_patch = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "PATCH",
+        "/schemas/Task/instances/t1",
+        Some((MERGE_PATCH, json!({"title": "Chair"}))),
+        &[("If-Match", "\"99\"")],
+    );
+    assert_eq!(stale_patch.status, 412, "{:?}", stale_patch.json());
+    assert_eq!(stale_patch.json()["code"], "precondition_failed");
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&me),
+            "GET",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .json()["data"]["title"],
+        "Desk"
+    );
+
+    // Matching If-Match on PATCH -> 200 and version advances to 2.
+    let ok_patch = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "PATCH",
+        "/schemas/Task/instances/t1",
+        Some((MERGE_PATCH, json!({"title": "Lamp"}))),
+        &[("If-Match", "\"1\"")],
+    );
+    assert_eq!(ok_patch.status, 200, "{:?}", ok_patch.json());
+    assert_eq!(ok_patch.header("etag"), Some("\"2\""));
+
+    // Stale If-Match on POST operation -> 412 and workflow unchanged.
+    let stale_op = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/instances/t1/operations/transition",
+        Some((JSON, json!({"to": "doing"}))),
+        &[("If-Match", "\"1\"")],
+    );
+    assert_eq!(stale_op.status, 412, "{:?}", stale_op.json());
+    assert_eq!(stale_op.json()["code"], "precondition_failed");
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&me),
+            "GET",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .json()["data"]["status"],
+        "todo"
+    );
+
+    // Matching If-Match on POST operation -> 200 and version advances to 3.
+    let ok_op = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/instances/t1/operations/transition",
+        Some((JSON, json!({"to": "doing"}))),
+        &[("If-Match", "\"2\"")],
+    );
+    assert_eq!(ok_op.status, 200, "{:?}", ok_op.json());
+
+    // Stale If-Match on DELETE -> 412 and row remains live.
+    let stale_del = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "DELETE",
+        "/schemas/Task/instances/t1",
+        None,
+        &[("If-Match", "\"2\"")],
+    );
+    assert_eq!(stale_del.status, 412, "{:?}", stale_del.json());
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&me),
+            "GET",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .status,
+        200
+    );
+
+    // Wildcard If-Match: * succeeds; weak and malformed headers are 400.
+    let wild = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "PATCH",
+        "/schemas/Task/instances/t1",
+        Some((MERGE_PATCH, json!({"title": "Shelf"}))),
+        &[("If-Match", "*")],
+    );
+    assert_eq!(wild.status, 200, "{:?}", wild.json());
+    assert_eq!(wild.header("etag"), Some("\"4\""));
+
+    // Weak and non-numeric quoted ETags fail strong comparison with 412;
+    // malformed unquoted headers fail with 400.
+    for mismatch in ["W/\"4\"", "\"abc\""] {
+        let refused = call_with_headers(
+            &mut dev,
+            Some(&me),
+            "PATCH",
+            "/schemas/Task/instances/t1",
+            Some((MERGE_PATCH, json!({"title": "Bad"}))),
+            &[("If-Match", mismatch)],
+        );
+        assert_eq!(refused.status, 412, "{mismatch}: {:?}", refused.json());
+        assert_eq!(refused.json()["code"], "precondition_failed");
+    }
+    for bad in ["not-an-etag", ""] {
+        let refused = call_with_headers(
+            &mut dev,
+            Some(&me),
+            "PATCH",
+            "/schemas/Task/instances/t1",
+            Some((MERGE_PATCH, json!({"title": "Bad"}))),
+            &[("If-Match", bad)],
+        );
+        assert_eq!(refused.status, 400, "{bad}: {:?}", refused.json());
+        assert_eq!(refused.json()["code"], "bad_request");
+    }
+
+    // Matching If-Match on DELETE removes the row.
+    let ok_del = call_with_headers(
+        &mut dev,
+        Some(&me),
+        "DELETE",
+        "/schemas/Task/instances/t1",
+        None,
+        &[("If-Match", "\"4\"")],
+    );
+    assert_eq!(ok_del.status, 200, "{:?}", ok_del.json());
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&me),
+            "GET",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .status,
+        404
+    );
+}
+
+#[test]
+fn acting_for_header_propagates_to_policy_and_validates_delegation() {
+    // Policy::Permission requires actFor when Acting-For is set.
+    let mut perm_dev = dev().with_policy(Policy::Permission);
+    let admin = Caller::new("admin", ["Task"]);
+    assert_eq!(
+        call(
+            &mut perm_dev,
+            Some(&admin),
+            "POST",
+            "/schemas",
+            Some((JSON, task()))
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut perm_dev,
+            Some(&admin),
+            "POST",
+            "/schemas/Task/publish",
+            None
+        )
+        .status,
+        200
+    );
+    let plain_agent = Caller::new("agent", ["Task.read", "Task.write"]);
+    let acting_agent = Caller::new("agent", ["Task.read", "Task.write", "actFor"]);
+
+    let denied = call_with_headers(
+        &mut perm_dev,
+        Some(&plain_agent),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Desk"}}))),
+        &[("Acting-For", "bob")],
+    );
+    assert_eq!(denied.status, 403, "{:?}", denied.json());
+
+    let allowed = call_with_headers(
+        &mut perm_dev,
+        Some(&acting_agent),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Desk"}}))),
+        &[("Acting-For", "bob")],
+    );
+    assert_eq!(allowed.status, 201, "{:?}", allowed.json());
+
+    // Self-delegation and blank Acting-For are rejected with 400.
+    let self_act = call_with_headers(
+        &mut perm_dev,
+        Some(&acting_agent),
+        "GET",
+        "/schemas/Task/instances/t1",
+        None,
+        &[("Acting-For", "agent")],
+    );
+    assert_eq!(self_act.status, 400, "{:?}", self_act.json());
+    let blank = call_with_headers(
+        &mut perm_dev,
+        Some(&acting_agent),
+        "GET",
+        "/schemas/Task/instances/t1",
+        None,
+        &[("Acting-For", "   ")],
+    );
+    assert_eq!(blank.status, 400, "{:?}", blank.json());
+
+    // Policy::Rules matches actingFor explicitly and never lets a rule without
+    // actingFor grant a delegated allow.
+    let policy = Policy::from_json(&json!({"rules": [
+        {"subject": "admin", "allow": true},
+        {"subject": "agent", "actingFor": "bob", "action": "write", "schema": "Task", "allow": true},
+        {"subject": "agent", "action": "write", "schema": "Task", "allow": true}
+    ]}))
+    .expect("policy");
+    let mut rules_dev = dev().with_policy(policy);
+    assert_eq!(
+        call(
+            &mut rules_dev,
+            Some(&admin),
+            "POST",
+            "/schemas",
+            Some((JSON, task()))
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut rules_dev,
+            Some(&admin),
+            "POST",
+            "/schemas/Task/publish",
+            None
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call_with_headers(
+            &mut rules_dev,
+            Some(&plain_agent),
+            "POST",
+            "/schemas/Task/instances",
+            Some((JSON, json!({"id": "t1", "data": {"title": "Direct"}}))),
+            &[],
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        call_with_headers(
+            &mut rules_dev,
+            Some(&plain_agent),
+            "POST",
+            "/schemas/Task/instances",
+            Some((JSON, json!({"id": "t2", "data": {"title": "For Bob"}}))),
+            &[("Acting-For", "bob")],
+        )
+        .status,
+        201
+    );
+    let for_carol = call_with_headers(
+        &mut rules_dev,
+        Some(&plain_agent),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t3", "data": {"title": "For Carol"}}))),
+        &[("Acting-For", "carol")],
+    );
+    assert_eq!(for_carol.status, 403, "{:?}", for_carol.json());
+}
+
+#[test]
+fn cross_type_reads_enforce_policy_and_deadlines_run_under_system_principal() {
+    use std::sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    };
+
+    let blocker = json!({
+        "name": "Blocker",
+        "fields": [{"name": "title", "typeRef": {"name": "string"}, "required": true}],
+        "behaviors": [{"name": "Workflow", "field": "status", "config": {
+            "states": ["open", "done"],
+            "transitions": [{"from": "open", "to": "done"}]
+        }}]
+    });
+    let item = json!({
+        "name": "Item",
+        "fields": [{"name": "title", "typeRef": {"name": "string"}, "required": true}],
+        "behaviors": [
+            {"name": "Workflow", "field": "status", "config": {
+                "states": ["open", "closed"],
+                "transitions": [{"from": "open", "to": "closed"}]
+            }},
+            {"name": "Dependencies", "config": {
+                "schemas": ["Blocker"],
+                "gatedStates": ["closed"]
+            }},
+            {"name": "Timers", "config": {
+                "deadlines": {
+                    "expire": {"start": {"create": true}, "afterMs": 60_000, "then": {"transition": "closed"}}
+                }
+            }}
+        ]
+    });
+
+    // Policy allows alice everything, bob only Item (NOT reading Blocker), and
+    // system to run background writes.
+    let allow_system = Policy::from_json(&json!({"rules": [
+        {"subject": "alice", "allow": true},
+        {"subject": "system", "allow": true},
+        {"subject": "bob", "schema": "Item", "allow": true}
+    ]}))
+    .expect("policy");
+    let now = Arc::new(AtomicI64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let mut host = Dev::memory()
+        .expect("sqlite")
+        .with_clock(move || clock.load(Ordering::SeqCst))
+        .with_policy(allow_system);
+    let admin = Caller::new("alice", Vec::<String>::new());
+    let bob = Caller::new("bob", Vec::<String>::new());
+
+    for (name, doc) in [("Blocker", blocker.clone()), ("Item", item.clone())] {
+        assert_eq!(
+            call(
+                &mut host,
+                Some(&admin),
+                "POST",
+                "/schemas",
+                Some((JSON, doc))
+            )
+            .status,
+            200
+        );
+        assert_eq!(
+            call(
+                &mut host,
+                Some(&admin),
+                "POST",
+                &format!("/schemas/{name}/publish"),
+                None
+            )
+            .status,
+            200
+        );
+    }
+    assert_eq!(
+        call(
+            &mut host,
+            Some(&admin),
+            "POST",
+            "/schemas/Blocker/instances",
+            Some((JSON, json!({"id": "b1", "data": {"title": "Gate"}}))),
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        call(
+            &mut host,
+            Some(&admin),
+            "POST",
+            "/schemas/Item/instances",
+            Some((JSON, json!({"id": "i1", "data": {"title": "Work"}}))),
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        call(
+            &mut host,
+            Some(&admin),
+            "POST",
+            "/schemas/Item/instances/i1/operations/addBlocker",
+            Some((JSON, json!({"schema": "Blocker", "id": "b1"}))),
+        )
+        .status,
+        200
+    );
+
+    // Bob may read/write Item, but cannot read Blocker -> Dependencies' cross-type
+    // read fails with 403 naming Blocker.
+    let refused = call(
+        &mut host,
+        Some(&bob),
+        "POST",
+        "/schemas/Item/instances/i1/operations/listBlockers",
+        Some((JSON, json!({}))),
+    );
+    assert_eq!(refused.status, 403, "{:?}", refused.json());
+    assert!(
+        refused.json()["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Blocker"),
+        "{:?}",
+        refused.json()
+    );
+
+    // An unblocked item's deadline fires under the `system` principal when due.
+    assert_eq!(
+        call(
+            &mut host,
+            Some(&admin),
+            "POST",
+            "/schemas/Item/instances",
+            Some((JSON, json!({"id": "i2", "data": {"title": "Timed"}}))),
+        )
+        .status,
+        201
+    );
+    now.fetch_add(60_000, Ordering::SeqCst);
+    let results = host.run_due().expect("run_due");
+    assert!(!results.is_empty());
+    assert!(results.iter().all(|r| r.outcome.is_ok()), "{results:?}");
+    assert_eq!(
+        call(
+            &mut host,
+            Some(&admin),
+            "GET",
+            "/schemas/Item/instances/i2",
+            None
+        )
+        .json()["data"]["status"],
+        "closed"
+    );
+
+    // When policy denies `system`, the deadline write is refused and Item stays open.
+    let deny_system = Policy::from_json(&json!({"rules": [
+        {"subject": "alice", "allow": true},
+        {"subject": "system", "allow": false}
+    ]}))
+    .expect("policy");
+    let now2 = Arc::new(AtomicI64::new(2_000_000));
+    let clock2 = Arc::clone(&now2);
+    let mut denied_host = Dev::memory()
+        .expect("sqlite")
+        .with_clock(move || clock2.load(Ordering::SeqCst))
+        .with_policy(deny_system);
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "POST",
+            "/schemas",
+            Some((JSON, blocker))
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "POST",
+            "/schemas/Blocker/publish",
+            None
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "POST",
+            "/schemas",
+            Some((JSON, item))
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "POST",
+            "/schemas/Item/publish",
+            None
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "POST",
+            "/schemas/Item/instances",
+            Some((
+                JSON,
+                json!({"id": "i3", "data": {"title": "BlockedSystem"}})
+            )),
+        )
+        .status,
+        201
+    );
+    now2.fetch_add(60_000, Ordering::SeqCst);
+    let outcomes = denied_host.run_due().expect("run_due");
+    assert!(
+        outcomes
+            .iter()
+            .any(|r| r.outcome.as_ref().is_err_and(|e| e.status == 403)),
+        "expected system deadline refusal: {outcomes:?}"
+    );
+    assert_eq!(
+        call(
+            &mut denied_host,
+            Some(&admin),
+            "GET",
+            "/schemas/Item/instances/i3",
+            None
+        )
+        .json()["data"]["status"],
+        "open"
+    );
 }

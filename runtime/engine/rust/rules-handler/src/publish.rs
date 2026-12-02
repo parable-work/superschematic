@@ -210,9 +210,13 @@ pub(crate) fn publish(
     // A unique key two rows hold fails each holder after the first, in id
     // order, as a unique index the version adds would refuse it.
     for unique in &model.uniques {
+        if unique.predicate.is_some() {
+            continue;
+        }
         let mut holders: Vec<(Vec<&Value>, &str)> = Vec::new();
         for row in &migrated {
             let values: Option<Vec<&Value>> = unique
+                .fields
                 .iter()
                 .map(|name| row.data.get(name).filter(|value| !value.is_null()))
                 .collect();
@@ -225,12 +229,12 @@ pub(crate) fn publish(
             match first {
                 Some((_, first)) => {
                     let issue = ValidationIssue::new(
-                        format!("/{}", unique.join(",")),
+                        format!("/{}", unique.fields.join(",")),
                         "unique",
                         format!(
                             "{} {first} holds the same {}, which is unique",
                             model.name,
-                            unique.join(" and ")
+                            unique.fields.join(" and ")
                         ),
                     );
                     match failing.iter_mut().find(|failing| failing.id == row.id) {
@@ -326,6 +330,7 @@ pub(crate) fn publish(
                 type_name: type_name.to_owned(),
                 id: row.id.clone(),
                 expected: None,
+                by: (!context.caller.subject.is_empty()).then(|| context.caller.subject.clone()),
             });
             if live.hearing.contains(type_name) {
                 heard.push(bridge::change_of(
@@ -364,7 +369,8 @@ pub(crate) fn publish(
     };
     // A row of the type a self relation cascades to is deleted above, as a
     // failing one is.
-    writes.extend(Handler::cascade_writes(&live, &others, context.now));
+    let by = (!context.caller.subject.is_empty()).then_some(context.caller.subject.as_str());
+    writes.extend(Handler::cascade_writes(&live, &others, context.now, by));
     writes.extend(heard);
     let discarded: Vec<Value> = discarded
         .iter()

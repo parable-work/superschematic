@@ -26,7 +26,7 @@ import type {
   Refusal,
   Routed,
 } from './contract.js';
-import { runDue, serve, RefusalError, type Outcome, type Ran, type Store } from './host.js';
+import { runDue, runDueAsync, serve, serveAsync, RefusalError, type AsyncStore, type Outcome, type Ran, type Store } from './host.js';
 import { encode, JSON_CODEC, type Codec } from './json.js';
 import { loadHandler, type HandlerModule, type WasmSource } from './wasm.js';
 
@@ -34,10 +34,29 @@ import { loadHandler, type HandlerModule, type WasmSource } from './wasm.js';
 export const SUBJECT_HEADER = 'x-superschematic-subject';
 /** The header development's callers name their permissions by, separated by commas. */
 export const PERMISSIONS_HEADER = 'x-superschematic-permissions';
+/** The header a caller names the subject it acts for in (D77). */
+export const ACTING_FOR_HEADER = 'acting-for';
+/** The dedicated system principal background runner requests run under. */
+export const SYSTEM_CALLER: Caller = { subject: 'system', permissions: ['*'] };
 /** The largest body a route other than MCP's reads, the HTTP runtimes' default: 1 MiB. */
 export const BODY_LIMIT = 1024 * 1024;
 /** The largest body the MCP endpoint reads, the official SDK's limit. */
 export const MCP_BODY_LIMIT = 4 * 1024 * 1024;
+
+function callerWithActingFor(caller: Caller, request: Request): { ok: true; caller: Caller } | { ok: false; detail: string } {
+  const rawValue = request.headers.get(ACTING_FOR_HEADER);
+  if (rawValue === null) {
+    return { ok: true, caller };
+  }
+  const trimmed = rawValue.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+  if (trimmed === '' || /[,\s\x00-\x1f\x7f]/.test(trimmed)) {
+    return {
+      ok: false,
+      detail: 'Acting-For must name one subject without commas, whitespace, or control characters',
+    };
+  }
+  return { ok: true, caller: { ...caller, actingFor: trimmed } };
+}
 
 /** Reads the caller a request establishes; undefined for none (401). */
 export type Authenticate = (request: Request) => Caller | undefined;
@@ -249,7 +268,7 @@ export class Dev {
     this.store = store;
     this.#policy = options.policy ?? 'allowAll';
     this.#clock = options.clock ?? Date.now;
-    this.#runner = options.runner ?? { subject: 'development-runner', permissions: [] };
+    this.#runner = options.runner ?? { ...SYSTEM_CALLER };
     this.#drain = options.drain ?? 'afterEachRequest';
     this.#codec = options.codec ?? JSON_CODEC;
     this.#authenticate = options.authenticate ?? devCallers();
@@ -259,7 +278,7 @@ export class Dev {
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#mcp = options.mcp;
     // A policy the handler cannot read fails here, not at the first request.
-    this.#call('events', { mode: 'admit', caller: { subject: 'development-runner' }, query: {}, policy: this.#policy });
+    this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
   }
 
   /** The access policy the host's handler asks. */
@@ -358,20 +377,25 @@ export class Dev {
     if (caller === undefined) {
       return responseOf(this.#written({ unauthorized: true, requestId }));
     }
+    const resolved = callerWithActingFor(caller, request);
+    if (!resolved.ok) {
+      return responseOf(this.#written({ problem: { status: 400, detail: resolved.detail, code: 'bad_request' }, requestId }));
+    }
+    const effectiveCaller = resolved.caller;
     if ('handle' in routed) {
       const { request: handled, answer } = routed.handle;
-      return responseOf(this.#answer(this.run(caller, handled, requestId, answer), answer, requestId));
+      return responseOf(this.#answer(this.run(effectiveCaller, handled, requestId, answer), answer, requestId));
     }
     if ('events' in routed) {
       const query = routed.events;
-      const admitted = this.#call('events', { mode: 'admit', caller, query, policy: this.#policy }) as { refused?: Refusal };
+      const admitted = this.#call('events', { mode: 'admit', caller: effectiveCaller, query, policy: this.#policy }) as { refused?: Refusal };
       if (admitted.refused !== undefined) {
         return responseOf(this.#written({ refused: admitted.refused, requestId }));
       }
       if (query.stream) {
-        return this.#stream(caller, query, request.signal);
+        return this.#stream(effectiveCaller, query, request.signal);
       }
-      return responseOf(this.#answer(this.eventsPage(caller, query), { kind: 'data' }, requestId));
+      return responseOf(this.#answer(this.eventsPage(effectiveCaller, query), { kind: 'data' }, requestId));
     }
     if (this.#mcp === undefined) {
       return responseOf(
@@ -379,7 +403,7 @@ export class Dev {
       );
     }
     const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(bytes.byteLength === 0 ? {} : { body: bytes as BodyInit }) });
-    return this.#mcp.serve(forwarded, this.mcpTools(caller, requestId), { caller, requestId });
+    return this.#mcp.serve(forwarded, this.mcpTools(effectiveCaller, requestId), { caller: effectiveCaller, requestId });
   }
 
   /** The last cursor the event queue holds; 0 for none. */
@@ -501,6 +525,295 @@ export class Dev {
       list: () => this.tools(caller).map(entry => entry.tool),
       call: async (name, args) => {
         const called = this.callTool(caller, name, args);
+        if (called === undefined) {
+          throw unknownTool(`development mode has no tool "${name}"`);
+        }
+        if (called.ok) {
+          return { result: called.response };
+        }
+        return { problem: JSON.parse(this.#written({ refused: called.refusal, requestId }).body) as Record<string, unknown> };
+      },
+    };
+  }
+}
+
+/**
+ * The asynchronous development host: drives the handler over an AsyncStore
+ * (Postgres, D1, Workers, browsers), serializing transactions so concurrent
+ * requests never interleave against a single store connection.
+ */
+export class AsyncDev {
+  readonly handler: HandlerModule;
+  readonly store: AsyncStore;
+  readonly #policy: Policy;
+  readonly #clock: () => number;
+  readonly #runner: Caller;
+  readonly #drain: 'afterEachRequest' | 'whenAsked';
+  readonly #codec: Codec;
+  readonly #authenticate: Authenticate;
+  readonly #prefix: string;
+  readonly #poll: number;
+  readonly #heartbeat: number;
+  readonly #uuid: () => string;
+  readonly #mcp: DevMcp | undefined;
+  #queue: Promise<void> = Promise.resolve();
+
+  static async open(
+    store: AsyncStore | ((layout: Layout, codec: Codec) => AsyncStore | Promise<AsyncStore>),
+    options: DevOptions = {},
+  ): Promise<AsyncDev> {
+    const handler = options.handler ?? (await loadHandler(options.wasm));
+    const made = typeof store === 'function' ? await store(handler.layout(), options.codec ?? JSON_CODEC) : store;
+    return new AsyncDev(handler, made, options);
+  }
+
+  constructor(handler: HandlerModule, store: AsyncStore, options: DevOptions = {}) {
+    this.handler = handler;
+    this.store = store;
+    this.#policy = options.policy ?? 'allowAll';
+    this.#clock = options.clock ?? Date.now;
+    this.#runner = options.runner ?? { ...SYSTEM_CALLER };
+    this.#drain = options.drain ?? 'afterEachRequest';
+    this.#codec = options.codec ?? JSON_CODEC;
+    this.#authenticate = options.authenticate ?? devCallers();
+    this.#prefix = (options.prefix ?? '').replace(/\/+$/, '');
+    this.#poll = options.poll ?? 200;
+    this.#heartbeat = options.heartbeat ?? 5000;
+    this.#uuid = options.uuid ?? (() => crypto.randomUUID());
+    this.#mcp = options.mcp;
+    this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
+  }
+
+  get policy(): Policy {
+    return this.#policy;
+  }
+
+  #call(operation: 'route' | 'respond' | 'events' | 'tool', input: unknown): unknown {
+    return this.#codec.parse(this.handler.call(operation, encode(input, this.#codec)));
+  }
+
+  #serialized<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(work, work);
+    this.#queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async run(caller: Caller, request: HandlerRequest, requestId: string = this.#uuid(), respond?: Answer): Promise<Outcome> {
+    return this.#serialized(async () => {
+      const outcome = await serveAsync(
+        this.handler,
+        this.store,
+        request,
+        { caller, now: this.#clock(), request: requestId, id: this.#uuid() },
+        { policy: this.#policy, codec: this.#codec, ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
+      );
+      if (this.#drain === 'afterEachRequest') {
+        try {
+          await this.#runDueUnlocked();
+        } catch (error) {
+          if (error instanceof RefusalError) {
+            return { ok: false, refusal: error.refusal };
+          }
+          throw error;
+        }
+      }
+      return outcome;
+    });
+  }
+
+  async request<R extends HandlerRequest>(caller: Caller, request: R): Promise<ResponseOf<R>> {
+    const outcome = await this.run(caller, request);
+    if (!outcome.ok) {
+      throw new RefusalError(outcome.refusal);
+    }
+    return outcome.response as ResponseOf<R>;
+  }
+
+  #runDueUnlocked(): Promise<Ran[]> {
+    return runDueAsync(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), {
+      policy: this.#policy,
+      codec: this.#codec,
+    });
+  }
+
+  runDue(): Promise<Ran[]> {
+    return this.#serialized(() => this.#runDueUnlocked());
+  }
+
+  #written(input: Record<string, unknown>): HttpResponseJson {
+    return this.#call('respond', input) as HttpResponseJson;
+  }
+
+  #answer(outcome: Outcome, answer: Answer, requestId: string): HttpResponseJson {
+    if (outcome.http !== undefined) {
+      return outcome.http;
+    }
+    return this.#written(outcome.ok ? { answer, response: outcome.response, requestId } : { answer, refused: outcome.refusal, requestId });
+  }
+
+  async http(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const requestId = request.headers.get('x-request-id') || this.#uuid();
+    let path = url.pathname;
+    if (this.#prefix !== '') {
+      if (path !== this.#prefix && !path.startsWith(`${this.#prefix}/`)) {
+        return responseOf(this.#written({ problem: { status: 404, detail: 'Not Found', code: 'not_found' }, requestId }));
+      }
+      path = path.slice(this.#prefix.length) || '/';
+    }
+    const mcpPath = path.endsWith('/mcp');
+    const bytes = await readCapped(request, mcpPath ? MCP_BODY_LIMIT : BODY_LIMIT);
+    if (bytes === undefined) {
+      return responseOf(this.#written({ problem: { status: 413, detail: 'Request body exceeds the accepted size', code: 'payload_too_large' }, requestId }));
+    }
+    const caller = this.#authenticate(request);
+    const headers: [string, string][] = [];
+    request.headers.forEach((value, name) => headers.push([name, value]));
+    const routed = this.#call('route', {
+      request: { method: request.method, path, query: url.search.replace(/^\?/, ''), headers, body: bytes.byteLength === 0 ? undefined : decoder.decode(bytes) },
+      requestId,
+    }) as Routed;
+    if ('response' in routed) {
+      return responseOf(routed.response);
+    }
+    if (caller === undefined) {
+      return responseOf(this.#written({ unauthorized: true, requestId }));
+    }
+    const resolved = callerWithActingFor(caller, request);
+    if (!resolved.ok) {
+      return responseOf(this.#written({ problem: { status: 400, detail: resolved.detail, code: 'bad_request' }, requestId }));
+    }
+    const effectiveCaller = resolved.caller;
+    if ('handle' in routed) {
+      const { request: handled, answer } = routed.handle;
+      return responseOf(this.#answer(await this.run(effectiveCaller, handled, requestId, answer), answer, requestId));
+    }
+    if ('events' in routed) {
+      const query = routed.events;
+      const admitted = this.#call('events', { mode: 'admit', caller: effectiveCaller, query, policy: this.#policy }) as { refused?: Refusal };
+      if (admitted.refused !== undefined) {
+        return responseOf(this.#written({ refused: admitted.refused, requestId }));
+      }
+      if (query.stream) {
+        return this.#stream(effectiveCaller, query, request.signal);
+      }
+      return responseOf(this.#answer(await this.eventsPage(effectiveCaller, query), { kind: 'data' }, requestId));
+    }
+    if (this.#mcp === undefined) {
+      return responseOf(
+        this.#written({ problem: { status: 404, detail: "This host serves no MCP endpoint: pass DevOptions.mcp, such as @superschematic/http-runtime/mcp's serveMcp", code: 'not_found' }, requestId }),
+      );
+    }
+    const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(bytes.byteLength === 0 ? {} : { body: bytes as BodyInit }) });
+    return this.#mcp.serve(forwarded, this.mcpTools(effectiveCaller, requestId), { caller: effectiveCaller, requestId });
+  }
+
+  async eventsHead(): Promise<number> {
+    const events = await this.store.events(0);
+    return events.length === 0 ? 0 : events[events.length - 1]!.seq;
+  }
+
+  async eventsPage(caller: Caller, query: EventsQuery): Promise<Outcome> {
+    try {
+      const head = await this.eventsHead();
+      const start = query.after === 'head' ? head : query.after;
+      const events = await this.store.events(start);
+      const answer = this.#call('events', { mode: 'page', caller, query, events, head, policy: this.#policy }) as { page?: unknown; refused?: Refusal };
+      return answer.refused !== undefined ? { ok: false, refusal: answer.refused } : { ok: true, response: answer.page };
+    } catch (error) {
+      if (error instanceof RefusalError) return { ok: false, refusal: error.refusal };
+      throw error;
+    }
+  }
+
+  async eventsSince(caller: Caller, query: EventsQuery, cursor: number): Promise<{ frames: string; next: number; ready: string } | { refused: Refusal }> {
+    const events = await this.store.events(cursor);
+    return this.#call('events', { mode: 'since', caller, query, events, cursor, policy: this.#policy }) as { frames: string; next: number; ready: string } | { refused: Refusal };
+  }
+
+  async #stream(caller: Caller, query: EventsQuery, signal: AbortSignal | undefined): Promise<Response> {
+    let cursor = query.after === 'head' ? await this.eventsHead() : query.after;
+    let ready = false;
+    let beat = Date.now();
+    let cancelled = false;
+    const heartbeat = this.handler.layout().heartbeat;
+    const body = new ReadableStream<Uint8Array>({
+      pull: async controller => {
+        for (;;) {
+          if (cancelled || signal?.aborted) {
+            controller.close();
+            return;
+          }
+          let since: Awaited<ReturnType<AsyncDev['eventsSince']>>;
+          try {
+            since = await this.eventsSince(caller, query, cursor);
+          } catch {
+            controller.close();
+            return;
+          }
+          if ('refused' in since) {
+            controller.close();
+            return;
+          }
+          cursor = since.next;
+          if (since.frames !== '') {
+            beat = Date.now();
+            controller.enqueue(encoder.encode(since.frames));
+            return;
+          }
+          if (!ready) {
+            ready = true;
+            beat = Date.now();
+            controller.enqueue(encoder.encode(since.ready));
+            return;
+          }
+          if (Date.now() - beat >= this.#heartbeat) {
+            beat = Date.now();
+            controller.enqueue(encoder.encode(heartbeat));
+            return;
+          }
+          await sleep(this.#poll, signal);
+        }
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
+    });
+  }
+
+  async tools(caller: Caller): Promise<ToolEntry[]> {
+    const outcome = await this.run(caller, { kind: 'tools' });
+    if (!outcome.ok) {
+      throw new RefusalError(outcome.refusal);
+    }
+    return Array.isArray(outcome.response) ? (outcome.response as ToolEntry[]) : [];
+  }
+
+  async callTool(caller: Caller, name: string, args: Readonly<Record<string, unknown>>): Promise<Outcome | undefined> {
+    const entry = (await this.tools(caller)).find(tool => tool.tool.name === name);
+    if (entry === undefined) {
+      return undefined;
+    }
+    const made = this.#call('tool', { call: entry.call, arguments: args }) as { request?: HandlerRequest; refused?: Refusal };
+    if (made.refused !== undefined || made.request === undefined) {
+      return { ok: false, refusal: made.refused ?? { code: 'internal', status: 500, class: 'Error', message: 'a tool made no request' } };
+    }
+    return this.run(caller, made.request);
+  }
+
+  mcpTools(caller: Caller, requestId: string = this.#uuid()): McpToolSet {
+    const unknownTool = this.#mcp?.unknownTool ?? ((message: string) => new Error(message));
+    return {
+      list: async () => (await this.tools(caller)).map(entry => entry.tool),
+      call: async (name, args) => {
+        const called = await this.callTool(caller, name, args);
         if (called === undefined) {
           throw unknownTool(`development mode has no tool "${name}"`);
         }

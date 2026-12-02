@@ -158,7 +158,7 @@ pub fn describe(model: &Model, version: i64, declarations: &Declarations) -> Val
         "owned": owned,
         "computed": computed,
         "uses": uses,
-        "uniques": model.uniques,
+        "uniques": model.uniques.iter().map(|unique| &unique.fields).collect::<Vec<_>>(),
         "document": model.document,
     })
 }

@@ -180,6 +180,7 @@ pub fn sample_rows<S: Store>(dev: &mut Dev<S>) {
             operation: "transition".into(),
             params: json!({"to": "paid"}),
             preconditions: Default::default(),
+            expected_version: None,
         },
     );
     let paid = dev_ok(

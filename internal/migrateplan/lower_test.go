@@ -136,3 +136,43 @@ func TestRequestNamesTheServiceGeneralDocumentsLowerInto(t *testing.T) {
 	assert.NotContains(t, ids, "Workflow")
 	assert.Contains(t, ids, "Lease")
 }
+
+// TestDevelopmentDocumentsDisplayPassesAfterWorkflowLowering: a General
+// document whose @display labels Workflow states, transitions, and
+// summaryFields: ["Workflow.status"] loads and plans after lowering its
+// Workflow to the field anchor status: Workflow<{ ... }>.
+func TestDevelopmentDocumentsDisplayPassesAfterWorkflowLowering(t *testing.T) {
+	doc := `{
+		"name": "tickets",
+		"kind": "General",
+		"types": {
+			"Ticket": {
+				"name": "Ticket",
+				"role": "EmbeddedStruct",
+				"behaviors": [
+					{
+						"name": "Workflow",
+						"config": {
+							"states": ["open", "closed"],
+							"transitions": [{"from": "open", "to": "closed"}]
+						}
+					}
+				],
+				"display": {
+					"noun": "Ticket",
+					"titleField": "title",
+					"summaryFields": ["Workflow.status"],
+					"states": {"open": {"label": "Open"}, "closed": {"label": "Closed"}},
+					"transitions": {"open": {"closed": "Close"}}
+				},
+				"fields": [
+					{"name": "title", "typeRef": {"name": "string"}, "required": true}
+				]
+			}
+		}
+	}`
+	schema, model, err := Documents(sources(doc), sqlmigrate.SQLite, Env{})
+	require.NoError(t, err)
+	assert.Equal(t, "tickets", schema.Name)
+	assert.Contains(t, columnNames(model, "ticket"), "status")
+}

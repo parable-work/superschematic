@@ -42,6 +42,7 @@ fn transition(id: &str, to: &str) -> Request {
         operation: "transition".into(),
         params: json!({"to": to}),
         preconditions: Map::new(),
+        expected_version: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn a_type_is_defined_published_and_its_rows_written_read_listed_and_deleted() {
         type_name: "Order".into(),
         id: id.clone(),
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(deleted, json!({"deleted": [{"type": "Order", "id": id}]}));
     assert_eq!(host.get("Order", &id).unwrap_err().code, Code::NotFound);
@@ -164,6 +166,7 @@ fn a_behavior_operation_runs_through_the_core_with_its_permissions() {
         operation: "teleport".into(),
         params: Value::Null,
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(unknown.code, Code::NotFound);
 }
@@ -315,6 +318,7 @@ fn a_relation_refuses_an_id_no_row_has_and_its_targets_delete_cascades() {
         type_name: "Project".into(),
         id: "p1".into(),
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(
         deleted,
@@ -337,6 +341,7 @@ fn a_relation_that_sets_null_or_restricts_answers_its_targets_delete_so() {
         type_name: "Project".into(),
         id: "p1".into(),
         preconditions: Map::new(),
+        expected_version: None,
     });
     let kept = host
         .get("Task", write["id"].as_str().expect("an id"))
@@ -353,6 +358,7 @@ fn a_relation_that_sets_null_or_restricts_answers_its_targets_delete_so() {
         type_name: "Project".into(),
         id: "p2".into(),
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(restricted.code, Code::Conflict);
     assert!(host.get("Project", "p2").is_ok(), "nothing deleted");
@@ -680,6 +686,7 @@ fn numbering_counts_in_the_layouts_shared_table_and_a_delete_leaves_a_gap() {
         type_name: "Invoice".into(),
         id: second,
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(number(&mut host, "c").1, "INV-003", "a delete leaves a gap");
 
@@ -712,6 +719,7 @@ fn revisions(id: &str, operation: &str, params: Value) -> Request {
         operation: operation.into(),
         params,
         preconditions: Map::new(),
+        expected_version: None,
     }
 }
 
@@ -853,6 +861,7 @@ fn reactions_hear_a_write_through_the_change_queue() {
         operation: "transition".into(),
         params: json!({"to": "doing"}),
         preconditions: Map::new(),
+        expected_version: None,
     });
     assert_eq!(
         host.get("Project", "p1").expect("read")["status"],

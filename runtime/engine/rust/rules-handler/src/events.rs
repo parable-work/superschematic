@@ -205,14 +205,10 @@ impl Handler<'_> {
         self.ask(caller, action, schema, None).is_ok()
     }
 
-    /// Admits a read of the event queue: a caller with a subject, and, for
-    /// a read of one type, the policy's leave to read it.
+    /// Admits a read of the event queue: a valid caller, and, for a read of
+    /// one type, the policy's leave to read it.
     pub fn admit_events(&self, caller: &Caller, query: &EventsQuery) -> Result<(), Refusal> {
-        if caller.subject.is_empty() {
-            return Err(Refusal::invalid_argument(
-                "a request needs a caller with a subject",
-            ));
-        }
+        self.admit_caller(caller)?;
         match &query.schema {
             Some(schema) => self.ask(caller, Action::Read, schema, None),
             None => Ok(()),

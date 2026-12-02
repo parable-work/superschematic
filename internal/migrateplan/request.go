@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 )
@@ -51,6 +53,25 @@ type Request struct {
 	// takes the database to, since it has no generated code to read one
 	// from (D117).
 	Layout bool `json:"layout,omitempty"`
+	// SQL holds optional outputs.sql settings (viewOwner, sourceSchema,
+	// search) that a service directory's schema.config would supply.
+	SQL *SQLConfig `json:"sql,omitempty"`
+	// Sidecars holds optional registered sidecar documents keyed by
+	// document name.
+	Sidecars map[string]json.RawMessage `json:"sidecars,omitempty"`
+	// CompositeDefaults holds optional platform default JSON values keyed
+	// by target type name.
+	CompositeDefaults map[string]json.RawMessage `json:"compositeDefaults,omitempty"`
+	// Dependencies holds cross-service dependency schemas' documents keyed
+	// by service name.
+	Dependencies map[string][]json.RawMessage `json:"dependencies,omitempty"`
+	// Readers holds reader services' schema documents (each entry is one
+	// reader service's documents) whose @source views read the database's
+	// tables.
+	Readers [][]json.RawMessage `json:"readers,omitempty"`
+	// DatabaseURL names a Postgres server whose role may create a database,
+	// used to prepare Postgres @query declarations on the new model (D86).
+	DatabaseURL string `json:"databaseUrl,omitempty"`
 }
 
 // Response answers a Request: the plan, with its hazards and the ids of
@@ -186,6 +207,54 @@ func Answer(req *Request, env Env) (*Response, error) {
 	}
 	if req.Service != "" {
 		env.Service = req.Service
+	}
+	if req.SQL != nil {
+		env.SQL = req.SQL
+	}
+	if len(req.Sidecars) > 0 {
+		sidecars := maps.Clone(env.Sidecars)
+		if sidecars == nil {
+			sidecars = make(map[string]json.RawMessage, len(req.Sidecars))
+		}
+		maps.Copy(sidecars, req.Sidecars)
+		env.Sidecars = sidecars
+	}
+	if len(req.CompositeDefaults) > 0 {
+		defaults := maps.Clone(env.CompositeDefaults)
+		if defaults == nil {
+			defaults = make(map[string]json.RawMessage, len(req.CompositeDefaults))
+		}
+		maps.Copy(defaults, req.CompositeDefaults)
+		env.CompositeDefaults = defaults
+	}
+	if len(req.Dependencies) > 0 {
+		deps := maps.Clone(env.Dependencies)
+		if deps == nil {
+			deps = make(map[string][]Source, len(req.Dependencies))
+		}
+		for _, svc := range slices.Sorted(maps.Keys(req.Dependencies)) {
+			rawDocs := req.Dependencies[svc]
+			depSources := make([]Source, len(rawDocs))
+			for i, doc := range rawDocs {
+				depSources[i] = Source{Name: fmt.Sprintf("dependencies.%s[%d]", svc, i), Data: doc}
+			}
+			deps[svc] = depSources
+		}
+		env.Dependencies = deps
+	}
+	if len(req.Readers) > 0 {
+		readers := append([][]Source(nil), env.Readers...)
+		for i, rawDocs := range req.Readers {
+			readerSources := make([]Source, len(rawDocs))
+			for j, doc := range rawDocs {
+				readerSources[j] = Source{Name: fmt.Sprintf("readers[%d][%d]", i, j), Data: doc}
+			}
+			readers = append(readers, readerSources)
+		}
+		env.Readers = readers
+	}
+	if req.DatabaseURL != "" && env.QueryCheck == nil {
+		env.QueryCheck = &QueryCheck{DatabaseURL: req.DatabaseURL}
 	}
 
 	schema, plan, err := planDocuments(sources, from, req.Dialect, renames, env)

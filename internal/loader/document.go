@@ -1,11 +1,17 @@
 package loader
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -61,13 +67,41 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 	}
 	schema := ir.NewSchema(first.Document.Name, first.Document.Kind)
 	var errs []error
+	var importSites []verify.ImportSite
 	for _, sourced := range docs {
+		if len(o.dependencies) > 0 {
+			for _, imp := range sourced.Document.Imports {
+				importSites = append(importSites, verify.ImportSite{Package: imp.Package, File: sourced.Source})
+			}
+		}
 		errs = append(errs, schemafile.MergeWith(sourced.Document, schema, sourced.Source, reg)...)
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 	if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+		return nil, err
+	}
+	var externalEnums map[string]*ir.EnumDef
+	var depKinds map[string]ir.SchemaKind
+	if len(o.dependencies) > 0 {
+		depKinds = make(map[string]ir.SchemaKind, len(o.dependencies))
+		for _, name := range slices.Sorted(maps.Keys(o.dependencies)) {
+			dep := o.dependencies[name]
+			if dep == nil {
+				continue
+			}
+			depKinds[name] = dep.Kind
+			schema.Dependencies = append(schema.Dependencies, ir.ServiceRef{Name: name, Kind: dep.Kind})
+			for enumName, enumDef := range dep.Enums {
+				if externalEnums == nil {
+					externalEnums = make(map[string]*ir.EnumDef)
+				}
+				externalEnums[enumName] = enumDef
+			}
+		}
+	}
+	if err := applyCompositeDefaults(schema, o.compositeDefaults, externalEnums); err != nil {
 		return nil, err
 	}
 	externals := schemafile.ImportedTypeNames(schema)
@@ -83,8 +117,103 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	if err := validateDefaultValues(schema, nil); err != nil {
+	if err := validateDefaultValues(schema, externalEnums); err != nil {
 		return nil, err
 	}
-	return o.runVerify(schema, verify.Input{Naming: o.naming, Registry: reg, Dialects: o.dialects})
+	if err := applySidecars(schema, o.sidecars, reg); err != nil {
+		return nil, err
+	}
+	return o.runVerify(schema, verify.Input{
+		Naming:                 o.naming,
+		Registry:               reg,
+		Dialects:               o.dialects,
+		Dependencies:           depKinds,
+		DependencySchemas:      o.dependencies,
+		ImportSites:            importSites,
+		ExternalEnums:          externalEnums,
+		SearchFoldsDiacritics:  o.searchFoldsDiacritics,
+		SearchEnvironment:      o.searchEnvironment,
+		SearchEnvironmentIndex: o.searchEnvironmentIndex,
+	})
+}
+
+func applySidecars(schema *ir.Schema, sidecars map[string]json.RawMessage, reg *registry.Registry) error {
+	if len(sidecars) == 0 {
+		return nil
+	}
+	specs := make(map[string]registry.DocumentSpec, len(reg.Documents()))
+	for _, spec := range reg.Documents() {
+		specs[spec.Name] = spec
+	}
+	for _, name := range slices.Sorted(maps.Keys(sidecars)) {
+		spec, ok := specs[name]
+		if !ok {
+			return fmt.Errorf("sidecar %q is not a registered document", name)
+		}
+		if len(spec.Kinds) > 0 && !slices.Contains(spec.Kinds, string(schema.Kind)) {
+			return fmt.Errorf("sidecar %s: document %s is not allowed in %s schemas (allowed kinds: %s)", name, spec.Name, schema.Kind, strings.Join(spec.Kinds, ", "))
+		}
+		if _, dup := schema.Documents[name]; dup {
+			return fmt.Errorf("sidecar %s: document %s is already defined by the schema files (documents.%s)", name, spec.Name, spec.Name)
+		}
+		raw := sidecars[name]
+		if len(spec.Schema) > 0 {
+			if err := validateDocument(raw, spec.Schema, "sidecar "+name); err != nil {
+				return err
+			}
+		}
+		canonical, err := ir.CanonicalJSON(raw)
+		if err != nil {
+			return fmt.Errorf("sidecar %s: %w", name, err)
+		}
+		if schema.Documents == nil {
+			schema.Documents = make(map[string]json.RawMessage)
+		}
+		schema.Documents[name] = canonical
+	}
+	return nil
+}
+
+func applyCompositeDefaults(schema *ir.Schema, defaults map[string]json.RawMessage, externalEnums map[string]*ir.EnumDef) error {
+	if len(defaults) == 0 {
+		return nil
+	}
+	if schema.CompositeDefaults == nil {
+		schema.CompositeDefaults = make(map[string]*ir.CompositeDefaultDef)
+	}
+	var errs []error
+	for _, typeName := range slices.Sorted(maps.Keys(defaults)) {
+		owner := typeName + compositeDefaultSuffix
+		if _, exists := schema.Types[typeName]; !exists {
+			errs = append(errs, fmt.Errorf("%s: platform default target type %q is not declared in this schema", owner, typeName))
+			continue
+		}
+		raw := defaults[typeName]
+		var value any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			errs = append(errs, fmt.Errorf("%s: decode platform default value: %w", owner, err))
+			continue
+		}
+		if err := ensureJSONEOF(decoder); err != nil {
+			errs = append(errs, fmt.Errorf("%s: decode platform default value: %w", owner, err))
+			continue
+		}
+		if err := validateCompositeValue(schema, externalEnums, ir.TypeRef{Name: typeName}, value, typeName); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", owner, err))
+			continue
+		}
+		canonical, err := json.Marshal(value)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: canonicalize platform default: %w", owner, err))
+			continue
+		}
+		schema.CompositeDefaults[typeName] = &ir.CompositeDefaultDef{
+			Type:          typeName,
+			CanonicalJSON: string(canonical),
+			Owner:         owner,
+		}
+	}
+	return errors.Join(errs...)
 }

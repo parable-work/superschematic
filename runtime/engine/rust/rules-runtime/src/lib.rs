@@ -58,10 +58,14 @@
 
 mod conn;
 mod db;
+pub mod http;
+pub mod hub;
 mod query;
 mod record;
 mod replay;
 pub mod runner;
+#[cfg(feature = "server")]
+pub mod server;
 mod store;
 pub mod values;
 
@@ -74,11 +78,12 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Code, Core, Refusal};
 use superschematic_rules_adapter::Layout;
 use superschematic_rules_handler::{
-    run_due, serve, Context, Declarations, Handler, RanDue, Reading, Request, Store,
+    run_due, Declarations, Handler, HostSignal, Policy, RanDue, Reading, Request, Store,
 };
 
 use crate::conn::{run_binary, Conn, SqliteConn};
 use crate::db::Db;
+pub use crate::http::Served;
 pub use crate::record::{type_document, Record, RECORD_TABLE};
 pub use crate::replay::development_documents;
 pub use crate::runner::{
@@ -87,6 +92,7 @@ pub use crate::runner::{
 };
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
+pub use superschematic_rules_handler::access::Policy as AccessPolicy;
 
 /// The hazard classes a publish refuses unless it allows each hazard by
 /// its id (D117): what deletes data and what fails on the rows a table
@@ -218,6 +224,8 @@ pub struct Runtime {
     clock: Box<dyn Fn() -> i64 + Send>,
     runner: Caller,
     drain: Drain,
+    policy: Policy,
+    hub: hub::SharedHub,
 }
 
 /// The system's time in epoch milliseconds.
@@ -255,8 +263,10 @@ impl Runtime {
             binaries: Binaries::default(),
             plans: None,
             clock: Box::new(system_millis),
-            runner: Caller::new("runtime-runner", Vec::<String>::new()),
+            runner: superschematic_rules_handler::access::system_caller(),
             drain: Drain::default(),
+            policy: Policy::default(),
+            hub: hub::SharedHub::default(),
         })
     }
 
@@ -318,6 +328,39 @@ impl Runtime {
         self
     }
 
+    /// The host with the access policy its handler asks before each request
+    /// (D58's form); `"allowAll"` unless given.
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// The access policy the host's handler asks.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// The streams open with signals, which a transport subscribes to
+    /// ([`hub::Subscription`]).
+    pub fn hub(&self) -> &hub::SharedHub {
+        &self.hub
+    }
+
+    /// Hands signals a committed request sent to the streams open with
+    /// signals that deliver them.
+    pub fn publish_signals(&self, signals: &[HostSignal]) {
+        if signals.is_empty() {
+            return;
+        }
+        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        self.hub
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .publish(signals, |caller, query, signal| {
+                handler.delivers(caller, query, signal)
+            });
+    }
+
     pub fn store(&mut self) -> &mut RuntimeStore {
         &mut self.store
     }
@@ -346,34 +389,13 @@ impl Runtime {
         self.store.dialect()
     }
 
-    fn context(&self, caller: &Caller) -> Context {
-        Context {
-            caller: caller.clone(),
-            now: (self.clock)(),
-            request: uuid::Uuid::new_v4().to_string(),
-            id: uuid::Uuid::new_v4().as_u128(),
-        }
-    }
-
     /// Serves one of the handler's requests as a caller, then, unless the
     /// host drains when asked, runs the queues. A define and the handler's
     /// publish of one type are refused: runtime mode publishes a database's
     /// schemas whole, as a migration ([`Runtime::publish`]).
     pub fn request(&mut self, caller: &Caller, request: &Request) -> Result<Value, Refusal> {
-        if let Request::Define { .. } | Request::Publish { .. } = request {
-            return Err(Refusal::invalid_argument(
-                "runtime mode defines and publishes no type on its own: a publish takes the database's schema documents whole and migrates its tables (D117)",
-            ));
-        }
-        let context = self.context(caller);
-        let core = self.core.clone();
-        let declarations = self.declarations.clone();
-        let handler = Handler::new(&core, &declarations).with_reading(Reading::Queries);
-        let response = serve(&handler, &mut self.store, request, &context);
-        if self.drain == Drain::AfterEachRequest {
-            self.run_due()?;
-        }
-        response
+        let request_id = uuid::Uuid::new_v4().to_string();
+        self.request_as(caller, request, &request_id)
     }
 
     /// Runs the change queue and the deadlines due by the host's clock, as
@@ -381,7 +403,10 @@ impl Runtime {
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
         let core = self.core.clone();
         let declarations = self.declarations.clone();
-        let handler = Handler::new(&core, &declarations).with_reading(Reading::Queries);
+        let policy = self.policy.clone();
+        let handler = Handler::new(&core, &declarations)
+            .with_policy(&policy)
+            .with_reading(Reading::Queries);
         let mut fresh = || {
             (
                 uuid::Uuid::new_v4().to_string(),
@@ -389,7 +414,11 @@ impl Runtime {
             )
         };
         let now = (self.clock)();
-        run_due(&handler, &mut self.store, now, &self.runner, &mut fresh)
+        let ran = run_due(&handler, &mut self.store, now, &self.runner, &mut fresh)?;
+        for one in &ran {
+            self.publish_signals(&one.signals);
+        }
+        Ok(ran)
     }
 
     /// Answers a request as its JSON: `plan` and `publish` with a
@@ -399,11 +428,11 @@ impl Runtime {
         match request.get("kind").and_then(Value::as_str) {
             Some("plan") => {
                 let publish = publish_of(request)?;
-                self.plan(&publish)
+                self.plan_as(caller, &publish)
             }
             Some("publish") => {
                 let publish = publish_of(request)?;
-                self.publish(&publish)
+                self.publish_as(caller, &publish)
             }
             _ => {
                 let request: Request =

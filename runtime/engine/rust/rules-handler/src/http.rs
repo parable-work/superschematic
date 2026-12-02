@@ -38,10 +38,13 @@
 //! ids, body limits, timeouts and CORS, as an engine's host does.
 
 use serde_json::{json, Map, Value};
-use superschematic_rules::{Code, Refusal};
+use superschematic_rules::{Caller, Code, Refusal};
 
 use crate::filter::{Sort, QUERY};
 use crate::handler::Request;
+
+/// The request header a caller names the subject it acts for in (D77).
+pub const ACTING_FOR_HEADER: &str = "acting-for";
 
 /// The media type of a JSON body.
 pub const JSON: &str = "application/json";
@@ -201,11 +204,16 @@ pub fn refusal_problem(refusal: &Refusal, request_id: &str) -> HttpResponse {
     } else {
         refusal.message.as_str()
     };
+    let code = if status == 412 {
+        "precondition_failed"
+    } else {
+        refusal.code.as_str()
+    };
     let details = refusal
         .details
         .as_ref()
         .map(|details| Value::Object((**details).clone()));
-    problem(status, detail, refusal.code.as_str(), details, request_id)
+    problem(status, detail, code, details, request_id)
 }
 
 /// The success envelope `{data, meta: {requestId}}` as a response.
@@ -374,6 +382,102 @@ fn preconditions(
             request_id,
         )),
     }
+}
+
+/// Parses the `If-Match` header for optimistic concurrency control.
+///
+/// - Absent or `*`: no version precondition (`Ok(None)`).
+/// - Strong quoted positive integer (`"1"`): `Ok(Some(1))`.
+/// - Weak ETag (`W/"1"`) or non-numeric quoted ETag (`"abc"`): `Ok(Some(0))`,
+///   which never matches a row version (>= 1) and yields HTTP 412.
+/// - Malformed / unquoted / empty: HTTP 400 `bad_request`.
+fn if_match(request: &HttpRequest, request_id: &str) -> Result<Option<i64>, HttpResponse> {
+    let mut headers = request
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("if-match"))
+        .map(|(_, value)| value.as_str());
+    let Some(raw) = headers.next() else {
+        return Ok(None);
+    };
+    if headers.next().is_some() {
+        return Err(bad_request("If-Match may be sent at most once", request_id));
+    }
+    let trimmed = raw.trim();
+    if trimmed == "*" {
+        return Ok(None);
+    }
+    if let Some(rest) = trimmed.strip_prefix("W/") {
+        if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+            return Ok(Some(0));
+        }
+        return Err(bad_request(
+            "If-Match must be *, or a quoted entity tag such as \"1\"",
+            request_id,
+        ));
+    }
+    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return Err(bad_request(
+            "If-Match must be *, or a quoted entity tag such as \"1\"",
+            request_id,
+        ));
+    };
+    if inner.is_empty() || inner.contains('"') {
+        return Err(bad_request(
+            "If-Match must be *, or a quoted entity tag such as \"1\"",
+            request_id,
+        ));
+    }
+    match inner.parse::<i64>() {
+        Ok(version) if version > 0 => Ok(Some(version)),
+        _ => Ok(Some(0)),
+    }
+}
+
+/// Reads the `Acting-For` request header (D77): ASCII whitespace around the
+/// value is trimmed; duplicate headers, empty values, commas, whitespace, or
+/// control characters inside the value are refused with HTTP 400.
+pub fn acting_for(request: &HttpRequest, request_id: &str) -> Result<Option<String>, HttpResponse> {
+    let mut headers = request
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(ACTING_FOR_HEADER))
+        .map(|(_, value)| value.as_str());
+    let Some(raw) = headers.next() else {
+        return Ok(None);
+    };
+    if headers.next().is_some() {
+        return Err(bad_request(
+            "the request carries more than one Acting-For header",
+            request_id,
+        ));
+    }
+    let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c == ',' || c.is_control() || c.is_whitespace())
+    {
+        return Err(bad_request(
+            "Acting-For must name one subject without commas, whitespace, or control characters",
+            request_id,
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Returns `caller` with `acting_for` propagated from the `Acting-For` HTTP
+/// header when present.
+pub fn caller_with_acting_for(
+    caller: &Caller,
+    request: &HttpRequest,
+    request_id: &str,
+) -> Result<Caller, HttpResponse> {
+    let mut out = caller.clone();
+    if let Some(subject) = acting_for(request, request_id)? {
+        out.acting_for = Some(subject);
+    }
+    Ok(out)
 }
 
 // operation splits `<use>.<operation>`, or names the operation alone, its
@@ -609,6 +713,7 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                     id: (*id).to_owned(),
                     patch,
                     preconditions: preconditions(request, request_id)?,
+                    expected_version: if_match(request, request_id)?,
                 },
                 Answer::Row,
             )
@@ -618,6 +723,7 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                 type_name: (*name).to_owned(),
                 id: (*id).to_owned(),
                 preconditions: preconditions(request, request_id)?,
+                expected_version: if_match(request, request_id)?,
             },
             Answer::Data,
         ),
@@ -632,6 +738,7 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                     operation,
                     params,
                     preconditions: preconditions(request, request_id)?,
+                    expected_version: if_match(request, request_id)?,
                 },
                 Answer::Data,
             )

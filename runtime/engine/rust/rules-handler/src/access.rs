@@ -49,6 +49,28 @@ use crate::handler::{Context, Handler, Request};
 /// The one namespace development mode keeps, which every question names.
 pub const NAMESPACE: &str = "default";
 
+/// The subject under which background runner requests (`Request::Change`
+/// and `Request::Deadline`) run so the access policy sees them as a
+/// dedicated system principal.
+pub const SYSTEM_SUBJECT: &str = "system";
+
+/// The permission the `"permission"` shorthand requires of a caller acting
+/// for another subject (D77), beside the question's own.
+pub const ACT_FOR_PERMISSION: &str = "actFor";
+
+/// The dedicated system principal for background runner requests
+/// (`Request::Change` and `Request::Deadline`). Holds `"*"` so
+/// `Policy::Permission` and `require` rules admit it while explicit
+/// `Policy::Rules` matching `subject: "system"` can allow or deny it.
+pub fn system_caller() -> Caller {
+    Caller::new(SYSTEM_SUBJECT, ["*"])
+}
+
+/// Whether `caller` is the dedicated system principal.
+pub fn is_system(caller: &Caller) -> bool {
+    caller.subject == SYSTEM_SUBJECT && !caller.stands_in && caller.acting_for.is_none()
+}
+
 /// What a question asks of a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -101,6 +123,9 @@ impl Question<'_> {
         }
         if let Some(operation) = self.operation {
             out.insert("operation".into(), Value::from(operation));
+        }
+        if let Some(acting_for) = &self.caller.acting_for {
+            out.insert("actingFor".into(), Value::from(acting_for.as_str()));
         }
         Value::Object(out)
     }
@@ -314,8 +339,21 @@ impl Rule {
                 Some(Named::Names(_)) => false,
             }
             && self.stands_in.is_none_or(|stands_in| caller.stands_in == stands_in)
-            // No caller here acts for another (D77).
-            && matches!(&self.acting_for, None | Some(Named::Any(false)))
+            // A rule that omits actingFor matches only a caller acting as
+            // itself unless the rule denies (allow: false), so an allow or
+            // require does not grant delegation unless it opts in, while a
+            // deny cannot be bypassed by acting for someone else (D77).
+            && match &self.acting_for {
+                None => {
+                    caller.acting_for.is_none()
+                        || matches!(self.decision, Decision::Allow(false))
+                }
+                Some(Named::Any(any)) => caller.acting_for.is_some() == *any,
+                Some(Named::Names(names)) => caller
+                    .acting_for
+                    .as_deref()
+                    .is_some_and(|subject| names.iter().any(|name| name == subject)),
+            }
             // No question here is a listing one.
             && self.listing.is_none_or(|listing| !listing)
     }
@@ -361,18 +399,33 @@ impl Policy {
             Policy::AllowAll => true,
             // An operation of the namespace that reads keeps the types the
             // caller may read, so anyone may call it; one that writes needs
-            // <behavior>.<operation>, as the engine's permission policy.
-            Policy::Permission => match (question.schema.is_empty(), question.behavior) {
-                (true, Some(_)) if question.action == Action::Read => true,
-                (true, Some(behavior)) => {
-                    let required = format!("{behavior}.{}", question.operation.unwrap_or_default());
-                    matcher.matches(&question.caller.permissions, &[required])
+            // <behavior>.<operation>, as the engine's permission policy. A
+            // caller acting for another subject must also hold `actFor` (D77).
+            Policy::Permission => {
+                if is_system(question.caller) {
+                    return true;
                 }
-                _ => {
-                    let required = format!("{}.{}", question.schema, question.action.as_str());
-                    matcher.matches(&question.caller.permissions, &[required])
+                if question.caller.acting_for.is_some()
+                    && !matcher.matches(
+                        &question.caller.permissions,
+                        &[ACT_FOR_PERMISSION.to_owned()],
+                    )
+                {
+                    return false;
                 }
-            },
+                match (question.schema.is_empty(), question.behavior) {
+                    (true, Some(_)) if question.action == Action::Read => true,
+                    (true, Some(behavior)) => {
+                        let required =
+                            format!("{behavior}.{}", question.operation.unwrap_or_default());
+                        matcher.matches(&question.caller.permissions, &[required])
+                    }
+                    _ => {
+                        let required = format!("{}.{}", question.schema, question.action.as_str());
+                        matcher.matches(&question.caller.permissions, &[required])
+                    }
+                }
+            }
             Policy::Rules(rules) => rules
                 .iter()
                 .find(|rule| rule.matches(question))
@@ -702,11 +755,44 @@ impl Handler<'_> {
         )
     }
 
+    /// Validates a caller before asking the policy: a non-empty subject, no
+    /// permissions when standing in for an end user (D37), and a valid
+    /// non-self `actingFor` subject when set (D77).
+    pub fn admit_caller(&self, caller: &Caller) -> Result<(), Refusal> {
+        if caller.subject.is_empty() {
+            return Err(Refusal::invalid_argument(
+                "a request needs a caller with a subject",
+            ));
+        }
+        if caller.stands_in && !caller.permissions.is_empty() {
+            return Err(Refusal::invalid_argument(format!(
+                "{} stands in for an end user and holds no permissions (D37)",
+                caller.subject
+            )));
+        }
+        if let Some(acting_for) = &caller.acting_for {
+            if acting_for.is_empty() {
+                return Err(Refusal::invalid_argument(
+                    "actingFor must name a non-empty subject",
+                ));
+            }
+            if acting_for == &caller.subject {
+                return Err(Refusal::invalid_argument(format!(
+                    "{} may not act for itself",
+                    caller.subject
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Admits a request a caller makes before anything is read: a caller
     /// with a subject, and the policy's answer to the question the request
     /// asks of its type. A define asks once its document reads, and an
     /// operation once its type is read ([`Handler::ask_operation`]); the
-    /// runner's requests ask nothing.
+    /// runner's requests (`Deadline`, `Change`) are admitted in their own
+    /// handlers under the system principal so refused work is cleanly
+    /// dequeued or released.
     pub(crate) fn admit(&self, request: &Request, context: &Context) -> Result<(), Refusal> {
         let (action, type_name) = match request {
             Request::Deadline { .. } | Request::Change { .. } => return Ok(()),
@@ -725,18 +811,7 @@ impl Handler<'_> {
             | Request::Update { type_name, .. }
             | Request::Delete { type_name, .. } => (Some(Action::Write), type_name.as_str()),
         };
-        let caller = &context.caller;
-        if caller.subject.is_empty() {
-            return Err(Refusal::invalid_argument(
-                "a request needs a caller with a subject",
-            ));
-        }
-        if caller.stands_in && !caller.permissions.is_empty() {
-            return Err(Refusal::invalid_argument(format!(
-                "{} stands in for an end user and holds no permissions (D37)",
-                caller.subject
-            )));
-        }
+        self.admit_caller(&context.caller)?;
         match action {
             Some(action) => self.ask(&context.caller, action, type_name, None),
             None => Ok(()),

@@ -6,7 +6,20 @@
 // a request whose rows keep moving is refused as busy after eight runs.
 import { afterAll, expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { Dev, RefusalError, serve, type Caller, type Store, type StoreRead, type StoreWrite, type Unit } from '../dist/index.js';
+import {
+  AsyncDev,
+  Dev,
+  MemoryStore,
+  RefusalError,
+  serve,
+  serveAsync,
+  type AsyncStore,
+  type Caller,
+  type Store,
+  type StoreRead,
+  type StoreWrite,
+  type Unit,
+} from '../dist/index.js';
 import { openDev } from '../dist/sqlite.js';
 import { handler, scratch, sqlite } from './support.ts';
 
@@ -150,4 +163,132 @@ test('a request whose rows keep moving is refused as busy after eight runs', asy
     },
   });
   await expect(dev.request({ subject: '' }, { kind: 'types' })).rejects.toBeInstanceOf(RefusalError);
+});
+
+function asyncOver(backing: MemoryStore): AsyncStore {
+  const tick = async <T>(fn: () => T): Promise<T> => {
+    await Promise.resolve();
+    return fn();
+  };
+  return {
+    due: now => tick(() => backing.due(now)),
+    queued: () => tick(() => backing.queued()),
+    events: after => tick(() => backing.events(after)),
+    begin: () => tick(() => backing.begin()),
+    commit: () => tick(() => backing.commit()),
+    rollback: () => tick(() => backing.rollback()),
+    read: request => tick(() => backing.read(request)),
+    apply: unit => tick(() => backing.apply(unit)),
+  };
+}
+
+test('MemoryStore enforces fences, shared rows, deadlines, and events without SQLite', async () => {
+  const store = new MemoryStore();
+  store.begin();
+  const insert: Unit = { writes: [{ write: 'insert', type: 'Note', id: 'n1', data: { title: 'a' }, owned: {} }] };
+  expect(store.apply(insert)).toBe(true);
+  let dup: unknown;
+  try {
+    store.apply(insert);
+  } catch (err) {
+    dup = err;
+  }
+  expect(dup).toBeInstanceOf(RefusalError);
+  expect((dup as RefusalError).refusal.code).toBe('conflict');
+  const stale: Unit = {
+    writes: [
+      { write: 'arm', type: 'Note', id: 'n1', useId: 'Timers', name: 'x', at: 5, payload: null },
+      { write: 'update', type: 'Note', id: 'n1', expected: 7, data: { title: 'b' }, owned: {} },
+    ],
+  };
+  expect(store.apply(stale)).toBe(false);
+  expect(store.row('Note', 'n1')?.data.title).toBe('a');
+  expect(store.armed('Note', 'n1')).toEqual([]);
+  store.commit();
+
+  // Full Dev loop with Workflow + Timers over MemoryStore.
+  let now = 1_000_000;
+  const mem = new MemoryStore();
+  const dev = new Dev(handler, mem, { clock: () => now });
+  await dev.request(caller, { kind: 'define', document: ticket });
+  await dev.request(caller, { kind: 'publish', type: 'Ticket' });
+  const id = String((await dev.request(caller, { kind: 'create', type: 'Ticket', data: { title: 'In-memory' } })).id);
+  expect(mem.armed('Ticket', id)).toHaveLength(1);
+  now += HOUR;
+  expect((await dev.request(caller, { kind: 'get', type: 'Ticket', id })).status).toBe('open');
+  expect((await dev.request(caller, { kind: 'get', type: 'Ticket', id })).status).toBe('closed');
+  expect(mem.armed('Ticket', id)).toEqual([]);
+  expect(mem.subRows('Ticket', id, 'Timers', 'deadlines')[0]!.values.fired).toBe(true);
+});
+
+test('AsyncStore, serveAsync, and AsyncDev run requests, deadlines, HTTP, and MCP asynchronously', async () => {
+  let now = 2_000_000;
+  const backing = new MemoryStore();
+  const store = asyncOver(backing);
+  const dev = new AsyncDev(handler, store, { clock: () => now, drain: 'whenAsked' });
+
+  await dev.request(caller, { kind: 'define', document: ticket });
+  await dev.request(caller, { kind: 'publish', type: 'Ticket' });
+
+  // Concurrent requests serialize cleanly over the async store.
+  const created = await Promise.all([
+    dev.request(caller, { kind: 'create', type: 'Ticket', data: { title: 'First' } }),
+    dev.request(caller, { kind: 'create', type: 'Ticket', data: { title: 'Second' } }),
+  ]);
+  expect(created).toHaveLength(2);
+  const firstId = String(created[0]!.id);
+  expect((await dev.runDue()).length).toBeGreaterThanOrEqual(2);
+  expect(backing.armed('Ticket', firstId)).toHaveLength(1);
+
+  now += HOUR;
+  expect((await dev.runDue()).length).toBeGreaterThanOrEqual(2);
+  expect((await dev.request(caller, { kind: 'get', type: 'Ticket', id: firstId })).status).toBe('closed');
+
+  // AsyncDev.http serves reads, updates with If-Match, and tools.
+  const headers = {
+    'x-superschematic-subject': caller.subject,
+    'x-superschematic-permissions': (caller.permissions ?? []).join(','),
+  };
+  const got = await dev.http(new Request(`http://dev.test/namespaces/default/schemas/Ticket/instances/${firstId}`, { headers }));
+  expect(got.status).toBe(200);
+  const etag = got.headers.get('etag')!;
+  const stale = await dev.http(
+    new Request(`http://dev.test/namespaces/default/schemas/Ticket/instances/${firstId}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'content-type': 'application/merge-patch+json', 'if-match': '"99"' },
+      body: JSON.stringify({ title: 'Stale' }),
+    }),
+  );
+  expect(stale.status).toBe(412);
+  const ok = await dev.http(
+    new Request(`http://dev.test/namespaces/default/schemas/Ticket/instances/${firstId}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'content-type': 'application/merge-patch+json', 'if-match': etag },
+      body: JSON.stringify({ title: 'Updated' }),
+    }),
+  );
+  expect(ok.status).toBe(200);
+
+  const tools = await dev.tools(caller);
+  expect(tools.some(t => t.tool.name === 'ticket_get')).toBe(true);
+  const toolRes = await dev.callTool(caller, 'ticket_get', { id: firstId });
+  expect(toolRes).toMatchObject({ ok: true, response: { title: 'Updated' } });
+
+  // serveAsync reports busy after 8 failed fence attempts.
+  let attempts = 0;
+  const busyStore: AsyncStore = {
+    ...store,
+    apply: async () => {
+      attempts++;
+      return false;
+    },
+  };
+  const busy = await serveAsync(
+    handler,
+    busyStore,
+    { kind: 'create', type: 'Ticket', data: { title: 'Busy' } },
+    { caller, now, request: 'r-async-busy', id: '00000000-0000-4000-8000-000000000002' },
+  );
+  expect(attempts).toBe(8);
+  expect(busy).toMatchObject({ ok: false, refusal: { code: 'busy', status: 503 } });
 });

@@ -66,7 +66,7 @@ pub fn board() -> Value {
 }
 
 fn caller() -> Caller {
-    Caller::new("alice", Vec::<String>::new())
+    Caller::new("alice", ["tasks.override"])
 }
 
 fn uuid(n: u32) -> String {
@@ -499,4 +499,254 @@ pub fn soft_deletes(open: Open<'_>, binaries: &Binaries) -> (String, String) {
     let books = ask(&mut runtime, json!({"kind": "list", "type": "Book"})).expect("the books");
     assert_eq!(books["items"].as_array().map(Vec::len), Some(1), "{books}");
     (shelf_id, book_id)
+}
+
+/// A workspace schema exercising cross-type behavior reads through
+/// `Reading::Queries`: `Epic` with `Rollups` (`StoreRead::Linked`), `Task`
+/// with `Lease` (`expireHolder` -> `StoreRead::Holding`), and `Worker` with
+/// `Pool` (`pick` with `match` -> `StoreRead::Matching`).
+pub fn workspace() -> Value {
+    json!({"name": "work-db", "kind": "DB", "scalars": scalars(), "types": {
+        "Epic": {"name": "Epic", "role": "DBTable",
+            "behaviors": [
+                {"name": "Workflow", "field": "status", "config": {
+                    "states": ["active", "done"],
+                    "transitions": [{"from": "active", "to": "done"}]
+                }},
+                {"name": "Rollups", "implements": true, "config": {
+                    "rollups": {
+                        "count": {"schema": "Task", "link": "epic", "function": "count"},
+                        "points": {"schema": "Task", "link": "epic", "function": "sum", "field": "points"},
+                        "byStatus": {"schema": "Task", "link": "epic", "function": "countBy", "field": "status"}
+                    }
+                }}
+            ],
+            "fields": [
+                key(),
+                {"name": "title", "typeRef": {"name": "string"}, "required": true}
+            ]},
+        "Task": {"name": "Task", "role": "DBTable",
+            "behaviors": [
+                {"name": "Workflow", "field": "status", "config": {
+                    "states": ["todo", "done"],
+                    "transitions": [{"from": "todo", "to": "done"}]
+                }},
+                {"name": "Lease", "implements": true, "config": {
+                    "ttlMs": 60_000,
+                    "overridePermission": "tasks.override"
+                }}
+            ],
+            "fields": [
+                key(),
+                {"name": "title", "typeRef": {"name": "string"}, "required": true},
+                {"name": "points", "typeRef": {"name": "Generic.Int64"}},
+                {"name": "epic", "typeRef": {"name": "Epic"}, "relation": {"type": "Epic"}}
+            ]},
+        "Worker": {"name": "Worker", "role": "DBTable",
+            "behaviors": [
+                {"name": "Pool", "implements": true, "config": {"order": "priority"}}
+            ],
+            "fields": [
+                key(),
+                {"name": "name", "typeRef": {"name": "string"}, "required": true},
+                {"name": "region", "typeRef": {"name": "string"}, "required": true},
+                {"name": "priority", "typeRef": {"name": "Generic.Int64"}, "required": true}
+            ]}
+    }})
+}
+
+/// Targeted SQL behavior reads (`Linked`, `Holding`, `Matching`) in runtime
+/// mode answer identically to development mode's row scans.
+pub fn targeted_behavior_reads_answer_as_development_mode(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let start = 1_793_577_600_000;
+    clock.advance(start - clock.get());
+    let documents = vec![workspace()];
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(documents.clone()))
+        .expect("workspace publishes");
+    let dev_clock = clock.clone();
+    let mut dev = Dev::memory()
+        .expect("development mode in memory")
+        .with_clock(move || dev_clock.get());
+    for type_name in ["Epic", "Task", "Worker"] {
+        let document = type_document(&documents, type_name).expect("a type document");
+        dev.request(&caller(), &Request::Define { document })
+            .expect("defined");
+        dev.request(
+            &caller(),
+            &Request::Publish {
+                type_name: type_name.into(),
+                discard: false,
+            },
+        )
+        .expect("published");
+    }
+    let mut both = Both { dev, runtime };
+
+    // Create two epics and three tasks (two under epic 1, one under epic 2).
+    for (n, title) in [(201, "Alpha"), (202, "Beta")] {
+        both.write(
+            json!({"kind": "create", "type": "Epic", "data": {"id": uuid(n), "title": title}}),
+        );
+    }
+    both.write(json!({"kind": "create", "type": "Task", "data": {"id": uuid(301), "title": "First", "points": 3, "epicId": uuid(201)}}));
+    both.write(json!({"kind": "create", "type": "Task", "data": {"id": uuid(302), "title": "Second", "points": 5, "epicId": uuid(201)}}));
+    both.write(json!({"kind": "create", "type": "Task", "data": {"id": uuid(303), "title": "Third", "points": 7, "epicId": uuid(202)}}));
+
+    // Rollups over linked tasks -> StoreRead::Linked.
+    let epic1 = both
+        .same(&json!({"kind": "get", "type": "Epic", "id": wire(201)}))
+        .expect("epic 1");
+    assert_eq!(epic1["rollupsValues"]["count"], json!(2), "{epic1}");
+    assert_eq!(epic1["rollupsValues"]["points"], json!(8), "{epic1}");
+    assert_eq!(
+        epic1["rollupsValues"]["byStatus"]["todo"],
+        json!(2),
+        "{epic1}"
+    );
+
+    // Transition task 301 to done and verify Rollups updates via Linked read.
+    both.write(json!({"kind": "operation", "type": "Task", "id": wire(301), "use": "status", "operation": "transition", "params": {"to": "done"}}));
+    let epic1 = both
+        .same(&json!({"kind": "get", "type": "Epic", "id": wire(201)}))
+        .expect("epic 1 after transition");
+    assert_eq!(
+        epic1["rollupsValues"]["byStatus"]["done"],
+        json!(1),
+        "{epic1}"
+    );
+    assert_eq!(
+        epic1["rollupsValues"]["byStatus"]["todo"],
+        json!(1),
+        "{epic1}"
+    );
+
+    // Lease acquire + expireHolder exercises StoreRead::Holding (holder = "alice").
+    both.write(json!({"kind": "operation", "type": "Task", "id": wire(302), "use": "Lease", "operation": "acquire", "params": {}}));
+    both.write(json!({"kind": "operation", "type": "Task", "id": wire(303), "use": "Lease", "operation": "acquire", "params": {}}));
+    let expired = both
+        .same(&json!({"kind": "tableOperation", "type": "Task", "use": "Lease", "operation": "expireHolder", "params": {"holder": "alice"}}))
+        .expect("expireHolder");
+    assert_eq!(expired["expired"], json!(2), "{expired}");
+    assert_eq!(
+        expired["ids"].as_array().map(Vec::len),
+        Some(2),
+        "{expired}"
+    );
+
+    // Pool pick with match exercises StoreRead::Matching (region = "us").
+    both.write(json!({"kind": "create", "type": "Worker", "data": {"id": uuid(401), "name": "eu-top", "region": "eu", "priority": 1}}));
+    both.write(json!({"kind": "create", "type": "Worker", "data": {"id": uuid(402), "name": "us-slow", "region": "us", "priority": 10}}));
+    both.write(json!({"kind": "create", "type": "Worker", "data": {"id": uuid(403), "name": "us-fast", "region": "us", "priority": 2}}));
+    let picked = both
+        .same(&json!({"kind": "tableOperation", "type": "Worker", "use": "Pool", "operation": "pick", "params": {"match": {"region": "us"}}}))
+        .expect("pool pick");
+    assert_eq!(picked["member"]["key"], wire(403), "{picked}");
+}
+
+/// An account table with a partial unique index (`where: "active = TRUE"`) and
+/// audit actor columns (`createdBy`, `updatedBy`, `deletedAt`, `deletedBy`).
+pub fn accounts() -> Value {
+    json!({"name": "accounts-db", "kind": "DB", "scalars": scalars(), "types": {
+        "Account": {
+            "name": "Account",
+            "role": "DBTable",
+            "indexes": [
+                {"name": "idx_account_active_slug", "keys": ["slug"], "unique": true, "where": "active = TRUE"}
+            ],
+            "fields": [
+                key(),
+                {"name": "slug", "typeRef": {"name": "string"}, "required": true},
+                {"name": "active", "typeRef": {"name": "boolean"}, "required": true},
+                {"name": "createdBy", "typeRef": {"name": "string"}},
+                {"name": "updatedBy", "typeRef": {"name": "string"}},
+                {"name": "deletedAt", "typeRef": {"name": "Temporal.DateTime"}},
+                {"name": "deletedBy", "typeRef": {"name": "string"}}
+            ]
+        }
+    }})
+}
+
+/// Partial unique index predicates filter conflict checks (inactive rows do
+/// not collide, activating into a collision is refused), and inserts / soft
+/// deletes stamp `createdBy` and `deletedBy`. Returns `(active_id, deleted_id)`.
+pub fn partial_unique_indexes_and_audit_actors(
+    open: Open<'_>,
+    binaries: &Binaries,
+) -> (String, String) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(vec![accounts()]))
+        .expect("accounts publish");
+    let alice = Caller::new("alice", Vec::<String>::new());
+    let bob = Caller::new("bob", Vec::<String>::new());
+
+    // Active row holds slug "alpha" and stamps createdBy = "alice".
+    let a1 = runtime
+        .answer(
+            &alice,
+            &json!({"kind": "create", "type": "Account", "data": {"slug": "alpha", "active": true}}),
+        )
+        .expect("first active account");
+    let a1_id = a1["id"].as_str().expect("id").to_owned();
+    assert_eq!(a1["createdBy"], "alice");
+
+    // Second active row with same slug conflicts.
+    let dup = runtime
+        .answer(
+            &alice,
+            &json!({"kind": "create", "type": "Account", "data": {"slug": "alpha", "active": true}}),
+        )
+        .expect_err("duplicate active slug conflicts");
+    assert_eq!(dup.code, Code::Conflict);
+
+    // Inactive rows with same slug do NOT conflict with the active row or each other.
+    let a2 = runtime
+        .answer(
+            &alice,
+            &json!({"kind": "create", "type": "Account", "data": {"slug": "alpha", "active": false}}),
+        )
+        .expect("first inactive account");
+    let a2_id = a2["id"].as_str().expect("id").to_owned();
+    let _a3 = runtime
+        .answer(
+            &alice,
+            &json!({"kind": "create", "type": "Account", "data": {"slug": "alpha", "active": false}}),
+        )
+        .expect("second inactive account");
+
+    // Activating a2 while a1 is active conflicts.
+    let activate_conflict = runtime
+        .answer(
+            &alice,
+            &json!({"kind": "update", "type": "Account", "id": a2_id, "patch": {"active": true}}),
+        )
+        .expect_err("activating into collision conflicts");
+    assert_eq!(activate_conflict.code, Code::Conflict);
+
+    // Deactivating a1 frees the partial unique slot for a2.
+    runtime
+        .answer(
+            &alice,
+            &json!({"kind": "update", "type": "Account", "id": a1_id, "patch": {"active": false}}),
+        )
+        .expect("deactivate a1");
+    runtime
+        .answer(
+            &alice,
+            &json!({"kind": "update", "type": "Account", "id": a2_id, "patch": {"active": true}}),
+        )
+        .expect("activate a2");
+
+    // Soft delete a2 as bob -> stamps deleted_by = "bob".
+    runtime
+        .answer(
+            &bob,
+            &json!({"kind": "delete", "type": "Account", "id": a2_id}),
+        )
+        .expect("soft delete a2");
+    (a1_id, a2_id)
 }

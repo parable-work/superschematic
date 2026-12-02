@@ -123,6 +123,71 @@ func TestDisplaysVerify(t *testing.T) {
 	}
 }
 
+// TestDisplayFieldAnchoredWorkflow verifies that @display states, transitions,
+// and qualified summaryFields entries such as Workflow.status pass on a DB
+// table after lowering Workflow to a field anchor and other behaviors to
+// implements.
+func TestDisplayFieldAnchoredWorkflow(t *testing.T) {
+	reg := registry.New(naming.Naming{})
+	makeDB := func(change func(*ir.TypeDef)) *ir.Schema {
+		schema := ir.NewSchema("tickets-db", ir.SchemaKindDB)
+		td := &ir.TypeDef{
+			Name:  "Ticket",
+			Owner: "src/ticket.schema.json",
+			Role:  ir.RoleDBTable,
+			Behaviors: []ir.BehaviorRef{
+				{Name: "Workflow", Field: "status", Config: json.RawMessage(`{"states":["todo","doing","done"],"transitions":[{"from":"todo","to":"doing"},{"from":"doing","to":"done"}]}`)},
+				{Name: "Comments", Implements: true},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+				{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				{Name: "status", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Behavior: &ir.FieldBehavior{Use: "status", Behavior: "Workflow", Field: "status"}},
+			},
+			Display: &ir.TypeDisplay{
+				Noun:          "Ticket",
+				TitleField:    "title",
+				SummaryFields: []string{"Workflow.status", "status", "Comments.messages"},
+				States:        map[string]ir.DisplayState{"todo": {Label: "To do"}, "doing": {Label: "Do", ActiveForm: "Doing", Tone: ir.DisplayToneActive}},
+				Transitions:   map[string]map[string]string{"todo": {"doing": "Start"}, "doing": {"done": "Finish"}},
+			},
+		}
+		if change != nil {
+			change(td)
+		}
+		schema.Types["Ticket"] = td
+		return schema
+	}
+	const prefix = "src/ticket.schema.json: type Ticket: @display "
+	for _, tc := range []struct {
+		name   string
+		change func(*ir.TypeDef)
+		want   []string
+	}{
+		{"accepted", nil, nil},
+		{"unknown state and transition", func(td *ir.TypeDef) {
+			td.Display.States["lost"] = ir.DisplayState{Label: "Lost"}
+			td.Display.Transitions["done"] = map[string]string{"todo": "Reopen"}
+		}, []string{
+			prefix + `states labels "lost", which is not a state of its Workflow (todo, doing, done)`,
+			prefix + "transitions labels the move from done to todo, which is not a transition of its Workflow",
+		}},
+		{"qualified behavior field as titleField refused", func(td *ir.TypeDef) {
+			td.Display.TitleField = "Workflow.status"
+		}, []string{prefix + `titleField "Workflow.status" is a field behavior Workflow adds; a title is one of the type's own fields (fields: id, title, status)`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, d := range Run(makeDB(tc.change), Input{Registry: reg}).Errors {
+				got = append(got, d.Error())
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}
+
 // D48, amended: a field's @display multiline is for a field that holds
 // text, or a list of text, and is not secret, in every form.
 func TestFieldDisplaysVerify(t *testing.T) {

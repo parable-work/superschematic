@@ -283,3 +283,84 @@ test('the tools are made from the live types, called by their handles, and serve
   const nobody = dev({ policy: { rules: [] } });
   expect(() => nobody.tools({ subject: '' })).toThrow(RefusalError);
 });
+
+test('If-Match refuses stale PATCH, operation, and DELETE with 412 before writing', async () => {
+  const host = dev();
+  await published(host);
+  const created = await call(host, alice, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 't1', data: { title: 'Desk' } }]);
+  expect(created.status).toBe(201);
+  expect(created.headers.get('etag')).toBe('"1"');
+
+  const stalePatch = await call(host, alice, 'PATCH', '/schemas/Task/instances/t1', [MERGE_PATCH, { title: 'Stale' }], { 'if-match': '"9"' });
+  expect(stalePatch.status).toBe(412);
+  expect(stalePatch.json.code).toBe('precondition_failed');
+  expect((await call(host, alice, 'GET', '/schemas/Task/instances/t1')).json.data.title).toBe('Desk');
+
+  const okPatch = await call(host, alice, 'PATCH', '/schemas/Task/instances/t1', [MERGE_PATCH, { title: 'Lamp' }], { 'if-match': '"1"' });
+  expect(okPatch.status).toBe(200);
+  expect(okPatch.headers.get('etag')).toBe('"2"');
+
+  const staleOp = await call(host, alice, 'POST', '/schemas/Task/instances/t1/operations/transition', [JSON_TYPE, { to: 'doing' }], { 'if-match': '"1"' });
+  expect(staleOp.status).toBe(412);
+  expect((await call(host, alice, 'GET', '/schemas/Task/instances/t1')).json.data.status).toBe('todo');
+
+  const okOp = await call(host, alice, 'POST', '/schemas/Task/instances/t1/operations/transition', [JSON_TYPE, { to: 'doing' }], { 'if-match': '"2"' });
+  expect(okOp.status).toBe(200);
+
+  const staleDel = await call(host, alice, 'DELETE', '/schemas/Task/instances/t1', undefined, { 'if-match': '"2"' });
+  expect(staleDel.status).toBe(412);
+  expect((await call(host, alice, 'GET', '/schemas/Task/instances/t1')).status).toBe(200);
+
+  const okDel = await call(host, alice, 'DELETE', '/schemas/Task/instances/t1', undefined, { 'if-match': '"3"' });
+  expect(okDel.status).toBe(200);
+});
+
+test('Acting-For propagates to access policy and cross-type behavior reads enforce read access', async () => {
+  const permHost = dev({ policy: 'permission' });
+  await published(permHost);
+  const plainAgent: Caller = { subject: 'agent', permissions: ['Task.read', 'Task.write'] };
+  const actingAgent: Caller = { subject: 'agent', permissions: ['Task.read', 'Task.write', 'actFor'] };
+
+  const denied = await call(permHost, plainAgent, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 't1', data: { title: 'Desk' } }], { 'acting-for': 'bob' });
+  expect(denied.status).toBe(403);
+  const allowed = await call(permHost, actingAgent, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 't1', data: { title: 'Desk' } }], { 'acting-for': 'bob' });
+  expect(allowed.status).toBe(201);
+  const selfAct = await call(permHost, actingAgent, 'GET', '/schemas/Task/instances/t1', undefined, { 'acting-for': 'agent' });
+  expect(selfAct.status).toBe(400);
+
+  // Cross-type read enforcement: Dependencies reads Blocker as caller.
+  const policyHost = dev({
+    policy: {
+      rules: [
+        { subject: 'alice', allow: true },
+        { subject: 'system', allow: true },
+        { subject: 'bob', schema: 'Item', allow: true },
+      ],
+    },
+  });
+  const blocker = {
+    name: 'Blocker',
+    fields: [{ name: 'title', typeRef: { name: 'string' }, required: true }],
+    behaviors: [{ name: 'Workflow', field: 'status', config: { states: ['open', 'done'], transitions: [{ from: 'open', to: 'done' }] } }],
+  };
+  const item = {
+    name: 'Item',
+    fields: [{ name: 'title', typeRef: { name: 'string' }, required: true }],
+    behaviors: [
+      { name: 'Workflow', field: 'status', config: { states: ['open', 'closed'], transitions: [{ from: 'open', to: 'closed' }] } },
+      { name: 'Dependencies', config: { schemas: ['Blocker'], gatedStates: ['closed'] } },
+    ],
+  };
+  expect((await call(policyHost, alice, 'POST', '/schemas', [JSON_TYPE, blocker])).status).toBe(200);
+  expect((await call(policyHost, alice, 'POST', '/schemas/Blocker/publish')).status).toBe(200);
+  expect((await call(policyHost, alice, 'POST', '/schemas', [JSON_TYPE, item])).status).toBe(200);
+  expect((await call(policyHost, alice, 'POST', '/schemas/Item/publish')).status).toBe(200);
+  expect((await call(policyHost, alice, 'POST', '/schemas/Blocker/instances', [JSON_TYPE, { id: 'b1', data: { title: 'Gate' } }])).status).toBe(201);
+  expect((await call(policyHost, alice, 'POST', '/schemas/Item/instances', [JSON_TYPE, { id: 'i1', data: { title: 'Work' } }])).status).toBe(201);
+  expect((await call(policyHost, alice, 'POST', '/schemas/Item/instances/i1/operations/addBlocker', [JSON_TYPE, { schema: 'Blocker', id: 'b1' }])).status).toBe(200);
+
+  const bob: Caller = { subject: 'bob', permissions: [] };
+  const blockedRead = await call(policyHost, bob, 'POST', '/schemas/Item/instances/i1/operations/listBlockers', [JSON_TYPE, {}]);
+  expect(blockedRead.status).toBe(403);
+  expect(String(blockedRead.json.detail)).toContain('Blocker');
+});

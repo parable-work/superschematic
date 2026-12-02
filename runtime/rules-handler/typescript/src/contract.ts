@@ -79,10 +79,10 @@ export type HandlerRequest =
   | { kind: 'describe'; type: string }
   | { kind: 'get'; type: string; id: string }
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
-  | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields }
-  | { kind: 'delete'; type: string; id: string; preconditions?: Fields }
+  | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'list'; type: string; filter?: unknown; sort?: Sort[]; limit?: number; cursor?: string }
-  | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields }
+  | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'tableOperation'; type: string; use: string; operation: string; params?: unknown }
   | { kind: 'deadline'; type: string; id: string; use: string; name: string; at: number; payload?: unknown }
   | { kind: 'change'; type: string; id: string; change: unknown; seq?: number }
@@ -166,10 +166,10 @@ export type SharedRowChange =
 export type StoreWrite =
   | { write: 'putDraft'; type: string; document: unknown }
   | { write: 'putVersion'; type: string; version: number; document: unknown }
-  | { write: 'insert'; type: string; id: string; data: unknown; owned: unknown }
+  | { write: 'insert'; type: string; id: string; data: unknown; owned: unknown; by?: string }
   | { write: 'update'; type: string; id: string; expected: number; data: unknown; owned: unknown }
   | { write: 'rewrite'; type: string; id: string; data: unknown; owned: unknown }
-  | { write: 'delete'; type: string; id: string; expected?: number }
+  | { write: 'delete'; type: string; id: string; expected?: number; by?: string }
   | { write: 'gone'; type: string; id: string }
   | { write: 'subRow'; type: string; id: string; behavior: string; useId: string; table: string; key: string; change: SubRowChange }
   | { write: 'sharedRow'; type: string; useId: string; table: string; key: string; change: SharedRowChange }
@@ -281,9 +281,11 @@ export interface PolicyRule {
   operation?: string | string[];
   schema?: string | string[];
   namespace?: string | string[];
+  behavior?: boolean | string | string[];
   subject?: string | string[];
+  actingFor?: boolean | string | string[];
   allow?: boolean;
-  require?: string;
+  require?: string | string[];
 }
 
 /** The access policy the handler asks before each request a caller makes: a shorthand or rules. */

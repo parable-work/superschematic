@@ -25,13 +25,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 use superschematic_rules::Refusal;
-use superschematic_rules_handler::document::{Kind, Model};
+use superschematic_rules_adapter::Convert;
+use superschematic_rules_handler::document::{kind_of_ir, Kind, Model};
 use superschematic_rules_handler::filter::{self, Cond, Order, Place, Sort};
 use superschematic_rules_handler::values::{instant_of, iso_of, uuid_of};
 
 use crate::db::{placeholder, quote};
 use crate::record::{Served, Types};
-use crate::values::{hyphenate, internal, Dialect};
+use crate::values::{hyphenate, internal, own_to_column, Dialect};
 
 /// The SQLite function a filter's `ilike` calls: whether its first argument
 /// holds the second anywhere, as the handler's `ilike` reads the pattern.
@@ -474,18 +475,108 @@ fn after(
     Ok(format!("({})", any.join(" OR ")))
 }
 
+/// Reports whether `ident` appears as a whole identifier in raw SQL `sql`.
+fn mentions_ident(sql: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let bytes = sql.as_bytes();
+    let needle = ident.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut at = 0;
+    while at + needle.len() <= bytes.len() {
+        if let Some(pos) = sql[at..].find(ident) {
+            let start = at + pos;
+            let end = start + needle.len();
+            let before_ok = start == 0 || !is_word(bytes[start - 1]);
+            let after_ok = end == bytes.len() || !is_word(bytes[end]);
+            if before_ok && after_ok {
+                return true;
+            }
+            at = start + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// A statement that checks whether a candidate row's own fields satisfy a
+/// partial unique index's raw SQL `where` predicate: returns one row if the
+/// candidate matches, zero rows if the candidate is outside the partial index.
+/// Returns `Ok(None)` when the predicate mentions a behavior-owned column
+/// whose value is not in `row`, leaving full enforcement to the index.
+pub(crate) fn candidate_matches(
+    served: &Served,
+    dialect: Dialect,
+    predicate: &str,
+    row: &Map<String, Value>,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    let mentions_owned = served.table.uses.iter().any(|used| {
+        used.fields
+            .iter()
+            .any(|field| mentions_ident(predicate, &field.column.column))
+    });
+    if mentions_owned {
+        return Ok(None);
+    }
+    let target = quote(&served.table.table);
+    let mut columns = Map::new();
+    for (field, column) in &served.own {
+        let value = row.get(&field.name).unwrap_or(&Value::Null);
+        let what = format!("{}.{}", served.table.type_name, field.name);
+        columns.insert(
+            column.column.clone(),
+            own_to_column(field, value, dialect, &what)?,
+        );
+    }
+    match dialect {
+        Dialect::Postgres => {
+            let row_type = format!("(SELECT t FROM {target} AS t WHERE false)");
+            let sql = format!(
+                "SELECT 1 FROM jsonb_populate_record({row_type}, $1::jsonb) AS {target} WHERE ({predicate})"
+            );
+            Ok(Some((sql, vec![Value::Object(columns)])))
+        }
+        Dialect::Sqlite => {
+            let mut params = Vec::new();
+            let mut selects = Vec::new();
+            selects.push(format!("NULL AS {}", quote(&served.table.key.column)));
+            for (col, val) in &columns {
+                params.push(val.clone());
+                selects.push(format!("?{} AS {}", params.len(), quote(col)));
+            }
+            if let Some(live) = &served.table.live {
+                if !columns.contains_key(&live.column) {
+                    selects.push(format!("NULL AS {}", quote(&live.column)));
+                }
+            }
+            if !served.table.version.is_empty() && !columns.contains_key(&served.table.version) {
+                selects.push(format!("1 AS {}", quote(&served.table.version)));
+            }
+            let sql = format!(
+                "SELECT 1 FROM (SELECT {}) AS {target} WHERE ({predicate})",
+                selects.join(", ")
+            );
+            Ok(Some((sql, params)))
+        }
+    }
+}
+
 /// The statement of a unique key's holders: at most two live rows whose own
 /// fields hold every one of the values, each compared as its kind
-/// compares it; `None` when a value compares to none of its kind, which no
+/// compares it, and matching `predicate` when given for a partial unique
+/// index; `None` when a value compares to none of its kind, which no
 /// row holds.
 pub(crate) fn holders(
     served: &Served,
     dialect: Dialect,
     values: &Map<String, Value>,
+    predicate: Option<&str>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     let mut statement = Statement::new(dialect);
-    let alias = statement.alias();
-    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    let table = quote(&served.table.table);
+    let mut conditions: Vec<String> = live(served, &table).into_iter().collect();
     for (name, value) in values {
         let Some((field, _)) = served.own.iter().find(|(field, _)| field.name == *name) else {
             return Err(internal(format!(
@@ -497,7 +588,7 @@ pub(crate) fn holders(
             return Ok(None);
         }
         let place = Place::Own(name.clone());
-        let operand = operand(served, &alias, &place, &field.kind);
+        let operand = operand(served, &table, &place, &field.kind);
         let (Some(column), Some(value)) = (
             operand.column.clone(),
             comparable(&field.kind, value, dialect),
@@ -506,8 +597,185 @@ pub(crate) fn holders(
         };
         conditions.push(statement.equals(&operand, &column, value));
     }
+    if let Some(predicate) = predicate.filter(|predicate| !predicate.trim().is_empty()) {
+        conditions.push(format!("({predicate})"));
+    }
     let sql = format!(
-        "SELECT {alias}.* FROM {} AS {alias} WHERE {} LIMIT 2",
+        "SELECT {table}.* FROM {table} WHERE {} LIMIT 2",
+        all(conditions)
+    );
+    Ok(Some((sql, statement.params)))
+}
+
+/// Adds an `after` key-cursor filter to `conditions` and returns the typed
+/// key expression for `ORDER BY`. Returns `None` if `after` cannot compare
+/// against the table's key kind (so no rows follow).
+fn key_cursor(
+    statement: &mut Statement,
+    served: &Served,
+    alias: &str,
+    after: Option<&str>,
+    conditions: &mut Vec<String>,
+) -> Option<String> {
+    let key_kind = &served.model.key.kind;
+    let key_expr = statement.typed(
+        key_kind,
+        &format!("{alias}.{}", quote(&served.table.key.column)),
+    );
+    if let Some(after) = after {
+        let bound_val = comparable(
+            key_kind,
+            &Value::String(after.to_owned()),
+            statement.dialect,
+        )?;
+        let bound = statement.bind(key_kind, bound_val);
+        conditions.push(format!("({key_expr} > {bound})"));
+    }
+    Some(key_expr)
+}
+
+/// The statement for `StoreRead::Linked`: at most `limit` live rows whose own
+/// field `field` equals `key`, ordered by key after `after`.
+pub(crate) fn linked(
+    served: &Served,
+    field: &str,
+    key: &str,
+    after: Option<&str>,
+    limit: usize,
+    dialect: Dialect,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    let Some((own_field, _)) = served.own.iter().find(|(f, _)| f.name == field) else {
+        return Ok(None);
+    };
+    if own_field.list {
+        return Ok(None);
+    }
+    let mut statement = Statement::new(dialect);
+    let alias = statement.alias();
+    let place = Place::Own(field.to_owned());
+    let operand = operand(served, &alias, &place, &own_field.kind);
+    let (Some(column), Some(value)) = (
+        operand.column.clone(),
+        comparable(&own_field.kind, &Value::String(key.to_owned()), dialect),
+    ) else {
+        return Ok(None);
+    };
+    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.push(statement.equals(&operand, &column, value));
+    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
+        quote(&served.table.table),
+        all(conditions)
+    );
+    Ok(Some((sql, statement.params)))
+}
+
+/// The statement for `StoreRead::Holding`: at most `limit` live rows whose use
+/// `use_id`'s owned field `field` equals `value`, ordered by key after `after`.
+pub(crate) fn holding(
+    served: &Served,
+    use_id: &str,
+    field: &str,
+    value: &Value,
+    after: Option<&str>,
+    limit: usize,
+    dialect: Dialect,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(owned) = served
+        .table
+        .uses
+        .iter()
+        .find(|used| used.id == use_id)
+        .and_then(|used| used.fields.iter().find(|f| f.name == field))
+    else {
+        return Ok(None);
+    };
+    let kind = match owned.column.convert {
+        Some(Convert::EpochMillis) => Kind::DateTime,
+        Some(Convert::LocalDateTime) => Kind::Text,
+        _ => kind_of_ir(&owned.column.type_name).unwrap_or(Kind::Text),
+    };
+    let mut statement = Statement::new(dialect);
+    let alias = statement.alias();
+    let place = Place::Owned(use_id.to_owned(), field.to_owned());
+    let operand = operand(served, &alias, &place, &kind);
+    let (Some(column), Some(bound_val)) =
+        (operand.column.clone(), comparable(&kind, value, dialect))
+    else {
+        return Ok(None);
+    };
+    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.push(statement.equals(&operand, &column, bound_val));
+    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
+        quote(&served.table.table),
+        all(conditions)
+    );
+    Ok(Some((sql, statement.params)))
+}
+
+/// The statement for `StoreRead::Matching`: at most `limit` live rows matching
+/// every `(field, value)` equality in `equal`, ordered by key after `after`.
+pub(crate) fn matching(
+    served: &Served,
+    equal: &Map<String, Value>,
+    after: Option<&str>,
+    limit: usize,
+    dialect: Dialect,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    let mut statement = Statement::new(dialect);
+    let alias = statement.alias();
+    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    for (name, value) in equal {
+        let Some((field, col)) = served.own.iter().find(|(f, _)| f.name == *name) else {
+            if value.is_null() {
+                continue;
+            }
+            return Ok(None);
+        };
+        let qualified = format!("{alias}.{}", quote(&col.column));
+        if value.is_null() {
+            conditions.push(format!("({qualified} IS NULL)"));
+            continue;
+        }
+        if field.list {
+            let what = format!("{}.{name}", served.table.type_name);
+            let encoded = own_to_column(field, value, dialect, &what)?;
+            let operand = Operand {
+                column: Some(qualified.clone()),
+                kind: Kind::Json,
+            };
+            let json_val = match encoded {
+                Value::String(text) if dialect == Dialect::Sqlite => Value::String(text),
+                other => Value::String(other.to_string()),
+            };
+            conditions.push(statement.equals(&operand, &qualified, json_val));
+            continue;
+        }
+        let place = Place::Own(name.clone());
+        let operand = operand(served, &alias, &place, &field.kind);
+        let (Some(column), Some(bound_val)) = (
+            operand.column.clone(),
+            comparable(&field.kind, value, dialect),
+        ) else {
+            return Ok(None);
+        };
+        conditions.push(statement.equals(&operand, &column, bound_val));
+    }
+    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
         quote(&served.table.table),
         all(conditions)
     );

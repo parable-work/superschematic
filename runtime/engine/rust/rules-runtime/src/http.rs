@@ -1,0 +1,411 @@
+//! Runtime mode's routes over HTTP (D58's paths, D117): [`Runtime::http`]
+//! serves runtime-specific `POST /namespaces/default/plan` and
+//! `POST /namespaces/default/publish` alongside `rules-handler`'s
+//! transport-free router, enforces the host's access policy, and hands back
+//! open event streams and MCP requests ([`Served`]) with [`Runtime::events_since`],
+//! [`Runtime::tools`] (combining handler tools and runtime `plan`/`publish`),
+//! and [`Runtime::call_tool`].
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Map, Value};
+use superschematic_rules::{Caller, Refusal};
+use superschematic_rules_handler::access::{Action as AccessAction, NAMESPACE};
+use superschematic_rules_handler::events::EventsQuery;
+use superschematic_rules_handler::http::{
+    caller_with_acting_for, decode_segment, problem, refusal_problem, respond, route, unauthorized,
+    Answer, HttpRequest, HttpResponse, Routed, JSON,
+};
+use superschematic_rules_handler::{
+    serve_publishing, tools, Context, Handler, QueuedEvent, Reading, Request, Store,
+};
+
+use crate::{publish_of, record, Publish, Runtime};
+
+/// What an HTTP request comes to.
+#[derive(Debug)]
+pub enum Served {
+    /// A response, whole.
+    Response(HttpResponse),
+    /// An event stream the caller may open: the transport sends its frames
+    /// ([`Runtime::events_since`]).
+    Stream { query: EventsQuery, caller: Caller },
+    /// A request of the MCP endpoint, which the transport serves over the
+    /// caller's tools ([`Runtime::tools`], [`Runtime::call_tool`]).
+    Mcp { caller: Caller },
+}
+
+/// Which runtime-only HTTP endpoint a request targets, if any.
+enum RuntimeRoute {
+    Plan,
+    Publish,
+}
+
+fn runtime_route(
+    request: &HttpRequest,
+    request_id: &str,
+) -> Result<Option<RuntimeRoute>, HttpResponse> {
+    if !request.method.eq_ignore_ascii_case("POST") {
+        return Ok(None);
+    }
+    let raw: Vec<&str> = request.path.split('/').skip(1).collect();
+    let mut segments = Vec::with_capacity(raw.len());
+    for segment in &raw {
+        segments.push(decode_segment(segment).ok_or_else(|| {
+            problem(
+                400,
+                "The request path is not valid percent-encoding",
+                "bad_request",
+                None,
+                request_id,
+            )
+        })?);
+    }
+    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+    match segments.as_slice() {
+        ["namespaces", namespace, "plan"] => {
+            if *namespace != NAMESPACE {
+                return Err(problem(
+                    404,
+                    &format!(
+                        "namespace {namespace} does not exist: runtime mode keeps one, default"
+                    ),
+                    "not_found",
+                    None,
+                    request_id,
+                ));
+            }
+            Ok(Some(RuntimeRoute::Plan))
+        }
+        ["namespaces", namespace, "publish"] => {
+            if *namespace != NAMESPACE {
+                return Err(problem(
+                    404,
+                    &format!(
+                        "namespace {namespace} does not exist: runtime mode keeps one, default"
+                    ),
+                    "not_found",
+                    None,
+                    request_id,
+                ));
+            }
+            Ok(Some(RuntimeRoute::Publish))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_publish_body(request: &HttpRequest, request_id: &str) -> Result<Publish, HttpResponse> {
+    let bytes = match &request.body {
+        Some(bytes) if !bytes.is_empty() => bytes,
+        _ => {
+            return Err(problem(
+                400,
+                "Request body is required",
+                "bad_request",
+                None,
+                request_id,
+            ))
+        }
+    };
+    let given = request
+        .header("content-type")
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_lowercase())
+        .unwrap_or_default();
+    if given != JSON {
+        return Err(problem(
+            415,
+            &format!(
+                "The body of {} {} is {JSON}, not {}",
+                request.method,
+                request.path,
+                if given.is_empty() { "untyped" } else { &given }
+            ),
+            "unsupported_media_type",
+            None,
+            request_id,
+        ));
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| {
+        problem(
+            400,
+            "Request body is not valid JSON",
+            "bad_request",
+            None,
+            request_id,
+        )
+    })?;
+    publish_of(&value).map_err(|refusal| refusal_problem(&refusal, request_id))
+}
+
+/// The target schema names a publish's access policy check asks about: every
+/// type defined across `publish.documents`, or the service name when the
+/// documents define none.
+fn publish_targets(publish: &Publish) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for document in &publish.documents {
+        if let Some(types) = document.get("types").and_then(Value::as_object) {
+            for name in types.keys() {
+                if !name.is_empty() {
+                    names.insert(name.clone());
+                }
+            }
+        }
+    }
+    if !names.is_empty() {
+        return names.into_iter().collect();
+    }
+    if let Ok(service) = record::service_of(&publish.documents, publish.service.as_deref()) {
+        return vec![service];
+    }
+    vec![publish.service.clone().unwrap_or_default()]
+}
+
+impl Runtime {
+    /// Checks the access policy for a caller's `plan` or `publish` request.
+    fn admit_publish(&self, caller: &Caller, publish: &Publish) -> Result<(), Refusal> {
+        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        handler.admit_caller(caller)?;
+        for target in publish_targets(publish) {
+            let question = superschematic_rules_handler::access::Question {
+                caller,
+                action: AccessAction::Publish,
+                schema: &target,
+                operation: None,
+                behavior: None,
+            };
+            self.policy.require(&question, self.core.matcher())?;
+        }
+        Ok(())
+    }
+
+    /// Plans a publish as `caller`, checking the access policy first.
+    pub fn plan_as(&mut self, caller: &Caller, publish: &Publish) -> Result<Value, Refusal> {
+        self.admit_publish(caller, publish)?;
+        self.plan(publish)
+    }
+
+    /// Applies a publish as `caller`, checking the access policy first.
+    pub fn publish_as(&mut self, caller: &Caller, publish: &Publish) -> Result<Value, Refusal> {
+        self.admit_publish(caller, publish)?;
+        self.publish(publish)
+    }
+
+    /// Serves one request as the caller with the host's id for it, then,
+    /// unless the host drains when asked, runs the queues.
+    pub fn request_as(
+        &mut self,
+        caller: &Caller,
+        request: &Request,
+        request_id: &str,
+    ) -> Result<Value, Refusal> {
+        if let Request::Define { .. } | Request::Publish { .. } = request {
+            return Err(Refusal::invalid_argument(
+                "runtime mode defines and publishes no type on its own: a publish takes the database's schema documents whole and migrates its tables (D117)",
+            ));
+        }
+        let context = Context {
+            caller: caller.clone(),
+            now: (self.clock)(),
+            request: request_id.to_owned(),
+            id: uuid::Uuid::new_v4().as_u128(),
+        };
+        let core = self.core.clone();
+        let declarations = self.declarations.clone();
+        let policy = self.policy.clone();
+        let handler = Handler::new(&core, &declarations)
+            .with_policy(&policy)
+            .with_reading(Reading::Queries);
+        let published = serve_publishing(&handler, &mut self.store, request, &context)?;
+        self.publish_signals(&published.signals);
+        if self.drain == crate::Drain::AfterEachRequest {
+            self.run_due()?;
+        }
+        published.response
+    }
+
+    /// Serves one HTTP request: `caller` is who the host's authentication
+    /// established (`None` answers 401), and `request_id` the host's id for
+    /// the request, which its response carries.
+    pub fn http(
+        &mut self,
+        caller: Option<&Caller>,
+        request: &HttpRequest,
+        request_id: &str,
+    ) -> Served {
+        match runtime_route(request, request_id) {
+            Err(response) => return Served::Response(response),
+            Ok(Some(endpoint)) => {
+                let Some(caller) = caller else {
+                    return Served::Response(unauthorized(request_id));
+                };
+                let caller = match caller_with_acting_for(caller, request, request_id) {
+                    Ok(caller) => caller,
+                    Err(response) => return Served::Response(response),
+                };
+                let publish = match parse_publish_body(request, request_id) {
+                    Ok(publish) => publish,
+                    Err(response) => return Served::Response(response),
+                };
+                let outcome = match endpoint {
+                    RuntimeRoute::Plan => self.plan_as(&caller, &publish),
+                    RuntimeRoute::Publish => self.publish_as(&caller, &publish),
+                };
+                return Served::Response(respond(&Answer::Data, outcome, request_id));
+            }
+            Ok(None) => {}
+        }
+        let routed = route(request, request_id);
+        if let Routed::Answer(response) = routed {
+            return Served::Response(response);
+        }
+        let Some(caller) = caller else {
+            return Served::Response(unauthorized(request_id));
+        };
+        let caller = match caller_with_acting_for(caller, request, request_id) {
+            Ok(caller) => caller,
+            Err(response) => return Served::Response(response),
+        };
+        match routed {
+            Routed::Handle { request, answer } => {
+                let outcome = self.request_as(&caller, &request, request_id);
+                Served::Response(respond(&answer, outcome, request_id))
+            }
+            Routed::Events(query) => {
+                let handler =
+                    Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+                if let Err(refusal) = handler.admit_events(&caller, &query) {
+                    return Served::Response(refusal_problem(&refusal, request_id));
+                }
+                if query.stream {
+                    return Served::Stream { query, caller };
+                }
+                let page = self.events_page(&caller, &query);
+                Served::Response(respond(&Answer::Data, page, request_id))
+            }
+            Routed::Mcp => Served::Mcp { caller },
+            Routed::Answer(response) => Served::Response(response),
+        }
+    }
+
+    /// The last cursor the event queue holds; 0 for none.
+    pub fn events_head(&mut self) -> Result<i64, Refusal> {
+        self.store.refresh()?;
+        Ok(self.store.events(0)?.last().map_or(0, |event| event.seq))
+    }
+
+    /// A page of the event queue as the caller may read it.
+    pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
+        self.store.refresh()?;
+        let head = self.events_head()?;
+        let start = query.start(head);
+        let events = self.store.events(start)?;
+        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        handler.events_page(caller, query, &events, head)
+    }
+
+    /// The events a stream sends after a cursor, as the caller may read
+    /// them, and the cursor it reads on from.
+    pub fn events_since(
+        &mut self,
+        caller: &Caller,
+        query: &EventsQuery,
+        cursor: i64,
+    ) -> Result<(Vec<QueuedEvent>, i64), Refusal> {
+        self.store.refresh()?;
+        let events = self.store.events(cursor)?;
+        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        handler.admit_events(caller, query)?;
+        let (kept, next, _) = handler.events_after(caller, query, &events, usize::MAX);
+        Ok((kept.into_iter().cloned().collect(), next.max(cursor)))
+    }
+
+    /// The tools the caller may call, each `{tool, call}`: the handler's
+    /// live-type tools (without development mode's single-type `define_schema`
+    /// and `publish_schema`) plus runtime mode's `plan` and `publish` tools.
+    pub fn tools(&mut self, caller: &Caller) -> Result<Vec<Value>, Refusal> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let mut offered = match self.request_as(caller, &Request::Tools, &request_id)? {
+            Value::Array(tools) => tools
+                .into_iter()
+                .filter(|entry| {
+                    !matches!(entry["call"]["kind"].as_str(), Some("define" | "publish"))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let can_publish = self.may_publish_any(caller);
+        if can_publish {
+            for tool in crate::tools() {
+                let kind = tool["name"].as_str().unwrap_or_default();
+                offered.push(json!({
+                    "tool": tool,
+                    "call": { "kind": kind },
+                }));
+            }
+        }
+        Ok(offered)
+    }
+
+    fn may_publish_any(&self, caller: &Caller) -> bool {
+        let matcher = self.core.matcher();
+        let mut targets = self.store.live_types();
+        if targets.is_empty() {
+            targets.push(String::new());
+        }
+        targets.iter().any(|schema| {
+            self.policy.allows(
+                &superschematic_rules_handler::access::Question {
+                    caller,
+                    action: AccessAction::Publish,
+                    schema,
+                    operation: None,
+                    behavior: None,
+                },
+                matcher,
+            )
+        })
+    }
+
+    /// Calls a tool by its handle with its arguments, as the caller:
+    /// `None` for a tool the caller is not offered.
+    pub fn call_tool(
+        &mut self,
+        caller: &Caller,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
+        let offered = self.tools(caller)?;
+        let Some(call) = offered
+            .iter()
+            .find(|tool| tool["tool"]["name"] == name)
+            .map(|tool| tool["call"].clone())
+        else {
+            return Ok(None);
+        };
+        match call["kind"].as_str() {
+            Some("plan") => {
+                let publish = match publish_of(&Value::Object(arguments.clone())) {
+                    Ok(publish) => publish,
+                    Err(refusal) => return Ok(Some(Err(refusal))),
+                };
+                return Ok(Some(self.plan_as(caller, &publish)));
+            }
+            Some("publish") => {
+                let publish = match publish_of(&Value::Object(arguments.clone())) {
+                    Ok(publish) => publish,
+                    Err(refusal) => return Ok(Some(Err(refusal))),
+                };
+                return Ok(Some(self.publish_as(caller, &publish)));
+            }
+            _ => {}
+        }
+        let request = match tools::request_of(&call, arguments) {
+            Ok(request) => request,
+            Err(refusal) => return Ok(Some(Err(refusal))),
+        };
+        let request_id = uuid::Uuid::new_v4().to_string();
+        Ok(Some(self.request_as(caller, &request, &request_id)))
+    }
+}

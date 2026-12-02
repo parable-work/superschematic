@@ -22,6 +22,7 @@ const STATUS: Record<string, number> = {
   conflict: 409,
   incompatible_change: 409,
   vetoed: 409,
+  precondition_failed: 412,
   invalid_schema: 422,
   invalid_instance: 422,
   behavior_error: 500,
@@ -74,6 +75,30 @@ export interface Store {
    * it stands (a row of the id exists).
    */
   apply(unit: Unit): boolean;
+}
+
+/**
+ * An asynchronous store for backends whose reads and writes return Promises
+ * (Postgres, Cloudflare D1, Workers, browsers). Every synchronous Store also
+ * satisfies AsyncStore.
+ */
+export interface AsyncStore {
+  /** The deadlines due at a time, earliest first: what the runner runs. */
+  due(now: number): DueDeadline[] | Promise<DueDeadline[]>;
+  /** The change queue's messages, first in first out. */
+  queued(): QueuedChange[] | Promise<QueuedChange[]>;
+  /** The event queue's messages after a number, in the order written. */
+  events(after: number): QueuedEvent[] | Promise<QueuedEvent[]>;
+  /** Begins the request's transaction. */
+  begin(): void | Promise<void>;
+  /** Commits it. */
+  commit(): void | Promise<void>;
+  /** Rolls it back; nothing when none is open. */
+  rollback(): void | Promise<void>;
+  /** Answers one read in the transaction: the answer, or its JSON text. */
+  read(read: StoreRead): StoreAnswer | RawJson | Promise<StoreAnswer | RawJson>;
+  /** Applies a unit in the transaction: true when applied, false when a fence moved. */
+  apply(unit: Unit): boolean | Promise<boolean>;
 }
 
 /** What a request came to: its answer or its refusal, and, when asked for, the HTTP response the handler wrote it as. */
@@ -200,6 +225,123 @@ export function runDue(handler: HandlerModule, store: Store, now: number, caller
       progressed = true;
     }
     if (!progressed || store.queued().length === 0) {
+      return ran;
+    }
+  }
+}
+
+/**
+ * Runs one request to its outcome over an asynchronous store, in a transaction
+ * of its own: committed when its unit applies, rolled back otherwise.
+ */
+export async function serveAsync(
+  handler: HandlerModule,
+  store: AsyncStore,
+  request: HandlerRequest,
+  context: Context,
+  options: ServeOptions = {},
+): Promise<Outcome> {
+  const codec = options.codec ?? JSON_CODEC;
+  const { maxAttempts, maxReadRounds } = handler.layout();
+  const head =
+    `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
+    (options.respond === undefined ? '' : `,"respond":${encode(options.respond, codec)}`);
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await store.begin();
+      let outcome: Outcome | typeof MOVED;
+      try {
+        outcome = await attemptOnceAsync(handler, store, request, head, maxReadRounds, codec);
+      } catch (error) {
+        await store.rollback();
+        throw error;
+      }
+      if (outcome === MOVED) {
+        await store.rollback();
+        continue;
+      }
+      await store.commit();
+      return outcome;
+    }
+  } catch (error) {
+    if (error instanceof RefusalError) {
+      return { ok: false, refusal: error.refusal };
+    }
+    throw error;
+  }
+  return {
+    ok: false,
+    refusal: refusalOf('busy', `${request.kind}: the rows kept moving while the request ran; it ran ${maxAttempts} times and nothing was written, so it may be tried again`),
+  };
+}
+
+async function attemptOnceAsync(
+  handler: HandlerModule,
+  store: AsyncStore,
+  request: HandlerRequest,
+  head: string,
+  maxReadRounds: number,
+  codec: Codec,
+): Promise<Outcome | typeof MOVED> {
+  const answers: string[] = [];
+  for (let round = 0; round < maxReadRounds; round++) {
+    const step = codec.parse(handler.call('run', `${head},"answers":{"reads":[${answers.join(',')}]}}`)) as Step;
+    if ('read' in step) {
+      for (const read of step.read) {
+        const answer = await store.read(read);
+        answers.push(`[${encode(read, codec)},${encode(answer, codec)}]`);
+      }
+      continue;
+    }
+    const done = step.done;
+    if (done.unit.writes.length > 0 && !(await store.apply(done.unit))) {
+      return MOVED;
+    }
+    const http = done.http === undefined ? {} : { http: done.http };
+    return 'refused' in done ? { ok: false, refusal: done.refused, ...http } : { ok: true, response: done.response, ...http };
+  }
+  throw new RefusalError(refusalOf('internal', `${request.kind}: the request still asked for reads after ${maxReadRounds} rounds`));
+}
+
+/**
+ * Runs what the change queue holds and the deadlines due at now over an
+ * asynchronous store, until neither holds any or maxRuns have run.
+ */
+export async function runDueAsync(
+  handler: HandlerModule,
+  store: AsyncStore,
+  now: number,
+  caller: Caller,
+  fresh: Fresh,
+  options: ServeOptions = {},
+): Promise<Ran[]> {
+  const { maxRuns } = handler.layout();
+  const ran: Ran[] = [];
+  const context = (): Context => ({ caller, now, ...fresh() });
+  for (;;) {
+    let progressed = false;
+    for (;;) {
+      const queued = await store.queued();
+      const first = queued[0];
+      if (first === undefined) {
+        break;
+      }
+      if (ran.length >= maxRuns) {
+        return ran;
+      }
+      const request: HandlerRequest = { kind: 'change', type: first.type, id: first.id, change: first.change, seq: first.seq };
+      ran.push({ request, outcome: await serveAsync(handler, store, request, context(), options) });
+      progressed = true;
+    }
+    for (const due of await store.due(now)) {
+      if (ran.length >= maxRuns) {
+        return ran;
+      }
+      const request: HandlerRequest = { kind: 'deadline', type: due.type, id: due.id, use: due.useId, name: due.name, at: due.at, payload: due.payload };
+      ran.push({ request, outcome: await serveAsync(handler, store, request, context(), options) });
+      progressed = true;
+    }
+    if (!progressed || (await store.queued()).length === 0) {
       return ran;
     }
   }

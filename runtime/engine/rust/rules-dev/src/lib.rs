@@ -330,7 +330,7 @@ impl<S: Store> Dev<S> {
             declarations,
             store,
             clock: Box::new(system_millis),
-            runner: Caller::new("development-runner", Vec::<String>::new()),
+            runner: superschematic_rules_handler::access::system_caller(),
             drain: Drain::default(),
             policy: Policy::default(),
             hub: hub::SharedHub::default(),
@@ -411,7 +411,7 @@ impl<S: Store> Dev<S> {
     /// Runs the change queue and the deadlines due by the host's clock, as
     /// its runner.
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
-        let handler = Handler::new(&self.core, &self.declarations);
+        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         let mut fresh = || {
             (
                 uuid::Uuid::new_v4().to_string(),

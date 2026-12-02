@@ -23,13 +23,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    key_of, merge_patch, Action, Answer, Answers, ChangeSet, Command, Core, DeadlineChange,
+    key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Command, Core, DeadlineChange,
     KeyedRow, LinkedRows, Outcome, ReadRequest, Refusal, Row, RowChange, RowImage, RowWrite,
     SharedRowChange, Step, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
-use crate::store::{StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow};
+use crate::access::NAMESPACE;
+use crate::store::{Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow};
 use crate::values::same;
 
 /// What one run of a command over the store came to.
@@ -74,11 +75,15 @@ pub struct Bridge<'a> {
     pub specs: &'a BTreeMap<String, TypeSpec>,
     pub hearing: &'a BTreeSet<String>,
     pub own: Option<&'a OwnFields<'a>>,
-    /// Whether the command's caller may read a type, which the types an
-    /// operation of the namespace runs over are held to (D77's primitive 3,
-    /// [`superschematic_rules::ReadRequest::Composing`]); every type when
-    /// `None`.
+    /// Whether the command's caller may read a type, which cross-type
+    /// behavior reads (`Row`, `Linked`, `Holding`, `Rows`, `HasRows`,
+    /// `SubRows`) and namespace operations (`Composing`) are held to; every
+    /// type when `None`.
     pub readable: Option<&'a Readable<'a>>,
+    /// How the bridge asks the store for linked, holding, and matching row
+    /// reads: full-table scans (`Reading::Rows`) or targeted store queries
+    /// (`Reading::Queries`).
+    pub reading: Reading,
 }
 
 /// Whether the command's caller may read a type, by its name.
@@ -204,11 +209,27 @@ impl Bridge<'_> {
         self.specs.get(type_name)
     }
 
+    fn check_readable(
+        &self,
+        own: &TypeSpec,
+        caller: &Caller,
+        type_name: &str,
+    ) -> Result<(), Refusal> {
+        if type_name != own.name && self.readable.is_some_and(|readable| !readable(type_name)) {
+            return Err(Refusal::forbidden(format!(
+                "{} may not read {type_name} in namespace {NAMESPACE}",
+                caller.subject
+            )));
+        }
+        Ok(())
+    }
+
     /// The core's answer to one of its reads, from the store's answers;
     /// `Ok(None)` with the store reads it needs pushed onto `need`.
     fn answer(
         &self,
         own: &TypeSpec,
+        caller: &Caller,
         request: &ReadRequest,
         answers: &StoreAnswers,
         need: &mut Vec<StoreRead>,
@@ -219,25 +240,50 @@ impl Bridge<'_> {
             }
         };
         Ok(match request {
-            ReadRequest::Row { type_name, key } => match row_of(answers, type_name, key) {
-                Some(row) => Some(Answer::Row(row.map(core_row))),
-                None => {
-                    ask(StoreRead::Row {
-                        type_name: type_name.clone(),
-                        id: key.clone(),
-                    });
-                    None
+            ReadRequest::Row { type_name, key } => {
+                self.check_readable(own, caller, type_name)?;
+                match row_of(answers, type_name, key) {
+                    Some(row) => Some(Answer::Row(row.map(core_row))),
+                    None => {
+                        ask(StoreRead::Row {
+                            type_name: type_name.clone(),
+                            id: key.clone(),
+                        });
+                        None
+                    }
                 }
-            },
-            ReadRequest::HasRows { type_name } => match rows_of(answers, type_name) {
-                Some(rows) => Some(Answer::HasRows(!rows.is_empty())),
-                None => {
-                    ask(StoreRead::Rows {
-                        type_name: type_name.clone(),
-                    });
-                    None
+            }
+            ReadRequest::HasRows { type_name } => {
+                self.check_readable(own, caller, type_name)?;
+                if let Some(rows) = rows_of(answers, type_name) {
+                    return Ok(Some(Answer::HasRows(!rows.is_empty())));
                 }
-            },
+                match self.reading {
+                    Reading::Rows => {
+                        ask(StoreRead::Rows {
+                            type_name: type_name.clone(),
+                        });
+                        None
+                    }
+                    Reading::Queries => {
+                        let read = StoreRead::Matching {
+                            type_name: type_name.clone(),
+                            equal: Map::new(),
+                            after: None,
+                            limit: 1,
+                        };
+                        match answers.get(&read) {
+                            Some(StoreAnswer::Rows(rows)) => {
+                                Some(Answer::HasRows(!rows.is_empty()))
+                            }
+                            _ => {
+                                ask(read);
+                                None
+                            }
+                        }
+                    }
+                }
+            }
             // Another type's live version; the core never asks the command's
             // own type's.
             ReadRequest::Spec { type_name } => {
@@ -249,6 +295,7 @@ impl Bridge<'_> {
                 use_id,
                 table,
             } => {
+                self.check_readable(own, caller, type_name)?;
                 let read = StoreRead::SubRows {
                     type_name: type_name.clone(),
                     id: key.clone(),
@@ -270,21 +317,52 @@ impl Bridge<'_> {
                 after,
                 limit,
             } => {
+                self.check_readable(own, caller, type_name)?;
                 if self.spec_of(own, type_name).is_none() {
                     return Ok(Some(Answer::Linked(LinkedRows::default())));
                 }
-                let Some(rows) = rows_of(answers, type_name) else {
-                    ask(StoreRead::Rows {
-                        type_name: type_name.clone(),
-                    });
-                    return Ok(None);
-                };
-                let keyed = rows
-                    .iter()
-                    .filter(|row| row.data.get(field).and_then(key_of).as_deref() == Some(key))
-                    .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
-                    .collect();
-                Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
+                match self.reading {
+                    Reading::Rows => {
+                        let Some(rows) = rows_of(answers, type_name) else {
+                            ask(StoreRead::Rows {
+                                type_name: type_name.clone(),
+                            });
+                            return Ok(None);
+                        };
+                        let keyed = rows
+                            .iter()
+                            .filter(|row| {
+                                row.data.get(field).and_then(key_of).as_deref() == Some(key)
+                            })
+                            .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                            .collect();
+                        Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
+                    }
+                    Reading::Queries => {
+                        let read = StoreRead::Linked {
+                            type_name: type_name.clone(),
+                            field: field.clone(),
+                            key: key.clone(),
+                            after: after.clone(),
+                            limit: limit.saturating_add(1),
+                        };
+                        match answers.get(&read) {
+                            Some(StoreAnswer::Rows(rows)) => {
+                                let more = rows.len() > *limit;
+                                let keyed = rows
+                                    .iter()
+                                    .take(*limit)
+                                    .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                                    .collect();
+                                Some(Answer::Linked(LinkedRows { rows: keyed, more }))
+                            }
+                            _ => {
+                                ask(read);
+                                None
+                            }
+                        }
+                    }
+                }
             }
             ReadRequest::Holding {
                 type_name,
@@ -294,26 +372,56 @@ impl Bridge<'_> {
                 after,
                 limit,
             } => {
+                self.check_readable(own, caller, type_name)?;
                 if self.spec_of(own, type_name).is_none() {
                     return Ok(Some(Answer::Linked(LinkedRows::default())));
                 }
-                let Some(rows) = rows_of(answers, type_name) else {
-                    ask(StoreRead::Rows {
-                        type_name: type_name.clone(),
-                    });
-                    return Ok(None);
-                };
-                let keyed = rows
-                    .iter()
-                    .filter(|row| {
-                        row.owned
-                            .get(use_id)
-                            .and_then(|fields| fields.get(field))
-                            .is_some_and(|held| !held.is_null() && same(held, value))
-                    })
-                    .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
-                    .collect();
-                Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
+                match self.reading {
+                    Reading::Rows => {
+                        let Some(rows) = rows_of(answers, type_name) else {
+                            ask(StoreRead::Rows {
+                                type_name: type_name.clone(),
+                            });
+                            return Ok(None);
+                        };
+                        let keyed = rows
+                            .iter()
+                            .filter(|row| {
+                                row.owned
+                                    .get(use_id)
+                                    .and_then(|fields| fields.get(field))
+                                    .is_some_and(|held| !held.is_null() && same(held, value))
+                            })
+                            .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                            .collect();
+                        Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
+                    }
+                    Reading::Queries => {
+                        let read = StoreRead::Holding {
+                            type_name: type_name.clone(),
+                            use_id: use_id.clone(),
+                            field: field.clone(),
+                            value: value.clone(),
+                            after: after.clone(),
+                            limit: limit.saturating_add(1),
+                        };
+                        match answers.get(&read) {
+                            Some(StoreAnswer::Rows(rows)) => {
+                                let more = rows.len() > *limit;
+                                let keyed = rows
+                                    .iter()
+                                    .take(*limit)
+                                    .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                                    .collect();
+                                Some(Answer::Linked(LinkedRows { rows: keyed, more }))
+                            }
+                            _ => {
+                                ask(read);
+                                None
+                            }
+                        }
+                    }
+                }
             }
             ReadRequest::Rows {
                 type_name,
@@ -322,76 +430,127 @@ impl Bridge<'_> {
                 after,
                 limit,
             } => {
+                self.check_readable(own, caller, type_name)?;
                 let Some(spec) = self.spec_of(own, type_name) else {
                     return Ok(Some(Answer::Linked(LinkedRows::default())));
                 };
-                let uuid_fields: BTreeSet<&str> = spec
-                    .fields
-                    .iter()
-                    .filter(|field| UUID_TYPES.contains(&field.type_name.as_str()))
-                    .map(|field| field.name.as_str())
-                    .collect();
-                let mut ready = true;
-                let rows = rows_of(answers, type_name);
-                if rows.is_none() {
-                    ask(StoreRead::Rows {
-                        type_name: type_name.clone(),
-                    });
-                    ready = false;
-                }
-                let mut held: BTreeMap<&TableRef, &[crate::store::HeldSubRow]> = BTreeMap::new();
-                for table in tables {
-                    let read = StoreRead::TableSubRows {
-                        type_name: type_name.clone(),
-                        use_id: table.use_id.clone(),
-                        table: table.table.clone(),
-                    };
-                    match answers.get(&read) {
-                        Some(StoreAnswer::TableSubRows(rows)) => {
-                            held.insert(table, rows);
-                        }
-                        _ => {
-                            ask(read);
+                match self.reading {
+                    Reading::Rows => {
+                        let uuid_fields: BTreeSet<&str> = spec
+                            .fields
+                            .iter()
+                            .filter(|field| UUID_TYPES.contains(&field.type_name.as_str()))
+                            .map(|field| field.name.as_str())
+                            .collect();
+                        let mut ready = true;
+                        let rows = rows_of(answers, type_name);
+                        if rows.is_none() {
+                            ask(StoreRead::Rows {
+                                type_name: type_name.clone(),
+                            });
                             ready = false;
                         }
+                        let mut held: BTreeMap<&TableRef, &[crate::store::HeldSubRow]> =
+                            BTreeMap::new();
+                        for table in tables {
+                            let read = StoreRead::TableSubRows {
+                                type_name: type_name.clone(),
+                                use_id: table.use_id.clone(),
+                                table: table.table.clone(),
+                            };
+                            match answers.get(&read) {
+                                Some(StoreAnswer::TableSubRows(rows)) => {
+                                    held.insert(table, rows);
+                                }
+                                _ => {
+                                    ask(read);
+                                    ready = false;
+                                }
+                            }
+                        }
+                        let (Some(rows), true) = (rows, ready) else {
+                            return Ok(None);
+                        };
+                        let keyed = rows
+                            .iter()
+                            .filter(|row| {
+                                equal.iter().all(|(field, value)| {
+                                    held_equal(
+                                        row.data.get(field),
+                                        value,
+                                        uuid_fields.contains(field.as_str()),
+                                    )
+                                })
+                            })
+                            .map(|row| {
+                                let mut keyed = KeyedRow::new(row.id.clone(), core_row(row));
+                                for table in tables {
+                                    let rows = held
+                                        .get(table)
+                                        .map(|rows| {
+                                            rows.iter()
+                                                .filter(|sub| sub.id == row.id)
+                                                .map(|sub| sub.row.clone())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    keyed
+                                        .tables
+                                        .entry(table.use_id.clone())
+                                        .or_default()
+                                        .insert(table.table.clone(), rows);
+                                }
+                                keyed
+                            })
+                            .collect();
+                        Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
+                    }
+                    Reading::Queries => {
+                        let read = StoreRead::Matching {
+                            type_name: type_name.clone(),
+                            equal: equal.clone(),
+                            after: after.clone(),
+                            limit: limit.saturating_add(1),
+                        };
+                        let Some(StoreAnswer::Rows(rows)) = answers.get(&read) else {
+                            ask(read);
+                            return Ok(None);
+                        };
+                        let more = rows.len() > *limit;
+                        let kept = &rows[..rows.len().min(*limit)];
+                        let mut ready = true;
+                        let mut keyed = Vec::with_capacity(kept.len());
+                        for row in kept {
+                            let mut entry = KeyedRow::new(row.id.clone(), core_row(row));
+                            for table in tables {
+                                let sub_read = StoreRead::SubRows {
+                                    type_name: type_name.clone(),
+                                    id: row.id.clone(),
+                                    use_id: table.use_id.clone(),
+                                    table: table.table.clone(),
+                                };
+                                match answers.get(&sub_read) {
+                                    Some(StoreAnswer::SubRows(sub_rows)) => {
+                                        entry
+                                            .tables
+                                            .entry(table.use_id.clone())
+                                            .or_default()
+                                            .insert(table.table.clone(), sub_rows.clone());
+                                    }
+                                    _ => {
+                                        ask(sub_read);
+                                        ready = false;
+                                    }
+                                }
+                            }
+                            keyed.push(entry);
+                        }
+                        if !ready {
+                            return Ok(None);
+                        }
+                        Some(Answer::Linked(LinkedRows { rows: keyed, more }))
                     }
                 }
-                let (Some(rows), true) = (rows, ready) else {
-                    return Ok(None);
-                };
-                let keyed = rows
-                    .iter()
-                    .filter(|row| {
-                        equal.iter().all(|(field, value)| {
-                            held_equal(
-                                row.data.get(field),
-                                value,
-                                uuid_fields.contains(field.as_str()),
-                            )
-                        })
-                    })
-                    .map(|row| {
-                        let mut keyed = KeyedRow::new(row.id.clone(), core_row(row));
-                        for table in tables {
-                            let rows = held
-                                .get(table)
-                                .map(|rows| {
-                                    rows.iter()
-                                        .filter(|sub| sub.id == row.id)
-                                        .map(|sub| sub.row.clone())
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            keyed
-                                .tables
-                                .entry(table.use_id.clone())
-                                .or_default()
-                                .insert(table.table.clone(), rows);
-                        }
-                        keyed
-                    })
-                    .collect();
-                Some(Answer::Linked(page(keyed, after.as_deref(), *limit)))
             }
             // A row of a use's shared table (D103's step 4): each write of
             // it is held to the version read here, so the read needs no lock.
@@ -501,7 +660,7 @@ impl Bridge<'_> {
                 Step::Read(requests) => {
                     let mut need = Vec::new();
                     for request in requests {
-                        match self.answer(spec, &request, answers, &mut need) {
+                        match self.answer(spec, &command.caller, &request, answers, &mut need) {
                             Ok(Some(answer)) => core_answers.answer(request, answer),
                             Ok(None) => {}
                             Err(refusal) => return Ran::Refused(refusal),
@@ -634,6 +793,7 @@ impl Bridge<'_> {
         let mut need = Vec::new();
         let mut now_rows: Vec<(String, String, Option<StoredRow>)> = Vec::new();
         let mut deleted: BTreeSet<(String, String)> = BTreeSet::new();
+        let actor = (!command.caller.subject.is_empty()).then(|| command.caller.subject.clone());
         let at = command.now;
         for write in &changes.rows {
             let type_name = write.type_name().to_owned();
@@ -668,6 +828,7 @@ impl Bridge<'_> {
                         id: id.clone(),
                         data,
                         owned,
+                        by: actor.clone(),
                     });
                     if hears {
                         queued.push(change_of(&type_name, &id, at, None, Some(&after)));
@@ -733,6 +894,7 @@ impl Bridge<'_> {
                         type_name: type_name.clone(),
                         id: id.clone(),
                         expected: Some(*expected_version),
+                        by: actor.clone(),
                     });
                     if hears {
                         queued.push(change_of(&type_name, &id, at, held.as_ref(), None));

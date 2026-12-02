@@ -129,12 +129,18 @@ pub enum StoreRead {
     },
     /// The rows of a type whose own fields hold every one of the values,
     /// each compared as a unique index compares it: a unique key's
-    /// holders, at most two ([`StoreAnswer::Rows`]). Asked by
-    /// [`Reading::Queries`] alone.
+    /// holders, at most two ([`StoreAnswer::Rows`]). For a partial unique
+    /// index, `predicate` holds its raw SQL `WHERE` predicate and `row`
+    /// holds the candidate row's own fields. Asked by [`Reading::Queries`]
+    /// alone.
     Holders {
         #[serde(rename = "type")]
         type_name: String,
         values: Map<String, Value>,
+        #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+        predicate: Option<String>,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        row: Map<String, Value>,
     },
     /// The rows of a referring type that a delete of a row of `target`
     /// reaches through one relation, `member`: the ones whose member holds
@@ -148,6 +154,46 @@ pub enum StoreRead {
         member: String,
         target: String,
         id: String,
+    },
+    /// One page of the rows of a type whose own field `field` holds the key
+    /// `key`, in key order after `after`, at most `limit`
+    /// ([`StoreAnswer::Rows`]). Asked by [`Reading::Queries`] alone for
+    /// `ReadRequest::Linked`.
+    Linked {
+        #[serde(rename = "type")]
+        type_name: String,
+        field: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        limit: usize,
+    },
+    /// One page of the rows of a type whose use `use_id`'s owned field
+    /// `field` holds `value`, in key order after `after`, at most `limit`
+    /// ([`StoreAnswer::Rows`]). Asked by [`Reading::Queries`] alone for
+    /// `ReadRequest::Holding`.
+    Holding {
+        #[serde(rename = "type")]
+        type_name: String,
+        use_id: String,
+        field: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        limit: usize,
+    },
+    /// One page of the rows of a type whose own fields match every
+    /// `(field, value)` entry in `equal`, in key order after `after`, at
+    /// most `limit` ([`StoreAnswer::Rows`]). Asked by [`Reading::Queries`]
+    /// alone for `ReadRequest::Rows` and `ReadRequest::HasRows`.
+    Matching {
+        #[serde(rename = "type")]
+        type_name: String,
+        #[serde(default)]
+        equal: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        limit: usize,
     },
 }
 
@@ -250,6 +296,8 @@ pub enum StoreWrite {
         id: String,
         data: Map<String, Value>,
         owned: BTreeMap<String, Map<String, Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A row's own and owned fields, whole, with its version moved on by
     /// one. Moved when the row is not at `expected`.
@@ -279,6 +327,8 @@ pub enum StoreWrite {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A row a change command found gone (D103): its deadlines and its
     /// sub-table rows go, unless a row of the id is there again.

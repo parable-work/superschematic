@@ -540,11 +540,13 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
             id: text_argument(arguments, "id")?,
             patch: object_argument(arguments, "patch")?,
             preconditions: Map::new(),
+            expected_version: None,
         },
         "delete" => Request::Delete {
             type_name: type_of()?,
             id: text_argument(arguments, "id")?,
             preconditions: Map::new(),
+            expected_version: None,
         },
         "operation" => Request::Operation {
             type_name: type_of()?,
@@ -555,6 +557,7 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                 .cloned()
                 .unwrap_or(Value::Null),
             preconditions: Map::new(),
+            expected_version: None,
         },
         "tableOperation" => Request::TableOperation {
             type_name: type_of()?,

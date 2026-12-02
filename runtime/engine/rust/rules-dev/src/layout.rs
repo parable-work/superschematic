@@ -531,6 +531,7 @@ impl Layout {
                 id,
                 data,
                 owned,
+                ..
             } => {
                 let held = db.query_opt(
                     &format!("SELECT 1 FROM {instances} WHERE schema = $1 AND id = $2"),
@@ -579,6 +580,7 @@ impl Layout {
                 type_name,
                 id,
                 expected,
+                ..
             } => {
                 match expected {
                     Some(expected) => self.one(
@@ -964,7 +966,12 @@ impl Layout {
                         .transpose()?,
                 )
             }
-            StoreRead::Page { .. } | StoreRead::Holders { .. } | StoreRead::Reached { .. } => {
+            StoreRead::Page { .. }
+            | StoreRead::Holders { .. }
+            | StoreRead::Reached { .. }
+            | StoreRead::Linked { .. }
+            | StoreRead::Holding { .. }
+            | StoreRead::Matching { .. } => {
                 return Err(superschematic_rules_handler::store::unqueried(read))
             }
         })

@@ -85,6 +85,7 @@ fn script() -> Vec<Request> {
         operation: operation.into(),
         params,
         preconditions: Map::new(),
+        expected_version: None,
     };
     let list = |filter: Value, sort: Vec<Sort>| Request::List {
         type_name: "Task".into(),
@@ -130,6 +131,7 @@ fn script() -> Vec<Request> {
             id: "t3".into(),
             patch: object(json!({"points": 8})),
             preconditions: Map::new(),
+            expected_version: None,
         },
         Request::Operation {
             type_name: "Task".into(),
@@ -138,6 +140,7 @@ fn script() -> Vec<Request> {
             operation: "transition".into(),
             params: json!({"to": "doing"}),
             preconditions: Map::new(),
+            expected_version: None,
         },
         Request::Operation {
             type_name: "Task".into(),
@@ -146,6 +149,7 @@ fn script() -> Vec<Request> {
             operation: "transition".into(),
             params: json!({"to": "done"}),
             preconditions: Map::new(),
+            expected_version: None,
         },
         list(
             json!({"project": {"name": {"eq": "Launch"}}}),
@@ -167,6 +171,7 @@ fn script() -> Vec<Request> {
             type_name: "Project".into(),
             id: "p2".into(),
             preconditions: Map::new(),
+            expected_version: None,
         },
         Request::Get {
             type_name: "Task".into(),
@@ -201,6 +206,7 @@ fn script() -> Vec<Request> {
             type_name: "Invoice".into(),
             id: "i2".into(),
             preconditions: Map::new(),
+            expected_version: None,
         },
         create("Invoice", json!({"id": "i3", "title": "c"})),
         Request::Define { document: policy },
@@ -421,6 +427,7 @@ fn a_unit_whose_fence_does_not_hold_applies_nothing() {
             id: "n1".into(),
             data: object(json!({"title": "a"})),
             owned: Default::default(),
+            by: None,
         }],
     };
     assert!(store.apply(&insert).expect("applied"));
@@ -516,6 +523,7 @@ fn shared_rows_are_held_to_their_version<S: Store>(store: &mut S) {
                 id: "i9".into(),
                 data: object(json!({"title": "late"})),
                 owned: Default::default(),
+                by: None,
             }],
         ]
         .concat(),

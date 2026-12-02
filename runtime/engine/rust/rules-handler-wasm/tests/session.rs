@@ -83,6 +83,7 @@ fn script() -> Vec<Request> {
         operation: operation.into(),
         params,
         preconditions: Map::new(),
+        expected_version: None,
     };
     let list = |filter: Value, sort: Vec<Sort>| Request::List {
         type_name: "Task".into(),
@@ -102,6 +103,7 @@ fn script() -> Vec<Request> {
         operation: "transition".into(),
         params: json!({ "to": to }),
         preconditions: Map::new(),
+        expected_version: None,
     };
     vec![
         Request::Define { document: project },
@@ -134,6 +136,7 @@ fn script() -> Vec<Request> {
             id: "t3".into(),
             patch: object(json!({"points": 8})),
             preconditions: Map::new(),
+            expected_version: None,
         },
         transition("doing"),
         transition("done"),
@@ -157,6 +160,7 @@ fn script() -> Vec<Request> {
             type_name: "Project".into(),
             id: "p2".into(),
             preconditions: Map::new(),
+            expected_version: None,
         },
         Request::Get {
             type_name: "Task".into(),
@@ -182,6 +186,7 @@ fn script() -> Vec<Request> {
             type_name: "Invoice".into(),
             id: "i2".into(),
             preconditions: Map::new(),
+            expected_version: None,
         },
         create("Invoice", json!({"id": "i3", "title": "c"})),
         Request::Define { document: policy },

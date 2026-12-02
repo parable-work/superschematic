@@ -96,6 +96,20 @@ type loadOptions struct {
 	// documents for (WithDialects), as a service load reads them from its
 	// config's outputs.sql.dialects.
 	dialects []string
+	// dependencies are pre-loaded dependency schemas supplied to LoadDocuments
+	// (WithDependencies), keyed by service name.
+	dependencies map[string]*ir.Schema
+	// sidecars are sidecar documents supplied to LoadDocuments (WithSidecars),
+	// keyed by registered document name.
+	sidecars map[string]json.RawMessage
+	// compositeDefaults are platform default JSON values supplied to
+	// LoadDocuments (WithCompositeDefaults), keyed by target type name.
+	compositeDefaults map[string]json.RawMessage
+	// search options forwarded to verify.Input for LoadDocuments
+	// (WithSearchOptions).
+	searchFoldsDiacritics  bool
+	searchEnvironment      bool
+	searchEnvironmentIndex bool
 }
 
 // WithDialects names the SQL dialects LoadDocuments checks a database's
@@ -106,6 +120,44 @@ type loadOptions struct {
 func WithDialects(dialects ...string) Option {
 	return func(o *loadOptions) {
 		o.dialects = dialects
+	}
+}
+
+// WithDependencies supplies resolved dependency schemas keyed by service name
+// to LoadDocuments, enabling cross-service import checks, external enum
+// default validation, and reference resolution without a service directory.
+func WithDependencies(deps map[string]*ir.Schema) Option {
+	return func(o *loadOptions) {
+		o.dependencies = deps
+	}
+}
+
+// WithSidecars supplies registered sidecar documents keyed by document name
+// to LoadDocuments, validated and stored into ir.Schema.Documents as
+// loadDocuments reads sidecar files from a service directory.
+func WithSidecars(docs map[string]json.RawMessage) Option {
+	return func(o *loadOptions) {
+		o.sidecars = docs
+	}
+}
+
+// WithCompositeDefaults supplies platform default JSON values keyed by target
+// type name to LoadDocuments, validated and stored into
+// ir.Schema.CompositeDefaults as *.platform-default.json sidecars provide in
+// a service directory.
+func WithCompositeDefaults(defaults map[string]json.RawMessage) Option {
+	return func(o *loadOptions) {
+		o.compositeDefaults = defaults
+	}
+}
+
+// WithSearchOptions supplies outputs.sql.search flags to LoadDocuments,
+// matching what LoadServiceWithConfig reads from schema.config.
+func WithSearchOptions(foldDiacritics, environment, environmentIndex bool) Option {
+	return func(o *loadOptions) {
+		o.searchFoldsDiacritics = foldDiacritics
+		o.searchEnvironment = environment
+		o.searchEnvironmentIndex = environmentIndex
 	}
 }
 

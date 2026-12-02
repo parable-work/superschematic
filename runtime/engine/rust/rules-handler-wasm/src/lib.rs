@@ -106,7 +106,7 @@ use superschematic_rules_handler::http::{self, Answer, HttpRequest, HttpResponse
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
     tools, Bridge, Context, Declarations, Done, Handler, HandlerStep, Policy, QueuedEvent, Ran,
-    Request, StoreAnswers, MAX_ATTEMPTS, MAX_READ_ROUNDS, MAX_RUNS,
+    Reading, Request, StoreAnswers, MAX_ATTEMPTS, MAX_READ_ROUNDS, MAX_RUNS,
 };
 
 // The core every operation runs on, each behavior ported so far and each
@@ -629,6 +629,7 @@ fn bridge(input: BridgeInput) -> Result<Value, Failure> {
         hearing: &input.hearing,
         own: None,
         readable: None,
+        reading: Reading::Rows,
     };
     Ok(
         match bridge.run(&input.spec, &input.command, &input.answers) {

@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
-    refusal_problem, respond, route, unauthorized, HttpRequest, HttpResponse, Routed,
+    caller_with_acting_for, refusal_problem, respond, route, unauthorized, HttpRequest,
+    HttpResponse, Routed,
 };
 use superschematic_rules_handler::{
     serve_publishing, tools, Context, Handler, QueuedEvent, Request, Store,
@@ -73,33 +74,32 @@ impl<S: Store> Dev<S> {
         let Some(caller) = caller else {
             return Served::Response(unauthorized(request_id));
         };
+        let caller = match caller_with_acting_for(caller, request, request_id) {
+            Ok(caller) => caller,
+            Err(response) => return Served::Response(response),
+        };
         match routed {
             Routed::Handle { request, answer } => {
-                let outcome = self.request_as(caller, &request, request_id);
+                let outcome = self.request_as(&caller, &request, request_id);
                 Served::Response(respond(&answer, outcome, request_id))
             }
             Routed::Events(query) => {
                 let handler =
                     Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
-                if let Err(refusal) = handler.admit_events(caller, &query) {
+                if let Err(refusal) = handler.admit_events(&caller, &query) {
                     return Served::Response(refusal_problem(&refusal, request_id));
                 }
                 if query.stream {
-                    return Served::Stream {
-                        query,
-                        caller: caller.clone(),
-                    };
+                    return Served::Stream { query, caller };
                 }
-                let page = self.events_page(caller, &query);
+                let page = self.events_page(&caller, &query);
                 Served::Response(respond(
                     &superschematic_rules_handler::http::Answer::Data,
                     page,
                     request_id,
                 ))
             }
-            Routed::Mcp => Served::Mcp {
-                caller: caller.clone(),
-            },
+            Routed::Mcp => Served::Mcp { caller },
             Routed::Answer(response) => Served::Response(response),
         }
     }
