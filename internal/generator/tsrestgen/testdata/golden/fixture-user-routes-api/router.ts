@@ -52,6 +52,7 @@ export type OperationName =
   | 'listApiKeys'
   | 'createApiKey'
   | 'revokeApiKey'
+  | 'rotateApiKey'
   | 'login'
   | 'logout'
   | 'me'
@@ -271,6 +272,18 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
+    manual: true,
+  },
+  rotateApiKey: {
+    name: 'rotateApiKey',
+    namespace: 'account',
+    method: 'POST',
+    path: '/api/auth/keys/{id}/rotate',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    rateLimitPerMinute: 10,
     manual: true,
   },
   login: {
@@ -537,6 +550,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     bodyLimitBytes: bodyLimits.revokeApiKey,
     rateLimitPerMinute: rateLimits.revokeApiKey,
     timeoutSeconds: timeouts.revokeApiKey,
+  });
+  mountManualOperation(router, operationSpecs.rotateApiKey, identityHandler(runtime.identity, 'rotateApiKey'), identityRuntime, {
+    bodyLimitBytes: bodyLimits.rotateApiKey,
+    rateLimitPerMinute: rateLimits.rotateApiKey,
+    timeoutSeconds: timeouts.rotateApiKey,
   });
   mountManualOperation(router, operationSpecs.login, identityHandler(runtime.identity, 'login'), identityRuntime, {
     bodyLimitBytes: bodyLimits.login,

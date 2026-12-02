@@ -109,6 +109,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 			if used, err = expandType(td, reg); err != nil {
 				return nil, err
 			}
+			expandOwnedIndexes(td, reg)
 			if added, err = expandStorage(schema, td, reg); err != nil {
 				return nil, err
 			}
@@ -281,6 +282,32 @@ func expandType(td *ir.TypeDef, reg *registry.Registry) ([]string, error) {
 		td.Optimistic = true
 	}
 	return scalars, nil
+}
+
+// expandOwnedIndexes adds the indexes a table's uses keep on their owned
+// columns (registry.OwnedFieldIndexes: Derived's hasStale and hasFailed,
+// #597). An index already present on the same column is kept, so Expand may
+// run again on its own output.
+func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
+	for _, use := range td.TableBehaviors() {
+		behavior, ok := reg.Behavior(use.Name)
+		if !ok {
+			continue
+		}
+		for _, declared := range registry.OwnedFieldIndexes(use.Name) {
+			value := use.FieldAnchored() && declared == behavior.Value
+			name := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), declared, value)
+			if fieldNamed(td, name) == nil {
+				continue
+			}
+			if slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
+				return len(idx.Keys) == 1 && idx.Keys[0] == name && !idx.Unique && idx.Where == "" && idx.Method == "" && idx.Ops == ""
+			}) {
+				continue
+			}
+			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{name}, Origin: ir.OriginBehavior})
+		}
+	}
 }
 
 // expandStorage adds the sub-tables td's uses keep and, when its

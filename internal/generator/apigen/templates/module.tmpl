@@ -24,7 +24,7 @@ require (
 {{- if .HasConstants }}
 	github.com/google/uuid v1.6.0
 {{- end }}
-{{- if .HasTableEndpoints }}
+{{- if or .HasTableEndpoints (and .Graphs .Graphs.AccessHeld) }}
 	github.com/jackc/pgx/v5 v5.11.0
 {{- end }}
 {{- if .IsPublic }}
@@ -32,6 +32,9 @@ require (
 {{- end }}
 {{- if .DepsRequiresORM }}
 	{{ .Deps.ORMModule }} v0.0.0-00010101000000-000000000000
+{{- end }}
+{{- if .GraphsRequiresORM }}
+	{{ .Graphs.ORMModule }} v0.0.0-00010101000000-000000000000
 {{- end }}
 {{- range .Deps.Calls }}
 	{{ .Module }} v0.0.0-00010101000000-000000000000
@@ -89,6 +92,9 @@ replace {{ .ORMModule }} => ../../orm/{{ .UpstreamSchema }}
 {{- end }}
 {{- if .DepsRequiresORM }}
 replace {{ .Deps.ORMModule }} => ../../orm/{{ .Deps.Database }}
+{{- end }}
+{{- if .GraphsRequiresORM }}
+replace {{ .Graphs.ORMModule }} => ../../orm/{{ .Graphs.Database }}
 {{- end }}
 {{- range .Deps.Calls }}
 replace {{ .Module }} => ../../sdk/go/{{ .Service }}

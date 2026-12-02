@@ -196,6 +196,10 @@ impl Implementations {
     ///
     /// `db` is {{ .TableDatabase }}, from whose repositories the table operations
     /// are served (D106): what `Deps.db` holds.
+{{- else if and .HasGraphOperations .Deps.SQLite }}
+    ///
+    /// `db` is the SQLite file of {{ .GraphDatabase }}, on which the graph operations
+    /// run (D138): what `Deps.db` holds.
 {{- else if .HasGraphOperations }}
     ///
     /// `db` is the pool of {{ .GraphDatabase }}, on which the graph operations run

@@ -196,7 +196,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           }
@@ -229,7 +231,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           }
@@ -509,7 +513,9 @@
                     "settledBy": "deriver"
                   }
                 },
-                "stale": []
+                "stale": [],
+                "hasStale": false,
+                "hasFailed": false
               }
             }
           }
@@ -766,7 +772,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           }
@@ -804,7 +812,9 @@
                 },
                 "stale": [
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           },
@@ -1213,7 +1223,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           }
@@ -1340,7 +1352,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": true
               }
             }
           }
@@ -1509,7 +1523,9 @@
                 "stale": [
                   "category",
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           },
@@ -2473,7 +2489,9 @@
                 "fields": {},
                 "stale": [
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               }
             }
           }
@@ -2822,7 +2840,9 @@
                 "stale": [
                   "summary",
                   "priority"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -2968,7 +2988,9 @@
                     "confidence": 0.6
                   }
                 },
-                "stale": []
+                "stale": [],
+                "hasStale": false,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -3053,7 +3075,9 @@
                         "confidence": 0.6
                       }
                     },
-                    "stale": []
+                    "stale": [],
+                    "hasStale": false,
+                    "hasFailed": false
                   },
                   "Provenance": {
                     "fields": {
@@ -3142,7 +3166,9 @@
                     }
                   }
                 },
-                "stale": []
+                "stale": [],
+                "hasStale": false,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -3249,7 +3275,9 @@
                 },
                 "stale": [
                   "summary"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -3541,7 +3569,9 @@
                 "stale": [
                   "summary",
                   "priority"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -3795,7 +3825,9 @@
                     }
                   }
                 },
-                "stale": []
+                "stale": [],
+                "hasStale": false,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {
@@ -4610,7 +4642,9 @@
                 "stale": [
                   "summary",
                   "priority"
-                ]
+                ],
+                "hasStale": true,
+                "hasFailed": false
               },
               "Provenance": {
                 "fields": {

@@ -77,4 +77,40 @@ describe('a principal @rateLimit (D131)', () => {
   test('mounting the route without a store throws', () => {
     expect(() => mountOperation(new Hono(), getOrder, async () => ({}))).toThrow('principalRateLimitStore is required');
   });
+
+  test('API keys of the same user spend independent budgets partitioned by key id', async () => {
+    const store = new Counts();
+    const app = new Hono();
+    mountOperation(app, getOrder, async (_ctx, request) => ({ id: request.path.id }), {
+      principalRateLimitStore: store,
+      authenticate: async ctx => {
+        const mode = ctx.headers.get('x-auth');
+        if (!mode) return null;
+        if (mode.startsWith('key:')) {
+          return { subject: 'ana', permissions: ['orders.read'], credential: { kind: 'apiKey', id: mode.slice(4) } };
+        }
+        if (mode.startsWith('oauth:')) {
+          return { subject: 'ana', permissions: ['orders.read'], credential: { kind: 'oauth', id: mode.slice(6) } };
+        }
+        return { subject: mode, permissions: ['orders.read'] };
+      },
+    });
+    const call = (mode: string) => app.request('/api/orders/o1', { headers: { 'x-auth': mode } });
+
+    expect((await call('key:k1')).status).toBe(200);
+    expect((await call('key:k1')).status).toBe(200);
+    expect((await call('key:k1')).status).toBe(429);
+
+    // Second API key owned by the same subject gets its own budget.
+    expect((await call('key:k2')).status).toBe(200);
+
+    // Session and OAuth callers still share the subject bucket.
+    expect((await call('ana')).status).toBe(200);
+    expect((await call('oauth:g1')).status).toBe(200);
+    expect((await call('ana')).status).toBe(429);
+
+    expect(store.counts.get('GET /api/orders/{id} key:k1')).toBe(3);
+    expect(store.counts.get('GET /api/orders/{id} key:k2')).toBe(1);
+    expect(store.counts.get('GET /api/orders/{id} ana')).toBe(3);
+  });
 });

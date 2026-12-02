@@ -1248,10 +1248,10 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		if s.Deriver != nil {
 			// A deriver of tables pulls and settles through the
-			// repositories, on Postgres alone (D146), as a behavior
+			// repositories, on Postgres or SQLite (D146), as a behavior
 			// worker runs its queues.
-			if !api.ORM || api.Database.SQLite {
-				return nil, fmt.Errorf("stack %s: deriver %s runs %s of %s, which fills the Derived fields of %s through the repositories %s's TypeScript types export for Postgres (D146), and %s has none: list postgres first in %s's outputs.sql.dialects and enable its TypeScript types", in.Stack, in.Server, s.Deriver.Name, o.SchemaName, strings.Join(s.Deriver.Schemas, ", "), o.Deps.Database, o.SchemaName, o.Deps.Database)
+			if !api.ORM {
+				return nil, fmt.Errorf("stack %s: deriver %s runs %s of %s, which fills the Derived fields of %s through the repositories %s's TypeScript types export (D146), and %s has none: enable %s's TypeScript types", in.Stack, in.Server, s.Deriver.Name, o.SchemaName, strings.Join(s.Deriver.Schemas, ", "), o.Deps.Database, o.SchemaName, o.Deps.Database)
 			}
 			s.Deriver.Database = api.Database
 		}

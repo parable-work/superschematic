@@ -252,9 +252,20 @@ func (m *model) addAPIKey() {
 				Required: true,
 				Unique:   true,
 			},
+			text(ir.IdentityAPIKeyTokenHintField, false, "The trailing characters of the key's token, shown so its user can recognize it."),
 			{
 				Name:    ir.IdentityAPIKeyPermissionsField,
 				Comment: "The permissions the key was made with, each held while its user holds it; null for every permission its user holds.",
+				TypeRef: ir.TypeRef{Name: "string", IsArray: true},
+			},
+			{
+				Name:    ir.IdentityAPIKeyAllowedOriginsField,
+				Comment: "The HTTP origins allowed to use the key; null for any origin.",
+				TypeRef: ir.TypeRef{Name: "string", IsArray: true},
+			},
+			{
+				Name:    ir.IdentityAPIKeyAllowedAddressesField,
+				Comment: "The client IP addresses or CIDRs allowed to use the key; null for any address.",
 				TypeRef: ir.TypeRef{Name: "string", IsArray: true},
 			},
 			dateTime(ir.IdentityAPIKeyCreatedAtField, true, ""),

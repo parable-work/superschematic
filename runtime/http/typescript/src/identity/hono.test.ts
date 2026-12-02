@@ -534,7 +534,7 @@ describe('identity routes', () => {
     expect(plain).not.toContain('register');
     // The API key operations are routed only when turned on (D114).
     const apiKeyOperations = identityOperations.filter(op => op.apiKeys).length;
-    expect(apiKeyOperations).toBe(5);
+    expect(apiKeyOperations).toBe(6);
     // And the OAuth operations only with an OAuth server (#695), and role-review operations only with roleReview (#625).
     const oauthOperations = identityOperations.filter(op => op.oauth).length;
     expect(oauthOperations).toBe(7);

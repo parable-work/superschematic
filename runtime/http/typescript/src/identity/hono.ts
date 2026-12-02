@@ -3,6 +3,7 @@ import { envelopeResponse, requestIdOf } from '../envelope.js';
 import { honoPath, mountManualOperation, type RouterRuntimeOptions } from '../hono.js';
 import type { OperationAuth, OperationSpec, RequestContext } from '../operation.js';
 import { HttpProblem, badRequest, internal, problemResponse } from '../problem.js';
+import { clientIpOf } from '../ratelimit.js';
 import { readCapped } from '../read-capped.js';
 import { idKey } from '../uuid.js';
 import { identityAuthenticator, identityPrincipalOf } from './authenticator.js';
@@ -118,6 +119,7 @@ export type IdentityOperationName =
   | 'register'
   | 'createApiKey'
   | 'listApiKeys'
+  | 'rotateApiKey'
   | 'revokeApiKey'
   | 'createUser'
   | 'listUsers'
@@ -150,6 +152,7 @@ export const LOGIN_RATE_LIMIT = 10;
 export const REGISTER_RATE_LIMIT = 5;
 export const CHANGE_PASSWORD_RATE_LIMIT = 10;
 export const CREATE_API_KEY_RATE_LIMIT = 10;
+export const ROTATE_API_KEY_RATE_LIMIT = 10;
 
 /**
  * Every route of the user model, in ir/identity_routes.go's order, each
@@ -166,6 +169,7 @@ export const identityOperations: readonly IdentityOperation[] = [
   { name: 'register', administration: false, method: 'POST', path: 'register', rule: 'public', rateLimitPerMinute: REGISTER_RATE_LIMIT },
   { name: 'createApiKey', administration: false, apiKeys: true, method: 'POST', path: 'keys', rule: 'caller', rateLimitPerMinute: CREATE_API_KEY_RATE_LIMIT },
   { name: 'listApiKeys', administration: false, apiKeys: true, method: 'GET', path: 'keys', rule: 'caller' },
+  { name: 'rotateApiKey', administration: false, apiKeys: true, method: 'POST', path: 'keys/{id}/rotate', rule: 'caller', rateLimitPerMinute: ROTATE_API_KEY_RATE_LIMIT },
   { name: 'revokeApiKey', administration: false, apiKeys: true, method: 'DELETE', path: 'keys/{id}', rule: 'caller' },
   { name: 'createUser', administration: true, method: 'POST', path: 'users', rule: PERMISSION_USERS_WRITE },
   { name: 'listUsers', administration: true, method: 'GET', path: 'users', rule: PERMISSION_USERS_READ },
@@ -215,7 +219,13 @@ const CHANGE_PASSWORD_FIELDS = { current: 'string', password: 'string' } as cons
 const CREATE_USER_FIELDS = { login: 'string', name: 'string', password: 'string' } as const;
 const SET_PASSWORD_FIELDS = { password: 'string' } as const;
 const ROLE_FIELDS = { name: 'string', permissions: 'strings' } as const;
-const CREATE_API_KEY_FIELDS = { name: 'string', expiresInSeconds: 'optionalInteger', permissions: 'optionalStrings' } as const;
+const CREATE_API_KEY_FIELDS = {
+  name: 'string',
+  expiresInSeconds: 'optionalInteger',
+  permissions: 'optionalStrings',
+  allowedOrigins: 'optionalStrings',
+  allowedAddresses: 'optionalStrings',
+} as const;
 const APPROVE_OAUTH_FIELDS = { nonce: 'string', permissions: 'optionalStrings' } as const;
 const DENY_OAUTH_FIELDS = { nonce: 'string' } as const;
 
@@ -343,7 +353,14 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
     if (established) return established;
     if (ctx?.principal) throw unauthenticated();
     const raw = c.req.raw;
-    return service.authenticate({ method: raw.method, host: requestHost(raw), headers: raw.headers });
+    const remote = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
+    const clientIp = ctx?.clientIp ?? clientIpOf(raw.headers, remote);
+    return service.authenticate({
+      method: raw.method,
+      host: requestHost(raw),
+      headers: raw.headers,
+      ...(clientIp !== undefined ? { clientIp } : {}),
+    });
   };
   const authed = (work: (c: Context<E>, requestId: string, p: IdentityPrincipal) => Promise<Response>): IdentityHandler<E> =>
     handle(async (c, requestId, ctx) => work(c, requestId, await principal(c, ctx)));
@@ -457,6 +474,8 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
       );
     case 'listApiKeys':
       return authed(async (_c, requestId, p) => ok(await service.listApiKeys(p), requestId));
+    case 'rotateApiKey':
+      return authed(async (c, requestId, p) => ok(await service.rotateApiKey(p, pathParam(c, 'id')), requestId));
     case 'revokeApiKey':
       return authed(async (c, requestId, p) => {
         await service.revokeApiKey(p, pathParam(c, 'id'));

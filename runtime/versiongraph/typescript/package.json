@@ -8,10 +8,12 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "workerd": "./dist/workerd.js",
       "import": "./dist/index.js"
     },
     "./engine": {
       "types": "./dist/engine.d.ts",
+      "workerd": "./dist/workerd-engine.js",
       "import": "./dist/engine.js"
     },
     "./postgres": {
@@ -24,6 +26,7 @@
     },
     "./facade": {
       "types": "./dist/facade.d.ts",
+      "workerd": "./dist/workerd-facade.js",
       "import": "./dist/facade.js"
     },
     "./superschematic_versiongraph.wasm": "./dist/superschematic_versiongraph.wasm"

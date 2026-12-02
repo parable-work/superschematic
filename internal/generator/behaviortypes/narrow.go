@@ -1511,12 +1511,14 @@ func narrowDerived(n *Narrowing, config map[string]any, target Target) error {
 		setOperationProperty(n.Params, "rederive", nil, "fields", fieldNames(names)),
 		setOperationProperty(n.Results, "rederive", nil, "stale", map[string]any{"type": "array", "items": EnumOf(names)}),
 		setField(n, "fields", map[string]any{"type": "object", "additionalProperties": false, "properties": properties}, true),
+		setField(n, "stale", map[string]any{"type": "array", "items": EnumOf(names)}, true),
+		setField(n, "hasStale", boolean(), true),
 	} {
 		if step != nil {
 			return step
 		}
 	}
-	return setField(n, "stale", map[string]any{"type": "array", "items": EnumOf(names)}, true)
+	return setField(n, "hasFailed", boolean(), true)
 }
 
 // provenanceReviews are the states a recorded field's review takes.

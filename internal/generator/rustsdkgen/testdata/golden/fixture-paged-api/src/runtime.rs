@@ -594,7 +594,13 @@ fn validate_object_value(
                 }
                 Some(Value::String(text)) if text.is_empty() => {
                     if let Some(field_schema) = properties.and_then(|props| props.get(field_name)) {
-                        if schema_expects_string(field_schema, schemas) {
+                        // A field that declares its own minLength says
+                        // what an empty text is: its value at minLength 0,
+                        // too short at any other. The check below holds it
+                        // to that bound, so it is not missing here.
+                        if schema_expects_string(field_schema, schemas)
+                            && !schema_declares_min_length(field_schema, schemas)
+                        {
                             errors.push(format!("{field_path}: required field"));
                             skip_fields.insert(field_name.to_string());
                         }
@@ -771,6 +777,37 @@ fn schema_expects_string_inner(
     }
 
     matches!(schema.get("type").and_then(Value::as_str), Some("string"))
+}
+
+/// Whether the schema, or the schema it refers to, declares a minLength.
+fn schema_declares_min_length(schema: &Value, schemas: &serde_json::Map<String, Value>) -> bool {
+    schema_declares_min_length_inner(
+        schema,
+        schemas,
+        &mut std::collections::BTreeSet::<String>::new(),
+    )
+}
+
+fn schema_declares_min_length_inner(
+    schema: &Value,
+    schemas: &serde_json::Map<String, Value>,
+    visited: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if schema.get("minLength").is_some() {
+        return true;
+    }
+    let Some(reference) = schema.get("$ref").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(schema_name) = schema_name_from_ref(reference) else {
+        return false;
+    };
+    if !visited.insert(schema_name.to_string()) {
+        return false;
+    }
+    schemas
+        .get(schema_name)
+        .is_some_and(|resolved| schema_declares_min_length_inner(resolved, schemas, visited))
 }
 
 fn schema_allows_null(schema: &Value, schemas: &serde_json::Map<String, Value>) -> bool {

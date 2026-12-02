@@ -830,7 +830,7 @@ pub fn parse_user(value: Value, unknown_fields: rt::UnknownFields) -> Result<cra
 }
 
 /// The fields `UserApiKey` declares, by their wire names.
-pub const USER_API_KEY_FIELDS: &[&str] = &["id", "user", "name", "tokenHash", "permissions", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"];
+pub const USER_API_KEY_FIELDS: &[&str] = &["id", "user", "name", "tokenHash", "tokenHint", "permissions", "allowedOrigins", "allowedAddresses", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"];
 
 static USER_API_KEY_NAME_RULES: &[rt::Rule] = &[rt::Rule::MaxLength(100, "must be at most 100 characters"), rt::Rule::MinLength(1, "must be at least 1 characters")];
 
@@ -871,6 +871,10 @@ pub fn validate_user_api_key(value: &Value) -> ValidationErrors {
         errors.set_result("tokenHash", scalars::validate_crypto_sha256_required(field));
     }
     {
+        let field = value.get("tokenHint");
+        rt::expect_string(&mut errors, "tokenHint", field);
+    }
+    {
         let field = value.get("permissions");
         rt::expect_list(&mut errors, "permissions", field);
         if let Some(items) = rt::as_array(field) {
@@ -880,6 +884,30 @@ pub fn validate_user_api_key(value: &Value) -> ValidationErrors {
         }
         if let Some(items) = rt::as_array(field) {
             rt::require_elements(&mut errors, "permissions", items);
+        }
+    }
+    {
+        let field = value.get("allowedOrigins");
+        rt::expect_list(&mut errors, "allowedOrigins", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                rt::expect_string(&mut errors, &rt::index_path("allowedOrigins", index), Some(item));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "allowedOrigins", items);
+        }
+    }
+    {
+        let field = value.get("allowedAddresses");
+        rt::expect_list(&mut errors, "allowedAddresses", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                rt::expect_string(&mut errors, &rt::index_path("allowedAddresses", index), Some(item));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "allowedAddresses", items);
         }
     }
     {

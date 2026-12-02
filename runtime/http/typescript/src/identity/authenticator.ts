@@ -60,7 +60,15 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
 export function identityAuthenticator(service: IdentityService): Authenticator {
   const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
     if (extractCredential(ctx.headers, service.cookieName).outcome === 'none') return null;
-    return principalOf(await service.authenticate({ method: ctx.method, host: requestHost(ctx.raw), headers: ctx.headers }));
+    const clientIp = ctx.clientIp ?? ctx.remoteAddress;
+    return principalOf(
+      await service.authenticate({
+        method: ctx.method,
+        host: requestHost(ctx.raw),
+        headers: ctx.headers,
+        ...(clientIp !== undefined ? { clientIp } : {}),
+      })
+    );
   };
   return Object.assign(authenticate, { readsAuthorization: true });
 }

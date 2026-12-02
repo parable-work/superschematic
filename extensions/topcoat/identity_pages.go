@@ -17,10 +17,18 @@ type identityPagesModel struct {
 	// pages.identity.signUp asks for it, or the API's
 	// @userSessions({ register: true }) opens registration itself.
 	SignUp bool
-	// SignIn, Register and ChangePassword are the rate limits the pages
-	// that sign in, sign up and change a password meet: the login,
-	// register and changePassword routes' (D50).
-	SignIn, Register, ChangePassword identityLimit
+	// APIKeys reports whether the account page serves API key create,
+	// list, rotate and revoke controls: the API declares
+	// @userSessions({ apiKeys: true }).
+	APIKeys bool
+	// AdminAPIKeys reports whether each user's administration page lists
+	// and revokes that user's API keys: the API declares
+	// @userAdministration({ apiKeys: true }).
+	AdminAPIKeys bool
+	// SignIn, Register, ChangePassword, CreateAPIKey and RotateAPIKey are
+	// the rate limits the pages meet: the login, register, changePassword,
+	// createApiKey and rotateApiKey routes' (D50, D114).
+	SignIn, Register, ChangePassword, CreateAPIKey, RotateAPIKey identityLimit
 }
 
 // identityLimit is the rate limit of a page that takes a password, whose
@@ -74,10 +82,14 @@ func identityPagesOf(c registry.GenerateContext, api *registry.RustAPI, cfg Conf
 		}
 	}
 	m := &identityPagesModel{
-		SignUp:         cfg.PagesSignUp() || registers(api),
+		SignUp:         cfg.PagesSignUp() || hasIdentityOp(api, ir.IdentityOpRegister),
+		APIKeys:        hasIdentityOp(api, ir.IdentityOpCreateAPIKey) || hasIdentityOp(api, ir.IdentityOpRotateAPIKey),
+		AdminAPIKeys:   hasIdentityOp(api, ir.IdentityOpListUserAPIKeys),
 		SignIn:         limitOf(api, ir.IdentityOpLogin, "signIn", prefix+"/sign-in", ir.IdentityLoginRateLimit),
 		Register:       limitOf(api, ir.IdentityOpRegister, "signUp", prefix+"/sign-up", ir.IdentityRegisterRateLimit),
 		ChangePassword: limitOf(api, ir.IdentityOpChangePassword, "changePassword", prefix+"/account", ir.IdentityChangePasswordRateLimit),
+		CreateAPIKey:   limitOf(api, ir.IdentityOpCreateAPIKey, "createApiKey", prefix+"/account/keys", ir.IdentityCreateAPIKeyRateLimit),
+		RotateAPIKey:   limitOf(api, ir.IdentityOpRotateAPIKey, "rotateApiKey", prefix+"/account/keys/rotate", ir.IdentityRotateAPIKeyRateLimit),
 	}
 	if !m.SignUp {
 		c.Logf("  - topcoat: no sign-up page under %s: neither pages.identity.signUp nor the API's @userSessions({ register: true }) opens registration\n", prefix)
@@ -97,11 +109,10 @@ func limitOf(api *registry.RustAPI, operation, name, path string, rate int) iden
 	return identityLimit{Name: name, Path: path, Rate: rate}
 }
 
-// registers reports whether the API serves the user model's register
-// route, @userSessions({ register: true }).
-func registers(api *registry.RustAPI) bool {
+// hasIdentityOp reports whether the API serves the user model's operation.
+func hasIdentityOp(api *registry.RustAPI, operation string) bool {
 	for _, e := range api.IdentityEndpoints {
-		if e.IdentityOperation == ir.IdentityOpRegister {
+		if e.IdentityOperation == operation {
 			return true
 		}
 	}

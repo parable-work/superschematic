@@ -329,7 +329,11 @@ func TestStoreWithoutAPIKeys(t *testing.T) {
 			_, err := s.CreateAPIKey(ctx, identity.NewAPIKeyRow{UserID: alice.ID, Name: "ci", TokenHash: hashOf(1), CreatedAt: at(0), ExpiresAt: at(time.Hour)})
 			return err
 		}(),
-		"ListAPIKeys":  func() error { _, err := s.ListAPIKeys(ctx, alice.ID); return err }(),
+		"ListAPIKeys": func() error { _, err := s.ListAPIKeys(ctx, alice.ID); return err }(),
+		"RotateAPIKey": func() error {
+			_, err := s.RotateAPIKey(ctx, alice.ID, missingKey, hashOf(2), "hint", at(0))
+			return err
+		}(),
 		"RevokeAPIKey": s.RevokeAPIKey(ctx, alice.ID, missingKey, at(0)),
 		"TouchAPIKey":  s.TouchAPIKey(ctx, missingKey, at(0), at(0)),
 	} {
@@ -356,9 +360,20 @@ func TestDescriptorAPIKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	if k := d.APIKey; k == nil || k.Table != "user_api_key" || k.Columns.ID != "id" || k.Columns.User != "user_id" || k.Columns.Name != "name" ||
-		k.Columns.TokenHash != "token_hash" || k.Columns.Permissions != "permissions" || k.Columns.CreatedAt != "created_at" ||
-		k.Columns.ExpiresAt != "expires_at" || k.Columns.LastUsedAt != "last_used_at" || k.Columns.RevokedAt != "revoked_at" {
+		k.Columns.TokenHash != "token_hash" || k.Columns.TokenHint != "token_hint" || k.Columns.Permissions != "permissions" ||
+		k.Columns.AllowedOrigins != "allowed_origins" || k.Columns.AllowedAddresses != "allowed_addresses" ||
+		k.Columns.CreatedAt != "created_at" || k.Columns.ExpiresAt != "expires_at" || k.Columns.LastUsedAt != "last_used_at" || k.Columns.RevokedAt != "revoked_at" {
 		t.Errorf("the fixture's apiKey reads as %+v", k)
+	}
+	// Optional v1 columns may be omitted for backward compatibility.
+	legacy, err := identity.ParseDescriptor(descriptorJSON(t, func(d map[string]any) {
+		cols := d["apiKey"].(map[string]any)["columns"].(map[string]any)
+		delete(cols, "tokenHint")
+		delete(cols, "allowedOrigins")
+		delete(cols, "allowedAddresses")
+	}))
+	if err != nil || legacy.APIKey == nil || legacy.APIKey.Columns.TokenHint != "" || legacy.APIKey.Columns.AllowedOrigins != "" || legacy.APIKey.Columns.AllowedAddresses != "" {
+		t.Errorf("legacy descriptor without optional apiKey columns = %+v, %v", legacy.APIKey, err)
 	}
 	if d, err := identity.ParseDescriptor(withoutAPIKeys(t)); err != nil || d.APIKey != nil {
 		t.Errorf("a descriptor without apiKey reads as %+v, %v", d.APIKey, err)
@@ -371,6 +386,7 @@ func TestDescriptorAPIKey(t *testing.T) {
 	}{
 		"an empty table":             {func(d map[string]any) { apiKey(d)["table"] = "" }, "apiKey.table is empty"},
 		"an empty column":            {func(d map[string]any) { columns(d)["tokenHash"] = "" }, "apiKey.columns.tokenHash is empty"},
+		"an empty optional column":   {func(d map[string]any) { columns(d)["tokenHint"] = "" }, "apiKey.columns.tokenHint is empty"},
 		"a column left out":          {func(d map[string]any) { delete(columns(d), "lastUsedAt") }, "apiKey.columns.lastUsedAt is empty"},
 		"a NUL in a name":            {func(d map[string]any) { columns(d)["permissions"] = "per\x00missions" }, "apiKey.columns.permissions holds a NUL"},
 		"an unknown member":          {func(d map[string]any) { apiKey(d)["type"] = "UserApiKey" }, "unknown field"},
@@ -454,10 +470,11 @@ func TestAPIKeyCreateAndList(t *testing.T) {
 
 		created := h.createKey(member, map[string]any{"name": "  ci runner \n"})
 		token, id := created["token"].(string), created["id"].(string)
+		hint := identity.APIKeyHint(token)
 		// A key with every permission has no permissions member, and one
 		// never used no lastUsedAt.
-		shown := map[string]any{"id": id, "name": "ci runner", "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"}
-		if want := map[string]any{"id": id, "name": "ci runner", "createdAt": shown["createdAt"], "expiresAt": shown["expiresAt"], "token": token}; !equalJSON(created, want) {
+		shown := map[string]any{"id": id, "name": "ci runner", "tokenHint": hint, "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"}
+		if want := map[string]any{"id": id, "name": "ci runner", "tokenHint": hint, "createdAt": shown["createdAt"], "expiresAt": shown["expiresAt"], "token": token}; !equalJSON(created, want) {
 			t.Errorf("createApiKey = %v, want %v", created, want)
 		}
 		if id == "" || strings.Contains(id, "-") {
@@ -861,6 +878,7 @@ func TestAPIKeyDoesNotActOnItsOwnAccount(t *testing.T) {
 		}{
 			{"POST", "/auth/keys", map[string]any{"name": "minted"}},
 			{"GET", "/auth/keys", nil},
+			{"POST", "/auth/keys/" + first["id"].(string) + "/rotate", nil},
 			{"DELETE", "/auth/keys/" + first["id"].(string), nil},
 			{"POST", "/auth/logout", nil},
 			{"POST", "/auth/password", map[string]any{"current": userPassword, "password": "a new password"}},
@@ -919,8 +937,8 @@ func TestAPIKeyAdministration(t *testing.T) {
 		list := h.do("GET", keys, nil, admin...)
 		h.expect(list, 200, "")
 		want := []any{
-			map[string]any{"id": two["id"], "name": "two", "createdAt": "2026-10-08T12:01:00Z", "expiresAt": "2027-10-08T12:01:00Z"},
-			map[string]any{"id": one["id"], "name": "one", "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"},
+			map[string]any{"id": two["id"], "name": "two", "tokenHint": two["tokenHint"], "createdAt": "2026-10-08T12:01:00Z", "expiresAt": "2027-10-08T12:01:00Z"},
+			map[string]any{"id": one["id"], "name": "one", "tokenHint": one["tokenHint"], "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"},
 		}
 		if !equalJSON(list.list(), want) {
 			t.Errorf("listUserApiKeys = %v, want %v", list.list(), want)
@@ -1004,6 +1022,7 @@ func TestAPIKeysWithoutTheTable(t *testing.T) {
 				{"POST", "/auth/keys", map[string]any{"name": "ci"}, member},
 				{"POST", "/auth/keys", map[string]any{"name": ""}, member},
 				{"GET", "/auth/keys", nil, member},
+				{"POST", "/auth/keys/" + missingKey + "/rotate", nil, member},
 				{"DELETE", "/auth/keys/" + missingKey, nil, member},
 				{"GET", user + "/keys", nil, admin},
 				{"GET", "/auth/admin/users/" + missingKey + "/keys", nil, admin},
@@ -1041,7 +1060,7 @@ func TestAPIKeyRoutesAreOptIn(t *testing.T) {
 		return out
 	}
 	sessions, administration := &ir.UserSessionsConfig{Register: true}, &ir.UserAdministrationConfig{}
-	own := []string{"POST /auth/keys", "GET /auth/keys", "DELETE /auth/keys/{id}"}
+	own := []string{"POST /auth/keys", "GET /auth/keys", "POST /auth/keys/{id}/rotate", "DELETE /auth/keys/{id}"}
 	users := []string{"GET /auth/admin/users/{id}/keys", "DELETE /auth/admin/users/{id}/keys/{keyId}"}
 
 	if h.svc.APIKeys() || h.svc.APIKeyAdministration() {
@@ -1114,13 +1133,13 @@ func TestAPIKeyRoutesAreOptIn(t *testing.T) {
 	}
 	// The routes follow each set's path, and login: false leaves them.
 	got := paths(both.Routes(&ir.UserSessionsConfig{Path: "account", NoLogin: true}, &ir.UserAdministrationConfig{Path: "/manage/"}))
-	want := []string{"POST /account/keys", "GET /account/keys", "DELETE /account/keys/{id}", "GET /manage/users/{id}/keys", "DELETE /manage/users/{id}/keys/{keyId}"}
+	want := []string{"POST /account/keys", "GET /account/keys", "POST /account/keys/{id}/rotate", "DELETE /account/keys/{id}", "GET /manage/users/{id}/keys", "DELETE /manage/users/{id}/keys/{keyId}"}
 	if !slices.Equal(got, want) {
 		t.Errorf("under the sets' paths the routes hold %v, want %v", got, want)
 	}
 
 	for _, op := range identity.Operations {
-		isKey := slices.Contains([]string{identity.OpCreateAPIKey, identity.OpListAPIKeys, identity.OpRevokeAPIKey, identity.OpListUserAPIKeys, identity.OpRevokeUserAPIKey}, op.Name)
+		isKey := slices.Contains([]string{identity.OpCreateAPIKey, identity.OpListAPIKeys, identity.OpRotateAPIKey, identity.OpRevokeAPIKey, identity.OpListUserAPIKeys, identity.OpRevokeUserAPIKey}, op.Name)
 		if op.APIKeys != isKey {
 			t.Errorf("operation %s has APIKeys %v", op.Name, op.APIKeys)
 		}
@@ -1249,4 +1268,184 @@ func TestNarrowRoles(t *testing.T) {
 	if roles[0].Permissions[0] != "orders" {
 		t.Error("NarrowRoles rewrote the roles it was given")
 	}
+}
+
+// TestAPIKeyRotate: rotating a live key atomically replaces its token hash and
+// hint in place, invalidates the old token immediately, keeps metadata and
+// bindings intact, and refuses unauthenticated, API-key, cross-origin cookie,
+// missing, other-user, revoked, and expired keys.
+func TestAPIKeyRotate(t *testing.T) {
+	eachKeyHarness(t, testConfig, func(t *testing.T, h *harness) {
+		member := bearer(h.login("member@example.com", userPassword))
+		admin := bearer(h.login("admin@example.com", adminPassword))
+		created := h.createKey(member, map[string]any{
+			"name":             "deploy",
+			"expiresInSeconds": 3600,
+			"allowedOrigins":   []string{"https://app.example.com"},
+			"allowedAddresses": []string{"203.0.113.0/24"},
+		})
+		id := created["id"].(string)
+		oldToken := created["token"].(string)
+		oldHint := created["tokenHint"].(string)
+		if oldHint != identity.APIKeyHint(oldToken) || len(oldHint) != identity.APIKeyHintLength {
+			t.Fatalf("unexpected initial hint %q for %q", oldHint, oldToken)
+		}
+
+		// Use old key with matching origin + IP so lastUsedAt is recorded.
+		h.clock.Advance(time.Minute)
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+oldToken, "Origin", "https://app.example.com", "X-Forwarded-For", "203.0.113.42"), 200, "")
+
+		// Unauthenticated rotate is 401.
+		h.expect(h.do("POST", "/auth/keys/"+id+"/rotate", nil), 401, identity.CodeUnauthorized)
+
+		// Rotating with a cookie from an untrusted cross-origin is 403 cross_origin.
+		cookieLogin := h.do("POST", "/auth/login", map[string]any{"login": "member@example.com", "password": userPassword, "session": "cookie"})
+		h.expect(cookieLogin, 200, "")
+		cookiePair := cookieLogin.cookies[0].Name + "=" + cookieLogin.cookies[0].Value
+		h.expect(h.do("POST", "/auth/keys/"+id+"/rotate", nil, "Cookie", cookiePair, "Origin", "https://evil.example.com", "Sec-Fetch-Site", "cross-site"), 403, identity.CodeCrossOrigin)
+
+		// Rotate succeeds with a session.
+		rot := h.do("POST", "/auth/keys/"+id+"/rotate", nil, member...)
+		h.expect(rot, 200, "")
+		newToken := rot.data()["token"].(string)
+		newHint := rot.data()["tokenHint"].(string)
+		if newToken == oldToken || !strings.HasPrefix(newToken, identity.APIKeyPrefix) || len(newToken) != identity.APIKeyLength {
+			t.Fatalf("rotated token invalid: old=%q new=%q", oldToken, newToken)
+		}
+		if newHint != identity.APIKeyHint(newToken) {
+			t.Errorf("rotated tokenHint = %q, want %q", newHint, identity.APIKeyHint(newToken))
+		}
+		if rot.data()["id"] != id || rot.data()["name"] != "deploy" || rot.data()["createdAt"] != created["createdAt"] || rot.data()["expiresAt"] != created["expiresAt"] {
+			t.Errorf("rotate changed key metadata: got %v, want id=%s created=%v expires=%v", rot.data(), id, created["createdAt"], created["expiresAt"])
+		}
+		if !equalJSON(rot.data()["allowedOrigins"], []any{"https://app.example.com"}) || !equalJSON(rot.data()["allowedAddresses"], []any{"203.0.113.0/24"}) {
+			t.Errorf("rotate dropped bindings: %v", rot.data())
+		}
+
+		// Old token no longer authenticates; new token does, and list shows new hint + preserved lastUsedAt.
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+oldToken, "Origin", "https://app.example.com", "X-Forwarded-For", "203.0.113.42"), 401, identity.CodeUnauthorized)
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+newToken, "Origin", "https://app.example.com", "X-Forwarded-For", "203.0.113.42"), 200, "")
+		listed := h.do("GET", "/auth/keys", nil, member...).list()
+		if len(listed) != 1 || listed[0].(map[string]any)["tokenHint"] != newHint || listed[0].(map[string]any)["lastUsedAt"] != "2026-10-08T12:01:00Z" {
+			t.Errorf("listApiKeys after rotate = %v", listed)
+		}
+
+		// Rotating another user's key, unknown key, invalid id, revoked key, or expired key is 404.
+		adminsOwn := h.createKey(admin, map[string]any{"name": "admin-key"})
+		revoked := h.createKey(member, map[string]any{"name": "revoked"})
+		h.expectTrue(h.do("DELETE", "/auth/keys/"+revoked["id"].(string), nil, member...))
+		expiring := h.createKey(member, map[string]any{"name": "short", "expiresInSeconds": 30})
+		h.clock.Advance(30 * time.Second)
+		for name, keyID := range map[string]string{
+			"another user's key": adminsOwn["id"].(string),
+			"missing key":        missingKey,
+			"invalid id":         "not-a-key",
+			"revoked key":        revoked["id"].(string),
+			"expired key":        expiring["id"].(string),
+		} {
+			r := h.do("POST", "/auth/keys/"+keyID+"/rotate", nil, member...)
+			if r.status != 404 || r.code() != identity.CodeNotFound || r.body["detail"] != "API key not found" {
+				t.Errorf("rotating %s: %d %q %v, want 404 not_found", name, r.status, r.code(), r.body["detail"])
+			}
+		}
+	})
+}
+
+// TestAPIKeyBindings: allowedOrigins and allowedAddresses are validated on
+// createApiKey and enforced on every request authenticated with the key.
+func TestAPIKeyBindings(t *testing.T) {
+	eachKeyHarness(t, testConfig, func(t *testing.T, h *harness) {
+		member := bearer(h.login("member@example.com", userPassword))
+		post := func(body any) reply { return h.do("POST", "/auth/keys", body, member...) }
+
+		// Validation errors.
+		h.expectField(post(map[string]any{"name": "x", "allowedOrigins": []string{}}), "allowedOrigins", "listMin")
+		h.expectField(post(map[string]any{"name": "x", "allowedAddresses": []string{}}), "allowedAddresses", "listMin")
+		manyOrigins := make([]string, identity.APIKeyMaxAllowedOrigins+1)
+		manyAddrs := make([]string, identity.APIKeyMaxAllowedAddresses+1)
+		for i := range manyOrigins {
+			manyOrigins[i] = fmt.Sprintf("https://app%d.example.com", i)
+			manyAddrs[i] = fmt.Sprintf("10.0.0.%d", i%256)
+		}
+		h.expectField(post(map[string]any{"name": "x", "allowedOrigins": manyOrigins}), "allowedOrigins", "listMax")
+		h.expectField(post(map[string]any{"name": "x", "allowedAddresses": manyAddrs}), "allowedAddresses", "listMax")
+
+		for _, badOrigin := range []string{"", "example.com", "https://app.example.com/", "https://app.example.com/path", "https://user@app.example.com", "https://app.example.com?q=1"} {
+			h.expectField(post(map[string]any{"name": "x", "allowedOrigins": []string{badOrigin}}), "allowedOrigins", "origin")
+		}
+		for _, badAddr := range []string{"", "not-an-ip", "203.0.113.1:8080", "203.0.113.0/33", "2001:db8::/129", "fe80::1%eth0", " 10.0.0.1", "01.2.3.4"} {
+			h.expectField(post(map[string]any{"name": "x", "allowedAddresses": []string{badAddr}}), "allowedAddresses", "address")
+		}
+
+		// Origin-bound key (deduplicates origins).
+		originKey := h.createKey(member, map[string]any{
+			"name":           "browser",
+			"allowedOrigins": []string{"https://app.example.com", "http://localhost:5173", "https://app.example.com"},
+		})
+		if !equalJSON(originKey["allowedOrigins"], []any{"https://app.example.com", "http://localhost:5173"}) {
+			t.Fatalf("allowedOrigins = %v", originKey["allowedOrigins"])
+		}
+		oToken := originKey["token"].(string)
+		h.clock.Advance(time.Minute)
+		// Missing Origin or wrong Origin is refused 401 and does not touch lastUsedAt.
+		h.expect(h.do("GET", "/auth/me", nil, bearer(oToken)...), 401, identity.CodeUnauthorized)
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+oToken, "Origin", "https://other.example.com"), 401, identity.CodeUnauthorized)
+		if _, err := h.svc.AuthenticateToken(context.Background(), oToken, identity.TransportBearer); err == nil {
+			t.Error("AuthenticateToken without request context accepted an origin-bound key")
+		}
+		if got := h.do("GET", "/auth/keys", nil, member...).list()[0].(map[string]any)["lastUsedAt"]; got != nil {
+			t.Errorf("rejected origin touched lastUsedAt: %v", got)
+		}
+		// Matching Origin succeeds.
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+oToken, "Origin", "https://app.example.com"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+oToken, "Origin", "http://localhost:5173"), 200, "")
+
+		// Address-bound key (IPv4, IPv4 CIDR, IPv6, IPv6 CIDR).
+		addrKey := h.createKey(member, map[string]any{
+			"name":             "egress",
+			"allowedAddresses": []string{"203.0.113.10", "198.51.100.0/24", "2001:db8::1", "2001:db8:abcd::/48"},
+		})
+		aToken := addrKey["token"].(string)
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Forwarded-For", "203.0.113.10"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Forwarded-For", "198.51.100.99, 10.0.0.1"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Real-IP", "::ffff:198.51.100.42"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Real-IP", "2001:db8::1"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Forwarded-For", "2001:db8:abcd:1234::5"), 200, "")
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Forwarded-For", "203.0.113.11"), 401, identity.CodeUnauthorized)
+		h.expect(h.do("GET", "/auth/me", nil, "Authorization", "Bearer "+aToken, "X-Forwarded-For", "2001:db8:ffff::1"), 401, identity.CodeUnauthorized)
+		// httptest.NewRequest sets RemoteAddr=192.0.2.1:1234 which is not in allowedAddresses.
+		h.expect(h.do("GET", "/auth/me", nil, bearer(aToken)...), 401, identity.CodeUnauthorized)
+		if _, err := h.svc.AuthenticateToken(context.Background(), aToken, identity.TransportBearer); err == nil {
+			t.Error("AuthenticateToken without request context accepted an address-bound key")
+		}
+	})
+}
+
+// TestLegacyDescriptorAPIKeyCompatibility: a v1 descriptor omitting the
+// optional tokenHint, allowedOrigins, and allowedAddresses columns still
+// creates, lists, rotates, and authenticates unbound API keys, and refuses
+// bound keys cleanly.
+func TestLegacyDescriptorAPIKeyCompatibility(t *testing.T) {
+	db := testDB{dialect: identity.SQLite, db: openSQLite(t)}
+	legacyDesc := descriptorJSON(t, func(d map[string]any) {
+		cols := d["apiKey"].(map[string]any)["columns"].(map[string]any)
+		delete(cols, "tokenHint")
+		delete(cols, "allowedOrigins")
+		delete(cols, "allowedAddresses")
+	})
+	h := newHarnessOver(t, db, legacyDesc, testConfig, true, identity.WithAPIKeys())
+	member := bearer(h.login("member@example.com", userPassword))
+
+	created := h.createKey(member, map[string]any{"name": "legacy"})
+	if _, has := created["tokenHint"]; has {
+		t.Errorf("legacy descriptor returned tokenHint: %v", created)
+	}
+	h.expect(h.do("GET", "/auth/me", nil, keyOf(created)...), 200, "")
+	rotated := h.do("POST", "/auth/keys/"+created["id"].(string)+"/rotate", nil, member...)
+	h.expect(rotated, 200, "")
+	h.expect(h.do("GET", "/auth/me", nil, keyOf(created)...), 401, identity.CodeUnauthorized)
+	h.expect(h.do("GET", "/auth/me", nil, keyOf(rotated.data())...), 200, "")
+
+	bound := h.do("POST", "/auth/keys", map[string]any{"name": "bound", "allowedOrigins": []string{"https://app.example.com"}}, member...)
+	h.expect(bound, 404, identity.CodeNotFound)
 }

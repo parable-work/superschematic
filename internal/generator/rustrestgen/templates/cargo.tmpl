@@ -55,9 +55,15 @@ tracing = { version = "{{ tracingVersion }}", default-features = false, features
 {{ .Name }} = { path = "{{ .Path }}"{{ $.DependencyFeatures .Name }} }
 {{- end }}
 {{- if .HasGraphOperations }}
+{{- if eq .DatabaseDialect "sqlite" }}
+# The version graph's engine (D138), whose SQLite adapter src/graphs.rs
+# binds to the API's SQLite file.
+{{ .VersionGraphCrate }} = { path = "{{ .VersionGraphDepPath }}", features = ["sqlite"] }
+{{- else }}
 # The version graph's engine (D138), whose Postgres client src/graphs.rs
 # binds to the API's pool.
 {{ .VersionGraphCrate }} = { path = "{{ .VersionGraphDepPath }}" }
+{{- end }}
 {{- end }}
 {{- with .Providers }}
 {{- range .Crates }}

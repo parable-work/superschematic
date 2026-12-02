@@ -73,6 +73,7 @@ fn outcome<T>(result: &Result<T, StoreError>) -> &'static str {
         Err(StoreError::RoleNameTaken) => "role name taken",
         Err(StoreError::NoRoles) => "no roles",
         Err(StoreError::NoApiKeys) => "no API keys",
+        Err(StoreError::NoApiKeyBindings) => "no API key bindings",
         Err(StoreError::InvalidLogin { .. }) => "invalid login",
         Err(StoreError::InvalidName { .. }) => "invalid name",
         Err(_) => "failed",
@@ -535,7 +536,10 @@ fn new_key(
         user_id: user.id.clone(),
         name: name.to_owned(),
         token_hash: hash.to_owned(),
+        token_hint: None,
         permissions: permissions.map(strings),
+        allowed_origins: None,
+        allowed_addresses: None,
         created_at: created,
         expires_at: created + HOUR,
     }
@@ -604,7 +608,10 @@ async fn api_keys(db: &TestDb, s: &SqlStore) {
         id: all.id.clone(),
         user_id: alice.id.clone(),
         name: "ci".to_owned(),
+        token_hint: None,
         permissions: None,
+        allowed_origins: None,
+        allowed_addresses: None,
         created_at: minutes(0),
         expires_at: minutes(60),
         last_used_at: None,
@@ -639,9 +646,97 @@ async fn api_keys(db: &TestDb, s: &SqlStore) {
     key_touches(s, &all).await;
     let bobs = key_lists(s, &alice, &bob).await;
     let some = find_api_key(s, &hash_of(2)).await.api_key;
+    key_rotation_and_bindings(s, &alice, &bob).await;
     key_revocations(s, &alice, &all, &some, &bobs).await;
     key_disabling(s, &alice).await;
     key_users(db, s).await;
+}
+
+/// Hint, bindings and in-place rotation keep metadata intact and refuse
+/// missing, other-user, revoked or expired rows.
+async fn key_rotation_and_bindings(s: &SqlStore, alice: &User, bob: &User) {
+    let mut row = new_key(
+        alice,
+        "bound",
+        &hash_of(70),
+        Some(&["orders.read"]),
+        minutes(4),
+    );
+    row.token_hint = Some("1a2b".to_owned());
+    row.allowed_origins = Some(strings(&["https://app.example.com"]));
+    row.allowed_addresses = Some(strings(&["192.0.2.0/24", "2001:db8::/32"]));
+    let created = s.create_api_key(row).await.unwrap();
+    assert_eq!(created.token_hint.as_deref(), Some("1a2b"));
+    assert_eq!(
+        created.allowed_origins,
+        Some(strings(&["https://app.example.com"]))
+    );
+    assert_eq!(
+        created.allowed_addresses,
+        Some(strings(&["192.0.2.0/24", "2001:db8::/32"]))
+    );
+
+    let rotated = s
+        .rotate_api_key(
+            &alice.id,
+            &created.id,
+            &hash_of(71),
+            Some("9z8y"),
+            minutes(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rotated.id, created.id);
+    assert_eq!(rotated.token_hint.as_deref(), Some("9z8y"));
+    assert_eq!(rotated.allowed_origins, created.allowed_origins);
+    assert_eq!(rotated.allowed_addresses, created.allowed_addresses);
+    assert_eq!(outcome(&s.find_api_key(&hash_of(70)).await), "not found");
+    assert_eq!(
+        find_api_key(s, &hash_of(71))
+            .await
+            .api_key
+            .token_hint
+            .as_deref(),
+        Some("9z8y")
+    );
+
+    // Another user or an expired instant is refused with NotFound.
+    assert_eq!(
+        outcome(
+            &s.rotate_api_key(&bob.id, &created.id, &hash_of(72), Some("0000"), minutes(6))
+                .await
+        ),
+        "not found"
+    );
+    assert_eq!(
+        outcome(
+            &s.rotate_api_key(
+                &alice.id,
+                &created.id,
+                &hash_of(72),
+                Some("0000"),
+                minutes(65)
+            )
+            .await
+        ),
+        "not found"
+    );
+    s.revoke_api_key(&alice.id, &created.id, minutes(7))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome(
+            &s.rotate_api_key(
+                &alice.id,
+                &created.id,
+                &hash_of(72),
+                Some("0000"),
+                minutes(8)
+            )
+            .await
+        ),
+        "not found"
+    );
 }
 
 /// Permissions are kept in order; null is all, and an empty list none.
@@ -896,6 +991,12 @@ async fn without_an_api_key_table() {
             "revoke_api_key",
             s.revoke_api_key(&alice.id, MISSING, at0).await,
         ),
+        (
+            "rotate_api_key",
+            s.rotate_api_key(&alice.id, MISSING, &hash_of(2), Some("abcd"), at0)
+                .await
+                .map(drop),
+        ),
         ("touch_api_key", s.touch_api_key(MISSING, at0, at0).await),
     ];
     for (name, result) in refused {
@@ -943,6 +1044,35 @@ fn the_descriptors_api_key() {
             "revoked_at"
         ]
     );
+    assert_eq!(
+        [
+            c.token_hint.as_deref(),
+            c.allowed_origins.as_deref(),
+            c.allowed_addresses.as_deref(),
+        ],
+        [
+            Some("token_hint"),
+            Some("allowed_origins"),
+            Some("allowed_addresses"),
+        ]
+    );
+    let legacy = Descriptor::parse(&descriptor(|d| {
+        let cols = d["apiKey"]["columns"].as_object_mut().unwrap();
+        cols.remove("tokenHint");
+        cols.remove("allowedOrigins");
+        cols.remove("allowedAddresses");
+    }))
+    .unwrap();
+    let legacy_cols = &legacy.api_key.unwrap().columns;
+    assert_eq!(
+        (
+            legacy_cols.token_hint.as_deref(),
+            legacy_cols.allowed_origins.as_deref(),
+            legacy_cols.allowed_addresses.as_deref(),
+        ),
+        (None, None, None),
+        "optional columns may be omitted in v1 descriptors"
+    );
     let before = Descriptor::parse(&without_api_keys()).unwrap();
     assert_eq!(before.api_key, None, "a descriptor without apiKey");
 
@@ -958,6 +1088,11 @@ fn the_descriptors_api_key() {
             "an empty column",
             descriptor(|d| d["apiKey"]["columns"]["tokenHash"] = Value::from("")),
             "apiKey.columns.tokenHash is empty",
+        ),
+        (
+            "an empty optional column",
+            descriptor(|d| d["apiKey"]["columns"]["tokenHint"] = Value::from("")),
+            "apiKey.columns.tokenHint is empty",
         ),
         (
             "a column left out",

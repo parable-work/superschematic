@@ -83,15 +83,18 @@ type DescriptorCredential struct {
 type DescriptorAPIKey struct {
 	Table   string `json:"table"`
 	Columns struct {
-		ID          string `json:"id"`
-		User        string `json:"user"`
-		Name        string `json:"name"`
-		TokenHash   string `json:"tokenHash"`
-		Permissions string `json:"permissions"`
-		CreatedAt   string `json:"createdAt"`
-		ExpiresAt   string `json:"expiresAt"`
-		LastUsedAt  string `json:"lastUsedAt"`
-		RevokedAt   string `json:"revokedAt"`
+		ID               string `json:"id"`
+		User             string `json:"user"`
+		Name             string `json:"name"`
+		TokenHash        string `json:"tokenHash"`
+		TokenHint        string `json:"tokenHint,omitempty"`
+		Permissions      string `json:"permissions"`
+		AllowedOrigins   string `json:"allowedOrigins,omitempty"`
+		AllowedAddresses string `json:"allowedAddresses,omitempty"`
+		CreatedAt        string `json:"createdAt"`
+		ExpiresAt        string `json:"expiresAt"`
+		LastUsedAt       string `json:"lastUsedAt"`
+		RevokedAt        string `json:"revokedAt"`
 	} `json:"columns"`
 }
 
@@ -263,6 +266,16 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["apiKey.columns.name"], names["apiKey.columns.tokenHash"], names["apiKey.columns.permissions"] = k.Columns.Name, k.Columns.TokenHash, k.Columns.Permissions
 		names["apiKey.columns.createdAt"], names["apiKey.columns.expiresAt"] = k.Columns.CreatedAt, k.Columns.ExpiresAt
 		names["apiKey.columns.lastUsedAt"], names["apiKey.columns.revokedAt"] = k.Columns.LastUsedAt, k.Columns.RevokedAt
+		present := rawAPIKeyColumnKeys(data)
+		if present["tokenHint"] || k.Columns.TokenHint != "" {
+			names["apiKey.columns.tokenHint"] = k.Columns.TokenHint
+		}
+		if present["allowedOrigins"] || k.Columns.AllowedOrigins != "" {
+			names["apiKey.columns.allowedOrigins"] = k.Columns.AllowedOrigins
+		}
+		if present["allowedAddresses"] || k.Columns.AllowedAddresses != "" {
+			names["apiKey.columns.allowedAddresses"] = k.Columns.AllowedAddresses
+		}
 	}
 	if o := d.OAuth; o != nil {
 		o.names(names)
@@ -292,4 +305,23 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		}
 	}
 	return d, nil
+}
+
+// rawAPIKeyColumnKeys reports which keys appear explicitly in apiKey.columns,
+// so optional v1 columns (tokenHint, allowedOrigins, allowedAddresses) can be
+// omitted by older descriptors while still rejecting an explicit empty string.
+func rawAPIKeyColumnKeys(data []byte) map[string]bool {
+	var raw struct {
+		APIKey *struct {
+			Columns map[string]json.RawMessage `json:"columns"`
+		} `json:"apiKey"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.APIKey == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(raw.APIKey.Columns))
+	for k := range raw.APIKey.Columns {
+		present[k] = true
+	}
+	return present
 }

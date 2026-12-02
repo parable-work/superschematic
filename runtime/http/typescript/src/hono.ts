@@ -330,7 +330,8 @@ async function admit(ctx: RequestContext, limitPerMinute: number, options: Route
  * Retry-After.
  */
 async function admitPrincipal(ctx: RequestContext, limitPerMinute: number, store: PrincipalRateLimitStore): Promise<void> {
-  const principal = ctx.principal?.subject;
+  const credential = ctx.principal?.credential;
+  const principal = credential?.kind === 'apiKey' && credential.id ? `key:${credential.id}` : ctx.principal?.subject;
   if (!principal) {
     throw new HttpProblem(400, 'This operation is limited per principal and the request names none', { code: 'rate_limit_principal_missing' });
   }

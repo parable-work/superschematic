@@ -127,8 +127,34 @@
           "origin": "identity"
         },
         {
+          "name": "tokenHint",
+          "comment": "The trailing characters of the key's token, for display.",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "identity"
+        },
+        {
           "name": "permissions",
           "comment": "The permissions the key was made with, each held while its user holds it; absent for a key that holds every permission of its user.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedOrigins",
+          "comment": "HTTP origins allowed to use the key; absent for any origin.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedAddresses",
+          "comment": "Client IP addresses or CIDRs allowed to use the key; absent for any address.",
           "typeRef": {
             "name": "string",
             "isArray": true
@@ -215,7 +241,7 @@
     "CreateApiKeyInput": {
       "name": "CreateApiKeyInput",
       "owner": "fixture-user-routes-api",
-      "comment": "What createApiKey takes: the key's name, how long it lives, and the subset of the caller's permissions it holds.",
+      "comment": "What createApiKey takes: the key's name, how long it lives, the subset of the caller's permissions it holds, and optional origin and address bindings.",
       "role": "APIInput",
       "fields": [
         {
@@ -240,6 +266,24 @@
         {
           "name": "permissions",
           "comment": "The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedOrigins",
+          "comment": "HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedAddresses",
+          "comment": "Client IP addresses or CIDRs allowed to use the key; any address when absent.",
           "typeRef": {
             "name": "string",
             "isArray": true
@@ -309,8 +353,34 @@
           "origin": "identity"
         },
         {
+          "name": "tokenHint",
+          "comment": "The trailing characters of the key's token, for display.",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "identity"
+        },
+        {
           "name": "permissions",
           "comment": "The permissions the key was made with, each held while its user holds it; absent for a key that holds every permission of its user.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedOrigins",
+          "comment": "HTTP origins allowed to use the key; absent for any origin.",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "allowedAddresses",
+          "comment": "Client IP addresses or CIDRs allowed to use the key; absent for any address.",
           "typeRef": {
             "name": "string",
             "isArray": true
@@ -1043,6 +1113,35 @@
           "identityOperation": "listApiKeys",
           "httpMethod": "GET",
           "restPath": "auth/keys",
+          "origin": "identity"
+        },
+        {
+          "name": "rotateApiKey",
+          "comment": "Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.",
+          "mcp": {
+            "hidden": true,
+            "hiddenReason": "It answers a credential, which an agent's context should not hold."
+          },
+          "typeRef": {
+            "name": "CreatedApiKey"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "identityOperation": "rotateApiKey",
+          "httpMethod": "POST",
+          "restPath": "auth/keys/{id}/rotate",
+          "middleware": {
+            "rateLimit": 10
+          },
           "origin": "identity"
         },
         {

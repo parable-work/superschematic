@@ -69,6 +69,21 @@ pub const ACCOUNT_REVOKE_API_KEY: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// account.rotateApiKey (`POST /api/auth/keys/{id}/rotate`), which the identity
+/// runtime serves (D50).
+pub const ACCOUNT_ROTATE_API_KEY: OperationInfo = OperationInfo {
+    namespace: "account",
+    name: "rotateApiKey",
+    method: "POST",
+    path: "/api/auth/keys/{id}/rotate",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: Some(10),
+    service: None,
+};
+
 /// account.login (`POST /api/auth/login`), which the identity
 /// runtime serves (D50).
 pub const ACCOUNT_LOGIN: OperationInfo = OperationInfo {
@@ -419,6 +434,7 @@ pub const ALL: &[OperationInfo] = &[
     ACCOUNT_LIST_API_KEYS,
     ACCOUNT_CREATE_API_KEY,
     ACCOUNT_REVOKE_API_KEY,
+    ACCOUNT_ROTATE_API_KEY,
     ACCOUNT_LOGIN,
     ACCOUNT_LOGOUT,
     ACCOUNT_ME,

@@ -95,11 +95,13 @@
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:506242df7020e39c128d7bfbefae02f64b8bdb4bd22ba655f92b5f20623bed7d",
+      "inputSchemaDigest": "sha256:0ea47bb4ef22ec27ee1e186abb5b096afb23c18d2a1b064fa05288617321cd1d",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "allowedAddresses": {"description":"Client IP addresses or CIDRs allowed to use the key; any address when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+          "allowedOrigins": {"description":"HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
           "expiresInSeconds": {"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
           "name": {"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},
           "permissions": {"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]}
@@ -386,6 +388,43 @@
       "returns": {
         "type": "boolean",
         "description": "A boolean value (true or false)"
+      }
+    },
+    {
+      "name": "account.rotateApiKey",
+      "operationId": "AccountRotateApiKeyHandler",
+      "title": "",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "It answers a credential, which an agent's context should not hold."
+      },
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)",
+      "namespace": "account",
+      "methodName": "rotate_api_key",
+      "httpMethod": "POST",
+      "httpPath": "/api/auth/keys/{id}/rotate",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "CreatedApiKey object"
       }
     },
     {

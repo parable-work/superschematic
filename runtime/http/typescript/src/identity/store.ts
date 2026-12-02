@@ -19,6 +19,8 @@ export type IdentityStoreErrorKind =
   | 'no_roles'
   /** The descriptor names no API key table (D114). */
   | 'no_api_keys'
+  /** The descriptor's API key table omits allowedOrigins or allowedAddresses columns. */
+  | 'no_api_key_bindings'
   /** The descriptor names no role proposal table (#625). */
   | 'no_role_proposals'
   /** The proposer attempted to approve their own role proposal (#625). */
@@ -123,11 +125,17 @@ export interface StoredApiKey {
   readonly id: string;
   readonly userId: string;
   readonly name: string;
+  /** Trailing display hint of the key's token; null when absent. */
+  readonly tokenHint: string | null;
   /**
    * The permissions the key was made with. Null means every permission its
    * user holds; a list, empty included, means the ones it names.
    */
   readonly permissions: readonly string[] | null;
+  /** HTTP origins allowed to use the key; null for any origin. */
+  readonly allowedOrigins: readonly string[] | null;
+  /** Client IPs or CIDRs allowed to use the key; null for any address. */
+  readonly allowedAddresses: readonly string[] | null;
   readonly createdAt: Date;
   readonly expiresAt: Date;
   readonly lastUsedAt: Date | null;
@@ -174,8 +182,14 @@ export interface NewApiKeyRow {
   readonly userId: string;
   readonly name: string;
   readonly tokenHash: string;
+  /** Optional display hint of the key's token. */
+  readonly tokenHint?: string | null;
   /** The permissions the key names, written as a role's are. Null writes null: every permission its user holds. */
   readonly permissions: readonly string[] | null;
+  /** Optional HTTP origins allowed to use the key. */
+  readonly allowedOrigins?: readonly string[] | null;
+  /** Optional client IPs or CIDRs allowed to use the key. */
+  readonly allowedAddresses?: readonly string[] | null;
   readonly createdAt: Date;
   readonly expiresAt: Date;
 }
@@ -263,6 +277,12 @@ export interface IdentityStore {
    * not_found.
    */
   revokeApiKey(userId: string, keyId: string, at: Date): Promise<void>;
+  /**
+   * Atomically replaces tokenHash and tokenHint on the user's live
+   * (non-revoked, non-expired at now) API key with keyId, returning the
+   * updated row or not_found.
+   */
+  rotateApiKey(userId: string, keyId: string, tokenHash: string, tokenHint: string | null, now: Date): Promise<StoredApiKey>;
 
   /**
    * The OAuth authorization server's storage (#695), over the same

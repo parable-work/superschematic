@@ -166,19 +166,25 @@ const (
 
 	// UserApiKey (D114): id; user, the User table; name, what its user
 	// calls it; tokenHash, a @unique Crypto.SHA256 of the key's token;
+	// tokenHint, nullable suffix of the key's token for display;
 	// permissions, a nullable list of strings, the subset of its user's
-	// permissions the key was made with, null for all of them; createdAt
-	// and expiresAt, Temporal.DateTime; lastUsedAt and revokedAt, nullable
+	// permissions the key was made with, null for all of them;
+	// allowedOrigins and allowedAddresses, nullable lists of strings
+	// binding the key to origins or IP/CIDR addresses; createdAt and
+	// expiresAt, Temporal.DateTime; lastUsedAt and revokedAt, nullable
 	// Temporal.DateTime; an index on user. Revocation is revokedAt, as a
 	// session's is.
-	IdentityAPIKeyUserField        = "user"
-	IdentityAPIKeyNameField        = "name"
-	IdentityAPIKeyTokenHashField   = "tokenHash"
-	IdentityAPIKeyPermissionsField = "permissions"
-	IdentityAPIKeyCreatedAtField   = "createdAt"
-	IdentityAPIKeyExpiresAtField   = "expiresAt"
-	IdentityAPIKeyLastUsedAtField  = "lastUsedAt"
-	IdentityAPIKeyRevokedAtField   = "revokedAt"
+	IdentityAPIKeyUserField             = "user"
+	IdentityAPIKeyNameField             = "name"
+	IdentityAPIKeyTokenHashField        = "tokenHash"
+	IdentityAPIKeyTokenHintField        = "tokenHint"
+	IdentityAPIKeyPermissionsField      = "permissions"
+	IdentityAPIKeyAllowedOriginsField   = "allowedOrigins"
+	IdentityAPIKeyAllowedAddressesField = "allowedAddresses"
+	IdentityAPIKeyCreatedAtField        = "createdAt"
+	IdentityAPIKeyExpiresAtField        = "expiresAt"
+	IdentityAPIKeyLastUsedAtField       = "lastUsedAt"
+	IdentityAPIKeyRevokedAtField        = "revokedAt"
 
 	// IdentityAPIKeyNameMaxLength is the most characters a key's name holds.
 	IdentityAPIKeyNameMaxLength = 100

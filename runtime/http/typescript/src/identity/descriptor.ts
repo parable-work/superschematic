@@ -54,7 +54,10 @@ export interface IdentityDescriptor {
       readonly user: string;
       readonly name: string;
       readonly tokenHash: string;
+      readonly tokenHint?: string;
       readonly permissions: string;
+      readonly allowedOrigins?: string;
+      readonly allowedAddresses?: string;
       readonly createdAt: string;
       readonly expiresAt: string;
       readonly lastUsedAt: string;
@@ -164,16 +167,24 @@ export class IdentityDescriptorError extends Error {
   }
 }
 
-// Each member's shape: a name (a string), or an object of members.
-type Shape = 'name' | { readonly [member: string]: Shape };
+// Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), or an object of members.
+type Shape = 'name' | 'optionalName' | { readonly [member: string]: Shape };
 
-const columns = (...names: string[]): Shape => Object.fromEntries(names.map(name => [name, 'name' as const]));
+const columns = (...names: string[]): Record<string, Shape> => Object.fromEntries(names.map(name => [name, 'name' as const]));
 
 const SHAPE: Record<string, Shape> = {
   user: { type: 'name', table: 'name', columns: columns('key', 'login', 'name'), keyScalar: 'name', loginScalar: 'name', nameScalar: 'name' },
   session: { table: 'name', columns: columns('id', 'user', 'tokenHash', 'createdAt', 'expiresAt', 'lastSeenAt', 'revokedAt') },
   credential: { table: 'name', columns: columns('id', 'user', 'passwordHash', 'passwordChangedAt', 'disabledAt', 'pendingAt') },
-  apiKey: { table: 'name', columns: columns('id', 'user', 'name', 'tokenHash', 'permissions', 'createdAt', 'expiresAt', 'lastUsedAt', 'revokedAt') },
+  apiKey: {
+    table: 'name',
+    columns: {
+      ...columns('id', 'user', 'name', 'tokenHash', 'permissions', 'createdAt', 'expiresAt', 'lastUsedAt', 'revokedAt'),
+      tokenHint: 'optionalName',
+      allowedOrigins: 'optionalName',
+      allowedAddresses: 'optionalName',
+    },
+  },
   oauth: {
     client: {
       table: 'name',
@@ -197,7 +208,8 @@ const SHAPE: Record<string, Shape> = {
 };
 
 function check(value: unknown, shape: Shape, path: string): void {
-  if (shape === 'name') {
+  if (shape === 'optionalName' && value === undefined) return;
+  if (shape === 'name' || shape === 'optionalName') {
     if (typeof value !== 'string') throw new IdentityDescriptorError(`${path} must be a string`);
     if (value === '') throw new IdentityDescriptorError(`${path} is empty`);
     if (value.includes('\0')) throw new IdentityDescriptorError(`${path} holds a NUL`);

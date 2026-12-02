@@ -152,6 +152,44 @@
           "typeRef": {
             "name": "string"
           }
+        },
+        {
+          "name": "derivedHasStale",
+          "description": "Whether any derived field is stale with attempts left. staleDerivations reads it by index.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "behavior": {
+            "use": "Derived",
+            "behavior": "Derived",
+            "field": "hasStale"
+          }
+        },
+        {
+          "name": "derivedHasFailed",
+          "description": "Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "behavior": {
+            "use": "Derived",
+            "behavior": "Derived",
+            "field": "hasFailed"
+          }
+        }
+      ],
+      "indexes": [
+        {
+          "keys": [
+            "derivedHasStale"
+          ],
+          "origin": "behavior"
+        },
+        {
+          "keys": [
+            "derivedHasFailed"
+          ],
+          "origin": "behavior"
         }
       ],
       "optimistic": true
@@ -405,6 +443,30 @@
           }
         },
         {
+          "name": "derivedHasStale",
+          "description": "Whether any derived field is stale with attempts left. staleDerivations reads it by index.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "behavior": {
+            "use": "Derived",
+            "behavior": "Derived",
+            "field": "hasStale"
+          }
+        },
+        {
+          "name": "derivedHasFailed",
+          "description": "Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "behavior": {
+            "use": "Derived",
+            "behavior": "Derived",
+            "field": "hasFailed"
+          }
+        },
+        {
           "name": "provenanceInReview",
           "description": "Whether any recorded field is proposed. A list filters on it.",
           "typeRef": {
@@ -441,6 +503,20 @@
             "behavior": "Workflow",
             "field": "enteredAt"
           }
+        }
+      ],
+      "indexes": [
+        {
+          "keys": [
+            "derivedHasStale"
+          ],
+          "origin": "behavior"
+        },
+        {
+          "keys": [
+            "derivedHasFailed"
+          ],
+          "origin": "behavior"
         }
       ],
       "optimistic": true

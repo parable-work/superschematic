@@ -23,9 +23,12 @@
 // the settle's parameters before it sends the page, so one bad answer
 // costs its item an attempt and never refuses the page. When a pass
 // settles and fails nothing it waits Idle and pulls again: a table has no
-// commit to wake it, and an item the core skips without counting an
-// attempt (another behavior's guard holds it) would otherwise be pulled
-// and answered back to back.
+// commit to wake it. An item a settle skips (for instance, vetoed by
+// another behavior's guard without counting an attempt) backs off in
+// memory per (table, id, field) from RetryMin doubling to RetryMax while
+// its sourceHash is unchanged, skipping answer until its wait passes, and
+// clears when its sourceHash moves, it settles or fails, or it leaves
+// staleDerivations.
 //
 // A pull or a settle that fails for a reason time cures (the database is
 // down, a table its migration has not made yet, a command the core refuses
@@ -300,6 +303,9 @@ func Run(ctx context.Context, opts Options) error {
 		retryAt time.Time
 	}
 	waiting := map[string]held{}
+	// Each skipped item, keyed by (table, id, field), backed off while its
+	// sourceHash is unchanged.
+	backedOff := map[itemKey]itemBackoff{}
 	for ctx.Err() == nil {
 		progressed := false
 		for _, table := range opts.Tables {
@@ -310,7 +316,7 @@ func Run(ctx context.Context, opts Options) error {
 			if isHeld && h.retryAt.After(time.Now()) {
 				continue
 			}
-			did, err := derive(ctx, opts.Answer, table, batch, concurrency, logger)
+			did, err := derive(ctx, opts.Answer, table, batch, concurrency, backedOff, retryMin, retryMax, logger)
 			progressed = progressed || did
 			if err == nil {
 				delete(waiting, table.Name)
@@ -347,12 +353,30 @@ func Run(ctx context.Context, opts Options) error {
 	return nil
 }
 
+// itemKey identifies one derived field of one row in a table for per-item
+// skip backoff.
+type itemKey struct {
+	table string
+	id    string
+	field string
+}
+
+// itemBackoff holds the skip backoff state of one (table, id, field).
+type itemBackoff struct {
+	sourceHash string
+	backoff    time.Duration
+	retryAt    time.Time
+}
+
 // derive pages one table's stale fields, answers and settles each page,
 // and says whether a settle wrote a value or counted an attempt: a pass
-// that only met items the core skips made no progress.
-func derive(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), table Table, batch, concurrency int, logger *zap.Logger) (bool, error) {
+// that only met items the core skips made no progress. Items backed off
+// after a prior skip with an unchanged sourceHash are held back until
+// their wait passes.
+func derive(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), table Table, batch, concurrency int, backedOff map[itemKey]itemBackoff, retryMin, retryMax time.Duration, logger *zap.Logger) (bool, error) {
 	var cursor *string
 	progressed := false
+	seen := map[itemKey]struct{}{}
 	for {
 		page, err := table.Stale(ctx, batch, cursor)
 		if err != nil {
@@ -360,24 +384,71 @@ func derive(ctx context.Context, answer func(context.Context, string, Item) (Ans
 		}
 		cursor = page.Next
 		if len(page.Items) > 0 {
-			answers := answerAll(ctx, answer, table.Name, page.Items, concurrency)
-			if ctx.Err() != nil {
-				return progressed, nil
+			now := time.Now()
+			due := make([]Item, 0, len(page.Items))
+			for _, item := range page.Items {
+				key := itemKey{table: table.Name, id: item.ID, field: item.Field}
+				seen[key] = struct{}{}
+				if b, ok := backedOff[key]; ok {
+					if b.sourceHash != item.SourceHash {
+						delete(backedOff, key)
+					} else if now.Before(b.retryAt) {
+						continue
+					}
+				}
+				due = append(due, item)
 			}
-			settlements := make([]Settlement, len(page.Items))
-			for i, item := range page.Items {
-				settlements[i] = settlementOf(item, answers[i])
-			}
-			result, err := table.Settle(ctx, settlements)
-			if err != nil {
-				return progressed, err
-			}
-			progressed = progressed || result.Settled > 0 || result.Failed > 0
-			if result.Settled > 0 || result.Failed > 0 || len(result.Skipped) > 0 {
-				logger.Info("derivations settled", zap.String("table", table.Name), zap.Int64("settled", result.Settled), zap.Int64("failed", result.Failed), zap.Int("skipped", len(result.Skipped)))
+			if len(due) > 0 {
+				answers := answerAll(ctx, answer, table.Name, due, concurrency)
+				if ctx.Err() != nil {
+					return progressed, nil
+				}
+				settlements := make([]Settlement, len(due))
+				for i, item := range due {
+					settlements[i] = settlementOf(item, answers[i])
+				}
+				result, err := table.Settle(ctx, settlements)
+				if err != nil {
+					return progressed, err
+				}
+				skipped := make(map[itemKey]struct{}, len(result.Skipped))
+				for _, s := range result.Skipped {
+					skipped[itemKey{table: table.Name, id: s.ID, field: s.Field}] = struct{}{}
+				}
+				settledAt := time.Now()
+				for _, item := range due {
+					key := itemKey{table: table.Name, id: item.ID, field: item.Field}
+					if _, wasSkipped := skipped[key]; wasSkipped {
+						backoff := retryMin
+						if prev, ok := backedOff[key]; ok && prev.sourceHash == item.SourceHash {
+							backoff = min(prev.backoff*2, retryMax)
+						}
+						backedOff[key] = itemBackoff{
+							sourceHash: item.SourceHash,
+							backoff:    backoff,
+							retryAt:    settledAt.Add(backoff),
+						}
+					} else {
+						delete(backedOff, key)
+					}
+				}
+				progressed = progressed || result.Settled > 0 || result.Failed > 0
+				if result.Settled > 0 || result.Failed > 0 || len(result.Skipped) > 0 {
+					logger.Info("derivations settled", zap.String("table", table.Name), zap.Int64("settled", result.Settled), zap.Int64("failed", result.Failed), zap.Int("skipped", len(result.Skipped)))
+				}
 			}
 		}
-		if cursor == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return progressed, nil
+		}
+		if cursor == nil {
+			for key := range backedOff {
+				if key.table == table.Name {
+					if _, ok := seen[key]; !ok {
+						delete(backedOff, key)
+					}
+				}
+			}
 			return progressed, nil
 		}
 	}

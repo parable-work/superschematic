@@ -103,6 +103,9 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.AccessGrantEndpoints = nil
 	view.TriageEndpoints = nil
 	view.Graphs = graphs
+	if graphs != nil && graphs.DBTypesModule != "" {
+		view.AddIndirectModules([]string{graphs.DBTypesModule})
+	}
 	for _, endpoint := range output.Endpoints {
 		switch {
 		case endpoint.IdentityOperation != "":

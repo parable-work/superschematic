@@ -20,6 +20,9 @@ var (
 	ErrNoRoles = errors.New("identity: the schema has no roles")
 	// ErrNoAPIKeys: the descriptor names no API key table (D114).
 	ErrNoAPIKeys = errors.New("identity: the schema has no API keys")
+	// ErrNoAPIKeyBindings: the descriptor's API key table omits allowedOrigins
+	// or allowedAddresses columns needed for the requested key bindings.
+	ErrNoAPIKeyBindings = errors.New("identity: the API key table has no binding columns")
 	// ErrNoRoleProposals: the descriptor names no role proposal table (#625).
 	ErrNoRoleProposals = errors.New("identity: the schema has no role proposals")
 	// ErrSelfApproval: the proposer attempted to approve their own role proposal (#625).
@@ -110,17 +113,22 @@ type SessionRecord struct {
 
 // APIKey is an API key row (D114).
 type APIKey struct {
-	ID     string
-	UserID string
-	Name   string
+	ID        string
+	UserID    string
+	Name      string
+	TokenHint string
 	// Permissions are the permissions the key was made with. Nil means
 	// every permission its user holds; a list, empty included, means the
 	// ones it names.
 	Permissions []string
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
-	LastUsedAt  *time.Time
-	RevokedAt   *time.Time
+	// AllowedOrigins are the HTTP origins allowed to use the key. Nil means any origin.
+	AllowedOrigins []string
+	// AllowedAddresses are the client IP addresses or CIDRs allowed to use the key. Nil means any address.
+	AllowedAddresses []string
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+	LastUsedAt       *time.Time
+	RevokedAt        *time.Time
 }
 
 // APIKeyRecord is an API key and its user.
@@ -246,16 +254,21 @@ type NewSession struct {
 }
 
 // NewAPIKeyRow is an API key the store creates (D114). NewAPIKey makes the
-// key's text, whose HashToken is TokenHash.
+// key's text, whose HashToken is TokenHash and APIKeyHint is TokenHint.
 type NewAPIKeyRow struct {
 	UserID    string
 	Name      string
 	TokenHash string
+	TokenHint string
 	// Permissions are the permissions the key names, written as a role's
 	// are. Nil writes null: every permission its user holds.
 	Permissions []string
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	// AllowedOrigins are the HTTP origins allowed to use the key. Nil writes null.
+	AllowedOrigins []string
+	// AllowedAddresses are the client IPs or CIDRs allowed to use the key. Nil writes null.
+	AllowedAddresses []string
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
 }
 
 // Store is the identity runtime's storage over the tables the core owns
@@ -338,6 +351,10 @@ type Store interface {
 	// is null. A key that does not exist, is another user's or is revoked
 	// already is ErrNotFound.
 	RevokeAPIKey(ctx context.Context, userID, keyID string, at time.Time) error
+	// RotateAPIKey atomically replaces tokenHash and tokenHint on the
+	// user's live (non-revoked, non-expired at now) API key with keyID,
+	// returning the updated row or ErrNotFound.
+	RotateAPIKey(ctx context.Context, userID, keyID, tokenHash, tokenHint string, now time.Time) (APIKey, error)
 
 	// HasOAuth reports whether the descriptor names the OAuth tables (#695).
 	// Without them, FindOAuthToken answers ErrNotFound and TouchOAuthGrant

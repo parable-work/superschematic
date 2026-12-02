@@ -91,6 +91,9 @@ export const API_KEY_NOT_HELD_MESSAGE = 'An API key names only permissions its u
 /** The 404 of an API key operation over a store whose descriptor names no API key table. */
 export const NO_API_KEYS_MESSAGE = "API keys are not available: this database's types hold no API key table";
 
+/** The 404 when createApiKey asks for bindings on a store whose API key table omits binding columns. */
+export const NO_API_KEY_BINDINGS_MESSAGE = "API key bindings are not available: this database's API key table holds no binding columns";
+
 /** The 404 of a role proposal operation over a store whose descriptor names no role proposal table (#625). */
 export const NO_ROLE_PROPOSALS_MESSAGE = "Role proposals are not available: this database's types hold no role proposal table";
 
@@ -102,6 +105,10 @@ export const PROPOSAL_NOT_PENDING_MESSAGE = 'The role proposal is already decide
 
 export function noApiKeys(cause?: unknown): HttpProblem {
   return new HttpProblem(404, NO_API_KEYS_MESSAGE, { code: IdentityErrorCode.NOT_FOUND, cause });
+}
+
+export function noApiKeyBindings(cause?: unknown): HttpProblem {
+  return new HttpProblem(404, NO_API_KEY_BINDINGS_MESSAGE, { code: IdentityErrorCode.NOT_FOUND, cause });
 }
 
 export function noRoleProposals(cause?: unknown): HttpProblem {

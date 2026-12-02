@@ -87,6 +87,9 @@ const (
 	// noAPIKeysMessage is the 404 of an API key operation over a store
 	// whose descriptor names no API key table.
 	noAPIKeysMessage = "API keys are not available: this database's types hold no API key table"
+	// noAPIKeyBindingsMessage is the 404 when createApiKey asks for origin or
+	// address bindings on a store whose API key table omits those columns.
+	noAPIKeyBindingsMessage = "API key bindings are not available: this database's API key table holds no binding columns"
 	// noRoleProposalsMessage is the 404 of a role proposal operation over a
 	// store whose descriptor names no role proposal table (#625).
 	noRoleProposalsMessage = "Role proposals are not available: this database's types hold no role proposal table"
@@ -100,6 +103,10 @@ const (
 
 func noAPIKeys() *apperror.AppError {
 	return problem(apperror.ErrCodeNotFound, CodeNotFound, noAPIKeysMessage, ErrNoAPIKeys)
+}
+
+func noAPIKeyBindings() *apperror.AppError {
+	return problem(apperror.ErrCodeNotFound, CodeNotFound, noAPIKeyBindingsMessage, ErrNoAPIKeyBindings)
 }
 
 func noRoleProposals() *apperror.AppError {

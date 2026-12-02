@@ -370,15 +370,13 @@ func (o *APIOutput) TablesInterfacesUse() string {
 // yet (D116), by name: its Deps.db is the file, where the engine is built
 // over a Postgres pool. Its identity store runs on the file, on a
 // connection of its own, its behaviors run on it, its workers claim on it,
-// a @worker's queue and a @behaviorWorker's alike, and its runtime parts
-// (parties, the inbound path, the agent orchestration, the notifier,
-// search, the calendar and grants) are built over it (#725).
+// a @worker's queue and a @behaviorWorker's alike, its derivers run on it
+// (D146), and its runtime parts (parties, the inbound path, the agent
+// orchestration, the notifier, search, the calendar and grants) are built
+// over it (#725).
 func (o *APIOutput) checkSQLiteDeps(deps *DepsInfo) error {
 	if !deps.SQLite || deps.Database == "" {
 		return nil
-	}
-	if len(o.Derivers) > 0 {
-		return fmt.Errorf("rustrestgen: %s is a Rust API on %s, whose DB service lists sqlite first, and the Rust server runs a deriver on Postgres alone so far (D116); list postgres first in %s's outputs.sql.dialects, or serve the API in TypeScript", o.SchemaName, deps.Database, deps.Database)
 	}
 	return nil
 }

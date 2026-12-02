@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "3acc123c80d51824de5d8d74ae72ee5b8fd1046d564a69843ffe7e9cdb22bbe5",
-  "hash": "89d04fa6c5d47d3fbcc15913c54e3ef52da03c7e6901d219a1ffc735b012b7f5",
+  "from": "e115e7f0bfe38c5a37f730cf0271098852c382095f131748cf3f26e5bca6f091",
+  "hash": "e383e074d36822114c459c69cb0fef8a2091c352c6c30c821dc387a630831c92",
   "service": "fixture-user-model-db",
   "steps": [
     {
@@ -15,7 +15,7 @@
       "transactional": true
     }
   ],
-  "to": "0a144c882e23cf1002fafe397f8b060b01d4192e83ad724b274ba6532c7d3d46",
+  "to": "49dc677759f41a8adebe0a89a827fa54112a8b369a1a3d2a8a2070f1d5760f4f",
   "toModel": null,
   "version": 1
 }

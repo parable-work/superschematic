@@ -6,7 +6,7 @@ import {
   setFieldErrors,
 } from 'superscalar/validation';
 import type { ScalarValidationResult, ValidationResult } from 'superscalar/validation';
-import { expectNumber, expectString } from '../primitives';
+import { expectBoolean, expectNumber, expectString } from '../primitives';
 import { load as loadYaml } from 'js-yaml';
 import { ParseError } from '../errors';
 import type { Article } from '../../types';
@@ -44,6 +44,10 @@ export function validateArticle(value: Article | null | undefined): ValidationRe
 
   expectString(errors, "summary", value.summary);
 
+  expectBoolean(errors, "derivedHasStale", value.derivedHasStale);
+
+  expectBoolean(errors, "derivedHasFailed", value.derivedHasFailed);
+
   expectNumber(errors, "_version", value._version);
 
   return Object.keys(errors).length > 0 ? errors : true;
@@ -67,6 +71,8 @@ const ArticleKnownFields = new Set<string>([
   'title',
   'body',
   'summary',
+  'derivedHasStale',
+  'derivedHasFailed',
   '_version',
 ]);
 

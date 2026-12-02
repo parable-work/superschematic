@@ -97,7 +97,10 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 			{name: ir.IdentityAPIKeyUserField, typeName: "Account", required: true, onDelete: "CASCADE"},
 			{name: ir.IdentityAPIKeyNameField, typeName: "string", required: true},
 			{name: ir.IdentityAPIKeyTokenHashField, typeName: "Crypto.SHA256", required: true, unique: true},
+			{name: ir.IdentityAPIKeyTokenHintField, typeName: "string"},
 			{name: ir.IdentityAPIKeyPermissionsField, typeName: "string"},
+			{name: ir.IdentityAPIKeyAllowedOriginsField, typeName: "string"},
+			{name: ir.IdentityAPIKeyAllowedAddressesField, typeName: "string"},
 			{name: ir.IdentityAPIKeyCreatedAtField, typeName: "Temporal.DateTime", required: true},
 			{name: ir.IdentityAPIKeyExpiresAtField, typeName: "Temporal.DateTime", required: true},
 			{name: ir.IdentityAPIKeyLastUsedAtField, typeName: "Temporal.DateTime"},
@@ -173,9 +176,10 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 			if fd.Origin != ir.OriginIdentity {
 				t.Errorf("%s.%s has origin %q, want %q", name, fd.Name, fd.Origin, ir.OriginIdentity)
 			}
-			// A key's permissions are a list of text, one column as a
-			// role's are (D114); every other field holds one value.
-			list := (name == ir.IdentityAPIKeyTable && fd.Name == ir.IdentityAPIKeyPermissionsField) ||
+			// A key's permissions, allowedOrigins and allowedAddresses are
+			// lists of text, one column as a role's are (D114); every other
+			// field holds one value.
+			list := (name == ir.IdentityAPIKeyTable && (fd.Name == ir.IdentityAPIKeyPermissionsField || fd.Name == ir.IdentityAPIKeyAllowedOriginsField || fd.Name == ir.IdentityAPIKeyAllowedAddressesField)) ||
 				(name == ir.IdentityOAuthGrantTable && fd.Name == ir.IdentityOAuthGrantPermissionsField) ||
 				(name == ir.IdentityOAuthClientTable && fd.Name == ir.IdentityOAuthClientRedirectURIsField)
 			if fd.TypeRef.IsArray != list || fd.TypeRef.IsMap || fd.JsonField {

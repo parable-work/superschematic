@@ -1868,14 +1868,17 @@ type UserPage struct {
 
 // UserApiKeyFields specifies which UserApiKey fields to select
 type UserApiKeyFields struct {
-	Id          bool
-	Name        bool
-	TokenHash   bool
-	Permissions bool
-	CreatedAt   bool
-	ExpiresAt   bool
-	LastUsedAt  bool
-	RevokedAt   bool
+	Id               bool
+	Name             bool
+	TokenHash        bool
+	TokenHint        bool
+	Permissions      bool
+	AllowedOrigins   bool
+	AllowedAddresses bool
+	CreatedAt        bool
+	ExpiresAt        bool
+	LastUsedAt       bool
+	RevokedAt        bool
 	// User selects the user_id foreign key field
 	User bool
 	// UserNested selects fields for the related User
@@ -1898,8 +1901,17 @@ func (f UserApiKeyFields) ToStringSlice() []string {
 	if f.TokenHash {
 		fields = append(fields, "token_hash")
 	}
+	if f.TokenHint {
+		fields = append(fields, "token_hint")
+	}
 	if f.Permissions {
 		fields = append(fields, "permissions")
+	}
+	if f.AllowedOrigins {
+		fields = append(fields, "allowed_origins")
+	}
+	if f.AllowedAddresses {
+		fields = append(fields, "allowed_addresses")
 	}
 	if f.CreatedAt {
 		fields = append(fields, "created_at")
@@ -1930,15 +1942,18 @@ func (f UserApiKeyFields) IsZero() bool {
 // All returns a UserApiKeyFields with all fields selected
 func (UserApiKeyFields) All() UserApiKeyFields {
 	return UserApiKeyFields{
-		Id:          true,
-		Name:        true,
-		TokenHash:   true,
-		Permissions: true,
-		CreatedAt:   true,
-		ExpiresAt:   true,
-		LastUsedAt:  true,
-		RevokedAt:   true,
-		User:        true,
+		Id:               true,
+		Name:             true,
+		TokenHash:        true,
+		TokenHint:        true,
+		Permissions:      true,
+		AllowedOrigins:   true,
+		AllowedAddresses: true,
+		CreatedAt:        true,
+		ExpiresAt:        true,
+		LastUsedAt:       true,
+		RevokedAt:        true,
+		User:             true,
 	}
 }
 
@@ -1953,13 +1968,16 @@ func (UserApiKeyFields) Minimal() UserApiKeyFields {
 // WithoutAudit returns all non-audit fields
 func (UserApiKeyFields) WithoutAudit() UserApiKeyFields {
 	return UserApiKeyFields{
-		Id:          true,
-		Name:        true,
-		TokenHash:   true,
-		Permissions: true,
-		ExpiresAt:   true,
-		LastUsedAt:  true,
-		RevokedAt:   true,
+		Id:               true,
+		Name:             true,
+		TokenHash:        true,
+		TokenHint:        true,
+		Permissions:      true,
+		AllowedOrigins:   true,
+		AllowedAddresses: true,
+		ExpiresAt:        true,
+		LastUsedAt:       true,
+		RevokedAt:        true,
 	}
 }
 
@@ -1967,14 +1985,17 @@ func (UserApiKeyFields) WithoutAudit() UserApiKeyFields {
 type UserApiKeyOrderByField string
 
 const (
-	UserApiKeyOrderById          UserApiKeyOrderByField = "id"
-	UserApiKeyOrderByName        UserApiKeyOrderByField = "name"
-	UserApiKeyOrderByTokenHash   UserApiKeyOrderByField = "token_hash"
-	UserApiKeyOrderByPermissions UserApiKeyOrderByField = "permissions"
-	UserApiKeyOrderByCreatedAt   UserApiKeyOrderByField = "created_at"
-	UserApiKeyOrderByExpiresAt   UserApiKeyOrderByField = "expires_at"
-	UserApiKeyOrderByLastUsedAt  UserApiKeyOrderByField = "last_used_at"
-	UserApiKeyOrderByRevokedAt   UserApiKeyOrderByField = "revoked_at"
+	UserApiKeyOrderById               UserApiKeyOrderByField = "id"
+	UserApiKeyOrderByName             UserApiKeyOrderByField = "name"
+	UserApiKeyOrderByTokenHash        UserApiKeyOrderByField = "token_hash"
+	UserApiKeyOrderByTokenHint        UserApiKeyOrderByField = "token_hint"
+	UserApiKeyOrderByPermissions      UserApiKeyOrderByField = "permissions"
+	UserApiKeyOrderByAllowedOrigins   UserApiKeyOrderByField = "allowed_origins"
+	UserApiKeyOrderByAllowedAddresses UserApiKeyOrderByField = "allowed_addresses"
+	UserApiKeyOrderByCreatedAt        UserApiKeyOrderByField = "created_at"
+	UserApiKeyOrderByExpiresAt        UserApiKeyOrderByField = "expires_at"
+	UserApiKeyOrderByLastUsedAt       UserApiKeyOrderByField = "last_used_at"
+	UserApiKeyOrderByRevokedAt        UserApiKeyOrderByField = "revoked_at"
 )
 
 // UserApiKeyOrderBy specifies ordering for UserApiKey queries
@@ -2015,6 +2036,7 @@ const (
 	UserApiKeySortById         UserApiKeySortField = "id"
 	UserApiKeySortByName       UserApiKeySortField = "name"
 	UserApiKeySortByTokenHash  UserApiKeySortField = "tokenHash"
+	UserApiKeySortByTokenHint  UserApiKeySortField = "tokenHint"
 	UserApiKeySortByCreatedAt  UserApiKeySortField = "createdAt"
 	UserApiKeySortByExpiresAt  UserApiKeySortField = "expiresAt"
 	UserApiKeySortByLastUsedAt UserApiKeySortField = "lastUsedAt"
@@ -2034,10 +2056,10 @@ type UserApiKeySort struct {
 func ParseUserApiKeySort(text string) (UserApiKeySort, error) {
 	parsed := UserApiKeySort{Field: UserApiKeySortField(strings.TrimPrefix(text, "-")), Desc: strings.HasPrefix(text, "-")}
 	switch parsed.Field {
-	case UserApiKeySortById, UserApiKeySortByName, UserApiKeySortByTokenHash, UserApiKeySortByCreatedAt, UserApiKeySortByExpiresAt, UserApiKeySortByLastUsedAt, UserApiKeySortByRevokedAt:
+	case UserApiKeySortById, UserApiKeySortByName, UserApiKeySortByTokenHash, UserApiKeySortByTokenHint, UserApiKeySortByCreatedAt, UserApiKeySortByExpiresAt, UserApiKeySortByLastUsedAt, UserApiKeySortByRevokedAt:
 		return parsed, nil
 	}
-	return UserApiKeySort{}, fmt.Errorf("orm: UserApiKey sorts by id, name, tokenHash, createdAt, expiresAt, lastUsedAt and revokedAt, not %q", text)
+	return UserApiKeySort{}, fmt.Errorf("orm: UserApiKey sorts by id, name, tokenHash, tokenHint, createdAt, expiresAt, lastUsedAt and revokedAt, not %q", text)
 }
 
 // UserApiKeyUniqueKey names a unique key of UserApiKey that UpsertOne and
@@ -6646,14 +6668,17 @@ func (f *UserFilter) conditions(args *[]interface{}, paramOffset int) []string {
 
 // UserApiKeyFilter provides filtering for UserApiKey queries
 type UserApiKeyFilter struct {
-	Id          *UUIDFilter
-	Name        *StringFilter
-	TokenHash   *StringFilter
-	Permissions *ArrayStringFilter
-	CreatedAt   *DateTimeFilter
-	ExpiresAt   *DateTimeFilter
-	LastUsedAt  *DateTimeFilter
-	RevokedAt   *DateTimeFilter
+	Id               *UUIDFilter
+	Name             *StringFilter
+	TokenHash        *StringFilter
+	TokenHint        *StringFilter
+	Permissions      *ArrayStringFilter
+	AllowedOrigins   *ArrayStringFilter
+	AllowedAddresses *ArrayStringFilter
+	CreatedAt        *DateTimeFilter
+	ExpiresAt        *DateTimeFilter
+	LastUsedAt       *DateTimeFilter
+	RevokedAt        *DateTimeFilter
 	// UserID allows filtering by foreign key
 	UserID *UUIDFilter
 	// User keeps the rows whose user is among the User rows
@@ -6675,15 +6700,21 @@ type UserApiKeyFilter struct {
 
 // UserApiKeyUpdate provides fields that can be updated
 type UserApiKeyUpdate struct {
-	Name               *string
-	TokenHash          *types.CryptoSHA256
-	Permissions        *[]string
-	PermissionsSetNull bool
-	ExpiresAt          *types.TemporalDateTime
-	LastUsedAt         *types.TemporalDateTime
-	LastUsedAtSetNull  bool
-	RevokedAt          *types.TemporalDateTime
-	RevokedAtSetNull   bool
+	Name                    *string
+	TokenHash               *types.CryptoSHA256
+	TokenHint               *string
+	TokenHintSetNull        bool
+	Permissions             *[]string
+	PermissionsSetNull      bool
+	AllowedOrigins          *[]string
+	AllowedOriginsSetNull   bool
+	AllowedAddresses        *[]string
+	AllowedAddressesSetNull bool
+	ExpiresAt               *types.TemporalDateTime
+	LastUsedAt              *types.TemporalDateTime
+	LastUsedAtSetNull       bool
+	RevokedAt               *types.TemporalDateTime
+	RevokedAtSetNull        bool
 	// UserID allows updating the foreign key for user
 	UserID *types.IdentityUUID
 	// UpdatedBy is automatically set if not provided and user is in context
@@ -6700,10 +6731,26 @@ func NewUserApiKeySnapshotUpdate(input *types.UserApiKey) *UserApiKeyUpdate {
 	}
 	update.Name = &input.Name
 	update.TokenHash = &input.TokenHash
+	var zeroTokenHint string
+	if input.TokenHint == zeroTokenHint {
+		update.TokenHintSetNull = true
+	} else {
+		update.TokenHint = &input.TokenHint
+	}
 	if input.Permissions == nil {
 		update.PermissionsSetNull = true
 	} else {
 		update.Permissions = &input.Permissions
+	}
+	if input.AllowedOrigins == nil {
+		update.AllowedOriginsSetNull = true
+	} else {
+		update.AllowedOrigins = &input.AllowedOrigins
+	}
+	if input.AllowedAddresses == nil {
+		update.AllowedAddressesSetNull = true
+	} else {
+		update.AllowedAddresses = &input.AllowedAddresses
 	}
 	update.ExpiresAt = &input.ExpiresAt
 	if input.LastUsedAt == nil {
@@ -6731,10 +6778,26 @@ func (u *UserApiKeyUpdate) ApplyTo(row *types.UserApiKey) {
 	if u.TokenHash != nil {
 		row.TokenHash = *u.TokenHash
 	}
+	if u.TokenHintSetNull {
+		var zeroTokenHint string
+		row.TokenHint = zeroTokenHint
+	} else if u.TokenHint != nil {
+		row.TokenHint = *u.TokenHint
+	}
 	if u.PermissionsSetNull {
 		row.Permissions = nil
 	} else if u.Permissions != nil {
 		row.Permissions = *u.Permissions
+	}
+	if u.AllowedOriginsSetNull {
+		row.AllowedOrigins = nil
+	} else if u.AllowedOrigins != nil {
+		row.AllowedOrigins = *u.AllowedOrigins
+	}
+	if u.AllowedAddressesSetNull {
+		row.AllowedAddresses = nil
+	} else if u.AllowedAddresses != nil {
+		row.AllowedAddresses = *u.AllowedAddresses
 	}
 	if u.ExpiresAt != nil {
 		row.ExpiresAt = *u.ExpiresAt
@@ -6902,6 +6965,48 @@ func (f *UserApiKeyFilter) conditions(args *[]interface{}, paramOffset int) []st
 			}
 		}
 	}
+	if f.TokenHint != nil {
+		if f.TokenHint.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.token_hint = $%d`, paramNum))
+			*args = append(*args, *f.TokenHint.Eq)
+		}
+		if f.TokenHint.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.token_hint IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.TokenHint.Ne)
+		}
+		if len(f.TokenHint.In) > 0 {
+			placeholders := make([]string, len(f.TokenHint.In))
+			for i, value := range f.TokenHint.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.token_hint IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.TokenHint.NotIn) > 0 {
+			placeholders := make([]string, len(f.TokenHint.NotIn))
+			for i, value := range f.TokenHint.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(user_api_key.token_hint IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.TokenHint.ILike != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.token_hint ILIKE $%d`, paramNum))
+			*args = append(*args, "%"+*f.TokenHint.ILike+"%")
+		}
+		if f.TokenHint.IsNull != nil {
+			if *f.TokenHint.IsNull {
+				conditions = append(conditions, `user_api_key.token_hint IS NULL`)
+			} else {
+				conditions = append(conditions, `user_api_key.token_hint IS NOT NULL`)
+			}
+		}
+	}
 	if f.Permissions != nil {
 		if f.Permissions.Contains != nil {
 			paramNum++
@@ -6923,6 +7028,54 @@ func (f *UserApiKeyFilter) conditions(args *[]interface{}, paramOffset int) []st
 				conditions = append(conditions, `user_api_key.permissions IS NULL`)
 			} else {
 				conditions = append(conditions, `user_api_key.permissions IS NOT NULL`)
+			}
+		}
+	}
+	if f.AllowedOrigins != nil {
+		if f.AllowedOrigins.Contains != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_origins @> $%d`, paramNum))
+			*args = append(*args, f.AllowedOrigins.Contains)
+		}
+		if f.AllowedOrigins.Overlaps != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_origins && $%d`, paramNum))
+			*args = append(*args, f.AllowedOrigins.Overlaps)
+		}
+		if f.AllowedOrigins.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_origins = $%d`, paramNum))
+			*args = append(*args, f.AllowedOrigins.Eq)
+		}
+		if f.AllowedOrigins.IsNull != nil {
+			if *f.AllowedOrigins.IsNull {
+				conditions = append(conditions, `user_api_key.allowed_origins IS NULL`)
+			} else {
+				conditions = append(conditions, `user_api_key.allowed_origins IS NOT NULL`)
+			}
+		}
+	}
+	if f.AllowedAddresses != nil {
+		if f.AllowedAddresses.Contains != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_addresses @> $%d`, paramNum))
+			*args = append(*args, f.AllowedAddresses.Contains)
+		}
+		if f.AllowedAddresses.Overlaps != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_addresses && $%d`, paramNum))
+			*args = append(*args, f.AllowedAddresses.Overlaps)
+		}
+		if f.AllowedAddresses.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`user_api_key.allowed_addresses = $%d`, paramNum))
+			*args = append(*args, f.AllowedAddresses.Eq)
+		}
+		if f.AllowedAddresses.IsNull != nil {
+			if *f.AllowedAddresses.IsNull {
+				conditions = append(conditions, `user_api_key.allowed_addresses IS NULL`)
+			} else {
+				conditions = append(conditions, `user_api_key.allowed_addresses IS NOT NULL`)
 			}
 		}
 	}

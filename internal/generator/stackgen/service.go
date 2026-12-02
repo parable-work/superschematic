@@ -107,6 +107,7 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		svc.Dialects = outputs.SQLDialects()
 		svc.Vectors = hasVectorColumns(schema)
 		svc.Rules = apigen.DeclaresTableBehaviors(schema)
+		svc.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		svc.FieldKeys = outputs.EncryptionKey()
 		svc.Searchable = len(schema.SearchableTables()) > 0
 		svc.SearchEnvironment = schema.SearchesEnvironment()

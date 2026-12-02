@@ -25,18 +25,18 @@ use serde_json::{json, Value};
 use superschematic_http_runtime::access::{team_subjects, TeamAuthenticator, TeamReader};
 use superschematic_http_runtime::access::{AccessLog, AccessLogEntry, AccessLogKind, Logged};
 use superschematic_http_runtime::identity::{
-    hash_password, hash_token, new_api_key, Argon2Params, Config, CreateApiKeyInput,
+    api_key_hint, hash_password, hash_token, new_api_key, Argon2Params, Config, CreateApiKeyInput,
     IdentityAuthenticator, IdentityPrincipal, NewApiKey, NewSession, NewUser, NewUserGrants, Route,
     Service, SqlStore, Store, Transport, UserAdministration, UserSessions, API_KEY_LENGTH,
     API_KEY_PREFIX, CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
     CODE_INVALID_PERMISSION, CODE_NOT_FOUND, CODE_UNAUTHORIZED, HOST_COOKIE_NAME, OPERATIONS,
     OP_CREATE_API_KEY, OP_LIST_API_KEYS, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_ME,
-    OP_REVOKE_API_KEY, OP_REVOKE_USER_API_KEY, TOKEN_LENGTH,
+    OP_REVOKE_API_KEY, OP_REVOKE_USER_API_KEY, OP_ROTATE_API_KEY, TOKEN_LENGTH,
 };
 use superschematic_http_runtime::providers::{ExtensionAuthenticator, ExtensionKey, SecretValue};
 use superschematic_http_runtime::{
-    request_ids, ApiError, Authenticator, Credential, CredentialKind, OperationInfo, Principal,
-    PrincipalKind, RouteControls,
+    request_ids, ApiError, Authenticator, ClientIp, Credential, CredentialKind, OperationInfo,
+    Principal, PrincipalKind, RouteControls,
 };
 use support::{at, databases, sqlite, TestDb};
 use tower::ServiceExt;
@@ -1634,9 +1634,10 @@ async fn api_key_create_and_list() {
             .create_key(&member, json!({"name": "  ci runner \n"}))
             .await;
         let (token, id) = (text(&created, "token"), text(&created, "id"));
+        let hint = api_key_hint(token);
         // A key with every permission has no permissions member, and one
         // never used no lastUsedAt.
-        let shown = json!({"id": id, "name": "ci runner", "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"});
+        let shown = json!({"id": id, "name": "ci runner", "tokenHint": hint, "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"});
         let mut want = shown.clone();
         want["token"] = json!(token);
         assert_eq!(created, want, "createApiKey");
@@ -1917,7 +1918,10 @@ async fn a_pending_users_key(h: &Harness) {
         user_id: pending.id.clone(),
         name: "early".to_owned(),
         token_hash: hash_token(&token),
+        token_hint: Some(api_key_hint(&token)),
         permissions: None,
+        allowed_origins: None,
+        allowed_addresses: None,
         created_at: now,
         expires_at: now + Duration::from_secs(3600),
     };
@@ -2260,10 +2264,12 @@ async fn an_api_key_does_not_act_on_its_own_account() {
         let first = h.create_key(&member, json!({"name": "first"})).await;
         let key = key_of(&first);
         let own = format!("/auth/keys/{}", text(&first, "id"));
+        let rotate = format!("{own}/rotate");
         let change = |password: &str| Some(json!({"current": USER_PASSWORD, "password": password}));
         for (method, path, body) in [
             ("POST", "/auth/keys", Some(json!({"name": "minted"}))),
             ("GET", "/auth/keys", None),
+            ("POST", rotate.as_str(), None),
             ("DELETE", own.as_str(), None),
             ("POST", "/auth/logout", None),
             ("POST", "/auth/password", change("a new password")),
@@ -2371,8 +2377,8 @@ async fn an_administrator_lists_keys(
     let keys = format!("/auth/admin/users/{}/keys", h.member_id);
     let list = h.keys(&keys, admin).await;
     let want = [
-        json!({"id": two["id"], "name": "two", "createdAt": "2026-10-08T12:01:00Z", "expiresAt": "2027-10-08T12:01:00Z"}),
-        json!({"id": one["id"], "name": "one", "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"}),
+        json!({"id": two["id"], "name": "two", "tokenHint": two["tokenHint"], "createdAt": "2026-10-08T12:01:00Z", "expiresAt": "2027-10-08T12:01:00Z"}),
+        json!({"id": one["id"], "name": "one", "tokenHint": one["tokenHint"], "createdAt": "2026-10-08T12:00:00Z", "expiresAt": "2027-10-08T12:00:00Z"}),
     ];
     assert_eq!(list, want, "listUserApiKeys");
     expect(
@@ -2530,11 +2536,13 @@ async fn no_key_operation_answers(h: &Harness) {
     let user = format!("/auth/admin/users/{}", h.member_id);
     let (user_keys, user_key) = (format!("{user}/keys"), format!("{user}/keys/{MISSING}"));
     let own_key = format!("/auth/keys/{MISSING}");
+    let rotate_key = format!("{own_key}/rotate");
     let missing_user = format!("/auth/admin/users/{MISSING}/keys");
     for (method, path, body, caller) in [
         ("POST", "/auth/keys", Some(json!({"name": "ci"})), &member),
         ("POST", "/auth/keys", Some(json!({"name": ""})), &member),
         ("GET", "/auth/keys", None, &member),
+        ("POST", rotate_key.as_str(), None, &member),
         ("DELETE", own_key.as_str(), None, &member),
         ("GET", user_keys.as_str(), None, &admin),
         ("GET", missing_user.as_str(), None, &admin),
@@ -2640,9 +2648,10 @@ fn key_routes(
         .collect()
 }
 
-const OWN_KEY_ROUTES: [&str; 3] = [
+const OWN_KEY_ROUTES: [&str; 4] = [
     "POST /auth/keys",
     "GET /auth/keys",
+    "POST /auth/keys/{id}/rotate",
     "DELETE /auth/keys/{id}",
 ];
 const USER_KEY_ROUTES: [&str; 2] = [
@@ -2713,6 +2722,7 @@ async fn the_key_routes_are_not_mounted(h: &Harness) {
     let user_keys = format!("/auth/admin/users/{}/keys", h.member_id);
     let user_key = format!("{user_keys}/{MISSING}");
     let own_key = format!("/auth/keys/{MISSING}");
+    let rotate_key = format!("{own_key}/rotate");
     for (method, path, body, caller) in [
         (
             "POST",
@@ -2721,6 +2731,7 @@ async fn the_key_routes_are_not_mounted(h: &Harness) {
             bearer(&member),
         ),
         ("GET", "/auth/keys", None, bearer(&member)),
+        ("POST", rotate_key.as_str(), None, bearer(&member)),
         ("DELETE", own_key.as_str(), None, bearer(&member)),
         ("GET", user_keys.as_str(), None, admin.clone()),
         ("DELETE", user_key.as_str(), None, admin.clone()),
@@ -2765,12 +2776,18 @@ fn the_key_routes_follow_the_sets(both: &Arc<Service>) {
         [
             "POST /account/keys",
             "GET /account/keys",
+            "POST /account/keys/{id}/rotate",
             "DELETE /account/keys/{id}",
             "GET /manage/users/{id}/keys",
             "DELETE /manage/users/{id}/keys/{keyId}"
         ]
     );
-    let own = [OP_CREATE_API_KEY, OP_LIST_API_KEYS, OP_REVOKE_API_KEY];
+    let own = [
+        OP_CREATE_API_KEY,
+        OP_LIST_API_KEYS,
+        OP_ROTATE_API_KEY,
+        OP_REVOKE_API_KEY,
+    ];
     let users = [OP_LIST_USER_API_KEYS, OP_REVOKE_USER_API_KEY];
     for op in OPERATIONS {
         let is_key = own.contains(&op.name) || users.contains(&op.name);
@@ -2798,6 +2815,7 @@ async fn api_key_handlers_without_the_options() {
     for (path, op) in [
         ("/api/account/keys", OP_CREATE_API_KEY),
         ("/api/account/keys", OP_LIST_API_KEYS),
+        ("/api/account/keys/{id}/rotate", OP_ROTATE_API_KEY),
         ("/api/account/keys/{id}", OP_REVOKE_API_KEY),
         ("/api/admin/users/{id}/keys", OP_LIST_USER_API_KEYS),
         ("/api/admin/users/{id}/keys/{keyId}", OP_REVOKE_USER_API_KEY),
@@ -3392,4 +3410,395 @@ async fn assert_session_revocations(
         401,
         CODE_UNAUTHORIZED,
     );
+}
+
+/// `POST /auth/keys/{id}/rotate` atomically replaces the secret and hint in
+/// place, invalidates the old token, rejects revoked/expired/other-user/missing
+/// keys with 404, refuses API-key and OAuth callers with 403, and enforces
+/// cross-origin protection on cookie sessions.
+#[tokio::test]
+async fn api_key_rotate() {
+    each_key_harness(TEST_CONFIG, |h| async move {
+        let member = bearer(&h.login("member@example.com", USER_PASSWORD).await);
+        let admin = bearer(&h.login("admin@example.com", ADMIN_PASSWORD).await);
+        let cookie_login = h
+            .send(
+                "POST",
+                "/auth/login",
+                Some(json!({"login": "member@example.com", "password": USER_PASSWORD, "session": "cookie"})),
+                &[("sec-fetch-site", "same-origin")],
+            )
+            .await;
+        expect(&cookie_login, 200, "");
+        let cookie = session_cookie(&cookie_value(&cookie_login.cookies[0]));
+
+        let created = h
+            .create_key(
+                &member,
+                json!({
+                    "name": "ci-rotate",
+                    "expiresInSeconds": 120,
+                    "allowedOrigins": ["https://app.example.com"],
+                    "allowedAddresses": ["192.0.2.0/24"],
+                }),
+            )
+            .await;
+        let id = text(&created, "id").to_owned();
+        let old_token = text(&created, "token").to_owned();
+        let old_hint = api_key_hint(&old_token);
+        assert_eq!(created["tokenHint"], old_hint);
+
+        let rotate_path = format!("/auth/keys/{id}/rotate");
+        expect(
+            &h.call("POST", &rotate_path, None, "").await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+        expect(
+            &h.send(
+                "POST",
+                &rotate_path,
+                None,
+                &[
+                    ("cookie", cookie.as_str()),
+                    ("origin", "https://evil.example"),
+                    ("sec-fetch-site", "cross-site"),
+                ],
+            )
+            .await,
+            403,
+            CODE_CROSS_ORIGIN,
+        );
+
+        let rotated = h.call("POST", &rotate_path, None, &member).await;
+        expect(&rotated, 200, "");
+        let new_token = text(rotated.data(), "token").to_owned();
+        let new_hint = api_key_hint(&new_token);
+        assert_ne!(new_token, old_token);
+        assert_eq!(rotated.data()["id"], id);
+        assert_eq!(rotated.data()["name"], "ci-rotate");
+        assert_eq!(rotated.data()["tokenHint"], new_hint);
+        assert_eq!(
+            rotated.data()["allowedOrigins"],
+            json!(["https://app.example.com"])
+        );
+        assert_eq!(
+            rotated.data()["allowedAddresses"],
+            json!(["192.0.2.0/24"])
+        );
+
+        let ok_headers = |tok: &str| {
+            [
+                ("authorization", bearer(tok)),
+                ("origin", "https://app.example.com".to_owned()),
+                ("x-forwarded-for", "192.0.2.42".to_owned()),
+            ]
+        };
+        let old_h = ok_headers(&old_token);
+        let old_refs: Vec<(&str, &str)> = old_h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        expect(
+            &h.send("GET", "/auth/me", None, &old_refs).await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+        let new_h = ok_headers(&new_token);
+        let new_refs: Vec<(&str, &str)> = new_h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        expect(&h.send("GET", "/auth/me", None, &new_refs).await, 200, "");
+
+        let listed = h.keys("/auth/keys", &member).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["tokenHint"], new_hint);
+
+        // OAuth principal cannot rotate API keys.
+        let oauth_principal = IdentityPrincipal {
+            id: h.member_id.clone(),
+            login: "member@example.com".to_owned(),
+            name: "Member".to_owned(),
+            roles: Vec::new(),
+            permissions: Vec::new(),
+            session_id: String::new(),
+            api_key_id: String::new(),
+            oauth_grant_id: "grant-1".to_owned(),
+            transport: Transport::Bearer,
+            signed_in_at: None,
+        };
+        assert_eq!(
+            h.service
+                .rotate_api_key(&oauth_principal, &id)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Other user, unknown UUID, malformed id -> 404.
+        expect(
+            &h.call("POST", &rotate_path, None, &admin).await,
+            404,
+            CODE_NOT_FOUND,
+        );
+        for bad in [MISSING, "not-a-key"] {
+            expect(
+                &h.call("POST", &format!("/auth/keys/{bad}/rotate"), None, &member)
+                    .await,
+                404,
+                CODE_NOT_FOUND,
+            );
+        }
+
+        // Revoked key -> 404 on rotate.
+        expect_true(
+            &h.call("DELETE", &format!("/auth/keys/{id}"), None, &member)
+                .await,
+        );
+        expect(
+            &h.call("POST", &rotate_path, None, &member).await,
+            404,
+            CODE_NOT_FOUND,
+        );
+
+        // Expired key -> 404 on rotate.
+        let short = h
+            .create_key(&member, json!({"name": "short", "expiresInSeconds": 30}))
+            .await;
+        let short_id = text(&short, "id").to_owned();
+        h.clock.advance(Duration::from_secs(30));
+        expect(
+            &h.call(
+                "POST",
+                &format!("/auth/keys/{short_id}/rotate"),
+                None,
+                &member,
+            )
+            .await,
+            404,
+            CODE_NOT_FOUND,
+        );
+        h
+    })
+    .await;
+}
+
+/// Origin and IP/CIDR bindings validate inputs on creation and enforce on
+/// authentication before touching `lastUsedAt`, including IPv4, IPv6, CIDRs,
+/// IPv4-mapped IPv6, `ClientIp` extension, and fail-closed `authenticate_token`.
+#[tokio::test]
+async fn api_key_origin_and_address_bindings() {
+    each_key_harness(TEST_CONFIG, |h| async move {
+        let member = bearer(&h.login("member@example.com", USER_PASSWORD).await);
+
+        // Validation errors on createApiKey.
+        expect_field(
+            &refused_key(&h, &member, json!({"name": "x", "allowedOrigins": []})).await,
+            "allowedOrigins",
+            "listMin",
+        );
+        let too_many_origins: Vec<String> = (0..101)
+            .map(|i| format!("https://app{i}.example.com"))
+            .collect();
+        expect_field(
+            &refused_key(
+                &h,
+                &member,
+                json!({"name": "x", "allowedOrigins": too_many_origins}),
+            )
+            .await,
+            "allowedOrigins",
+            "listMax",
+        );
+        for bad in [
+            "https://app.example.com/",
+            "https://user@app.example.com",
+            "app.example.com",
+            "mailto:a@example.com",
+            "",
+        ] {
+            expect_field(
+                &refused_key(&h, &member, json!({"name": "x", "allowedOrigins": [bad]})).await,
+                "allowedOrigins",
+                "origin",
+            );
+        }
+
+        expect_field(
+            &refused_key(&h, &member, json!({"name": "x", "allowedAddresses": []})).await,
+            "allowedAddresses",
+            "listMin",
+        );
+        let too_many_addrs: Vec<String> = (0..101).map(|i| format!("192.0.2.{i}")).collect();
+        expect_field(
+            &refused_key(
+                &h,
+                &member,
+                json!({"name": "x", "allowedAddresses": too_many_addrs}),
+            )
+            .await,
+            "allowedAddresses",
+            "listMax",
+        );
+        for bad in [
+            "",
+            " 192.0.2.1",
+            "192.0.2.1/33",
+            "192.0.2.1/08",
+            "2001:db8::/129",
+            "192.0.2.1:443",
+            "fe80::1%eth0",
+            "not-an-ip",
+        ] {
+            expect_field(
+                &refused_key(&h, &member, json!({"name": "x", "allowedAddresses": [bad]})).await,
+                "allowedAddresses",
+                "address",
+            );
+        }
+
+        // Deduplicated storage and enforcement.
+        let created = h
+            .create_key(
+                &member,
+                json!({
+                    "name": "bound",
+                    "allowedOrigins": ["https://app.example.com", "https://app.example.com"],
+                    "allowedAddresses": ["192.0.2.0/24", "2001:db8::1", "192.0.2.0/24"],
+                }),
+            )
+            .await;
+        assert_eq!(
+            created["allowedOrigins"],
+            json!(["https://app.example.com"])
+        );
+        assert_eq!(
+            created["allowedAddresses"],
+            json!(["192.0.2.0/24", "2001:db8::1"])
+        );
+        let tok = text(&created, "token").to_owned();
+        let auth = bearer(&tok);
+
+        // Missing or wrong Origin or IP -> 401 and does not touch lastUsedAt.
+        expect(&h.me(&auth).await, 401, CODE_UNAUTHORIZED);
+        expect(
+            &h.send(
+                "GET",
+                "/auth/me",
+                None,
+                &[
+                    ("authorization", &auth),
+                    ("origin", "https://evil.example"),
+                    ("x-forwarded-for", "192.0.2.10"),
+                ],
+            )
+            .await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+        expect(
+            &h.send(
+                "GET",
+                "/auth/me",
+                None,
+                &[
+                    ("authorization", &auth),
+                    ("origin", "https://app.example.com"),
+                    ("x-forwarded-for", "198.51.100.5"),
+                ],
+            )
+            .await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+        // authenticate_token without request context fails closed on bound keys.
+        assert!(h
+            .service
+            .authenticate_token(&tok, Transport::Bearer)
+            .await
+            .is_err());
+        let listed = h.keys("/auth/keys", &member).await;
+        assert!(
+            listed[0].get("lastUsedAt").is_none(),
+            "rejected binding calls must not touch lastUsedAt"
+        );
+
+        // Matching Origin + IPv4 CIDR, IPv4-mapped IPv6, IPv6 exact, and ClientIp extension pass.
+        for ip in ["192.0.2.77", "::ffff:192.0.2.77", "2001:db8::1"] {
+            expect(
+                &h.send(
+                    "GET",
+                    "/auth/me",
+                    None,
+                    &[
+                        ("authorization", &auth),
+                        ("origin", "https://app.example.com"),
+                        ("x-real-ip", ip),
+                    ],
+                )
+                .await,
+                200,
+                "",
+            );
+        }
+
+        // ClientIp extension takes precedence over untrusted forwarding headers.
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/auth/me")
+            .header("host", "api.example.com")
+            .header("authorization", &auth)
+            .header("origin", "https://app.example.com")
+            .header("x-forwarded-for", "198.51.100.99")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ClientIp("192.0.2.5".parse().unwrap()));
+        let resp = h.router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let listed = h.keys("/auth/keys", &member).await;
+        assert!(listed[0].get("lastUsedAt").is_some());
+        h
+    })
+    .await;
+}
+
+/// Legacy v1 descriptors omitting `tokenHint`, `allowedOrigins` and
+/// `allowedAddresses` continue working for unbound keys and fail closed when
+/// creating a bound key.
+#[tokio::test]
+async fn legacy_descriptor_api_key_compatibility() {
+    let db = sqlite();
+    let legacy = support::descriptor(|d| {
+        let cols = d["apiKey"]["columns"].as_object_mut().unwrap();
+        cols.remove("tokenHint");
+        cols.remove("allowedOrigins");
+        cols.remove("allowedAddresses");
+    });
+    let h = harness_over(db, &legacy, TEST_CONFIG, with_api_keys).await;
+    let member = bearer(&h.login("member@example.com", USER_PASSWORD).await);
+
+    let created = h.create_key(&member, json!({"name": "legacy"})).await;
+    assert!(created.get("tokenHint").is_none(), "{created}");
+    let id = text(&created, "id").to_owned();
+    let old_tok = text(&created, "token").to_owned();
+    expect(&h.me(&bearer(&old_tok)).await, 200, "");
+
+    let rotated = h
+        .call("POST", &format!("/auth/keys/{id}/rotate"), None, &member)
+        .await;
+    expect(&rotated, 200, "");
+    assert!(rotated.data().get("tokenHint").is_none());
+    let new_tok = text(rotated.data(), "token").to_owned();
+    expect(&h.me(&bearer(&old_tok)).await, 401, CODE_UNAUTHORIZED);
+    expect(&h.me(&bearer(&new_tok)).await, 200, "");
+
+    // Creating a bound key on a legacy table/descriptor fails closed with 404.
+    let bound = h
+        .call(
+            "POST",
+            "/auth/keys",
+            Some(json!({"name": "bound", "allowedOrigins": ["https://app.example.com"]})),
+            &member,
+        )
+        .await;
+    expect(&bound, 404, CODE_NOT_FOUND);
+    h.db.close().await;
 }

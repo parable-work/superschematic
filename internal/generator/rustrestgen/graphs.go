@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -64,6 +65,11 @@ type GraphSetInfo struct {
 	Fn     string
 	Field  string
 	Facade string
+	// GraphName is the snake_case graph identifier used by the SQLite fixed
+	// layout, and DescriptorConst is the generated descriptor constant name
+	// in the database's Rust types crate (e.g. RECIPE_GRAPH_DESCRIPTOR).
+	GraphName       string
+	DescriptorConst string
 	// Literal is the set as the runtime's GraphSet reads it, in JSON, as a
 	// Rust raw string literal.
 	Literal string
@@ -74,10 +80,12 @@ type GraphSetInfo struct {
 	RootRepository   string
 	RefRepository    string
 	CommitRepository string
-	// By are the ref filter's fields of the set's row rule, and Override
-	// the permission that lifts it.
-	By       []string
-	Override string
+	// By are the ref filter's fields of the set's row rule, ByColumns their
+	// unescaped snake_case SQL column names on graph_ref, and Override the
+	// permission that lifts it.
+	By        []string
+	ByColumns []string
+	Override  string
 	// Kinds are each member kind's descriptor name, its tree member in
 	// the API's types and its field of the facade's tree.
 	Kinds []GraphKindInfo
@@ -165,6 +173,7 @@ func graphSetInfo(db *ir.Schema, set *ir.OperationSet, op *ir.GraphOperation, ow
 	}
 	members := graphroutes.Members(db, graph)
 	literal := graphLiteral{Graph: op.Graph, Root: op.Type}
+	graphName := codegen.ToSnakeCase(op.Graph)
 	info := &GraphSetInfo{
 		Set:              set.Name,
 		Graph:            op.Graph,
@@ -172,6 +181,8 @@ func graphSetInfo(db *ir.Schema, set *ir.OperationSet, op *ir.GraphOperation, ow
 		Fn:               rustutil.ToSnakeCase(set.Name) + "_graph",
 		Field:            rustutil.EscapeKeyword(rustutil.ToSnakeCase(op.Graph)),
 		Facade:           op.Graph + "Graph",
+		GraphName:        graphName,
+		DescriptorConst:  strings.ToUpper(graphName) + "_GRAPH_DESCRIPTOR",
 		RootKeyField:     rustutil.EscapeKeyword(rustutil.ToSnakeCase(key.Name)),
 		RootRepository:   rustutil.EscapeKeyword(rustutil.ToSnakeCase(op.Type)),
 		RefRepository:    rustutil.ToSnakeCase(op.Graph + "Ref"),
@@ -205,7 +216,9 @@ func graphSetInfo(db *ir.Schema, set *ir.OperationSet, op *ir.GraphOperation, ow
 			if graphroutes.RelationTarget(db, field) != nil {
 				column = graphroutes.RelationMember(name)
 			}
-			info.By = append(info.By, rustutil.EscapeKeyword(rustutil.ToSnakeCase(column)))
+			snake := rustutil.ToSnakeCase(column)
+			info.By = append(info.By, rustutil.EscapeKeyword(snake))
+			info.ByColumns = append(info.ByColumns, snake)
 		}
 	}
 	return info, nil
@@ -305,8 +318,7 @@ func (o *APIOutput) GraphsInterfacesUse() string {
 
 // checkGraphDeps refuses graph operations the crate cannot serve: an API
 // with no database of its own in Deps, one whose operations are of another
-// DB service, a database on a SQLite file, and a database whose Rust
-// types are not generated.
+// DB service, and a database whose Rust types are not generated.
 func (o *APIOutput) checkGraphDeps() error {
 	if !o.HasGraphOperations() {
 		return nil
@@ -317,8 +329,6 @@ func (o *APIOutput) checkGraphDeps() error {
 		return fmt.Errorf("rustrestgen: %s serves the operations of a version graph of %s (D138), and its Deps hold no database; set its authDb to %s, or depend on it", o.SchemaName, db, db)
 	case o.Deps.Database != db:
 		return fmt.Errorf("rustrestgen: %s serves the operations of a version graph of %s (D138), and its Deps hold %s's pool", o.SchemaName, db, o.Deps.Database)
-	case o.Deps.SQLite:
-		return fmt.Errorf("rustrestgen: %s serves the operations of a version graph of %s (D138), which lists sqlite first, and the Rust server runs a graph's facade on Postgres alone so far", o.SchemaName, db)
 	case o.Deps.DatabaseTypesCrate == "":
 		return fmt.Errorf("rustrestgen: %s serves the operations of a version graph of %s (D138), whose facade is in its Rust types, and %s generates none; enable outputs.types.rust in %s's config", o.SchemaName, db, db, db)
 	}

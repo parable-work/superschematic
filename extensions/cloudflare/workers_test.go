@@ -645,3 +645,41 @@ func TestWorkerRulesWasmModule(t *testing.T) {
 		t.Fatalf("plain modules = %v, want three default modules without rules wasm", plainNames)
 	}
 }
+
+// TestWorkerVersionGraphWasmModule (D138, #592): a deployable connected to a
+// database with a version graph (VersionGraph: true) carries
+// superschematic_versiongraph.wasm in its Worker version modules alongside
+// superscalar_wasm_bg.wasm.
+func TestWorkerVersionGraphWasmModule(t *testing.T) {
+	reg := assemble(t)
+	services := d1Services()
+	for i := range services {
+		if services[i].Name == "reviews-db" {
+			services[i].VersionGraph = true
+		}
+	}
+	res, errs := resolveOver(t, reg, d1Stack(), services, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if d := res.Deployable("reviews"); d == nil || !d.VersionGraph {
+		t.Fatalf("reviews deployable = %+v, want VersionGraph=true", d)
+	}
+	version := node(t, res, "reviews.version")
+	var names []string
+	var vgModule map[string]any
+	for _, raw := range version.Properties["modules"].([]any) {
+		m := raw.(map[string]any)
+		names = append(names, m["name"].(string))
+		if m["name"] == cloudflare.VersionGraphWasmModule {
+			vgModule = m
+		}
+	}
+	wantNames := []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule, cloudflare.VersionGraphWasmModule}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("modules = %v, want %v", names, wantNames)
+	}
+	if vgModule["contentType"] != "application/wasm" || vgModule["contentFile"] != ir.BundlePath("reviews", cloudflare.VersionGraphWasmModule) {
+		t.Errorf("versiongraph module = %v, want application/wasm at %s", vgModule, ir.BundlePath("reviews", cloudflare.VersionGraphWasmModule))
+	}
+}

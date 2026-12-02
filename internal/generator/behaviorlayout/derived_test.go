@@ -26,8 +26,15 @@ func TestLayoutOfDerivedAndProvenance(t *testing.T) {
 		t.Fatalf("Ticket = %+v", td)
 	}
 	derived, provenance := td.Uses[0], td.Uses[1]
-	if derived.ID != "Derived" || len(derived.Fields) != 0 || len(derived.Tables) != 1 || derived.Tables[0].Table != "ticket_derived_derivations" {
+	if derived.ID != "Derived" || len(derived.Tables) != 1 || derived.Tables[0].Table != "ticket_derived_derivations" {
 		t.Errorf("Ticket's Derived = %+v", derived)
+	}
+	derivedOwned, err := json.Marshal(derived.Fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"name":"hasStale","field":"derivedHasStale","column":"derived_has_stale","type":"boolean"},{"name":"hasFailed","field":"derivedHasFailed","column":"derived_has_failed","type":"boolean"}]`; string(derivedOwned) != want {
+		t.Errorf("Derived's fields = %s, want %s", derivedOwned, want)
 	}
 	var operations []string
 	for _, op := range derived.Operations {

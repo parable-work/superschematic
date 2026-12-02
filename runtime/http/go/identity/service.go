@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
@@ -372,31 +373,41 @@ type (
 		// Permissions are the permissions the key names. Absent, or null,
 		// means every permission its user holds.
 		Permissions []string `json:"permissions,omitempty"`
+		// AllowedOrigins binds the key to one or more HTTP origins.
+		AllowedOrigins []string `json:"allowedOrigins,omitempty"`
+		// AllowedAddresses binds the key to one or more client IPs or CIDRs.
+		AllowedAddresses []string `json:"allowedAddresses,omitempty"`
 	}
 	// IdentityAPIKey is the contract's ApiKey (D114): an API key as the
 	// lists show one, never its token or its hash.
 	IdentityAPIKey struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		TokenHint string `json:"tokenHint,omitempty"`
 		// Permissions is absent, never null, for a key that holds every
 		// permission its user does: nil is left out, and a list is written,
 		// an empty one included.
-		Permissions []string  `json:"permissions,omitzero"`
-		CreatedAt   time.Time `json:"createdAt"`
-		ExpiresAt   time.Time `json:"expiresAt"`
+		Permissions      []string  `json:"permissions,omitzero"`
+		AllowedOrigins   []string  `json:"allowedOrigins,omitzero"`
+		AllowedAddresses []string  `json:"allowedAddresses,omitzero"`
+		CreatedAt        time.Time `json:"createdAt"`
+		ExpiresAt        time.Time `json:"expiresAt"`
 		// LastUsedAt is absent until the key's first request.
 		LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
 	}
 	// CreatedAPIKey is the contract's CreatedApiKey (D114): createApiKey's
-	// answer, the one time the key's token is shown.
+	// and rotateApiKey's answer, the one time the key's token is shown.
 	CreatedAPIKey struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		TokenHint string `json:"tokenHint,omitempty"`
 		// Permissions is absent as IdentityAPIKey's is.
-		Permissions []string  `json:"permissions,omitzero"`
-		CreatedAt   time.Time `json:"createdAt"`
-		ExpiresAt   time.Time `json:"expiresAt"`
-		Token       string    `json:"token"`
+		Permissions      []string  `json:"permissions,omitzero"`
+		AllowedOrigins   []string  `json:"allowedOrigins,omitzero"`
+		AllowedAddresses []string  `json:"allowedAddresses,omitzero"`
+		CreatedAt        time.Time `json:"createdAt"`
+		ExpiresAt        time.Time `json:"expiresAt"`
+		Token            string    `json:"token"`
 	}
 )
 
@@ -624,8 +635,17 @@ func (s *Service) authenticate(r *http.Request) (Principal, Transport, error) {
 			forwardedPrefix: r.Header.Get("X-Forwarded-Prefix"),
 		}
 	}
-	p, err := s.authenticateToken(r.Context(), cred.Token, cred.Transport, audience)
+	keyReq := &apiKeyRequest{
+		origin:   r.Header.Get("Origin"),
+		clientIP: requestctx.GetClientIP(r),
+	}
+	p, err := s.authenticateToken(r.Context(), cred.Token, cred.Transport, audience, keyReq)
 	return p, cred.Transport, err
+}
+
+type apiKeyRequest struct {
+	origin   string
+	clientIP string
 }
 
 // AuthenticateToken resolves a session token to its principal, as
@@ -634,12 +654,12 @@ func (s *Service) authenticate(r *http.Request) (Principal, Transport, error) {
 // only one that carries it (D114), and an OAuth access token (oat_) as
 // one too (#695).
 func (s *Service) AuthenticateToken(ctx context.Context, token string, transport Transport) (Principal, error) {
-	return s.authenticateToken(ctx, token, transport, nil)
+	return s.authenticateToken(ctx, token, transport, nil, nil)
 }
 
-func (s *Service) authenticateToken(ctx context.Context, token string, transport Transport, audience *oauthAudience) (Principal, error) {
+func (s *Service) authenticateToken(ctx context.Context, token string, transport Transport, audience *oauthAudience, keyReq *apiKeyRequest) (Principal, error) {
 	if transport == TransportBearer && isAPIKey(token) {
-		return s.authenticateAPIKey(ctx, token)
+		return s.authenticateAPIKey(ctx, token, keyReq)
 	}
 	if transport == TransportBearer && isOAuthAccessToken(token) {
 		return s.authenticateOAuthToken(ctx, token, audience)
@@ -696,7 +716,7 @@ func (s *Service) authenticateToken(ctx context.Context, token string, transport
 // as a session's lastSeenAt is. A key made with permissions holds its
 // user's roles narrowed to them (NarrowRoles); one made with none holds
 // them whole, as a session does.
-func (s *Service) authenticateAPIKey(ctx context.Context, token string) (Principal, error) {
+func (s *Service) authenticateAPIKey(ctx context.Context, token string, req *apiKeyRequest) (Principal, error) {
 	rec, err := s.store.FindAPIKey(ctx, HashToken(token))
 	if errors.Is(err, ErrNotFound) {
 		return Principal{}, unauthenticated(errors.New("no API key has the token"))
@@ -715,6 +735,24 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string) (Princip
 		return Principal{}, unauthenticated(errors.New("the user is disabled"))
 	case rec.User.Pending:
 		return Principal{}, unauthenticated(errors.New("the user waits for approval"))
+	}
+	if len(key.AllowedOrigins) > 0 {
+		origin := ""
+		if req != nil {
+			origin = req.origin
+		}
+		if !originMatches(origin, key.AllowedOrigins) {
+			return Principal{}, unauthenticated(errors.New("the request origin is not allowed for this API key"))
+		}
+	}
+	if len(key.AllowedAddresses) > 0 {
+		clientIP := ""
+		if req != nil {
+			clientIP = req.clientIP
+		}
+		if !addressMatches(clientIP, key.AllowedAddresses) {
+			return Principal{}, unauthenticated(errors.New("the client address is not allowed for this API key"))
+		}
 	}
 	if interval := s.cfg.TouchInterval(); key.LastUsedAt == nil || now.Sub(*key.LastUsedAt) >= interval {
 		if err := s.store.TouchAPIKey(ctx, key.ID, now, now.Add(-interval)); err != nil {
@@ -1015,6 +1053,8 @@ func storeError(err error, what string) error {
 		return problem(apperror.ErrCodeNotFound, CodeNotFound, "The schema has no roles", err)
 	case errors.Is(err, ErrNoAPIKeys):
 		return noAPIKeys()
+	case errors.Is(err, ErrNoAPIKeyBindings):
+		return noAPIKeyBindings()
 	case errors.Is(err, ErrNoRoleProposals):
 		return noRoleProposals()
 	case errors.Is(err, ErrSelfApproval):
@@ -1479,7 +1519,19 @@ func (s *Service) haveAPIKeys() error {
 }
 
 func identityAPIKey(k APIKey) IdentityAPIKey {
-	return IdentityAPIKey{ID: k.ID, Name: k.Name, Permissions: k.Permissions, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt}
+	return IdentityAPIKey{
+		ID: k.ID, Name: k.Name, TokenHint: k.TokenHint,
+		Permissions: k.Permissions, AllowedOrigins: k.AllowedOrigins, AllowedAddresses: k.AllowedAddresses,
+		CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt,
+	}
+}
+
+func createdAPIKey(k APIKey, token string) CreatedAPIKey {
+	return CreatedAPIKey{
+		ID: k.ID, Name: k.Name, TokenHint: k.TokenHint,
+		Permissions: k.Permissions, AllowedOrigins: k.AllowedOrigins, AllowedAddresses: k.AllowedAddresses,
+		CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, Token: token,
+	}
 }
 
 // CreateAPIKey makes the caller an API key (D114) and answers its token,
@@ -1487,9 +1539,10 @@ func identityAPIKey(k APIKey) IdentityAPIKey {
 // surrounding white space, is 1 to APIKeyNameMaxLength characters;
 // expiresInSeconds, when present, is 1 to the config's apiKeyMaxTtlSeconds,
 // which is also the lifetime without it; permissions, when present, are 1
-// to APIKeyMaxPermissions of them (400). Each has a permission's form and
-// is named once (422), and the caller holds a permission covering it (403,
-// a key names only what its user holds).
+// to APIKeyMaxPermissions of them (400); allowedOrigins and allowedAddresses,
+// when present, are 1 to 100 valid origins or IP/CIDR entries (400). Each
+// permission has a permission's form and is named once (422), and the caller
+// holds a permission covering it (403, a key names only what its user holds).
 func (s *Service) CreateAPIKey(ctx context.Context, p Principal, in CreateAPIKeyInput) (CreatedAPIKey, error) {
 	if err := s.ownAPIKeys(p); err != nil {
 		return CreatedAPIKey{}, err
@@ -1521,6 +1574,8 @@ func (s *Service) CreateAPIKey(ctx context.Context, p Principal, in CreateAPIKey
 			f.add("permissions", "listMax", fmt.Sprintf("permissions must contain at most %d items", APIKeyMaxPermissions))
 		}
 	}
+	allowedOrigins := checkAllowedOrigins(&f, in.AllowedOrigins)
+	allowedAddresses := checkAllowedAddresses(&f, in.AllowedAddresses)
 	if err := f.err(); err != nil {
 		return CreatedAPIKey{}, err
 	}
@@ -1547,7 +1602,8 @@ func (s *Service) CreateAPIKey(ctx context.Context, p Principal, in CreateAPIKey
 	// To the millisecond, as a session's times are.
 	now := s.now().UTC().Truncate(time.Millisecond)
 	key, err := s.store.CreateAPIKey(ctx, NewAPIKeyRow{
-		UserID: p.ID, Name: name, TokenHash: HashToken(token), Permissions: in.Permissions,
+		UserID: p.ID, Name: name, TokenHash: HashToken(token), TokenHint: APIKeyHint(token),
+		Permissions: in.Permissions, AllowedOrigins: allowedOrigins, AllowedAddresses: allowedAddresses,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(seconds) * time.Second),
 	})
 	if errors.Is(err, ErrNotFound) {
@@ -1556,7 +1612,27 @@ func (s *Service) CreateAPIKey(ctx context.Context, p Principal, in CreateAPIKey
 	if err != nil {
 		return CreatedAPIKey{}, storeError(err, "User")
 	}
-	return CreatedAPIKey{ID: key.ID, Name: key.Name, Permissions: key.Permissions, CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, Token: token}, nil
+	return createdAPIKey(key, token), nil
+}
+
+// RotateAPIKey replaces the token of the caller's live API key with keyID in
+// place and answers the new token, this once (D114). A key that does not
+// exist, is another user's, is revoked or is expired is 404. The caller is
+// signed in with a session.
+func (s *Service) RotateAPIKey(ctx context.Context, p Principal, keyID string) (CreatedAPIKey, error) {
+	if err := s.ownAPIKeys(p); err != nil {
+		return CreatedAPIKey{}, err
+	}
+	token, err := NewAPIKey(s.random)
+	if err != nil {
+		return CreatedAPIKey{}, err
+	}
+	now := s.now().UTC().Truncate(time.Millisecond)
+	key, err := s.store.RotateAPIKey(ctx, p.ID, keyID, HashToken(token), APIKeyHint(token), now)
+	if err != nil {
+		return CreatedAPIKey{}, storeError(err, "API key")
+	}
+	return createdAPIKey(key, token), nil
 }
 
 // ListAPIKeys lists the caller's API keys that are not revoked, expired

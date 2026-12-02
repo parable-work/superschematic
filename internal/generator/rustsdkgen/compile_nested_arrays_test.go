@@ -74,6 +74,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 	writeFile(t, filepath.Join(sdkDir, "tests", "client_version.rs"), strings.ReplaceAll(clientVersionSDKTest, "SDK_CRATE", crate))
 	writeFile(t, filepath.Join(sdkDir, "tests", "rate_limit.rs"), strings.ReplaceAll(rateLimitSDKTest, "SDK_CRATE", crate))
 	appendToFile(t, filepath.Join(sdkDir, "src", "client.rs"), rateLimitWaitUnitTest)
+	appendToFile(t, filepath.Join(sdkDir, "src", "runtime.rs"), emptyTextUnitTest)
 	writeFile(t, filepath.Join(sdkDir, "tests", "client_calls.rs"), strings.ReplaceAll(clientCallsSDKTest, "SDK_CRATE", crate))
 
 	cargoClippyAndTest(t, cargoPath, sdkDir)

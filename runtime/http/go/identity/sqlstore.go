@@ -77,8 +77,9 @@ type names struct {
 	role, roleKey, roleName, rolePermissions                              string
 	grant, grantUser, grantRole, grantedAt                                string
 	apiKey, apiKeyID, apiKeyUser, apiKeyName, apiKeyTokenHash             string
-	apiKeyPermissions, apiKeyCreatedAt, apiKeyExpiresAt                   string
-	apiKeyLastUsedAt, apiKeyRevokedAt                                     string
+	apiKeyTokenHint, apiKeyPermissions                                    string
+	apiKeyAllowedOrigins, apiKeyAllowedAddresses                          string
+	apiKeyCreatedAt, apiKeyExpiresAt, apiKeyLastUsedAt, apiKeyRevokedAt   string
 	proposal, proposalID, proposalKind, proposalStatus                    string
 	proposalRole, proposalUser, proposalRoleName, proposalPermissions     string
 	proposalProposedBy, proposalProposedAt                                string
@@ -141,6 +142,15 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 	if k := d.APIKey; k != nil {
 		s.t.apiKey, s.t.apiKeyID, s.t.apiKeyUser, s.t.apiKeyName = quote(k.Table), quote(k.Columns.ID), quote(k.Columns.User), quote(k.Columns.Name)
 		s.t.apiKeyTokenHash, s.t.apiKeyPermissions = quote(k.Columns.TokenHash), quote(k.Columns.Permissions)
+		if k.Columns.TokenHint != "" {
+			s.t.apiKeyTokenHint = quote(k.Columns.TokenHint)
+		}
+		if k.Columns.AllowedOrigins != "" {
+			s.t.apiKeyAllowedOrigins = quote(k.Columns.AllowedOrigins)
+		}
+		if k.Columns.AllowedAddresses != "" {
+			s.t.apiKeyAllowedAddresses = quote(k.Columns.AllowedAddresses)
+		}
 		s.t.apiKeyCreatedAt, s.t.apiKeyExpiresAt = quote(k.Columns.CreatedAt), quote(k.Columns.ExpiresAt)
 		s.t.apiKeyLastUsedAt, s.t.apiKeyRevokedAt = quote(k.Columns.LastUsedAt), quote(k.Columns.RevokedAt)
 	}
@@ -255,10 +265,14 @@ func (s *SQLStore) permissionsRead(alias string) string {
 // listRead is the expression that reads a column of permissions as a JSON
 // array, and as null when the column is.
 func (s *SQLStore) listRead(alias, column string) string {
-	if s.dialect == Postgres {
-		return "array_to_json(" + alias + "." + column + ")::text"
+	ref := column
+	if alias != "" {
+		ref = alias + "." + column
 	}
-	return alias + "." + column
+	if s.dialect == Postgres {
+		return "array_to_json(" + ref + ")::text"
+	}
+	return ref
 }
 
 func (s *SQLStore) permissionsWrite() string {
@@ -898,42 +912,83 @@ func (s *SQLStore) revokeUserSessions(ctx context.Context, q querier, key, keep 
 func (s *SQLStore) HasAPIKeys() bool { return s.desc.APIKey != nil }
 
 // apiKeyColumns are an API key's columns as apiKeyScan reads them, of the
-// table aliased k: its id, user, name, permissions as a JSON array or
-// null, createdAt, expiresAt, lastUsedAt and revokedAt.
+// table aliased k.
 func (s *SQLStore) apiKeyColumns() string {
+	return s.apiKeyColumnsFor("k")
+}
+
+// apiKeyColumnsFor are an API key's columns with an optional table alias
+// (empty for RETURNING clauses), substituting NULL for optional columns
+// omitted by older v1 descriptors.
+func (s *SQLStore) apiKeyColumnsFor(alias string) string {
 	t := s.t
-	return "k." + t.apiKeyID + ", k." + t.apiKeyUser + ", k." + t.apiKeyName + ", " + s.listRead("k", t.apiKeyPermissions) +
-		", k." + t.apiKeyCreatedAt + ", k." + t.apiKeyExpiresAt + ", k." + t.apiKeyLastUsedAt + ", k." + t.apiKeyRevokedAt
+	ref := func(col string) string {
+		if alias == "" {
+			return col
+		}
+		return alias + "." + col
+	}
+	hint := "NULL"
+	if t.apiKeyTokenHint != "" {
+		hint = ref(t.apiKeyTokenHint)
+	}
+	origins := "NULL"
+	if t.apiKeyAllowedOrigins != "" {
+		origins = s.listRead(alias, t.apiKeyAllowedOrigins)
+	}
+	addresses := "NULL"
+	if t.apiKeyAllowedAddresses != "" {
+		addresses = s.listRead(alias, t.apiKeyAllowedAddresses)
+	}
+	return ref(t.apiKeyID) + ", " + ref(t.apiKeyUser) + ", " + ref(t.apiKeyName) + ", " + hint +
+		", " + s.listRead(alias, t.apiKeyPermissions) + ", " + origins + ", " + addresses +
+		", " + ref(t.apiKeyCreatedAt) + ", " + ref(t.apiKeyExpiresAt) + ", " + ref(t.apiKeyLastUsedAt) + ", " + ref(t.apiKeyRevokedAt)
 }
 
 // apiKeyScan is where a row of apiKeyColumns is scanned.
 type apiKeyScan struct {
-	id, user, name                      string
-	permissions                         sql.NullString
-	created, expires, lastUsed, revoked timeScan
+	id, user, name                            string
+	tokenHint                                 sql.NullString
+	permissions, allowedOrigins, allowedAddrs sql.NullString
+	created, expires, lastUsed, revoked       timeScan
 }
 
 func (a *apiKeyScan) dest() []any {
-	return []any{&a.id, &a.user, &a.name, &a.permissions, &a.created, &a.expires, &a.lastUsed, &a.revoked}
+	return []any{&a.id, &a.user, &a.name, &a.tokenHint, &a.permissions, &a.allowedOrigins, &a.allowedAddrs, &a.created, &a.expires, &a.lastUsed, &a.revoked}
 }
 
-// apiKey is the API key a scanned. Null permissions stay nil, every
-// permission its user holds; anything else is the list the key names.
+func parseNullableList(src sql.NullString, what, id string) ([]string, error) {
+	if !src.Valid {
+		return nil, nil
+	}
+	out := []string{}
+	if src.String != "" {
+		if err := json.Unmarshal([]byte(src.String), &out); err != nil {
+			return nil, fmt.Errorf("identity: read API key %s's %s: %w", id, what, err)
+		}
+		if out == nil {
+			out = []string{}
+		}
+	}
+	return out, nil
+}
+
+// apiKey is the API key a scanned. Null list columns stay nil.
 func (s *SQLStore) apiKey(a *apiKeyScan) (APIKey, error) {
 	key := APIKey{
 		ID: s.apiKeyKey.toWire(a.id), UserID: s.userKey.toWire(a.user), Name: a.name,
+		TokenHint: a.tokenHint.String,
 		CreatedAt: a.created.t, ExpiresAt: a.expires.t, LastUsedAt: a.lastUsed.ptr(), RevokedAt: a.revoked.ptr(),
 	}
-	if a.permissions.Valid {
-		key.Permissions = []string{}
-		if a.permissions.String != "" {
-			if err := json.Unmarshal([]byte(a.permissions.String), &key.Permissions); err != nil {
-				return APIKey{}, fmt.Errorf("identity: read API key %s's permissions: %w", key.ID, err)
-			}
-			if key.Permissions == nil {
-				key.Permissions = []string{}
-			}
-		}
+	var err error
+	if key.Permissions, err = parseNullableList(a.permissions, "permissions", key.ID); err != nil {
+		return APIKey{}, err
+	}
+	if key.AllowedOrigins, err = parseNullableList(a.allowedOrigins, "allowedOrigins", key.ID); err != nil {
+		return APIKey{}, err
+	}
+	if key.AllowedAddresses, err = parseNullableList(a.allowedAddrs, "allowedAddresses", key.ID); err != nil {
+		return APIKey{}, err
 	}
 	return key, nil
 }
@@ -943,26 +998,68 @@ func (s *SQLStore) CreateAPIKey(ctx context.Context, nk NewAPIKeyRow) (APIKey, e
 	if !s.HasAPIKeys() {
 		return APIKey{}, ErrNoAPIKeys
 	}
+	t := s.t
+	if (len(nk.AllowedOrigins) > 0 && t.apiKeyAllowedOrigins == "") || (len(nk.AllowedAddresses) > 0 && t.apiKeyAllowedAddresses == "") {
+		return APIKey{}, ErrNoAPIKeyBindings
+	}
 	user, ok := s.userKey.toDB(nk.UserID)
 	if !ok {
 		return APIKey{}, ErrNotFound
 	}
-	t := s.t
-	// Nil permissions are written as null, which no placeholder of the
-	// array's expression carries.
-	permissions, args := "NULL", []any{user, nk.Name, nk.TokenHash}
-	if nk.Permissions != nil {
-		permissions, args = s.permissionsWrite(), append(args, permissionsJSON(nk.Permissions))
+	cols := []string{t.apiKeyUser, t.apiKeyName, t.apiKeyTokenHash}
+	vals := []string{"?", "?", "?"}
+	args := []any{user, nk.Name, nk.TokenHash}
+	tokenHint := ""
+	if t.apiKeyTokenHint != "" {
+		cols = append(cols, t.apiKeyTokenHint)
+		if nk.TokenHint == "" {
+			vals = append(vals, "NULL")
+		} else {
+			vals = append(vals, "?")
+			args = append(args, nk.TokenHint)
+			tokenHint = nk.TokenHint
+		}
 	}
+	cols = append(cols, t.apiKeyPermissions)
+	if nk.Permissions == nil {
+		vals = append(vals, "NULL")
+	} else {
+		vals = append(vals, s.permissionsWrite())
+		args = append(args, permissionsJSON(nk.Permissions))
+	}
+	if t.apiKeyAllowedOrigins != "" {
+		cols = append(cols, t.apiKeyAllowedOrigins)
+		if nk.AllowedOrigins == nil {
+			vals = append(vals, "NULL")
+		} else {
+			vals = append(vals, s.permissionsWrite())
+			args = append(args, permissionsJSON(nk.AllowedOrigins))
+		}
+	}
+	if t.apiKeyAllowedAddresses != "" {
+		cols = append(cols, t.apiKeyAllowedAddresses)
+		if nk.AllowedAddresses == nil {
+			vals = append(vals, "NULL")
+		} else {
+			vals = append(vals, s.permissionsWrite())
+			args = append(args, permissionsJSON(nk.AllowedAddresses))
+		}
+	}
+	cols = append(cols, t.apiKeyCreatedAt, t.apiKeyExpiresAt)
+	vals = append(vals, "?", "?")
 	args = append(args, s.timeArg(nk.CreatedAt), s.timeArg(nk.ExpiresAt))
 	var id string
-	if err := s.db.QueryRowContext(ctx, s.bind("INSERT INTO "+t.apiKey+" ("+t.apiKeyUser+", "+t.apiKeyName+", "+t.apiKeyTokenHash+", "+t.apiKeyPermissions+", "+t.apiKeyCreatedAt+", "+t.apiKeyExpiresAt+
-		") VALUES (?, ?, ?, "+permissions+", ?, ?) RETURNING "+t.apiKeyID), args...).Scan(&id); err != nil {
+	query := "INSERT INTO " + t.apiKey + " (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(vals, ", ") + ") RETURNING " + t.apiKeyID
+	if err := s.db.QueryRowContext(ctx, s.bind(query), args...).Scan(&id); err != nil {
 		return APIKey{}, fmt.Errorf("identity: create an API key: %w", err)
 	}
 	return APIKey{
-		ID: s.apiKeyKey.toWire(id), UserID: s.userKey.toWire(user), Name: nk.Name, Permissions: slices.Clone(nk.Permissions),
-		CreatedAt: nk.CreatedAt.UTC(), ExpiresAt: nk.ExpiresAt.UTC(),
+		ID: s.apiKeyKey.toWire(id), UserID: s.userKey.toWire(user), Name: nk.Name,
+		TokenHint:        tokenHint,
+		Permissions:      slices.Clone(nk.Permissions),
+		AllowedOrigins:   slices.Clone(nk.AllowedOrigins),
+		AllowedAddresses: slices.Clone(nk.AllowedAddresses),
+		CreatedAt:        nk.CreatedAt.UTC(), ExpiresAt: nk.ExpiresAt.UTC(),
 	}, nil
 }
 
@@ -1072,6 +1169,45 @@ func (s *SQLStore) RevokeAPIKey(ctx context.Context, userID, keyID string, at ti
 		return ErrNotFound
 	}
 	return nil
+}
+
+// RotateAPIKey implements Store.
+func (s *SQLStore) RotateAPIKey(ctx context.Context, userID, keyID, tokenHash, tokenHint string, now time.Time) (APIKey, error) {
+	if !s.HasAPIKeys() {
+		return APIKey{}, ErrNoAPIKeys
+	}
+	user, ok := s.userKey.toDB(userID)
+	if !ok {
+		return APIKey{}, ErrNotFound
+	}
+	id, ok := s.apiKeyKey.toDB(keyID)
+	if !ok {
+		return APIKey{}, ErrNotFound
+	}
+	t := s.t
+	sets := []string{t.apiKeyTokenHash + " = ?"}
+	args := []any{tokenHash}
+	if t.apiKeyTokenHint != "" {
+		if tokenHint == "" {
+			sets = append(sets, t.apiKeyTokenHint+" = NULL")
+		} else {
+			sets = append(sets, t.apiKeyTokenHint+" = ?")
+			args = append(args, tokenHint)
+		}
+	}
+	args = append(args, id, user, s.timeArg(now))
+	query := "UPDATE " + t.apiKey + " SET " + strings.Join(sets, ", ") +
+		" WHERE " + t.apiKeyID + " = ? AND " + t.apiKeyUser + " = ? AND " + t.apiKeyRevokedAt + " IS NULL AND " + t.apiKeyExpiresAt + " > ?" +
+		" RETURNING " + s.apiKeyColumnsFor("")
+	var a apiKeyScan
+	err := s.db.QueryRowContext(ctx, s.bind(query), args...).Scan(a.dest()...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIKey{}, ErrNotFound
+	}
+	if err != nil {
+		return APIKey{}, fmt.Errorf("identity: rotate an API key: %w", err)
+	}
+	return s.apiKey(&a)
 }
 
 // revokeUserAPIKeys revokes the live API keys of the user with the

@@ -10,6 +10,222 @@
 //! request's caller; and answers what it returns as the API's types hold
 //! it. A refusal of the graph's engine or core is the problem of its code
 //! (the HTTP runtime's graph_routes).
+{{- if eq .DatabaseDialect "sqlite" }}
+
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use serde_json::{json, Map, Value};
+use {{ .VersionGraphCrateIdent }} as engine;
+use {{ .VersionGraphCrateIdent }}::sqlite::{ClientError, SqlValue};
+
+use crate::database_types;
+use crate::database_types::orm::sqlite::Repositories;
+use crate::database_types::orm::{Equals, FindOptions};
+{{ .GraphsInterfacesUse }}
+use crate::runtime::graph_routes::{self, GraphSet};
+use crate::runtime::orm::sqlite::rusqlite::types::{Value as RusqliteValue, ValueRef};
+use crate::runtime::orm::sqlite::{rusqlite, Database, HeldWrite};
+use crate::runtime::{ApiError, Principal};
+use crate::types;
+
+/// What the graph operations run on: the facade of each version graph of
+/// {{ .GraphDatabase }} they serve, and the SQLite file its root, its refs and its commits
+/// are read from.
+#[derive(Clone)]
+pub struct Graphs {
+    db: Arc<Database>,
+{{- range .GraphFacades }}
+    /// The facade of the {{ .Graph }} graph, over the SQLite file.
+    {{ .Field }}: database_types::{{ .Facade }},
+{{- end }}
+}
+
+impl Graphs {
+    /// The facades over `db`, each operation in an IMMEDIATE transaction on
+    /// the SQLite file's writing connection. Ensures the fixed-layout graph
+    /// tables exist in `db`.
+    ///
+    /// # Panics
+    ///
+    /// When a graph's generated descriptor is not one the engine reads, or
+    /// when creating the fixed-layout graph tables fails.
+    pub fn new(db: Arc<Database>) -> Self {
+{{- range .GraphFacades }}
+        let {{ .Field }}_adapter = Arc::new(
+            engine::sqlite::Adapter::new(
+                database_types::{{ .DescriptorConst }},
+                engine::sqlite::Options {
+                    graph: "{{ .GraphName }}".to_owned(),
+                    ..Default::default()
+                },
+            )
+            .expect("the {{ .Graph }} graph's generated descriptor"),
+        );
+        db.write(|connection| -> Result<(), crate::runtime::orm::Error> {
+            for statement in {{ .Field }}_adapter
+                .layout()
+                .iter()
+                .chain({{ .Field }}_adapter.released_layout())
+            {
+                connection
+                    .execute_batch(statement)
+                    .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create the {{ .Graph }} graph's SQLite layout tables");
+        let {{ .Field }} = database_types::{{ .Facade }}::new(Arc::new(
+            {{ .Field }}_adapter.bind(GraphSqlite(Arc::clone(&db))),
+        ))
+        .expect("the {{ .Graph }} graph's generated descriptor");
+{{- end }}
+        Self {
+{{- range .GraphFacades }}
+            {{ .Field }},
+{{- end }}
+            db,
+        }
+    }
+}
+
+/// The engine's SQLite client over the server's SQLite `Database`: each
+/// operation takes the writing connection in an IMMEDIATE transaction
+/// (`HeldWrite`), commits it on `commit`, and rolls it back on `rollback`
+/// or drop.
+struct GraphSqlite(Arc<Database>);
+
+struct SqliteErr(ClientError);
+
+impl From<crate::runtime::orm::Error> for SqliteErr {
+    fn from(err: crate::runtime::orm::Error) -> Self {
+        SqliteErr(ClientError::new(err))
+    }
+}
+
+fn sqlite_client_error(error: rusqlite::Error) -> ClientError {
+    let code = match &error {
+        rusqlite::Error::SqliteFailure(failure, _) => Some(failure.extended_code),
+        rusqlite::Error::SqlInputError { error, .. } => Some(error.extended_code),
+        _ => None,
+    };
+    ClientError {
+        code,
+        source: Box::new(error),
+    }
+}
+
+fn sqlite_bound(args: &[SqlValue]) -> Vec<RusqliteValue> {
+    args.iter()
+        .map(|arg| match arg {
+            SqlValue::Null => RusqliteValue::Null,
+            SqlValue::Int(n) => RusqliteValue::Integer(*n),
+            SqlValue::Real(r) => RusqliteValue::Real(*r),
+            SqlValue::Text(s) => RusqliteValue::Text(s.clone()),
+            SqlValue::Blob(b) => RusqliteValue::Blob(b.clone()),
+        })
+        .collect()
+}
+
+fn sqlite_cell(value: ValueRef<'_>) -> Result<SqlValue, ClientError> {
+    Ok(match value {
+        ValueRef::Null => SqlValue::Null,
+        ValueRef::Integer(n) => SqlValue::Int(n),
+        ValueRef::Real(r) => SqlValue::Real(r),
+        ValueRef::Text(bytes) => SqlValue::Text(
+            String::from_utf8(bytes.to_vec())
+                .map_err(|e| ClientError::new(format!("a text column is not UTF-8: {e}")))?,
+        ),
+        ValueRef::Blob(bytes) => SqlValue::Blob(bytes.to_vec()),
+    })
+}
+
+fn sqlite_query(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    args: &[SqlValue],
+) -> Result<Vec<Vec<SqlValue>>, ClientError> {
+    let mut statement = connection.prepare_cached(sql).map_err(sqlite_client_error)?;
+    let columns = statement.column_count();
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(sqlite_bound(args)))
+        .map_err(sqlite_client_error)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite_client_error)? {
+        let mut cells = Vec::with_capacity(columns);
+        for i in 0..columns {
+            cells.push(sqlite_cell(row.get_ref(i).map_err(sqlite_client_error)?)?);
+        }
+        out.push(cells);
+    }
+    Ok(out)
+}
+
+#[async_trait]
+impl engine::sqlite::Client for GraphSqlite {
+    async fn begin(&self) -> Result<Box<dyn engine::sqlite::Conn + '_>, ClientError> {
+        let tx = self.0.begin_async().await.map_err(ClientError::new)?;
+        Ok(Box::new(GraphSqliteConn { tx: Some(tx) }))
+    }
+
+    async fn exec(&self, sql: &str) -> Result<Vec<Vec<SqlValue>>, ClientError> {
+        let sql = sql.to_owned();
+        self.0
+            .read_async(move |connection| sqlite_query(connection, &sql, &[]).map_err(SqliteErr))
+            .await
+            .map_err(|e| e.0)
+    }
+}
+
+struct GraphSqliteConn {
+    tx: Option<HeldWrite>,
+}
+
+#[async_trait]
+impl engine::sqlite::Conn for GraphSqliteConn {
+    async fn query(&mut self, sql: &str, args: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, ClientError> {
+        let tx = self.tx.as_ref().expect("an open transaction");
+        tx.with(|connection| sqlite_query(connection, sql, args).map_err(SqliteErr))
+            .map_err(|e| e.0)
+    }
+
+    async fn execute(&mut self, sql: &str, args: &[SqlValue]) -> Result<u64, ClientError> {
+        let tx = self.tx.as_ref().expect("an open transaction");
+        tx.with(|connection| -> Result<u64, SqliteErr> {
+            let mut statement = connection
+                .prepare_cached(sql)
+                .map_err(|e| SqliteErr(sqlite_client_error(e)))?;
+            let changed = statement
+                .execute(rusqlite::params_from_iter(sqlite_bound(args)))
+                .map_err(|e| SqliteErr(sqlite_client_error(e)))?;
+            Ok(changed as u64)
+        })
+        .map_err(|e| e.0)
+    }
+
+    async fn commit(mut self: Box<Self>) -> Result<(), ClientError> {
+        let tx = self.tx.take().expect("an open transaction");
+        tx.commit().map_err(ClientError::new)
+    }
+
+    async fn rollback(mut self: Box<Self>) -> Result<(), ClientError> {
+        drop(self.tx.take());
+        Ok(())
+    }
+}
+
+/// The canonical base62 text of a UUID, as the SQLite fixed layout stores it.
+fn canonical_id(id: &impl serde::Serialize) -> Result<String, ApiError> {
+    let text = engine::facade::text("id", id).map_err(refused)?;
+    engine::canonical::uuid(&text).map_err(|err| ApiError::internal(err.to_string()))
+}
+
+/// One ref row read from the SQLite fixed-layout `graph_ref` table.
+struct GraphRefRow {
+    id: types::IdentityUUID,
+    parent_ref_id: Option<types::IdentityUUID>,
+}
+{{- else }}
 
 use std::sync::OnceLock;
 
@@ -186,6 +402,7 @@ impl engine::postgres::Conn for GraphConn {
         self.end("ROLLBACK").await
     }
 }
+{{- end }}
 
 /// A set's definition, read once.
 fn graph_set(cell: &'static OnceLock<Result<GraphSet, String>>, json: &str) -> Result<&'static GraphSet, ApiError> {
@@ -293,6 +510,172 @@ fn {{ .Fn }}() -> Result<&'static GraphSet, ApiError> {
     static SET: OnceLock<Result<GraphSet, String>> = OnceLock::new();
     graph_set(&SET, {{ .Literal }})
 }
+{{- if eq $.DatabaseDialect "sqlite" }}
+
+/// The {{ .Root }} row the path names: 404 for a key that holds no live row.
+async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<(), ApiError> {
+    let key = *key;
+    let found = graphs
+        .db
+        .read_async(move |connection| -> Result<bool, crate::runtime::orm::Error> {
+            let filter = database_types::orm::{{ .Root }}Filter {
+                {{ .RootKeyField }}: Some(Equals::eq(key)),
+                ..Default::default()
+            };
+            Ok(Repositories::new(connection)?
+                .{{ .RootRepository }}()?
+                .find_one(Some(&filter), &FindOptions::default())?
+                .is_some())
+        })
+        .await?;
+    if found {
+        Ok(())
+    } else {
+        Err(graph_routes::not_found("{{ .Root }} not found"))
+    }
+}
+
+/// The live ref `id` of `root`: 404 for one that does not exist, a
+/// discarded one and one of another root.
+{{- if .By }} With `owned`, the set's row rule
+/// holds it too: a ref none of whose {{ join .By ", " }} is the caller is the same
+/// 404, unless the caller holds {{ if .Override }}{{ .Override }}{{ else }}a permission that lifts it{{ end }}.
+{{- end }}
+async fn {{ .Fn }}_ref(
+    graphs: &Graphs,
+    principal: Option<&Principal>,
+    root: &types::IdentityUUID,
+    id: &types::IdentityUUID,
+    owned: bool,
+) -> Result<GraphRefRow, ApiError> {
+    let root_key = canonical_id(root)?;
+    let ref_key = canonical_id(id)?;
+{{- if .ByColumns }}
+    let owner = if owned{{ if .Override }} && !graph_routes::holds(principal, "{{ .Override }}"){{ end }} {
+        let Some(caller) = caller(principal) else {
+            return Err(graph_routes::not_found("ref not found"));
+        };
+        Some(canonical_id(&caller)?)
+    } else {
+        None
+    };
+{{- else }}
+    let _ = (principal, owned);
+{{- end }}
+    let row: Option<(String, Option<String>)> = graphs
+        .db
+        .read_async(move |connection| -> Result<Option<(String, Option<String>)>, crate::runtime::orm::Error> {
+{{- if .ByColumns }}
+            let found = match owner {
+                Some(owner) => {
+                    let mut stmt = connection
+                        .prepare_cached(
+                            "SELECT id, parent_ref_id FROM graph_ref WHERE graph = ?1 AND id = ?2 AND root_id = ?3 AND deleted_at IS NULL AND ({{ range $i, $col := .ByColumns }}{{ if $i }} OR {{ end }}{{ $col }} = ?4{{ end }}) LIMIT 1",
+                        )
+                        .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+                    stmt.query_row(rusqlite::params!["{{ .GraphName }}", ref_key, root_key, owner], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })
+                }
+                None => {
+                    let mut stmt = connection
+                        .prepare_cached(
+                            "SELECT id, parent_ref_id FROM graph_ref WHERE graph = ?1 AND id = ?2 AND root_id = ?3 AND deleted_at IS NULL LIMIT 1",
+                        )
+                        .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+                    stmt.query_row(rusqlite::params!["{{ .GraphName }}", ref_key, root_key], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })
+                }
+            };
+{{- else }}
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT id, parent_ref_id FROM graph_ref WHERE graph = ?1 AND id = ?2 AND root_id = ?3 AND deleted_at IS NULL LIMIT 1",
+                )
+                .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+            let found = stmt.query_row(rusqlite::params!["{{ .GraphName }}", ref_key, root_key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            });
+{{- end }}
+            match found {
+                Ok(row) => Ok(Some(row)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(err) => Err(crate::runtime::orm::Error::Database(err.to_string())),
+            }
+        })
+        .await?;
+    let Some((ref_id, parent_ref_id)) = row else {
+        return Err(graph_routes::not_found("ref not found"));
+    };
+    Ok(GraphRefRow {
+        id: parse("a ref", &ref_id)?,
+        parent_ref_id: parent_ref_id
+            .as_deref()
+            .map(|parent| parse("a ref", parent))
+            .transpose()?,
+    })
+}
+
+/// The primary line of `root`, `None` for a root that has none.
+async fn {{ .Fn }}_primary(graphs: &Graphs, root: &types::IdentityUUID) -> Result<Option<GraphRefRow>, ApiError> {
+    let root_key = canonical_id(root)?;
+    let row: Option<(String, Option<String>)> = graphs
+        .db
+        .read_async(move |connection| -> Result<Option<(String, Option<String>)>, crate::runtime::orm::Error> {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT id, parent_ref_id FROM graph_ref WHERE graph = ?1 AND root_id = ?2 AND parent_ref_id IS NULL AND deleted_at IS NULL LIMIT 1",
+                )
+                .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+            match stmt.query_row(rusqlite::params!["{{ .GraphName }}", root_key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            }) {
+                Ok(row) => Ok(Some(row)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(err) => Err(crate::runtime::orm::Error::Database(err.to_string())),
+            }
+        })
+        .await?;
+    match row {
+        Some((ref_id, parent_ref_id)) => Ok(Some(GraphRefRow {
+            id: parse("a ref", &ref_id)?,
+            parent_ref_id: parent_ref_id
+                .as_deref()
+                .map(|parent| parse("a ref", parent))
+                .transpose()?,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// The commit `id` of `root`: 404 for one that does not exist and one of
+/// another root.
+async fn {{ .Fn }}_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
+    let root_key = canonical_id(root)?;
+    let commit_key = canonical_id(id)?;
+    let found = graphs
+        .db
+        .read_async(move |connection| -> Result<bool, crate::runtime::orm::Error> {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT 1 FROM graph_commit WHERE graph = ?1 AND id = ?2 AND root_id = ?3 LIMIT 1",
+                )
+                .map_err(|err| crate::runtime::orm::Error::Database(err.to_string()))?;
+            match stmt.query_row(rusqlite::params!["{{ .GraphName }}", commit_key, root_key], |_| Ok(())) {
+                Ok(()) => Ok(true),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+                Err(err) => Err(crate::runtime::orm::Error::Database(err.to_string())),
+            }
+        })
+        .await?;
+    if found {
+        Ok(())
+    } else {
+        Err(graph_routes::not_found("commit not found"))
+    }
+}
+{{- else }}
 
 /// The {{ .Root }} row the path names: 404 for a key that holds no live row.
 async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<(), ApiError> {
@@ -386,6 +769,7 @@ async fn {{ .Fn }}_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &type
         .map(|_| ())
         .ok_or_else(|| graph_routes::not_found("commit not found"))
 }
+{{- end }}
 
 /// Each kind's rows of a tree the facade returned, as their serde JSON,
 /// under each kind's member.

@@ -123,6 +123,10 @@ fn the_declaration_computes_its_fields_and_keeps_a_sub_table_of_derivations() {
     let declaration = registered.declaration(derived::NAME).expect("registered");
     assert!(declaration.is_computed(derived::FIELDS));
     assert!(declaration.is_computed(derived::STALE));
+    assert!(declaration.has_field(derived::HAS_STALE));
+    assert!(declaration.has_field(derived::HAS_FAILED));
+    assert!(!declaration.is_computed(derived::HAS_STALE));
+    assert!(!declaration.is_computed(derived::HAS_FAILED));
     let table = declaration
         .find_table(derived::DERIVATIONS)
         .expect("the table");
@@ -740,4 +744,81 @@ fn a_leased_row_vetoes_a_settled_value_and_counts_its_attempt() {
         .map(|item| item["attempt"].clone())
         .collect();
     assert_eq!(attempts, [json!(2), json!(2)]);
+}
+
+/// hasStale and hasFailed stay in line across create, settle, override,
+/// rederive, exhaustion and moved inputs, and staleDerivations and
+/// failedDerivations read by Holding without scanning every row.
+#[test]
+fn has_stale_and_has_failed_track_the_sub_table_and_scans_use_holding() {
+    let flags = |host: &Host, key: &str| {
+        let owned = &host.row("Ticket", key).owned[USE];
+        (
+            owned.get(derived::HAS_STALE).cloned(),
+            owned.get(derived::HAS_FAILED).cloned(),
+        )
+    };
+    let mut host = opened(derived_on(config()));
+    assert_eq!(flags(&host, "t1"), (Some(json!(true)), Some(json!(false))));
+    // A row with no inputs starts with both flags false.
+    changed(host.create("Ticket", &alice(), T0, "t2", json!({})));
+    assert_eq!(flags(&host, "t2"), (Some(json!(false)), Some(json!(false))));
+
+    // Pulling staleDerivations uses Holding, never ReadRequest::Rows.
+    let pulled = stale(&mut host, json!({}));
+    assert!(host.tables.rows_read.is_empty());
+
+    // Exhaust category (maxAttempts=2) while summary settles: hasStale becomes
+    // false and hasFailed becomes true.
+    let (cat_hash, sum_hash) = (hash_of(&pulled, "category"), hash_of(&pulled, "summary"));
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "summary", "sourceHash": sum_hash, "value": "Short."},
+            {"id": "t1", "field": "category", "sourceHash": cat_hash, "failure": {"message": "first"}}
+        ]),
+    );
+    assert_eq!(flags(&host, "t1"), (Some(json!(true)), Some(json!(false))));
+    settle(
+        &mut host,
+        json!([
+            {"id": "t1", "field": "category", "sourceHash": cat_hash, "failure": {"message": "second"}}
+        ]),
+    );
+    assert_eq!(flags(&host, "t1"), (Some(json!(false)), Some(json!(true))));
+    assert_eq!(stale(&mut host, json!({}))["items"], json!([]));
+    assert_eq!(
+        result(table_op(
+            &mut host,
+            &deriver(),
+            "failedDerivations",
+            json!({})
+        ))["items"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert!(host.tables.rows_read.is_empty());
+
+    // rederive clears attempts and flips hasStale back on, hasFailed off.
+    result(host.invoke(
+        "Ticket",
+        &alice(),
+        T0 + 20,
+        "t1",
+        USE,
+        "rederive",
+        json!({"fields": ["category"]}),
+    ));
+    assert_eq!(flags(&host, "t1"), (Some(json!(true)), Some(json!(false))));
+
+    // Overriding the only stale field clears hasStale.
+    changed(host.update(
+        "Ticket",
+        &alice(),
+        T0 + 30,
+        "t1",
+        json!({"category": "billing"}),
+    ));
+    assert_eq!(flags(&host, "t1"), (Some(json!(false)), Some(json!(false))));
 }

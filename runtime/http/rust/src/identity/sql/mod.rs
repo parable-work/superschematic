@@ -89,7 +89,10 @@ struct Names {
     api_key_user: String,
     api_key_name: String,
     api_key_token_hash: String,
+    api_key_token_hint: Option<String>,
     api_key_permissions: String,
+    api_key_allowed_origins: Option<String>,
+    api_key_allowed_addresses: Option<String>,
     api_key_created_at: String,
     api_key_expires_at: String,
     api_key_last_used_at: String,
@@ -307,7 +310,10 @@ impl SqlStore {
             t.api_key_user = quote(&k.columns.user);
             t.api_key_name = quote(&k.columns.name);
             t.api_key_token_hash = quote(&k.columns.token_hash);
+            t.api_key_token_hint = k.columns.token_hint.as_deref().map(quote);
             t.api_key_permissions = quote(&k.columns.permissions);
+            t.api_key_allowed_origins = k.columns.allowed_origins.as_deref().map(quote);
+            t.api_key_allowed_addresses = k.columns.allowed_addresses.as_deref().map(quote);
             t.api_key_created_at = quote(&k.columns.created_at);
             t.api_key_expires_at = quote(&k.columns.expires_at);
             t.api_key_last_used_at = quote(&k.columns.last_used_at);
@@ -604,35 +610,64 @@ impl SqlStore {
     }
 
     /// An API key's columns as `scan_api_key` reads them, of the table
-    /// aliased `k`: its id, user, name, permissions, `createdAt`,
-    /// `expiresAt`, `lastUsedAt` and `revokedAt`.
+    /// aliased `k`.
     fn api_key_columns(&self) -> String {
+        self.api_key_columns_for(Some("k"))
+    }
+
+    /// An API key's columns with an optional table alias (`None` for
+    /// `RETURNING` clauses), substituting typed `NULL` expressions for optional
+    /// columns omitted by older v1 descriptors.
+    fn api_key_columns_for(&self, alias: Option<&str>) -> String {
         let t = &self.t;
+        let col = |name: &str| match alias {
+            Some(prefix) => format!("{prefix}.{name}"),
+            None => name.to_owned(),
+        };
+        let hint = t
+            .api_key_token_hint
+            .as_deref()
+            .map_or_else(|| "CAST(NULL AS TEXT)".to_owned(), col);
+        let origins = t
+            .api_key_allowed_origins
+            .as_deref()
+            .map_or_else(|| "CAST(NULL AS TEXT)".to_owned(), col);
+        let addresses = t
+            .api_key_allowed_addresses
+            .as_deref()
+            .map_or_else(|| "CAST(NULL AS TEXT)".to_owned(), col);
         format!(
-            "k.{}, k.{}, k.{}, k.{}, k.{}, k.{}, k.{}, k.{}",
-            t.api_key_id,
-            t.api_key_user,
-            t.api_key_name,
-            t.api_key_permissions,
-            t.api_key_created_at,
-            t.api_key_expires_at,
-            t.api_key_last_used_at,
-            t.api_key_revoked_at
+            "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
+            col(&t.api_key_id),
+            col(&t.api_key_user),
+            col(&t.api_key_name),
+            hint,
+            col(&t.api_key_permissions),
+            origins,
+            addresses,
+            col(&t.api_key_created_at),
+            col(&t.api_key_expires_at),
+            col(&t.api_key_last_used_at),
+            col(&t.api_key_revoked_at)
         )
     }
 
-    /// The API key the first columns of `row` hold, in `api_key_columns`'
+    /// The API key the first 11 columns of `row` hold, in `api_key_columns`'
     /// order.
     fn scan_api_key(&self, row: &[SqlValue]) -> Result<ApiKey, StoreError> {
         let id = self.api_key_key.to_wire(&text(row, 0)?);
+        let token_hint = optional_text(row, 3)?.filter(|s| !s.is_empty());
         Ok(ApiKey {
             user_id: self.user_key.to_wire(&text(row, 1)?),
             name: text(row, 2)?,
-            permissions: key_permissions(row, 3, &id)?,
-            created_at: time(row, 4)?,
-            expires_at: time(row, 5)?,
-            last_used_at: optional_time(row, 6)?,
-            revoked_at: optional_time(row, 7)?,
+            token_hint,
+            permissions: key_permissions(row, 4, &id)?,
+            allowed_origins: key_permissions(row, 5, &id)?,
+            allowed_addresses: key_permissions(row, 6, &id)?,
+            created_at: time(row, 7)?,
+            expires_at: time(row, 8)?,
+            last_used_at: optional_time(row, 9)?,
+            revoked_at: optional_time(row, 10)?,
             id,
         })
     }
@@ -1573,32 +1608,75 @@ impl Store for SqlStore {
         if !self.has_api_keys() {
             return Err(StoreError::NoApiKeys);
         }
-        let user = self.user_key(&new.user_id)?;
         let t = &self.t;
-        // No permissions are written as null, which the statement names
-        // itself.
+        if (new.allowed_origins.as_ref().is_some_and(|v| !v.is_empty())
+            && t.api_key_allowed_origins.is_none())
+            || (new
+                .allowed_addresses
+                .as_ref()
+                .is_some_and(|v| !v.is_empty())
+                && t.api_key_allowed_addresses.is_none())
+        {
+            return Err(StoreError::NoApiKeyBindings);
+        }
+        let user = self.user_key(&new.user_id)?;
+        let mut cols: Vec<&str> = vec![&t.api_key_user, &t.api_key_name, &t.api_key_token_hash];
+        let mut vals: Vec<&str> = vec!["?", "?", "?"];
         let mut args: Vec<SqlValue> = vec![
             user.as_str().into(),
             new.name.as_str().into(),
             new.token_hash.as_str().into(),
         ];
-        let permissions = match &new.permissions {
-            Some(permissions) => {
-                args.push(self.permissions_arg(permissions));
-                "?"
+        let mut stored_hint = None;
+        if let Some(hint_col) = &t.api_key_token_hint {
+            cols.push(hint_col);
+            match new.token_hint.as_deref().filter(|s| !s.is_empty()) {
+                Some(hint) => {
+                    vals.push("?");
+                    args.push(hint.into());
+                    stored_hint = Some(hint.to_owned());
+                }
+                None => vals.push("NULL"),
             }
-            None => "NULL",
-        };
+        }
+        cols.push(&t.api_key_permissions);
+        match &new.permissions {
+            Some(permissions) => {
+                vals.push("?");
+                args.push(self.permissions_arg(permissions));
+            }
+            None => vals.push("NULL"),
+        }
+        if let Some(origins_col) = &t.api_key_allowed_origins {
+            cols.push(origins_col);
+            match &new.allowed_origins {
+                Some(origins) => {
+                    vals.push("?");
+                    args.push(self.permissions_arg(origins));
+                }
+                None => vals.push("NULL"),
+            }
+        }
+        if let Some(addrs_col) = &t.api_key_allowed_addresses {
+            cols.push(addrs_col);
+            match &new.allowed_addresses {
+                Some(addrs) => {
+                    vals.push("?");
+                    args.push(self.permissions_arg(addrs));
+                }
+                None => vals.push("NULL"),
+            }
+        }
+        cols.push(&t.api_key_created_at);
+        cols.push(&t.api_key_expires_at);
+        vals.push("?");
+        vals.push("?");
         args.extend([self.time_arg(new.created_at), self.time_arg(new.expires_at)]);
         let query = format!(
-            "INSERT INTO {} ({}, {}, {}, {}, {}, {}) VALUES (?, ?, ?, {permissions}, ?, ?) RETURNING {}",
+            "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
             t.api_key,
-            t.api_key_user,
-            t.api_key_name,
-            t.api_key_token_hash,
-            t.api_key_permissions,
-            t.api_key_created_at,
-            t.api_key_expires_at,
+            cols.join(", "),
+            vals.join(", "),
             t.api_key_id
         );
         let rows = self.direct().rows(&self.sql(&query), &args).await?;
@@ -1611,7 +1689,10 @@ impl Store for SqlStore {
             id: self.api_key_key.to_wire(&id),
             user_id: self.user_key.to_wire(&user),
             name: new.name,
+            token_hint: stored_hint,
             permissions: new.permissions,
+            allowed_origins: new.allowed_origins,
+            allowed_addresses: new.allowed_addresses,
             created_at: new.created_at,
             expires_at: new.expires_at,
             last_used_at: None,
@@ -1649,10 +1730,10 @@ impl Store for SqlStore {
         Ok(ApiKeyRecord {
             user: User {
                 id: api_key.user_id.clone(),
-                login: text(row, 8)?,
-                name: text(row, 9)?,
-                disabled: optional_time(row, 10)?.is_some(),
-                pending: optional_time(row, 11)?.is_some(),
+                login: text(row, 11)?,
+                name: text(row, 12)?,
+                disabled: optional_time(row, 13)?.is_some(),
+                pending: optional_time(row, 14)?.is_some(),
                 roles: Vec::new(),
             },
             api_key,
@@ -1736,6 +1817,47 @@ impl Store for SqlStore {
             return Err(StoreError::NotFound);
         }
         Ok(())
+    }
+
+    async fn rotate_api_key(
+        &self,
+        user_id: &str,
+        key_id: &str,
+        token_hash: &str,
+        token_hint: Option<&str>,
+        now: SystemTime,
+    ) -> Result<ApiKey, StoreError> {
+        if !self.has_api_keys() {
+            return Err(StoreError::NoApiKeys);
+        }
+        let user = self.user_key(user_id)?;
+        let id = self.api_key_key(key_id)?;
+        let t = &self.t;
+        let mut sets = vec![format!("{} = ?", t.api_key_token_hash)];
+        let mut args: Vec<SqlValue> = vec![token_hash.into()];
+        if let Some(hint_col) = &t.api_key_token_hint {
+            match token_hint.filter(|s| !s.is_empty()) {
+                Some(hint) => {
+                    sets.push(format!("{hint_col} = ?"));
+                    args.push(hint.into());
+                }
+                None => sets.push(format!("{hint_col} = NULL")),
+            }
+        }
+        args.extend([id.into(), user.into(), self.time_arg(now)]);
+        let query = format!(
+            "UPDATE {} SET {} WHERE {} = ? AND {} = ? AND {} IS NULL AND {} > ? RETURNING {}",
+            t.api_key,
+            sets.join(", "),
+            t.api_key_id,
+            t.api_key_user,
+            t.api_key_revoked_at,
+            t.api_key_expires_at,
+            self.api_key_columns_for(None)
+        );
+        let rows = self.direct().rows(&self.sql(&query), &args).await?;
+        let row = rows.first().ok_or(StoreError::NotFound)?;
+        self.scan_api_key(row)
     }
 
     fn has_roles(&self) -> bool {

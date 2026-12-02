@@ -668,6 +668,16 @@ func (r *TicketRepository) upsertInputs(ctx context.Context, inputs []*TicketCre
 		if err != nil {
 			return nil, err
 		}
+		if value, ok := owned["Derived"]["hasStale"]; ok {
+			if err := json.Unmarshal(value, &row.DerivedHasStale); err != nil {
+				return nil, fmt.Errorf("upsert Ticket: the core's Derived.hasStale %s: %w", value, err)
+			}
+		}
+		if value, ok := owned["Derived"]["hasFailed"]; ok {
+			if err := json.Unmarshal(value, &row.DerivedHasFailed); err != nil {
+				return nil, fmt.Errorf("upsert Ticket: the core's Derived.hasFailed %s: %w", value, err)
+			}
+		}
 		if value, ok := owned["Provenance"]["inReview"]; ok {
 			if err := json.Unmarshal(value, &row.ProvenanceInReview); err != nil {
 				return nil, fmt.Errorf("upsert Ticket: the core's Provenance.inReview %s: %w", value, err)
@@ -696,6 +706,8 @@ var TicketAllowedFields = map[string]bool{
 	"body":                 true,
 	"category":             true,
 	"priority":             true,
+	"derived_has_stale":    true,
+	"derived_has_failed":   true,
 	"provenance_in_review": true,
 	"status":               true,
 	"status_entered_at":    true,
@@ -709,6 +721,8 @@ var TicketQuotedFields = map[string]string{
 	"body":                 `body`,
 	"category":             `category`,
 	"priority":             `priority`,
+	"derived_has_stale":    `derived_has_stale`,
+	"derived_has_failed":   `derived_has_failed`,
 	"provenance_in_review": `provenance_in_review`,
 	"status":               `status`,
 	"status_entered_at":    `status_entered_at`,
@@ -807,6 +821,12 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 		if opts.Fields.Priority {
 			fieldStrings = append(fieldStrings, "priority")
 		}
+		if opts.Fields.DerivedHasStale {
+			fieldStrings = append(fieldStrings, "derived_has_stale")
+		}
+		if opts.Fields.DerivedHasFailed {
+			fieldStrings = append(fieldStrings, "derived_has_failed")
+		}
 		if opts.Fields.ProvenanceInReview {
 			fieldStrings = append(fieldStrings, "provenance_in_review")
 		}
@@ -827,7 +847,7 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 		query = fmt.Sprintf(`SELECT %s FROM ticket WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE id = $1`
+		query = `SELECT "id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE id = $1`
 	}
 
 	// Execute query
@@ -845,6 +865,8 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 	var tempBody sql.NullString
 	var tempCategory *types.Category
 	var tempPriority sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 	var tempProvenanceInReview *bool
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -858,6 +880,8 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 		var selectedBody bool
 		var selectedCategory bool
 		var selectedPriority bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 		var selectedProvenanceInReview bool
 		var selectedStatusEnteredAt bool
 
@@ -877,6 +901,12 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 			case "priority":
 				scanDest[i] = &tempPriority
 				selectedPriority = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "provenance_in_review":
 				scanDest[i] = &tempProvenanceInReview
 				selectedProvenanceInReview = true
@@ -907,6 +937,14 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 			if selectedPriority && tempPriority.Valid {
 				result.Priority = tempPriority.String
 			}
+			if selectedDerivedHasStale && tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
+			}
 			if selectedProvenanceInReview && tempProvenanceInReview != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.ProvenanceInReview = tempProvenanceInReview
@@ -934,6 +972,10 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 
 			&tempPriority,
 
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
+
 			&tempProvenanceInReview,
 
 			&result.Status,
@@ -955,6 +997,14 @@ func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, op
 			}
 			if tempPriority.Valid {
 				result.Priority = tempPriority.String
+			}
+			if tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 			if tempProvenanceInReview != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1021,7 +1071,7 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -1046,6 +1096,8 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 		var tempBody sql.NullString
 		var tempCategory *types.Category
 		var tempPriority sql.NullString
+		var tempDerivedHasStale *bool
+		var tempDerivedHasFailed *bool
 		var tempProvenanceInReview *bool
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1063,6 +1115,10 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 			&tempCategory,
 
 			&tempPriority,
+
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
 
 			&tempProvenanceInReview,
 
@@ -1086,6 +1142,12 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 		}
 		if tempPriority.Valid {
 			entity.Priority = tempPriority.String
+		}
+		if tempDerivedHasStale != nil {
+			entity.DerivedHasStale = tempDerivedHasStale
+		}
+		if tempDerivedHasFailed != nil {
+			entity.DerivedHasFailed = tempDerivedHasFailed
 		}
 		if tempProvenanceInReview != nil {
 			entity.ProvenanceInReview = tempProvenanceInReview
@@ -1133,6 +1195,12 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 		if opts.Fields.Priority {
 			fieldStrings = append(fieldStrings, "priority")
 		}
+		if opts.Fields.DerivedHasStale {
+			fieldStrings = append(fieldStrings, "derived_has_stale")
+		}
+		if opts.Fields.DerivedHasFailed {
+			fieldStrings = append(fieldStrings, "derived_has_failed")
+		}
 		if opts.Fields.ProvenanceInReview {
 			fieldStrings = append(fieldStrings, "provenance_in_review")
 		}
@@ -1152,7 +1220,7 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 		selectFields = buildSelectFieldsTyped(fieldStrings, "ticket")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version"`
+		selectFields = `"id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version"`
 		if opts == nil {
 			opts = &TicketFindOptions{}
 		}
@@ -1183,6 +1251,8 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 	var tempBody sql.NullString
 	var tempCategory *types.Category
 	var tempPriority sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 	var tempProvenanceInReview *bool
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1196,6 +1266,8 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 		var selectedBody bool
 		var selectedCategory bool
 		var selectedPriority bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 		var selectedProvenanceInReview bool
 		var selectedStatusEnteredAt bool
 
@@ -1215,6 +1287,12 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 			case "priority":
 				scanDest[i] = &tempPriority
 				selectedPriority = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "provenance_in_review":
 				scanDest[i] = &tempProvenanceInReview
 				selectedProvenanceInReview = true
@@ -1245,6 +1323,14 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 			if selectedPriority && tempPriority.Valid {
 				result.Priority = tempPriority.String
 			}
+			if selectedDerivedHasStale && tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
+			}
 			if selectedProvenanceInReview && tempProvenanceInReview != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.ProvenanceInReview = tempProvenanceInReview
@@ -1273,6 +1359,10 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 
 			&tempPriority,
 
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
+
 			&tempProvenanceInReview,
 
 			&result.Status,
@@ -1294,6 +1384,14 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 			}
 			if tempPriority.Valid {
 				result.Priority = tempPriority.String
+			}
+			if tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 			if tempProvenanceInReview != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1419,6 +1517,12 @@ func ticketFieldStrings(fields TicketFields) []string {
 	if fields.Priority {
 		fieldStrings = append(fieldStrings, "priority")
 	}
+	if fields.DerivedHasStale {
+		fieldStrings = append(fieldStrings, "derived_has_stale")
+	}
+	if fields.DerivedHasFailed {
+		fieldStrings = append(fieldStrings, "derived_has_failed")
+	}
 	if fields.ProvenanceInReview {
 		fieldStrings = append(fieldStrings, "provenance_in_review")
 	}
@@ -1461,6 +1565,8 @@ func (r *TicketRepository) findRows(ctx context.Context, method, query string, a
 		var tempBody sql.NullString
 		var tempCategory *types.Category
 		var tempPriority sql.NullString
+		var tempDerivedHasStale *bool
+		var tempDerivedHasFailed *bool
 		var tempProvenanceInReview *bool
 		var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1471,6 +1577,8 @@ func (r *TicketRepository) findRows(ctx context.Context, method, query string, a
 		var selectedBody bool
 		var selectedCategory bool
 		var selectedPriority bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 		var selectedProvenanceInReview bool
 		var selectedStatusEnteredAt bool
 
@@ -1490,6 +1598,12 @@ func (r *TicketRepository) findRows(ctx context.Context, method, query string, a
 			case "priority":
 				scanDest[i] = &tempPriority
 				selectedPriority = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "provenance_in_review":
 				scanDest[i] = &tempProvenanceInReview
 				selectedProvenanceInReview = true
@@ -1521,6 +1635,14 @@ func (r *TicketRepository) findRows(ctx context.Context, method, query string, a
 		}
 		if selectedPriority && tempPriority.Valid {
 			result.Priority = tempPriority.String
+		}
+		if selectedDerivedHasStale && tempDerivedHasStale != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.DerivedHasStale = tempDerivedHasStale
+		}
+		if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.DerivedHasFailed = tempDerivedHasFailed
 		}
 		if selectedProvenanceInReview && tempProvenanceInReview != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1698,7 +1820,7 @@ var ticketUniqueKeys = map[TicketUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	TicketUniqueById: {`(id)`, `id = ticket.id`, `SELECT "id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE (id) IN (%s)`, ``, []string{`id`}},
+	TicketUniqueById: {`(id)`, `id = ticket.id`, `SELECT "id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version" FROM ticket WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // ticketKeyOf is the text of row's values of the unique key on, as
@@ -1729,6 +1851,8 @@ func (r *TicketRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tic
 	var tempBody sql.NullString
 	var tempCategory *types.Category
 	var tempPriority sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 	var tempProvenanceInReview *bool
 	var tempStatusEnteredAt *types.TemporalDateTime
 
@@ -1746,6 +1870,10 @@ func (r *TicketRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tic
 		&tempCategory,
 
 		&tempPriority,
+
+		&tempDerivedHasStale,
+
+		&tempDerivedHasFailed,
 
 		&tempProvenanceInReview,
 
@@ -1773,6 +1901,14 @@ func (r *TicketRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tic
 	}
 	if tempPriority.Valid {
 		result.Priority = tempPriority.String
+	}
+	if tempDerivedHasStale != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.DerivedHasStale = tempDerivedHasStale
+	}
+	if tempDerivedHasFailed != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.DerivedHasFailed = tempDerivedHasFailed
 	}
 	if tempProvenanceInReview != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1842,6 +1978,26 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			values = append(values, input.Priority)
+		}
+	}
+	// Optional field: derivedHasStale - only add if set
+	{
+		if input.DerivedHasStale != nil {
+			fields = append(fields, `derived_has_stale`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.DerivedHasStale)
+		}
+	}
+	// Optional field: derivedHasFailed - only add if set
+	{
+		if input.DerivedHasFailed != nil {
+			fields = append(fields, `derived_has_failed`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.DerivedHasFailed)
 		}
 	}
 	// Optional field: provenanceInReview - only add if set
@@ -1938,7 +2094,7 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -2073,6 +2229,26 @@ func (r *TicketRepository) upsertBatches(ctx context.Context, inputs []*types.Ti
 				}
 				row = append(row, cell)
 			}
+			// Optional field: derivedHasStale
+			{
+				cell := batchInsertCell{column: `derived_has_stale`}
+				if input.DerivedHasStale != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.DerivedHasStale
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
+			// Optional field: derivedHasFailed
+			{
+				cell := batchInsertCell{column: `derived_has_failed`}
+				if input.DerivedHasFailed != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.DerivedHasFailed
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 			// Optional field: provenanceInReview
 			{
 				cell := batchInsertCell{column: `provenance_in_review`}
@@ -2112,7 +2288,7 @@ func (r *TicketRepository) upsertBatches(ctx context.Context, inputs []*types.Ti
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "subject", "body", "category", "priority", "provenance_in_review", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "subject", "body", "category", "priority", "derived_has_stale", "derived_has_failed", "provenance_in_review", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,

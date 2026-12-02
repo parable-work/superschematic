@@ -49,6 +49,7 @@
 //!   a set's key routes only when the service turns them on
 //!   ([`Service::with_api_keys`], [`Service::with_api_key_administration`]).
 
+mod binding;
 mod cimd;
 mod config;
 mod cookie;
@@ -70,6 +71,7 @@ mod store;
 mod time;
 mod token;
 
+pub use binding::{API_KEY_MAX_ALLOWED_ADDRESSES, API_KEY_MAX_ALLOWED_ORIGINS};
 #[cfg(feature = "http-client")]
 pub use cimd::HttpClientMetadataFetcher;
 pub use cimd::{
@@ -107,7 +109,7 @@ pub use handlers::{
     OP_LIST_ROLES, OP_LIST_ROLE_PROPOSALS, OP_LIST_SESSIONS, OP_LIST_USERS, OP_LIST_USER_API_KEYS,
     OP_LIST_USER_OAUTH_GRANTS, OP_LOGIN, OP_LOGOUT, OP_ME, OP_REGISTER, OP_REVOKE_API_KEY,
     OP_REVOKE_OAUTH_GRANT, OP_REVOKE_ROLE, OP_REVOKE_SESSION, OP_REVOKE_USER_API_KEY,
-    OP_REVOKE_USER_OAUTH_GRANT, OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
+    OP_REVOKE_USER_OAUTH_GRANT, OP_ROTATE_API_KEY, OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
 };
 pub use oauth::{
     ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, DenyOAuthRequestInput, OAuthAnswer,
@@ -169,10 +171,10 @@ pub use store::{
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{
-    api_key_from_bytes, extract_credential, hash_token, is_api_key, is_oauth_access_token,
-    is_oauth_refresh_token, is_token, new_api_key, new_oauth_access_token, new_oauth_refresh_token,
-    new_token, oauth_access_token_from_bytes, oauth_refresh_token_from_bytes, token_from_bytes,
-    Credential, CredentialOutcome, NoRandomness, Transport, API_KEY_LENGTH, API_KEY_PREFIX,
-    OAUTH_ACCESS_TOKEN_PREFIX, OAUTH_REFRESH_TOKEN_PREFIX, OAUTH_TOKEN_LENGTH, TOKEN_BYTES,
-    TOKEN_LENGTH,
+    api_key_from_bytes, api_key_hint, extract_credential, hash_token, is_api_key,
+    is_oauth_access_token, is_oauth_refresh_token, is_token, new_api_key, new_oauth_access_token,
+    new_oauth_refresh_token, new_token, oauth_access_token_from_bytes,
+    oauth_refresh_token_from_bytes, token_from_bytes, Credential, CredentialOutcome, NoRandomness,
+    Transport, API_KEY_HINT_LENGTH, API_KEY_LENGTH, API_KEY_PREFIX, OAUTH_ACCESS_TOKEN_PREFIX,
+    OAUTH_REFRESH_TOKEN_PREFIX, OAUTH_TOKEN_LENGTH, TOKEN_BYTES, TOKEN_LENGTH,
 };

@@ -45,14 +45,14 @@
 //! moves or rederive asks for it, and `failedDerivations` lists it. The
 //! settled value stays while a field is stale.
 //!
-//! `staleDerivations` and `failedDerivations` read the table's rows a page
-//! at a time with their sub-table rows ([`superschematic_rules::ReadRequest::Rows`]):
-//! a scan, where the engine kept an index of the wanted fields. A column the
-//! scan could read by is an owned field the engine's declaration, which the
-//! core reads in place, would list among Derived's fields, so it waits for
-//! the engine to go (D103's step 7). A page lists at most `limit` fields,
-//! in the rows' key order and each row's in the config's order, and its
-//! cursor names the last row and field listed.
+//! `staleDerivations` and `failedDerivations` read the rows whose indexed
+//! `hasStale` or `hasFailed` flag holds true a page at a time
+//! ([`superschematic_rules::ReadRequest::Holding`]), then fetch those rows'
+//! `derivations` sub-table rows in a batch ([`Cx::read_many`]). Every write
+//! that changes a derivation (`after_change`, `applyDerived`, `rederive`)
+//! keeps both flags in line with the sub-table. A page lists at most
+//! `limit` fields, in the rows' key order and each row's in the config's
+//! order, and its cursor names the last row and field listed.
 //!
 //! Held to D103's test, Derived passes: its state is its own (each field's
 //! hashes, override and attempts), its rules say how that state changes (a
@@ -72,8 +72,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
     Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef,
-    ValidationIssue, Veto, View,
+    GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, ValidationIssue,
+    Veto, View,
 };
 
 use crate::declared;
@@ -96,6 +96,10 @@ pub const DERIVATIONS: &str = "derivations";
 pub const FIELDS: &str = "fields";
 /// The computed field of the derived fields that are stale.
 pub const STALE: &str = "stale";
+/// The indexed owned field recording whether any derived field is wanted.
+pub const HAS_STALE: &str = "hasStale";
+/// The indexed owned field recording whether any derived field is failed.
+pub const HAS_FAILED: &str = "hasFailed";
 
 const STALE_DERIVATIONS: &str = "staleDerivations";
 const SETTLE_DERIVATIONS: &str = "settleDerivations";
@@ -313,6 +317,11 @@ impl Behavior for Derived {
         params_issues(operation, params).into_issues()
     }
 
+    fn initialize(&self, cx: &Cx<'_, DerivedConfig>, _params: &Value) -> Hook<()> {
+        cx.set(HAS_STALE, false)?;
+        cx.set(HAS_FAILED, false)
+    }
+
     // An applyDerived entry that counts an attempt is the use's own
     // settleDerivations' alone: any other caller's is refused as its
     // paramsSchema would refuse the member.
@@ -402,7 +411,7 @@ impl Behavior for Derived {
             let found = rows.iter().find(|row| row.key == field.name);
             refresh(cx, field, &own, found, by.as_deref(), !create)?;
         }
-        Ok(())
+        sync_flags(cx)
     }
 
     // fields and stale, from the sub-table.
@@ -518,6 +527,33 @@ fn refresh(
         return Ok(());
     }
     cx.update_row(DERIVATIONS, &field.name, values)
+}
+
+// sync_flags keeps hasStale and hasFailed in line with the row's
+// derivations sub-table, writing only a flag that moved.
+fn sync_flags(cx: &Cx<'_, DerivedConfig>) -> Hook<()> {
+    let config = cx.config();
+    let rows = cx.sub_rows(DERIVATIONS)?;
+    let mut has_stale = false;
+    let mut has_failed = false;
+    for field in &config.fields {
+        if let Some(sub) = rows.iter().find(|row| row.key == field.name) {
+            let held = Derivation::of(sub);
+            if held.wanted(config.max_attempts) {
+                has_stale = true;
+            }
+            if held.failed(config.max_attempts) {
+                has_failed = true;
+            }
+        }
+    }
+    if cx.get(HAS_STALE) != Some(Value::Bool(has_stale)) {
+        cx.set(HAS_STALE, has_stale)?;
+    }
+    if cx.get(HAS_FAILED) != Some(Value::Bool(has_failed)) {
+        cx.set(HAS_FAILED, has_failed)?;
+    }
+    Ok(())
 }
 
 // fields_of is each derived field's last value settled and its override,
@@ -682,12 +718,14 @@ fn cursor_of(key: &str, field: &str) -> String {
     base64url_encode(format!("after:{}", json!([key, field])).as_bytes())
 }
 
-// scan lists the fields `pick` keeps of the table's rows, in key order and
-// each row's in the config's order, after the cursor: at most `limit`, with
-// the cursor of the next page when more follow. The cursor's row is read
-// again for its fields after the cursor's.
+// scan lists the fields `pick` keeps of the rows whose indexed boolean
+// `flag` holds true, in key order and each row's in the config's order,
+// after the cursor: at most `limit`, with the cursor of the next page when
+// more follow. The cursor's row is read again for its fields after the
+// cursor's.
 fn scan<T>(
     cx: &Cx<'_, DerivedConfig>,
+    flag: &str,
     request: &ListRequest,
     pick: impl Fn(&DerivedField, &str, &Row, &SubRow) -> Option<T>,
 ) -> Hook<(Vec<T>, Option<String>)> {
@@ -721,17 +759,20 @@ fn scan<T>(
         }
         after = Some(cursor.key.clone());
     }
-    let tables = [TableRef::new(use_id, DERIVATIONS)];
+    let truth = Value::Bool(true);
     while found.len() <= request.limit {
-        let page = cx.read_rows(type_name, &Map::new(), &tables, after.as_deref())?;
-        for keyed in &page.rows {
-            take(
-                &mut found,
-                &keyed.key,
-                &keyed.row,
-                keyed.table(use_id, DERIVATIONS),
-                None,
-            );
+        let page = cx.read_holding(type_name, use_id, flag, &truth, after.as_deref())?;
+        if !page.rows.is_empty() {
+            let reads: Vec<ReadRequest> = page
+                .rows
+                .iter()
+                .map(|keyed| ReadRequest::sub_rows(type_name, &keyed.key, use_id, DERIVATIONS))
+                .collect();
+            cx.read_many(&reads)?;
+            for keyed in &page.rows {
+                let rows = cx.sub_rows_of(type_name, &keyed.key, use_id, DERIVATIONS)?;
+                take(&mut found, &keyed.key, &keyed.row, &rows, None);
+            }
         }
         match (page.more, page.rows.last()) {
             (true, Some(last)) => after = Some(last.key.clone()),
@@ -758,7 +799,7 @@ fn stale_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> 
     let request = list_request(cx, STALE_DERIVATIONS, params)?;
     let only = params.get("field").and_then(Value::as_str);
     let config = cx.config();
-    let (items, next) = scan(cx, &request, |field, key, row, sub| {
+    let (items, next) = scan(cx, HAS_STALE, &request, |field, key, row, sub| {
         let held = Derivation::of(sub);
         if only.is_some_and(|only| only != field.name)
             || !held.wanted(config.max_attempts)
@@ -786,7 +827,7 @@ fn failed_derivations(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value>
     require(cx, "list")?;
     let request = list_request(cx, FAILED_DERIVATIONS, params)?;
     let config = cx.config();
-    let (items, next) = scan(cx, &request, |field, key, _row, sub| {
+    let (items, next) = scan(cx, HAS_FAILED, &request, |field, key, _row, sub| {
         let held = Derivation::of(sub);
         if !held.failed(config.max_attempts) {
             return None;
@@ -1185,6 +1226,7 @@ fn apply_derived(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
         }
         cx.update_row(DERIVATIONS, &name, values)?;
     }
+    sync_flags(cx)?;
     let names: Vec<Value> = settled
         .into_iter()
         .map(|(name, _)| Value::from(name))
@@ -1236,6 +1278,7 @@ fn rederive(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
             cx.insert_row(DERIVATIONS, name, values)?;
         }
     }
+    sync_flags(cx)?;
     let rows = cx.sub_rows(DERIVATIONS)?;
     Ok(json!({ "stale": stale_of(config, &rows) }))
 }

@@ -23,6 +23,8 @@ export const TOKEN_LENGTH = 43;
  */
 export const API_KEY_PREFIX = 'key_';
 export const API_KEY_LENGTH = API_KEY_PREFIX.length + TOKEN_LENGTH;
+/** The trailing characters shown as an API key's display hint. */
+export const API_KEY_HINT_LENGTH = 4;
 
 /**
  * What starts an OAuth access token's text and a refresh token's (#695),
@@ -47,6 +49,11 @@ export function newToken(random: (size: number) => Uint8Array = randomBytes): st
 /** Returns a new API key (D114): API_KEY_PREFIX, then TOKEN_BYTES random bytes from random (node:crypto's when absent) in base64url without padding. */
 export function newApiKey(random: (size: number) => Uint8Array = randomBytes): string {
   return API_KEY_PREFIX + newToken(random);
+}
+
+/** Returns the display hint for an API key token: its last API_KEY_HINT_LENGTH characters. */
+export function apiKeyHint(token: string): string {
+  return token.length <= API_KEY_HINT_LENGTH ? token : token.slice(-API_KEY_HINT_LENGTH);
 }
 
 /** Returns a new OAuth access token (#695): OAUTH_ACCESS_TOKEN_PREFIX and a token's random text. */

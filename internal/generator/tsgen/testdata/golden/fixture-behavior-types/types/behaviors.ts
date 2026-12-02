@@ -131,6 +131,10 @@ export interface RequestBehaviors {
     };
     /** The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order. */
     readonly stale: Array<'category' | 'summary'>;
+    /** Whether any derived field is stale with attempts left. staleDerivations reads it by index. */
+    readonly hasStale: boolean;
+    /** Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index. */
+    readonly hasFailed: boolean;
   };
   readonly Provenance: {
     /** By recorded field written since Provenance was added: { source, by, for?, at, confidence?, review? }. source is caller for a caller's create or update, else the name of the behavior whose operation wrote it; by is the principal's subject; for is the subject it acted for, when it acted for one (D77); review is { state, by?, at? }, state proposed, accepted, rejected or edited. */

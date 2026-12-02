@@ -226,7 +226,7 @@ pub fn validate_input(schema_name: &str, value: &Value) -> Result<(), SDKError> 
         errors.join("; ")
     )))
 }
-const INPUT_SCHEMAS_JSON: &str = r###"{"ChangePasswordInput":{"description":"What changePassword takes: the caller's current password and the new one.","properties":{"current":{"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string"},"password":{"description":"The new password.","maxLength":128,"minLength":8,"type":"string"}},"required":["current","password"],"type":"object"},"CreateApiKeyInput":{"description":"What createApiKey takes: the key's name, how long it lives, and the subset of the caller's permissions it holds.","properties":{"expiresInSeconds":{"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","format":"int64","maximum":9007199254740991,"minimum":-9007199254740991,"nullable":true,"type":"integer"},"name":{"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},"permissions":{"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"type":"string"},"nullable":true,"type":"array"}},"required":["name"],"type":"object"},"CreateUserInput":{"description":"What createUser takes: the new user's login, name and password.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"name":{"description":"The user's display name; the login when absent.","maxLength":80,"minLength":2,"nullable":true,"type":"string"},"password":{"description":"The new user's password.","maxLength":128,"minLength":8,"type":"string"}},"required":["login","password"],"type":"object"},"LoginInput":{"description":"What login takes: the user's login and password, and how the session travels.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"password":{"description":"The user's password.","maxLength":128,"minLength":8,"type":"string"},"session":{"description":"How the session travels; bearer when absent.","oneOf":[{"$ref":"#/components/schemas/SessionTransport"},{"enum":[null],"nullable":true,"type":"string"}]}},"required":["login","password"],"type":"object"},"RegisterInput":{"description":"What register takes: the new user's login, name and password, and how the session travels.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"name":{"description":"The user's display name; the login when absent.","maxLength":80,"minLength":2,"nullable":true,"type":"string"},"password":{"description":"The new user's password.","maxLength":128,"minLength":8,"type":"string"},"session":{"description":"How the session travels; bearer when absent.","oneOf":[{"$ref":"#/components/schemas/SessionTransport"},{"enum":[null],"nullable":true,"type":"string"}]}},"required":["login","password"],"type":"object"},"RoleInput":{"description":"What createRole and updateRole take: the role's name and the permissions it grants.","properties":{"name":{"type":"string"},"permissions":{"description":"The permissions the role grants.","items":{"type":"string"},"type":"array"}},"required":["name","permissions"],"type":"object"},"SessionTransport":{"description":"How a session travels: bearer answers its token for the Authorization header; cookie sets the session cookie and answers no token.","enum":["bearer","cookie"],"type":"string"},"SetPasswordInput":{"description":"What setUserPassword takes: the user's new password.","properties":{"password":{"description":"The new password.","maxLength":128,"minLength":8,"type":"string"}},"required":["password"],"type":"object"}}"###;
+const INPUT_SCHEMAS_JSON: &str = r###"{"ChangePasswordInput":{"description":"What changePassword takes: the caller's current password and the new one.","properties":{"current":{"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string"},"password":{"description":"The new password.","maxLength":128,"minLength":8,"type":"string"}},"required":["current","password"],"type":"object"},"CreateApiKeyInput":{"description":"What createApiKey takes: the key's name, how long it lives, the subset of the caller's permissions it holds, and optional origin and address bindings.","properties":{"allowedAddresses":{"description":"Client IP addresses or CIDRs allowed to use the key; any address when absent.","items":{"type":"string"},"nullable":true,"type":"array"},"allowedOrigins":{"description":"HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.","items":{"type":"string"},"nullable":true,"type":"array"},"expiresInSeconds":{"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","format":"int64","maximum":9007199254740991,"minimum":-9007199254740991,"nullable":true,"type":"integer"},"name":{"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},"permissions":{"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"type":"string"},"nullable":true,"type":"array"}},"required":["name"],"type":"object"},"CreateUserInput":{"description":"What createUser takes: the new user's login, name and password.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"name":{"description":"The user's display name; the login when absent.","maxLength":80,"minLength":2,"nullable":true,"type":"string"},"password":{"description":"The new user's password.","maxLength":128,"minLength":8,"type":"string"}},"required":["login","password"],"type":"object"},"LoginInput":{"description":"What login takes: the user's login and password, and how the session travels.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"password":{"description":"The user's password.","maxLength":128,"minLength":8,"type":"string"},"session":{"description":"How the session travels; bearer when absent.","oneOf":[{"$ref":"#/components/schemas/SessionTransport"},{"enum":[null],"nullable":true,"type":"string"}]}},"required":["login","password"],"type":"object"},"RegisterInput":{"description":"What register takes: the new user's login, name and password, and how the session travels.","properties":{"login":{"description":"The user's login, as their User row holds it.","format":"email","maxLength":255,"type":"string"},"name":{"description":"The user's display name; the login when absent.","maxLength":80,"minLength":2,"nullable":true,"type":"string"},"password":{"description":"The new user's password.","maxLength":128,"minLength":8,"type":"string"},"session":{"description":"How the session travels; bearer when absent.","oneOf":[{"$ref":"#/components/schemas/SessionTransport"},{"enum":[null],"nullable":true,"type":"string"}]}},"required":["login","password"],"type":"object"},"RoleInput":{"description":"What createRole and updateRole take: the role's name and the permissions it grants.","properties":{"name":{"type":"string"},"permissions":{"description":"The permissions the role grants.","items":{"type":"string"},"type":"array"}},"required":["name","permissions"],"type":"object"},"SessionTransport":{"description":"How a session travels: bearer answers its token for the Authorization header; cookie sets the session cookie and answers no token.","enum":["bearer","cookie"],"type":"string"},"SetPasswordInput":{"description":"What setUserPassword takes: the user's new password.","properties":{"password":{"description":"The new password.","maxLength":128,"minLength":8,"type":"string"}},"required":["password"],"type":"object"}}"###;
 static INPUT_SCHEMAS: OnceLock<Result<serde_json::Map<String, Value>, String>> = OnceLock::new();
 
 fn input_schemas() -> Result<&'static serde_json::Map<String, Value>, SDKError> {
@@ -316,7 +316,13 @@ fn validate_object_value(
                 }
                 Some(Value::String(text)) if text.is_empty() => {
                     if let Some(field_schema) = properties.and_then(|props| props.get(field_name)) {
-                        if schema_expects_string(field_schema, schemas) {
+                        // A field that declares its own minLength says
+                        // what an empty text is: its value at minLength 0,
+                        // too short at any other. The check below holds it
+                        // to that bound, so it is not missing here.
+                        if schema_expects_string(field_schema, schemas)
+                            && !schema_declares_min_length(field_schema, schemas)
+                        {
                             errors.push(format!("{field_path}: required field"));
                             skip_fields.insert(field_name.to_string());
                         }
@@ -493,6 +499,37 @@ fn schema_expects_string_inner(
     }
 
     matches!(schema.get("type").and_then(Value::as_str), Some("string"))
+}
+
+/// Whether the schema, or the schema it refers to, declares a minLength.
+fn schema_declares_min_length(schema: &Value, schemas: &serde_json::Map<String, Value>) -> bool {
+    schema_declares_min_length_inner(
+        schema,
+        schemas,
+        &mut std::collections::BTreeSet::<String>::new(),
+    )
+}
+
+fn schema_declares_min_length_inner(
+    schema: &Value,
+    schemas: &serde_json::Map<String, Value>,
+    visited: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if schema.get("minLength").is_some() {
+        return true;
+    }
+    let Some(reference) = schema.get("$ref").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(schema_name) = schema_name_from_ref(reference) else {
+        return false;
+    };
+    if !visited.insert(schema_name.to_string()) {
+        return false;
+    }
+    schemas
+        .get(schema_name)
+        .is_some_and(|resolved| schema_declares_min_length_inner(resolved, schemas, visited))
 }
 
 fn schema_allows_null(schema: &Value, schemas: &serde_json::Map<String, Value>) -> bool {

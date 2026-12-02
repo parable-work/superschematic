@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"go.uber.org/zap"
 )
 
@@ -40,10 +41,15 @@ type PrincipalRateLimitStore interface {
 type PrincipalReader func(*http.Request) string
 
 // SessionPrincipal is the principal of the core's @rateLimit key
-// 'principal': the authenticated principal's ID the auth middleware put on
-// the request (session.GetPrincipalID).
+// 'principal': when the caller authenticated with an API key, it keys by
+// "key:<credentialID>" so each key gets its own rate limit bucket;
+// otherwise it returns the authenticated principal's subject ID.
 func SessionPrincipal(r *http.Request) string {
-	return session.GetPrincipalID(r.Context())
+	caller := session.GetCaller(r.Context())
+	if caller.Credential != nil && caller.Credential.Kind == access.CredentialAPIKey && caller.Credential.ID != "" {
+		return "key:" + caller.Credential.ID
+	}
+	return caller.Subject
 }
 
 // PrincipalRateLimit limits a route to requestLimit requests per window

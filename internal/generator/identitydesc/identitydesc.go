@@ -168,15 +168,18 @@ type APIKey struct {
 
 // APIKeyColumns are every column of the UserApiKey table.
 type APIKeyColumns struct {
-	ID          string `json:"id"`
-	User        string `json:"user"`
-	Name        string `json:"name"`
-	TokenHash   string `json:"tokenHash"`
-	Permissions string `json:"permissions"`
-	CreatedAt   string `json:"createdAt"`
-	ExpiresAt   string `json:"expiresAt"`
-	LastUsedAt  string `json:"lastUsedAt"`
-	RevokedAt   string `json:"revokedAt"`
+	ID               string `json:"id"`
+	User             string `json:"user"`
+	Name             string `json:"name"`
+	TokenHash        string `json:"tokenHash"`
+	TokenHint        string `json:"tokenHint,omitempty"`
+	Permissions      string `json:"permissions"`
+	AllowedOrigins   string `json:"allowedOrigins,omitempty"`
+	AllowedAddresses string `json:"allowedAddresses,omitempty"`
+	CreatedAt        string `json:"createdAt"`
+	ExpiresAt        string `json:"expiresAt"`
+	LastUsedAt       string `json:"lastUsedAt"`
+	RevokedAt        string `json:"revokedAt"`
 }
 
 // OAuth is the four tables the loader adds for an OAuth authorization
@@ -371,15 +374,18 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	d.APIKey = &APIKey{
 		Table: codegen.ToSnakeCase(keyTable.Name),
 		Columns: APIKeyColumns{
-			ID:          apiKey.column(apiKey.key()),
-			User:        apiKey.relation(ir.IdentityAPIKeyUserField, userTable),
-			Name:        apiKey.column(apiKey.field(ir.IdentityAPIKeyNameField)),
-			TokenHash:   apiKey.column(apiKey.field(ir.IdentityAPIKeyTokenHashField)),
-			Permissions: apiKey.column(apiKey.field(ir.IdentityAPIKeyPermissionsField)),
-			CreatedAt:   apiKey.column(apiKey.field(ir.IdentityAPIKeyCreatedAtField)),
-			ExpiresAt:   apiKey.column(apiKey.field(ir.IdentityAPIKeyExpiresAtField)),
-			LastUsedAt:  apiKey.column(apiKey.field(ir.IdentityAPIKeyLastUsedAtField)),
-			RevokedAt:   apiKey.column(apiKey.field(ir.IdentityAPIKeyRevokedAtField)),
+			ID:               apiKey.column(apiKey.key()),
+			User:             apiKey.relation(ir.IdentityAPIKeyUserField, userTable),
+			Name:             apiKey.column(apiKey.field(ir.IdentityAPIKeyNameField)),
+			TokenHash:        apiKey.column(apiKey.field(ir.IdentityAPIKeyTokenHashField)),
+			TokenHint:        apiKey.column(apiKey.optionalField(ir.IdentityAPIKeyTokenHintField)),
+			Permissions:      apiKey.column(apiKey.field(ir.IdentityAPIKeyPermissionsField)),
+			AllowedOrigins:   apiKey.column(apiKey.optionalField(ir.IdentityAPIKeyAllowedOriginsField)),
+			AllowedAddresses: apiKey.column(apiKey.optionalField(ir.IdentityAPIKeyAllowedAddressesField)),
+			CreatedAt:        apiKey.column(apiKey.field(ir.IdentityAPIKeyCreatedAtField)),
+			ExpiresAt:        apiKey.column(apiKey.field(ir.IdentityAPIKeyExpiresAtField)),
+			LastUsedAt:       apiKey.column(apiKey.field(ir.IdentityAPIKeyLastUsedAtField)),
+			RevokedAt:        apiKey.column(apiKey.field(ir.IdentityAPIKeyRevokedAtField)),
 		},
 	}
 	if apiKey.err != nil {
@@ -591,6 +597,16 @@ func (c *columns) field(name string) *ir.FieldDef {
 		}
 	}
 	c.fail(fmt.Errorf("table %s has no field %s", c.table.Name, name))
+	return nil
+}
+
+// optionalField is the table's field named name, or nil if absent.
+func (c *columns) optionalField(name string) *ir.FieldDef {
+	for _, fd := range c.table.Fields {
+		if fd.Name == name {
+			return fd
+		}
+	}
 	return nil
 }
 

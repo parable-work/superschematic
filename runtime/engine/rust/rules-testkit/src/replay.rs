@@ -3353,11 +3353,29 @@ fn compare_record(checks: &mut Checks<'_>, expected: &Value, actual: &Value) {
     if let Some(data) = expected.get("data") {
         checks.eq("data", data, &actual["data"]);
     }
-    checks.eq(
-        "behaviors",
-        expected.get("behaviors").unwrap_or(&json!({})),
-        &actual["behaviors"],
-    );
+    let empty = json!({});
+    let expected_behaviors = expected.get("behaviors").unwrap_or(&empty);
+    let actual_behaviors = without_table_index_fields(expected_behaviors, &actual["behaviors"]);
+    checks.eq("behaviors", expected_behaviors, &actual_behaviors);
+}
+
+// without_table_index_fields leaves table-only indexed columns (Derived's
+// hasStale and hasFailed, #597) out of actual when the recording predates
+// them and omits them from expected. Hand-written core scenarios list them
+// explicitly and compare them as written.
+fn without_table_index_fields(expected: &Value, actual: &Value) -> Value {
+    let mut actual = actual.clone();
+    if let (Some(want), Some(got)) = (
+        expected.get("Derived").and_then(Value::as_object),
+        actual.get_mut("Derived").and_then(Value::as_object_mut),
+    ) {
+        for field in ["hasStale", "hasFailed"] {
+            if !want.contains_key(field) {
+                got.remove(field);
+            }
+        }
+    }
+    actual
 }
 
 fn items_of(list: &Value) -> Vec<Value> {

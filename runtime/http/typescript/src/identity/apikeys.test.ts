@@ -4,11 +4,15 @@ import { mountManualOperation, mountOperation } from '../hono';
 import type { OperationSpec } from '../operation';
 import { uuidToDb } from '../uuid';
 import {
+  API_KEY_HINT_LENGTH,
   API_KEY_LENGTH,
+  API_KEY_MAX_ALLOWED_ADDRESSES,
+  API_KEY_MAX_ALLOWED_ORIGINS,
   API_KEY_PREFIX,
   DEFAULT_API_KEY_MAX_TTL_SECONDS,
   IdentityDescriptorError,
   IdentityService,
+  apiKeyHint,
   effectivePermissions,
   hashPassword,
   hashToken,
@@ -106,7 +110,19 @@ for (const kind of databaseKinds) {
       const bob = await createUser(s, 'bob@example.com', 'Bob');
 
       const all = await createKey(s, alice, 'ci', hashOf(1), null, at());
-      expect(all).toEqual({ id: all.id, userId: alice.id, name: 'ci', permissions: null, createdAt: at(), expiresAt: at(HOUR), lastUsedAt: null, revokedAt: null });
+      expect(all).toEqual({
+        id: all.id,
+        userId: alice.id,
+        name: 'ci',
+        tokenHint: null,
+        permissions: null,
+        allowedOrigins: null,
+        allowedAddresses: null,
+        createdAt: at(),
+        expiresAt: at(HOUR),
+        lastUsedAt: null,
+        revokedAt: null,
+      });
       expect(all.id).not.toBe('');
       expect(all.id).not.toContain('-');
       let rec = await s.findApiKey(hashOf(1));
@@ -220,6 +236,7 @@ test('a descriptor without an API key table: no key is found, the other key meth
   const refused: Record<string, () => Promise<unknown>> = {
     createApiKey: () => createKey(s, alice, 'ci', hashOf(1), null, at()),
     listApiKeys: () => s.listApiKeys(alice.id),
+    rotateApiKey: () => s.rotateApiKey(alice.id, MISSING, hashOf(2), 'hint', at()),
     revokeApiKey: () => s.revokeApiKey(alice.id, MISSING, at()),
     touchApiKey: () => s.touchApiKey(MISSING, at(), at()),
   };
@@ -240,7 +257,10 @@ test('the descriptor apiKey member is optional, and when present every name of i
       user: 'user_id',
       name: 'name',
       tokenHash: 'token_hash',
+      tokenHint: 'token_hint',
       permissions: 'permissions',
+      allowedOrigins: 'allowed_origins',
+      allowedAddresses: 'allowed_addresses',
       createdAt: 'created_at',
       expiresAt: 'expires_at',
       lastUsedAt: 'last_used_at',
@@ -250,11 +270,23 @@ test('the descriptor apiKey member is optional, and when present every name of i
   const before = parseIdentityDescriptor(withoutApiKeys());
   expect(before.apiKey).toBeUndefined();
   expect('apiKey' in before).toBe(false);
+  // Optional v1 columns may be omitted for backward compatibility.
+  const legacy = parseIdentityDescriptor(
+    descriptorWith(d => {
+      delete d.apiKey.columns.tokenHint;
+      delete d.apiKey.columns.allowedOrigins;
+      delete d.apiKey.columns.allowedAddresses;
+    })
+  );
+  expect(legacy.apiKey?.columns.tokenHint).toBeUndefined();
+  expect(legacy.apiKey?.columns.allowedOrigins).toBeUndefined();
+  expect(legacy.apiKey?.columns.allowedAddresses).toBeUndefined();
   // The member stays between credential and role, where the DB build writes it.
   expect(Object.keys(parseIdentityDescriptor(descriptorJSON))).toEqual(['version', 'user', 'session', 'credential', 'apiKey', 'oauth', 'role', 'roleGrant']);
   const cases: Record<string, [edit: (d: Record<string, any>) => void, want: string]> = {
     'an empty table': [d => (d.apiKey.table = ''), 'apiKey.table is empty'],
     'an empty column': [d => (d.apiKey.columns.tokenHash = ''), 'apiKey.columns.tokenHash is empty'],
+    'an empty optional column': [d => (d.apiKey.columns.tokenHint = ''), 'apiKey.columns.tokenHint is empty'],
     'a column left out': [d => delete d.apiKey.columns.lastUsedAt, 'apiKey.columns.lastUsedAt must be a string'],
     'a NUL in a name': [d => (d.apiKey.columns.permissions = 'per\u0000missions'), 'apiKey.columns.permissions holds a NUL'],
     'an unknown member': [d => (d.apiKey.type = 'UserApiKey'), 'unknown member apiKey.type'],
@@ -452,11 +484,12 @@ for (const kind of databaseKinds) {
 
       const created = await h.createKey(member, { name: '  ci runner \n' });
       const { token, id } = created;
+      const tokenHint = apiKeyHint(token);
       // A key with every permission has no permissions member, and one
       // never used no lastUsedAt.
-      const shown = { id, name: 'ci runner', createdAt: '2026-10-08T12:00:00Z', expiresAt: '2027-10-08T12:00:00Z' };
+      const shown = { id, name: 'ci runner', tokenHint, createdAt: '2026-10-08T12:00:00Z', expiresAt: '2027-10-08T12:00:00Z' };
       expect(created).toEqual({ ...shown, token });
-      expect(Object.keys(created)).toEqual(['id', 'name', 'createdAt', 'expiresAt', 'token']);
+      expect(Object.keys(created)).toEqual(['id', 'name', 'tokenHint', 'createdAt', 'expiresAt', 'token']);
       expect(id).not.toBe('');
       expect(id).not.toContain('-');
       const rec = await h.store.findApiKey(hashToken(token));
@@ -465,7 +498,7 @@ for (const kind of databaseKinds) {
       const list = await h.do('GET', '/auth/keys', undefined, ...member);
       expectReply(list, 200);
       expect(list.body.data).toEqual([shown]);
-      expect(Object.keys(list.body.data[0])).toEqual(['id', 'name', 'createdAt', 'expiresAt']);
+      expect(Object.keys(list.body.data[0])).toEqual(['id', 'name', 'tokenHint', 'createdAt', 'expiresAt']);
 
       // The key authenticates as its user, in Authorization alone.
       h.clock.advance(MINUTE);
@@ -758,6 +791,7 @@ for (const kind of databaseKinds) {
       const calls: [method: string, path: string, body?: unknown][] = [
         ['POST', '/auth/keys', { name: 'minted' }],
         ['GET', '/auth/keys'],
+        ['POST', `/auth/keys/${first.id}/rotate`],
         ['DELETE', `/auth/keys/${first.id}`],
         ['POST', '/auth/logout'],
         ['POST', '/auth/password', { current: USER_PASSWORD, password: 'a new password' }],
@@ -803,8 +837,8 @@ for (const kind of databaseKinds) {
       const list = await h.do('GET', keys, undefined, ...admin);
       expectReply(list, 200);
       expect(list.body.data).toEqual([
-        { id: two.id, name: 'two', createdAt: '2026-10-08T12:01:00Z', expiresAt: '2027-10-08T12:01:00Z' },
-        { id: one.id, name: 'one', createdAt: '2026-10-08T12:00:00Z', expiresAt: '2027-10-08T12:00:00Z' },
+        { id: two.id, name: 'two', tokenHint: two.tokenHint, createdAt: '2026-10-08T12:01:00Z', expiresAt: '2027-10-08T12:01:00Z' },
+        { id: one.id, name: 'one', tokenHint: one.tokenHint, createdAt: '2026-10-08T12:00:00Z', expiresAt: '2027-10-08T12:00:00Z' },
       ]);
       expectReply(await h.do('GET', keys, undefined, ...member), 403, 'forbidden');
       expectReply(await h.do('GET', keys), 401, 'unauthorized');
@@ -865,6 +899,7 @@ for (const kind of databaseKinds) {
         ['POST', '/auth/keys', { name: 'ci' }, member],
         ['POST', '/auth/keys', { name: '' }, member],
         ['GET', '/auth/keys', undefined, member],
+        ['POST', `/auth/keys/${MISSING}/rotate`, undefined, member],
         ['DELETE', `/auth/keys/${MISSING}`, undefined, member],
         ['GET', `${user}/keys`, undefined, admin],
         ['GET', `/auth/admin/users/${MISSING}/keys`, undefined, admin],
@@ -883,6 +918,138 @@ for (const kind of databaseKinds) {
       expectReply(await h.do('POST', `${user}/disable`, undefined, ...admin), 200);
       expectReply(await h.do('GET', '/auth/me', undefined, ...member), 401, 'unauthorized');
     });
+
+    test('rotateApiKey atomically replaces token hash and hint in place and refuses missing, other-user, revoked, expired, and cross-origin calls', async () => {
+      const h = await keyHarness();
+      const member = bearer(await h.login('member@example.com', USER_PASSWORD));
+      const admin = bearer(await h.login('admin@example.com', ADMIN_PASSWORD));
+      const created = await h.createKey(member, {
+        name: 'deploy',
+        expiresInSeconds: 3600,
+        allowedOrigins: ['https://app.example.com'],
+        allowedAddresses: ['203.0.113.0/24'],
+      });
+      const oldToken = created.token;
+      expect(created.tokenHint).toBe(apiKeyHint(oldToken));
+      expect(created.tokenHint).toHaveLength(API_KEY_HINT_LENGTH);
+
+      h.clock.advance(MINUTE);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...bearer(oldToken), 'Origin', 'https://app.example.com', 'X-Forwarded-For', '203.0.113.42'), 200);
+      expectReply(await h.do('POST', `/auth/keys/${created.id}/rotate`), 401, 'unauthorized');
+
+      // Cross-origin cookie rotation is refused 403 cross_origin.
+      const cookieSession = await h.service.login({ login: 'member@example.com', password: USER_PASSWORD, session: 'cookie' });
+      expectReply(
+        await h.do('POST', `/auth/keys/${created.id}/rotate`, undefined, ...cookie(cookieSession.token), 'Origin', 'https://evil.example.com', 'Sec-Fetch-Site', 'cross-site'),
+        403,
+        'cross_origin'
+      );
+
+      const rotated = await h.do('POST', `/auth/keys/${created.id}/rotate`, undefined, ...member);
+      expectReply(rotated, 200);
+      const newToken = rotated.body.data.token as string;
+      const newHint = rotated.body.data.tokenHint as string;
+      expect(newToken).not.toBe(oldToken);
+      expect(newHint).toBe(apiKeyHint(newToken));
+      expect(rotated.body.data).toMatchObject({
+        id: created.id,
+        name: 'deploy',
+        tokenHint: newHint,
+        allowedOrigins: ['https://app.example.com'],
+        allowedAddresses: ['203.0.113.0/24'],
+        createdAt: created.createdAt,
+        expiresAt: created.expiresAt,
+      });
+
+      // Old token invalid immediately; new token authenticates; list shows new hint & preserved lastUsedAt.
+      expectReply(await h.do('GET', '/auth/me', undefined, ...bearer(oldToken), 'Origin', 'https://app.example.com', 'X-Forwarded-For', '203.0.113.42'), 401, 'unauthorized');
+      expectReply(await h.do('GET', '/auth/me', undefined, ...bearer(newToken), 'Origin', 'https://app.example.com', 'X-Forwarded-For', '203.0.113.42'), 200);
+      const listed = (await h.do('GET', '/auth/keys', undefined, ...member)).body.data;
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({ id: created.id, tokenHint: newHint, lastUsedAt: '2026-10-08T12:01:00Z' });
+
+      // Missing, invalid, other-user, revoked, and expired keys return 404.
+      const adminsOwn = await h.createKey(admin, { name: 'admin-key' });
+      const revoked = await h.createKey(member, { name: 'revoked' });
+      expectDone(await h.do('DELETE', `/auth/keys/${revoked.id}`, undefined, ...member));
+      const short = await h.createKey(member, { name: 'short', expiresInSeconds: 30 });
+      h.clock.advance(30 * SECOND);
+      for (const id of [adminsOwn.id, MISSING, 'not-a-key', revoked.id, short.id]) {
+        expectDetail(await h.do('POST', `/auth/keys/${id}/rotate`, undefined, ...member), 404, 'not_found', 'API key not found');
+      }
+    });
+
+    test('allowedOrigins and allowedAddresses are validated on createApiKey and enforced on authentication', async () => {
+      const h = await keyHarness();
+      const member = bearer(await h.login('member@example.com', USER_PASSWORD));
+      const post = (body: Record<string, unknown>) => h.do('POST', '/auth/keys', body, ...member);
+
+      expectField(await post({ name: 'x', allowedOrigins: [] }), 'allowedOrigins', 'listMin');
+      expectField(await post({ name: 'x', allowedAddresses: [] }), 'allowedAddresses', 'listMin');
+      expectField(
+        await post({ name: 'x', allowedOrigins: Array.from({ length: API_KEY_MAX_ALLOWED_ORIGINS + 1 }, (_, i) => `https://a${i}.example.com`) }),
+        'allowedOrigins',
+        'listMax'
+      );
+      expectField(
+        await post({ name: 'x', allowedAddresses: Array.from({ length: API_KEY_MAX_ALLOWED_ADDRESSES + 1 }, (_, i) => `10.0.0.${i % 256}`) }),
+        'allowedAddresses',
+        'listMax'
+      );
+      for (const badOrigin of ['', 'example.com', 'https://app.example.com/', 'https://app.example.com/path', 'https://user@app.example.com', 'https://app.example.com?q=1']) {
+        expectField(await post({ name: 'x', allowedOrigins: [badOrigin] }), 'allowedOrigins', 'origin');
+      }
+      for (const badAddr of ['', 'not-an-ip', '203.0.113.1:8080', '203.0.113.0/33', '2001:db8::/129', 'fe80::1%eth0', ' 10.0.0.1', '01.2.3.4']) {
+        expectField(await post({ name: 'x', allowedAddresses: [badAddr] }), 'allowedAddresses', 'address');
+      }
+
+      const originKey = await h.createKey(member, {
+        name: 'browser',
+        allowedOrigins: ['https://app.example.com', 'http://localhost:5173', 'https://app.example.com'],
+      });
+      expect(originKey.allowedOrigins).toEqual(['https://app.example.com', 'http://localhost:5173']);
+      h.clock.advance(MINUTE);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(originKey)), 401, 'unauthorized');
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(originKey), 'Origin', 'https://other.example.com'), 401, 'unauthorized');
+      expect(await problemOf(h.service.authenticateToken(originKey.token, 'bearer'))).toEqual([401, 'Authentication required']);
+      expect((await h.do('GET', '/auth/keys', undefined, ...member)).body.data[0].lastUsedAt).toBeUndefined();
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(originKey), 'Origin', 'https://app.example.com'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(originKey), 'Origin', 'http://localhost:5173'), 200);
+
+      const addrKey = await h.createKey(member, {
+        name: 'egress',
+        allowedAddresses: ['203.0.113.10', '198.51.100.0/24', '2001:db8::1', '2001:db8:abcd::/48'],
+      });
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Forwarded-For', '203.0.113.10'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Forwarded-For', '198.51.100.99, 10.0.0.1'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Real-IP', '::ffff:198.51.100.42'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Real-IP', '2001:db8::1'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Forwarded-For', '2001:db8:abcd:1234::5'), 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Forwarded-For', '203.0.113.11'), 401, 'unauthorized');
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey), 'X-Forwarded-For', '2001:db8:ffff::1'), 401, 'unauthorized');
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(addrKey)), 401, 'unauthorized');
+      expect(await problemOf(h.service.authenticateToken(addrKey.token, 'bearer'))).toEqual([401, 'Authentication required']);
+    });
+
+    test('a legacy v1 descriptor omitting tokenHint and binding columns stays backward-compatible for unbound keys and refuses bound keys', async () => {
+      const db = await kind.open();
+      open.push(db);
+      const legacyDesc = descriptorWith(d => {
+        delete d.apiKey.columns.tokenHint;
+        delete d.apiKey.columns.allowedOrigins;
+        delete d.apiKey.columns.allowedAddresses;
+      });
+      const h = await harness(db, { descriptor: legacyDesc, service: KEYS_ON });
+      const member = bearer(await h.login('member@example.com', USER_PASSWORD));
+      const created = await h.createKey(member, { name: 'legacy' });
+      expect('tokenHint' in created).toBe(false);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(created)), 200);
+      const rotated = await h.do('POST', `/auth/keys/${created.id}/rotate`, undefined, ...member);
+      expectReply(rotated, 200);
+      expectReply(await h.do('GET', '/auth/me', undefined, ...keyOf(created)), 401, 'unauthorized');
+      expectReply(await h.do('GET', '/auth/me', undefined, ...bearer(rotated.body.data.token)), 200);
+      expectReply(await h.do('POST', '/auth/keys', { name: 'bound', allowedOrigins: ['https://app.example.com'] }, ...member), 404, 'not_found');
+    });
   });
 }
 
@@ -894,9 +1061,9 @@ describe('API key routes', () => {
     return harness(db, options);
   };
   const keyPaths = (routes: readonly { method: string; path: string }[]) => routes.filter(r => r.path.includes('/keys')).map(r => `${r.method} ${r.path}`);
-  const OWN = ['POST /auth/keys', 'GET /auth/keys', 'DELETE /auth/keys/{id}'];
+  const OWN = ['POST /auth/keys', 'GET /auth/keys', 'POST /auth/keys/{id}/rotate', 'DELETE /auth/keys/{id}'];
   const USERS = ['GET /auth/admin/users/{id}/keys', 'DELETE /auth/admin/users/{id}/keys/{keyId}'];
-  const KEY_OPERATIONS = ['createApiKey', 'listApiKeys', 'revokeApiKey', 'listUserApiKeys', 'revokeUserApiKey'];
+  const KEY_OPERATIONS = ['createApiKey', 'listApiKeys', 'rotateApiKey', 'revokeApiKey', 'listUserApiKeys', 'revokeUserApiKey'];
 
   test('a set has its API key routes only when the service turns them on for it, and a key authenticates whether they are on or not', async () => {
     const h = await sqliteHarness();
@@ -938,6 +1105,7 @@ describe('API key routes', () => {
     expect(keyPaths(identityRoutes(both, { sessions: { path: 'account', noLogin: true }, administration: { path: '/manage/' } }))).toEqual([
       'POST /account/keys',
       'GET /account/keys',
+      'POST /account/keys/{id}/rotate',
       'DELETE /account/keys/{id}',
       'GET /manage/users/{id}/keys',
       'DELETE /manage/users/{id}/keys/{keyId}',
@@ -1017,6 +1185,7 @@ describe('API key routes', () => {
     expect(mounted.filter(spec => spec.path.includes('/keys')).map(row)).toEqual([
       'POST /auth/keys caller 10',
       'GET /auth/keys caller 600',
+      'POST /auth/keys/{id}/rotate caller 10',
       'DELETE /auth/keys/{id} caller 600',
       'GET /auth/admin/users/{id}/keys identity.users.read 600',
       'DELETE /auth/admin/users/{id}/keys/{keyId} identity.users.write 600',

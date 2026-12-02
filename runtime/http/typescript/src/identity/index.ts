@@ -61,6 +61,7 @@ export type { Argon2Params, IdentityConfig, IdentityConfigInput, SameSite } from
 export { KEY_BYTES, PASSWORD_SCALAR, SALT_BYTES, hashPassword, hashPasswordWithSalt, isPassword, passwordProblem, verifyPassword } from './password.js';
 export type { PasswordVerification } from './password.js';
 export {
+  API_KEY_HINT_LENGTH,
   API_KEY_LENGTH,
   API_KEY_PREFIX,
   OAUTH_ACCESS_TOKEN_PREFIX,
@@ -68,6 +69,7 @@ export {
   OAUTH_TOKEN_LENGTH,
   TOKEN_BYTES,
   TOKEN_LENGTH,
+  apiKeyHint,
   extractCredential,
   hashToken,
   isApiKey,
@@ -126,6 +128,8 @@ export { bunSqlite, nodeSqlite, sqlDatabaseIdentityStore, sqlDatabaseRunner, sql
 export type { SqliteClient, SqliteModuleDatabase, SqliteModuleStatement, SqliteValue } from './sqlite.js';
 export { IdentityErrorCode } from './errors.js';
 export {
+  API_KEY_MAX_ALLOWED_ADDRESSES,
+  API_KEY_MAX_ALLOWED_ORIGINS,
   API_KEY_MAX_PERMISSIONS,
   API_KEY_NAME_MAX_LENGTH,
   DEFAULT_PERMISSION_PREFIX,
@@ -173,6 +177,7 @@ export {
   DEFAULT_USER_SESSIONS_PATH,
   LOGIN_RATE_LIMIT,
   REGISTER_RATE_LIMIT,
+  ROTATE_API_KEY_RATE_LIMIT,
   identityCors,
   identityCorsRoutes,
   identityHandler,

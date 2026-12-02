@@ -669,6 +669,24 @@
               }
             },
             "required": true
+          },
+          {
+            "json": "hasStale",
+            "name": "HasStale",
+            "doc": "Whether any derived field is stale with attempts left. staleDerivations reads it by index.",
+            "shape": {
+              "kind": "boolean"
+            },
+            "required": true
+          },
+          {
+            "json": "hasFailed",
+            "name": "HasFailed",
+            "doc": "Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.",
+            "shape": {
+              "kind": "boolean"
+            },
+            "required": true
           }
         ]
       },

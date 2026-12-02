@@ -22,12 +22,18 @@ export interface AccountListApiKeysParams {
 }
 
 export interface AccountCreateApiKeyParams {
+  allowedAddresses?: string[];
+  allowedOrigins?: string[];
   expiresInSeconds?: CreateApiKeyInput['expiresInSeconds'];
   name: string;
   permissions?: string[];
 }
 
 export interface AccountRevokeApiKeyParams {
+  id: string;
+}
+
+export interface AccountRotateApiKeyParams {
   id: string;
 }
 
@@ -248,6 +254,7 @@ export const ACCOUNT_CAPABILITIES = 'account.capabilities' as const;
 export const ACCOUNT_LIST_API_KEYS = 'account.listApiKeys' as const;
 export const ACCOUNT_CREATE_API_KEY = 'account.createApiKey' as const;
 export const ACCOUNT_REVOKE_API_KEY = 'account.revokeApiKey' as const;
+export const ACCOUNT_ROTATE_API_KEY = 'account.rotateApiKey' as const;
 export const ACCOUNT_LOGIN = 'account.login' as const;
 export const ACCOUNT_LOGOUT = 'account.logout' as const;
 export const ACCOUNT_ME = 'account.me' as const;
@@ -280,6 +287,7 @@ export type ToolName =
   | typeof ACCOUNT_LIST_API_KEYS
   | typeof ACCOUNT_CREATE_API_KEY
   | typeof ACCOUNT_REVOKE_API_KEY
+  | typeof ACCOUNT_ROTATE_API_KEY
   | typeof ACCOUNT_LOGIN
   | typeof ACCOUNT_LOGOUT
   | typeof ACCOUNT_ME
@@ -312,6 +320,7 @@ export const TOOL_NAMES: ToolName[] = [
   ACCOUNT_LIST_API_KEYS,
   ACCOUNT_CREATE_API_KEY,
   ACCOUNT_REVOKE_API_KEY,
+  ACCOUNT_ROTATE_API_KEY,
   ACCOUNT_LOGIN,
   ACCOUNT_LOGOUT,
   ACCOUNT_ME,
@@ -426,11 +435,13 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:506242df7020e39c128d7bfbefae02f64b8bdb4bd22ba655f92b5f20623bed7d',
+    inputSchemaDigest: 'sha256:0ea47bb4ef22ec27ee1e186abb5b096afb23c18d2a1b064fa05288617321cd1d',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        allowedAddresses: {"description":"Client IP addresses or CIDRs allowed to use the key; any address when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        allowedOrigins: {"description":"HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
         expiresInSeconds: {"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         name: {"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},
         permissions: {"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
@@ -472,6 +483,41 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'boolean',
       description: `A boolean value (true or false)`
+    }
+  },
+  [ACCOUNT_ROTATE_API_KEY]: {
+    name: 'account.rotateApiKey',
+    operationId: 'AccountRotateApiKeyHandler',
+    title: ``,
+    mcp: {
+      hidden: true,
+      hiddenReason: `It answers a credential, which an agent's context should not hold.`
+    },
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
+    namespace: 'account',
+    methodName: 'rotateApiKey',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `CreatedApiKey object`
     }
   },
   [ACCOUNT_LOGIN]: {
@@ -1279,6 +1325,8 @@ export const openAIFunctions: OpenAIFunction[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        allowedAddresses: {"description":"Client IP addresses or CIDRs allowed to use the key; any address when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        allowedOrigins: {"description":"HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
         expiresInSeconds: {"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         name: {"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},
         permissions: {"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
@@ -1289,6 +1337,18 @@ export const openAIFunctions: OpenAIFunction[] = [
   {
     name: 'account.revokeApiKey',
     description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account.rotateApiKey',
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1612,6 +1672,8 @@ export const anthropicTools: AnthropicTool[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        allowedAddresses: {"description":"Client IP addresses or CIDRs allowed to use the key; any address when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+        allowedOrigins: {"description":"HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
         expiresInSeconds: {"description":"How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
         name: {"description":"What the caller calls the key, 1 to 100 characters.","maxLength":100,"minLength":1,"type":"string"},
         permissions: {"description":"The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
@@ -1622,6 +1684,18 @@ export const anthropicTools: AnthropicTool[] = [
   {
     name: 'account.revokeApiKey',
     description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account.rotateApiKey',
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
@@ -1921,6 +1995,7 @@ export type ToolParams = {
   [ACCOUNT_LIST_API_KEYS]: AccountListApiKeysParams;
   [ACCOUNT_CREATE_API_KEY]: AccountCreateApiKeyParams;
   [ACCOUNT_REVOKE_API_KEY]: AccountRevokeApiKeyParams;
+  [ACCOUNT_ROTATE_API_KEY]: AccountRotateApiKeyParams;
   [ACCOUNT_LOGIN]: AccountLoginParams;
   [ACCOUNT_LOGOUT]: AccountLogoutParams;
   [ACCOUNT_ME]: AccountMeParams;
@@ -1974,9 +2049,11 @@ export async function invokeTool<T extends ToolName>(
     case ACCOUNT_LIST_API_KEYS:
       return sdk.account.listApiKeys();
     case ACCOUNT_CREATE_API_KEY:
-      return sdk.account.createApiKey({ name: (params as AccountCreateApiKeyParams).name, expiresInSeconds: (params as AccountCreateApiKeyParams).expiresInSeconds, permissions: (params as AccountCreateApiKeyParams).permissions });
+      return sdk.account.createApiKey({ name: (params as AccountCreateApiKeyParams).name, expiresInSeconds: (params as AccountCreateApiKeyParams).expiresInSeconds, permissions: (params as AccountCreateApiKeyParams).permissions, allowedOrigins: (params as AccountCreateApiKeyParams).allowedOrigins, allowedAddresses: (params as AccountCreateApiKeyParams).allowedAddresses });
     case ACCOUNT_REVOKE_API_KEY:
       return sdk.account.revokeApiKey((params as AccountRevokeApiKeyParams).id);
+    case ACCOUNT_ROTATE_API_KEY:
+      return sdk.account.rotateApiKey((params as AccountRotateApiKeyParams).id);
     case ACCOUNT_LOGIN:
       return sdk.account.login({ login: (params as AccountLoginParams).login, password: (params as AccountLoginParams).password, session: (params as AccountLoginParams).session });
     case ACCOUNT_LOGOUT:

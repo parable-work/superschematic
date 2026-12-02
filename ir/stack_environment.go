@@ -308,6 +308,12 @@ type ResolvedDeployable struct {
 	// the behaviors' core's WebAssembly module alongside superscalar's.
 	Rules bool `json:"rules,omitempty"`
 
+	// VersionGraph is true when a deployable that runs code connects to a
+	// database that declares a version graph (D138, #592): its Workers bundle
+	// carries the version graph core's WebAssembly module alongside
+	// superscalar's.
+	VersionGraph bool `json:"versionGraph,omitempty"`
+
 	// Subscribable is true when a server serves at least one API with
 	// @subscribable read operations (#696), and MaxSubscriptionLifetimeSeconds
 	// is the maximum effective maxLifetimeSeconds across those operations.

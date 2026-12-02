@@ -553,3 +553,16 @@ class AccountNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "", False)
+    def rotate_api_key(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> CreatedApiKey:
+        path = f"/api/auth/keys/{path_segment(id)}/rotate"
+        query_params: dict[str, Any] | None = None
+        response = self._client.request(
+            method="POST",
+            path=path,
+            body=None,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "CreatedApiKey", False)

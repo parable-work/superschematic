@@ -3953,9 +3953,18 @@ pub struct UserApiKeyRow {
     /// The SHA-256 of the key's token, which only its holder has.
     #[serde(rename = "tokenHash")]
     pub token_hash: CryptoSHA256,
+    /// The trailing characters of the key's token, shown so its user can recognize it.
+    #[serde(default, rename = "tokenHint")]
+    pub token_hint: Option<String>,
     /// The permissions the key was made with, each held while its user holds it; null for every permission its user holds.
     #[serde(default)]
     pub permissions: Option<Vec<String>>,
+    /// The HTTP origins allowed to use the key; null for any origin.
+    #[serde(default, rename = "allowedOrigins")]
+    pub allowed_origins: Option<Vec<String>>,
+    /// The client IP addresses or CIDRs allowed to use the key; null for any address.
+    #[serde(default, rename = "allowedAddresses")]
+    pub allowed_addresses: Option<Vec<String>>,
     #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
     /// When the key ends.
@@ -3982,9 +3991,18 @@ pub struct UserApiKeyCreate {
     /// The SHA-256 of the key's token, which only its holder has.
     #[serde(rename = "tokenHash")]
     pub token_hash: CryptoSHA256,
+    /// The trailing characters of the key's token, shown so its user can recognize it.
+    #[serde(rename = "tokenHint", skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
     /// The permissions the key was made with, each held while its user holds it; null for every permission its user holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<String>>,
+    /// The HTTP origins allowed to use the key; null for any origin.
+    #[serde(rename = "allowedOrigins", skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<Vec<String>>,
+    /// The client IP addresses or CIDRs allowed to use the key; null for any address.
+    #[serde(rename = "allowedAddresses", skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<Vec<String>>,
     /// When the key ends.
     #[serde(rename = "expiresAt")]
     pub expires_at: TemporalDateTime,
@@ -4007,9 +4025,18 @@ pub struct UserApiKeyUpdate {
     /// The SHA-256 of the key's token, which only its holder has.
     #[serde(rename = "tokenHash", skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<CryptoSHA256>,
+    /// The trailing characters of the key's token, shown so its user can recognize it. `Some(None)` sets the column NULL.
+    #[serde(rename = "tokenHint", skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<Option<String>>,
     /// The permissions the key was made with, each held while its user holds it; null for every permission its user holds. `Some(None)` sets the column NULL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Option<Vec<String>>>,
+    /// The HTTP origins allowed to use the key; null for any origin. `Some(None)` sets the column NULL.
+    #[serde(rename = "allowedOrigins", skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<Option<Vec<String>>>,
+    /// The client IP addresses or CIDRs allowed to use the key; null for any address. `Some(None)` sets the column NULL.
+    #[serde(rename = "allowedAddresses", skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<Option<Vec<String>>>,
     /// When the key ends.
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<TemporalDateTime>,
@@ -4033,8 +4060,14 @@ pub struct UserApiKeyFilter {
     pub name: Option<orm::Text<String>>,
     #[serde(rename = "tokenHash", skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<orm::Text<CryptoSHA256>>,
+    #[serde(rename = "tokenHint", skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<orm::List<String>>,
+    #[serde(rename = "allowedOrigins", skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<orm::List<String>>,
+    #[serde(rename = "allowedAddresses", skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<orm::List<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
@@ -13047,10 +13080,51 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "tokenHint",
+          "column": "token_hint",
+          "field": "tokenHint",
+          "qualified": "user_api_key.token_hint",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "permissions",
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowedOrigins",
+          "column": "allowed_origins",
+          "field": "allowedOrigins",
+          "qualified": "user_api_key.allowed_origins",
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowedAddresses",
+          "column": "allowed_addresses",
+          "field": "allowedAddresses",
+          "qualified": "user_api_key.allowed_addresses",
           "list": true,
           "filter": [
             "contains",
@@ -13144,9 +13218,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
-        "qualifiedColumns": "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"permissions\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
-        "getOne": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
+        "columns": "\"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+        "qualifiedColumns": "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"token_hint\", \"user_api_key\".\"permissions\", \"user_api_key\".\"allowed_origins\", \"user_api_key\".\"allowed_addresses\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
+        "getOne": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -13165,11 +13239,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO user_api_key (%s) VALUES %s RETURNING %s",
         "update": "UPDATE user_api_key SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+        "returning": " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
         "updateMany": "UPDATE user_api_key SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM user_api_key WHERE id = $1",
@@ -13180,12 +13254,12 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = user_api_key.id",
-          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)"
         },
         "tokenHash": {
           "conflict": "(token_hash)",
           "keep": "token_hash = user_api_key.token_hash",
-          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)"
+          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)"
         }
       },
       "relations": [
@@ -22175,10 +22249,51 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "tokenHint",
+          "column": "token_hint",
+          "field": "tokenHint",
+          "qualified": "user_api_key.token_hint",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "permissions",
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowedOrigins",
+          "column": "allowed_origins",
+          "field": "allowedOrigins",
+          "qualified": "user_api_key.allowed_origins",
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowedAddresses",
+          "column": "allowed_addresses",
+          "field": "allowedAddresses",
+          "qualified": "user_api_key.allowed_addresses",
           "list": true,
           "filter": [
             "contains",
@@ -22272,9 +22387,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
-        "qualifiedColumns": "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"permissions\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
-        "getOne": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = ?1",
+        "columns": "\"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+        "qualifiedColumns": "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"token_hint\", \"user_api_key\".\"permissions\", \"user_api_key\".\"allowed_origins\", \"user_api_key\".\"allowed_addresses\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
+        "getOne": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -22293,11 +22408,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO user_api_key (%s) VALUES %s RETURNING %s",
         "update": "UPDATE user_api_key SET %s WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+        "returning": " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
         "updateMany": "UPDATE user_api_key SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+        "upsert": "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM user_api_key WHERE id = ?1",
@@ -22308,12 +22423,12 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = user_api_key.id",
-          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (VALUES %s)"
         },
         "tokenHash": {
           "conflict": "(token_hash)",
           "keep": "token_hash = user_api_key.token_hash",
-          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (VALUES %s)"
         }
       },
       "relations": [

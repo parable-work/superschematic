@@ -434,4 +434,89 @@ describe('runDeriver', () => {
     expect(started).toEqual(['t0', 't1']);
     expect(tickets.settles).toEqual([]);
   });
+
+  test('a vetoed item backs off exponentially up to retryMaxMs while other items still settle', async () => {
+    const tickets = new FakeTable();
+    tickets.stale('t1', 'category', { subject: 'card' });
+    tickets.stale('t2', 'category', { subject: 'card' });
+    tickets.held.add('t1/category');
+    const stop = new AbortController();
+    const t1Times: number[] = [];
+    const running = runDeriver({
+      tables: { Ticket: tickets.table() },
+      answer: (table, item) => {
+        if (item.id === 't1') t1Times.push(Date.now());
+        return fakeModel(table, item);
+      },
+      idleMs: 10,
+      retryMinMs: 40,
+      retryMaxMs: 80,
+      signal: stop.signal,
+    });
+    await until(() => t1Times.length >= 4);
+    stop.abort();
+    await running;
+
+    expect(tickets.fields.get('t2/category')?.value).toBe('billing');
+    expect(tickets.pulls.length).toBeGreaterThan(t1Times.length);
+    // Backoff sequence: 40ms, 80ms, 80ms (capped at retryMaxMs).
+    expect(t1Times[1]! - t1Times[0]!).toBeGreaterThanOrEqual(30);
+    expect(t1Times[2]! - t1Times[1]!).toBeGreaterThanOrEqual(65);
+    expect(t1Times[3]! - t1Times[2]!).toBeGreaterThanOrEqual(65);
+    expect(t1Times[3]! - t1Times[2]!).toBeLessThan(200);
+  });
+
+  test('skip backoff clears on sourceHash move, settle, or absence from staleDerivations', async () => {
+    const tickets = new FakeTable();
+    tickets.stale('t1', 'category', { subject: 'card' });
+    tickets.stale('t2', 'category', { subject: 'card' });
+    tickets.held.add('t1/category');
+    tickets.held.add('t2/category');
+    const stop = new AbortController();
+    const asked: Record<string, number> = { t1: 0, t2: 0 };
+    const running = runDeriver({
+      tables: { Ticket: tickets.table() },
+      answer: (table, item) => {
+        asked[item.id] = (asked[item.id] ?? 0) + 1;
+        return fakeModel(table, item);
+      },
+      idleMs: 10,
+      retryMinMs: 60_000,
+      retryMaxMs: 60_000,
+      signal: stop.signal,
+    });
+
+    // 1. Both t1 and t2 are answered once and backed off for 60s.
+    await until(() => asked.t1 === 1 && asked.t2 === 1);
+    const pullsAfterSkip = tickets.pulls.length;
+    await until(() => tickets.pulls.length >= pullsAfterSkip + 2);
+    expect(asked).toEqual({ t1: 1, t2: 1 });
+
+    // 2. Changing t1's sourceHash clears its backoff immediately.
+    tickets.held.delete('t1/category');
+    tickets.fields.get('t1/category')!.sourceHash = 'hash-t1-category-v2';
+    await until(() => tickets.fields.get('t1/category')?.value === 'billing');
+    expect(asked.t1).toBe(2);
+    expect(asked.t2).toBe(1);
+
+    // 3. Settling cleared t1's backoff: re-marking t1 stale with the same hash
+    // retries immediately.
+    tickets.fields.get('t1/category')!.value = undefined;
+    await until(() => tickets.fields.get('t1/category')?.value === 'billing');
+    expect(asked.t1).toBe(3);
+
+    // 4. Removing t2 from staleDerivations for a complete pass prunes its
+    // backoff: restoring t2 with the same sourceHash answers it immediately.
+    const savedT2 = tickets.fields.get('t2/category')!;
+    tickets.fields.delete('t2/category');
+    const pullsBeforeAbsence = tickets.pulls.length;
+    await until(() => tickets.pulls.length >= pullsBeforeAbsence + 2);
+    tickets.held.delete('t2/category');
+    tickets.fields.set('t2/category', savedT2);
+    await until(() => tickets.fields.get('t2/category')?.value === 'billing');
+    expect(asked.t2).toBe(2);
+
+    stop.abort();
+    await running;
+  });
 });

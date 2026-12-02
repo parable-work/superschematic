@@ -14,7 +14,7 @@ func TestIdentityOperationErrors(t *testing.T) {
 		IdentityOpCreateUser, IdentityOpListUsers, IdentityOpGetUser, IdentityOpDisableUser, IdentityOpEnableUser, IdentityOpApproveUser,
 		IdentityOpSetUserPassword,
 		IdentityOpListRoles, IdentityOpCreateRole, IdentityOpUpdateRole, IdentityOpDeleteRole, IdentityOpGrantRole, IdentityOpRevokeRole,
-		IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRevokeAPIKey, IdentityOpListUserAPIKeys, IdentityOpRevokeUserAPIKey,
+		IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRotateAPIKey, IdentityOpRevokeAPIKey, IdentityOpListUserAPIKeys, IdentityOpRevokeUserAPIKey,
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants,
 		IdentityOpRevokeOAuthGrant, IdentityOpListUserOAuthGrants, IdentityOpRevokeUserOAuthGrant,
 		IdentityOpListRoleProposals, IdentityOpApproveRoleProposal, IdentityOpDenyRoleProposal,
@@ -47,7 +47,7 @@ func TestIdentityOperationErrors(t *testing.T) {
 	}
 	// An operation of a caller's own account refuses an API key (D114).
 	for _, op := range []string{
-		IdentityOpLogout, IdentityOpChangePassword, IdentityOpListSessions, IdentityOpRevokeSession, IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRevokeAPIKey,
+		IdentityOpLogout, IdentityOpChangePassword, IdentityOpListSessions, IdentityOpRevokeSession, IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRotateAPIKey, IdentityOpRevokeAPIKey,
 		// And the consent and connected-app routes an API key or an OAuth
 		// token (#695).
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants, IdentityOpRevokeOAuthGrant,

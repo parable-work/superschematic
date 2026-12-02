@@ -21,6 +21,9 @@ pub enum StoreError {
     NoRoles,
     /// The descriptor names no API key table (D114).
     NoApiKeys,
+    /// The descriptor's API key table omits allowedOrigins or allowedAddresses
+    /// columns needed for the requested key bindings.
+    NoApiKeyBindings,
     /// The descriptor names no role proposal table (#625).
     NoRoleProposals,
     /// The descriptor names no OAuth tables (#695).
@@ -55,6 +58,9 @@ impl fmt::Display for StoreError {
             StoreError::RoleNameTaken => f.write_str("identity: the role name is taken"),
             StoreError::NoRoles => f.write_str("identity: the schema has no roles"),
             StoreError::NoApiKeys => f.write_str("identity: the schema has no API keys"),
+            StoreError::NoApiKeyBindings => {
+                f.write_str("identity: the API key table has no binding columns")
+            }
             StoreError::NoRoleProposals => {
                 f.write_str("identity: the schema has no role proposals")
             }
@@ -134,10 +140,17 @@ pub struct ApiKey {
     pub id: String,
     pub user_id: String,
     pub name: String,
+    /// Trailing display hint of the key's token, if stored.
+    pub token_hint: Option<String>,
     /// The permissions the key was made with. `None` means every
     /// permission its user holds; a list, empty included, means the ones
     /// it names.
     pub permissions: Option<Vec<String>>,
+    /// HTTP origins allowed to use the key; `None` means any origin.
+    pub allowed_origins: Option<Vec<String>>,
+    /// Client IP addresses or CIDRs allowed to use the key; `None` means any
+    /// address.
+    pub allowed_addresses: Option<Vec<String>>,
     pub created_at: SystemTime,
     pub expires_at: SystemTime,
     pub last_used_at: Option<SystemTime>,
@@ -245,15 +258,20 @@ pub struct NewSession {
 }
 
 /// An API key the store creates (D114). `new_api_key` makes the key's
-/// text, whose `hash_token` is `token_hash`.
+/// text, whose `hash_token` is `token_hash` and `api_key_hint` is `token_hint`.
 #[derive(Clone, Debug)]
 pub struct NewApiKey {
     pub user_id: String,
     pub name: String,
     pub token_hash: String,
+    pub token_hint: Option<String>,
     /// The permissions the key names, written as a role's are. `None`
     /// writes null: every permission its user holds.
     pub permissions: Option<Vec<String>>,
+    /// HTTP origins allowed to use the key. `None` writes null.
+    pub allowed_origins: Option<Vec<String>>,
+    /// Client IPs or CIDRs allowed to use the key. `None` writes null.
+    pub allowed_addresses: Option<Vec<String>>,
     pub created_at: SystemTime,
     pub expires_at: SystemTime,
 }
@@ -383,6 +401,17 @@ pub trait Store: Send + Sync + 'static {
         key_id: &str,
         at: SystemTime,
     ) -> Result<(), StoreError>;
+    /// Atomically replaces `token_hash` and `token_hint` on the user's live
+    /// (non-revoked, non-expired at `now`) API key with `key_id`, returning
+    /// the updated row or [`StoreError::NotFound`].
+    async fn rotate_api_key(
+        &self,
+        user_id: &str,
+        key_id: &str,
+        token_hash: &str,
+        token_hint: Option<&str>,
+        now: SystemTime,
+    ) -> Result<ApiKey, StoreError>;
 
     /// Whether the schema has a `UserRole` table. Without one, `user_roles`
     /// answers none and the other role methods [`StoreError::NoRoles`].

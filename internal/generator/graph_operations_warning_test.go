@@ -125,7 +125,7 @@ func TestGraphOperationsByServerLanguage(t *testing.T) {
 	if !strings.Contains(goInterfaces, "GetRecipe(") || strings.Contains(goInterfaces, "Branch(") || strings.Contains(goInterfaces, "EntityHistory(") {
 		t.Errorf("the Go interface holds other than GetRecipe:\n%s", goInterfaces)
 	}
-	if routes := read(filepath.Join(dir, "routes.go")); !strings.Contains(routes, "/recipes/{id}/refs/{ref}/edits") || !strings.Contains(routes, "createRecipeSaveHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe})") {
+	if routes := read(filepath.Join(dir, "routes.go")); !strings.Contains(routes, "/recipes/{id}/refs/{ref}/edits") || !strings.Contains(routes, "createRecipeSaveHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe})") {
 		t.Error("the Go router does not route save at its path to graphs.go")
 	}
 	goGraphs := read(filepath.Join(dir, "graphs.go"))

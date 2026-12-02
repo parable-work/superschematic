@@ -697,6 +697,10 @@ class RequestDerived(BaseModel):
     fields_: RequestDerivedFields = Field(..., alias="fields", serialization_alias="fields")
     # The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order. One of "category", "summary".
     stale: List[Literal["category", "summary"]] = Field(..., alias="stale", serialization_alias="stale")
+    # Whether any derived field is stale with attempts left. staleDerivations reads it by index.
+    has_stale: bool = Field(..., alias="hasStale", serialization_alias="hasStale")
+    # Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.
+    has_failed: bool = Field(..., alias="hasFailed", serialization_alias="hasFailed")
 
 class RequestWorkflow(BaseModel):
     """

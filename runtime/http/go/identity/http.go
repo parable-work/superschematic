@@ -137,6 +137,9 @@ const (
 	// OpListAPIKeys is GET <path>/keys, to ApiKey[]: a caller signed in
 	// with a session.
 	OpListAPIKeys = "listApiKeys"
+	// OpRotateAPIKey is POST <path>/keys/{id}/rotate, to CreatedApiKey: a
+	// caller signed in with a session.
+	OpRotateAPIKey = ir.IdentityOpRotateAPIKey
 	// OpRevokeAPIKey is DELETE <path>/keys/{id}, to true: a caller signed
 	// in with a session.
 	OpRevokeAPIKey = "revokeApiKey"
@@ -195,6 +198,7 @@ var Operations = []Operation{
 	{Name: ir.IdentityOpRegister, Method: http.MethodPost, Path: "register"},
 	{Name: OpCreateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys"},
 	{Name: OpListAPIKeys, APIKeys: true, Method: http.MethodGet, Path: "keys"},
+	{Name: OpRotateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys/{id}/rotate"},
 	{Name: OpRevokeAPIKey, APIKeys: true, Method: http.MethodDelete, Path: "keys/{id}"},
 	{Name: ir.IdentityOpCreateUser, Administration: true, Method: http.MethodPost, Path: "users"},
 	{Name: ir.IdentityOpListUsers, Administration: true, Method: http.MethodGet, Path: "users"},
@@ -399,6 +403,11 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
 			out, err := s.ListAPIKeys(r.Context(), p)
 			respondList(w, r, out, err)
+		})
+	case OpRotateAPIKey:
+		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
+			out, err := s.RotateAPIKey(r.Context(), p, id)
+			respond(w, r, out, err)
 		})
 	case OpRevokeAPIKey:
 		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {

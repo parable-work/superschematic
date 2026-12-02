@@ -202,6 +202,16 @@ export abstract class Derived<C extends DerivedConfig> {
    * in the config's order.
    */
   @volatile stale: unknown;
+  /**
+   * Whether any derived field is stale with attempts left. staleDerivations
+   * reads it by index.
+   */
+  hasStale: boolean;
+  /**
+   * Whether any derived field is out of attempts and not overridden.
+   * failedDerivations reads it by index.
+   */
+  hasFailed: boolean;
 
   /**
    * Lists the derived fields a deriver should compute, oldest first: each

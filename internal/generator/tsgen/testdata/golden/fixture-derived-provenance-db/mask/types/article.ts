@@ -13,6 +13,8 @@ export function maskSecretsArticle(value: Article): Article {
     title: value.title,
     body: value.body,
     summary: value.summary !== undefined ? value.summary : null,
+    derivedHasStale: value.derivedHasStale !== undefined ? value.derivedHasStale : null,
+    derivedHasFailed: value.derivedHasFailed !== undefined ? value.derivedHasFailed : null,
     _version: value._version,
   };
 }

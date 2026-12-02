@@ -155,8 +155,14 @@ export interface UserApiKey {
   name: string;
   /** The SHA-256 of the key's token, which only its holder has. */
   tokenHash: CryptoSHA256;
+  /** The trailing characters of the key's token, shown so its user can recognize it. */
+  tokenHint?: string | null;
   /** The permissions the key was made with, each held while its user holds it; null for every permission its user holds. */
   permissions?: string[] | null;
+  /** The HTTP origins allowed to use the key; null for any origin. */
+  allowedOrigins?: string[] | null;
+  /** The client IP addresses or CIDRs allowed to use the key; null for any address. */
+  allowedAddresses?: string[] | null;
   createdAt: TemporalDateTime;
   /** When the key ends. */
   expiresAt: TemporalDateTime;
