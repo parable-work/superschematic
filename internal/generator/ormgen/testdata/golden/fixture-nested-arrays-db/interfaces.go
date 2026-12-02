@@ -17,6 +17,7 @@ type ReadOnlyBoardRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) (*types.Board, error)
 	FindMany(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) ([]*types.Board, int, error)
 	FindPage(ctx context.Context, filter *BoardFilter, opts *BoardPageOptions) (*BoardPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Board, error)
 }
 
 // BoardRepositoryInterface defines the contract for Board data access.
@@ -26,6 +27,7 @@ type BoardRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) (*types.Board, error)
 	FindMany(ctx context.Context, filter *BoardFilter, opts *BoardFindOptions) ([]*types.Board, int, error)
 	FindPage(ctx context.Context, filter *BoardFilter, opts *BoardPageOptions) (*BoardPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Board, error)
 	CreateOne(ctx context.Context, input *types.Board) (*types.Board, error)
 	CreateMany(ctx context.Context, inputs []*types.Board) ([]*types.Board, error)
 	UpsertOne(ctx context.Context, input *types.Board, on BoardUniqueKey, update *BoardUpdate) (*types.Board, error)
@@ -215,6 +217,10 @@ func (r *NoOpBoardRepository) FindMany(_ context.Context, _ *BoardFilter, _ *Boa
 
 func (r *NoOpBoardRepository) FindPage(_ context.Context, _ *BoardFilter, _ *BoardPageOptions) (*BoardPage, error) {
 	return &BoardPage{Rows: []*types.Board{}}, nil
+}
+
+func (r *NoOpBoardRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Board, error) {
+	return []*types.Board{}, nil
 }
 
 func (r *NoOpBoardRepository) CreateOne(_ context.Context, input *types.Board) (*types.Board, error) {

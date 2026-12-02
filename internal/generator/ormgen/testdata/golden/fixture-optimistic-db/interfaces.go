@@ -17,6 +17,7 @@ type ReadOnlyShelfRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ShelfFilter, opts *ShelfFindOptions) (*types.Shelf, error)
 	FindMany(ctx context.Context, filter *ShelfFilter, opts *ShelfFindOptions) ([]*types.Shelf, int, error)
 	FindPage(ctx context.Context, filter *ShelfFilter, opts *ShelfPageOptions) (*ShelfPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Shelf, error)
 }
 
 // ShelfRepositoryInterface defines the contract for Shelf data access.
@@ -26,6 +27,7 @@ type ShelfRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ShelfFilter, opts *ShelfFindOptions) (*types.Shelf, error)
 	FindMany(ctx context.Context, filter *ShelfFilter, opts *ShelfFindOptions) ([]*types.Shelf, int, error)
 	FindPage(ctx context.Context, filter *ShelfFilter, opts *ShelfPageOptions) (*ShelfPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Shelf, error)
 	CreateOne(ctx context.Context, input *types.Shelf) (*types.Shelf, error)
 	CreateMany(ctx context.Context, inputs []*types.Shelf) ([]*types.Shelf, error)
 	UpsertOne(ctx context.Context, input *types.Shelf, on ShelfUniqueKey, update *ShelfUpdate) (*types.Shelf, error)
@@ -47,6 +49,7 @@ type ReadOnlyStockRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StockFilter, opts *StockFindOptions) (*types.Stock, error)
 	FindMany(ctx context.Context, filter *StockFilter, opts *StockFindOptions) ([]*types.Stock, int, error)
 	FindPage(ctx context.Context, filter *StockFilter, opts *StockPageOptions) (*StockPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Stock, error)
 }
 
 // StockRepositoryInterface defines the contract for Stock data access.
@@ -56,6 +59,7 @@ type StockRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StockFilter, opts *StockFindOptions) (*types.Stock, error)
 	FindMany(ctx context.Context, filter *StockFilter, opts *StockFindOptions) ([]*types.Stock, int, error)
 	FindPage(ctx context.Context, filter *StockFilter, opts *StockPageOptions) (*StockPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Stock, error)
 	CreateOne(ctx context.Context, input *types.Stock) (*types.Stock, error)
 	CreateMany(ctx context.Context, inputs []*types.Stock) ([]*types.Stock, error)
 	UpsertOne(ctx context.Context, input *types.Stock, on StockUniqueKey, update *StockUpdate) (*types.Stock, error)
@@ -259,6 +263,10 @@ func (r *NoOpShelfRepository) FindPage(_ context.Context, _ *ShelfFilter, _ *She
 	return &ShelfPage{Rows: []*types.Shelf{}}, nil
 }
 
+func (r *NoOpShelfRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Shelf, error) {
+	return []*types.Shelf{}, nil
+}
+
 func (r *NoOpShelfRepository) CreateOne(_ context.Context, input *types.Shelf) (*types.Shelf, error) {
 	return input, nil
 }
@@ -351,6 +359,10 @@ func (r *NoOpStockRepository) FindMany(_ context.Context, _ *StockFilter, _ *Sto
 
 func (r *NoOpStockRepository) FindPage(_ context.Context, _ *StockFilter, _ *StockPageOptions) (*StockPage, error) {
 	return &StockPage{Rows: []*types.Stock{}}, nil
+}
+
+func (r *NoOpStockRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Stock, error) {
+	return []*types.Stock{}, nil
 }
 
 func (r *NoOpStockRepository) CreateOne(_ context.Context, input *types.Stock) (*types.Stock, error) {

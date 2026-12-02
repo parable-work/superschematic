@@ -936,6 +936,16 @@ var ReviewQuotedFields = map[string]string{
 	"_version": `_version`,
 }
 
+// ReviewSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through ReviewRepository.QueryRows.
+var ReviewSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `review`,
+	Columns: `"id", "title", "_version"`,
+}
+
 // reviewSortColumns are the columns of Review's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1688,9 +1698,10 @@ func (r *ReviewRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Review, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *ReviewRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Review, error) {
+// scanReturned scans a row of every column of Review in ReviewSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *ReviewRepository) scanReturned(row pgx.Row, extra ...any) (*types.Review, error) {
 	result := &types.Review{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1705,8 +1716,8 @@ func (r *ReviewRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Rev
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1717,6 +1728,36 @@ func (r *ReviewRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Rev
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Review (opening any Encrypted<T> fields as FindMany does).
+// Callers must select ReviewSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *ReviewRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Review, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Review rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Review{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Review row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Review rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2007,7 +2048,7 @@ func (r *ReviewRepository) rowsOfKeys(ctx context.Context, on ReviewUniqueKey, k
 	defer rows.Close()
 	found := map[string]*types.Review{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2050,7 +2091,7 @@ func (r *ReviewRepository) heldOfKey(ctx context.Context, on ReviewUniqueKey, ke
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Review row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

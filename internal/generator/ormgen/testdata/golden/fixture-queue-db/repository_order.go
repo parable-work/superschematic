@@ -32,6 +32,16 @@ var OrderQuotedFields = map[string]string{
 	"placed_at": `placed_at`,
 }
 
+// OrderSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through OrderRepository.QueryRows.
+var OrderSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `"order"`,
+	Columns: `"id", "placed_at"`,
+}
+
 // orderSortColumns are the columns of Order's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -821,9 +831,10 @@ func (r *OrderRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Order, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Order, error) {
+// scanReturned scans a row of every column of Order in OrderSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *OrderRepository) scanReturned(row pgx.Row, extra ...any) (*types.Order, error) {
 	result := &types.Order{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -836,8 +847,8 @@ func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Orde
 
 		&result.PlacedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -848,6 +859,36 @@ func (r *OrderRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Orde
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Order (opening any Encrypted<T> fields as FindMany does).
+// Callers must select OrderSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *OrderRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Order, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Order rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Order{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Order row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Order rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -873,15 +914,11 @@ func (r *OrderRepository) UpsertOne(ctx context.Context, input *types.Order, on 
 // none is open.
 func (r *OrderRepository) UpsertOneResult(ctx context.Context, input *types.Order, on OrderUniqueKey, update *OrderUpdate, opts *UpsertOptions) (UpsertResult[*types.Order], error) {
 	var none UpsertResult[*types.Order]
-	key, ok := orderUniqueKeys[on]
-	if !ok {
+	if _, ok := orderUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Order has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Order", string(on))
 	}
 	if update == nil {
 		update = &OrderUpdate{}
@@ -1030,9 +1067,6 @@ func (r *OrderRepository) UpsertMany(ctx context.Context, inputs []*types.Order,
 	if !ok {
 		return nil, fmt.Errorf("orm: Order has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Order", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1046,7 +1080,7 @@ func (r *OrderRepository) UpsertMany(ctx context.Context, inputs []*types.Order,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Order]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (OrderFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OrderFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Order], error) {
@@ -1237,7 +1271,7 @@ func (r *OrderRepository) rowsOfKeys(ctx context.Context, on OrderUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Order{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1280,7 +1314,7 @@ func (r *OrderRepository) heldOfKey(ctx context.Context, on OrderUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Order row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1374,7 +1408,7 @@ func (r *OrderRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Order, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

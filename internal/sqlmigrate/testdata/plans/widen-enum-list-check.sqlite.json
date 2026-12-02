@@ -1,10 +1,27 @@
 {
   "dialect": "sqlite",
-  "from": "8935b6186d6f8ff834a7d597b50c4328a06f84186534407d8ef193fc739eccae",
-  "hash": "da75121b3836fb7743a7a1b465688b693075a36e4979225e390a2e3496bf6a13",
+  "from": "a252629bcae5783a2b11ef530b97d295945be9571a3eba3cdab26c977ed9cf70",
+  "hash": "772bf21e5b94becd3d16f3654a75af5466c03c291592438606878702dd4e70fc",
   "service": "shop-db",
-  "steps": [],
-  "to": "8935b6186d6f8ff834a7d597b50c4328a06f84186534407d8ef193fc739eccae",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderTag",
+          "reason": "Enum OrderTag adds wire value 'cancelled' used by Order.tags: older Go, Rust and Python servers and clients refuse unknown enum members on decode during a rolling deploy until regenerated.",
+          "subject": "enum/OrderTag"
+        }
+      ],
+      "index": 1,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderTag",
+      "transactional": true
+    }
+  ],
+  "to": "2b2ebdbf5c17f595086a2296bc551591dcde40d487fe4f06838d7f847c629c53",
   "toModel": null,
   "version": 1
 }

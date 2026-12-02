@@ -58,6 +58,16 @@ var OAuthCodeQuotedFields = map[string]string{
 	"grant_id":       `grant_id`,
 }
 
+// OAuthCodeSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through OAuthCodeRepository.QueryRows.
+var OAuthCodeSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `oauth_code`,
+	Columns: `"id", "client_id", "user_id", "grant_id", "redirect_uri", "code_challenge", "state", "scope", "resource", "nonce", "code_hash", "created_at", "expires_at", "used_at"`,
+}
+
 // oAuthCodeSortColumns are the columns of OAuthCode's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1997,9 +2007,10 @@ func (r *OAuthCodeRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of OAuthCode, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *OAuthCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.OAuthCode, error) {
+// scanReturned scans a row of every column of OAuthCode in OAuthCodeSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *OAuthCodeRepository) scanReturned(row pgx.Row, extra ...any) (*types.OAuthCode, error) {
 	result := &types.OAuthCode{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2044,8 +2055,8 @@ func (r *OAuthCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 
 		&tempUsedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2084,6 +2095,36 @@ func (r *OAuthCodeRepository) scanReturned(row pgx.Row, inserted *bool) (*types.
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.OAuthCode (opening any Encrypted<T> fields as FindMany does).
+// Callers must select OAuthCodeSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *OAuthCodeRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.OAuthCode, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query OAuthCode rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.OAuthCode{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan OAuthCode row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating OAuthCode rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -2107,15 +2148,11 @@ func (r *OAuthCodeRepository) UpsertOne(ctx context.Context, input *types.OAuthC
 // none is open.
 func (r *OAuthCodeRepository) UpsertOneResult(ctx context.Context, input *types.OAuthCode, on OAuthCodeUniqueKey, update *OAuthCodeUpdate, opts *UpsertOptions) (UpsertResult[*types.OAuthCode], error) {
 	var none UpsertResult[*types.OAuthCode]
-	key, ok := oAuthCodeUniqueKeys[on]
-	if !ok {
+	if _, ok := oAuthCodeUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: OAuthCode has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "OAuthCode", string(on))
 	}
 	if update == nil {
 		update = &OAuthCodeUpdate{}
@@ -2477,9 +2514,6 @@ func (r *OAuthCodeRepository) UpsertMany(ctx context.Context, inputs []*types.OA
 	if !ok {
 		return nil, fmt.Errorf("orm: OAuthCode has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "OAuthCode", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2496,7 +2530,7 @@ func (r *OAuthCodeRepository) UpsertMany(ctx context.Context, inputs []*types.OA
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.OAuthCode]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthCodeFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthCodeFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.OAuthCode], error) {
@@ -2834,7 +2868,7 @@ func (r *OAuthCodeRepository) rowsOfKeys(ctx context.Context, on OAuthCodeUnique
 	defer rows.Close()
 	found := map[string]*types.OAuthCode{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2877,7 +2911,7 @@ func (r *OAuthCodeRepository) heldOfKey(ctx context.Context, on OAuthCodeUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the OAuthCode row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3063,7 +3097,7 @@ func (r *OAuthCodeRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.OAuthCode, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

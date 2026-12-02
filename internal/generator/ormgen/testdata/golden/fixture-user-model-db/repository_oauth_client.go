@@ -50,6 +50,16 @@ var OAuthClientQuotedFields = map[string]string{
 	"last_used_at":  `last_used_at`,
 }
 
+// OAuthClientSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through OAuthClientRepository.QueryRows.
+var OAuthClientSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `oauth_client`,
+	Columns: `"id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at"`,
+}
+
 // oAuthClientSortColumns are the columns of OAuthClient's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1266,9 +1276,10 @@ func (r *OAuthClientRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of OAuthClient, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *OAuthClientRepository) scanReturned(row pgx.Row, inserted *bool) (*types.OAuthClient, error) {
+// scanReturned scans a row of every column of OAuthClient in OAuthClientSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *OAuthClientRepository) scanReturned(row pgx.Row, extra ...any) (*types.OAuthClient, error) {
 	result := &types.OAuthClient{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1303,8 +1314,8 @@ func (r *OAuthClientRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 
 		&tempLastUsedAt,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1336,6 +1347,36 @@ func (r *OAuthClientRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.OAuthClient (opening any Encrypted<T> fields as FindMany does).
+// Callers must select OAuthClientSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *OAuthClientRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.OAuthClient, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query OAuthClient rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.OAuthClient{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan OAuthClient row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating OAuthClient rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -1359,15 +1400,11 @@ func (r *OAuthClientRepository) UpsertOne(ctx context.Context, input *types.OAut
 // none is open.
 func (r *OAuthClientRepository) UpsertOneResult(ctx context.Context, input *types.OAuthClient, on OAuthClientUniqueKey, update *OAuthClientUpdate, opts *UpsertOptions) (UpsertResult[*types.OAuthClient], error) {
 	var none UpsertResult[*types.OAuthClient]
-	key, ok := oAuthClientUniqueKeys[on]
-	if !ok {
+	if _, ok := oAuthClientUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: OAuthClient has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "OAuthClient", string(on))
 	}
 	if update == nil {
 		update = &OAuthClientUpdate{}
@@ -1644,9 +1681,6 @@ func (r *OAuthClientRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if !ok {
 		return nil, fmt.Errorf("orm: OAuthClient has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "OAuthClient", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1663,7 +1697,7 @@ func (r *OAuthClientRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.OAuthClient]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthClientFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthClientFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.OAuthClient], error) {
@@ -1943,7 +1977,7 @@ func (r *OAuthClientRepository) rowsOfKeys(ctx context.Context, on OAuthClientUn
 	defer rows.Close()
 	found := map[string]*types.OAuthClient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1986,7 +2020,7 @@ func (r *OAuthClientRepository) heldOfKey(ctx context.Context, on OAuthClientUni
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the OAuthClient row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2134,7 +2168,7 @@ func (r *OAuthClientRepository) createBatch(ctx context.Context, batch [][]batch
 	defer rows.Close()
 	results := make([]*types.OAuthClient, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

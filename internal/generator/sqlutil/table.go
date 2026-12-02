@@ -726,12 +726,35 @@ type UniqueKey struct {
 	// there keeps the type it was bound with.
 	SQLiteRows string
 	SQLiteHeld string
+
+	// ExpressionSQL is the unique @index's SQL expression (e.g. "lower(label)"),
+	// or "" for a key over columns. An expression-key UpsertMany returns
+	// CAST((ExpressionSQL) AS TEXT) beside UpsertInserted so returned rows
+	// match inputs by evaluated key.
+	ExpressionSQL string
+	// ColumnTypes are the Postgres SQL types of Columns, in order, used to
+	// cast parameters in batched VALUES tuples for expression-key lookups.
+	ColumnTypes []string
+	// ExprEval evaluates the index expression over a batch of VALUES tuples %s,
+	// each "(ord, CAST($i AS T1), ...)", returning (_ss_ord, _upsert_key).
+	// Empty for a key over columns.
+	ExprEval string
+	// ExprRows reads the rows holding an expression key's values of a batch of
+	// VALUES tuples %s among the rows the key's index holds, returning the
+	// table's columns followed by _ss_ord. Empty for a key over columns.
+	ExprRows string
+
+	// SQLiteExprEval and SQLiteExprRows are ExprEval and ExprRows on SQLite,
+	// where %s holds "(ord, ?i, ...)" tuples without Postgres casts.
+	SQLiteExprEval string
+	SQLiteExprRows string
 }
 
-// SQLite is the key as a repository on SQLite reads it: Rows and Held are
-// SQLiteRows and SQLiteHeld.
+// SQLite is the key as a repository on SQLite reads it: Rows, Held, ExprEval
+// and ExprRows are their SQLite forms.
 func (k UniqueKey) SQLite() UniqueKey {
 	k.Rows, k.Held = k.SQLiteRows, k.SQLiteHeld
+	k.ExprEval, k.ExprRows = k.SQLiteExprEval, k.SQLiteExprRows
 	return k
 }
 
@@ -1274,6 +1297,7 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 				return fmt.Errorf("unique key %q names no column of table %s", key.Name, table.Name)
 			}
 			key.Columns = append(key.Columns, column.Name)
+			key.ColumnTypes = append(key.ColumnTypes, column.SQLType())
 			deletedAt = deletedAt || column.Audit == AuditDeletedAt
 			casts = append(casts, fmt.Sprintf("CAST($%d AS %s)", len(casts)+1, column.SQLType()))
 			named = append(named, fmt.Sprintf("?%d AS %s", len(named)+1, QuoteIdentifier(column.Name)))
@@ -1293,6 +1317,7 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 			if idx.Expression != "" {
 				key.Conflict = "((" + idx.Expression + "))"
 				key.Expression, key.Rows, key.SQLiteRows = true, "", ""
+				key.ExpressionSQL = idx.Expression
 				// The expression reads the key's columns (ir.IndexDef), so
 				// over a row of the input's values under the table's name
 				// and theirs it is the input's value of the key.
@@ -1300,6 +1325,21 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (VALUES (" + strings.Join(casts, ", ") + ")) AS " + table.Quoted + " (" + strings.Join(quoted, ", ") + "))"
 				key.SQLiteHeld = "SELECT " + table.columnList() + " FROM " + table.Quoted +
 					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (SELECT " + strings.Join(named, ", ") + ") AS " + table.Quoted + ")"
+
+				// Batched expression evaluation and lookup by ordinality for
+				// UpsertMany on an expression key (D105).
+				pgAliasCols := "_ss_ord, " + strings.Join(quoted, ", ")
+				key.ExprEval = "SELECT _ss_ord, CAST((" + idx.Expression + ") AS TEXT) AS _upsert_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")"
+				key.ExprRows = "WITH _ss_eval AS (SELECT _ss_ord, (" + idx.Expression + ") AS _ss_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")) SELECT " + table.qualifiedColumnList() + ", _ss_eval._ss_ord FROM _ss_eval JOIN " + table.Quoted + " ON (" + idx.Expression + ") = _ss_eval._ss_key"
+
+				sqliteCols := make([]string, 0, len(quoted)+1)
+				sqliteCols = append(sqliteCols, "column1 AS _ss_ord")
+				for i, qcol := range quoted {
+					sqliteCols = append(sqliteCols, fmt.Sprintf("column%d AS %s", i+2, qcol))
+				}
+				sqliteFrom := "(SELECT " + strings.Join(sqliteCols, ", ") + " FROM (VALUES %s)) AS " + table.Quoted
+				key.SQLiteExprEval = "SELECT _ss_ord, CAST((" + idx.Expression + ") AS TEXT) AS _upsert_key FROM " + sqliteFrom
+				key.SQLiteExprRows = "WITH _ss_eval AS (SELECT _ss_ord, (" + idx.Expression + ") AS _ss_key FROM " + sqliteFrom + ") SELECT " + table.qualifiedColumnList() + ", _ss_eval._ss_ord FROM _ss_eval JOIN " + table.Quoted + " ON (" + idx.Expression + ") = _ss_eval._ss_key"
 			}
 			live := ""
 			if table.SoftDelete && !deletedAt {
@@ -1318,6 +1358,12 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 				}
 				if key.SQLiteHeld != "" {
 					key.SQLiteHeld += " AND (" + predicate + ")"
+				}
+				if key.ExprRows != "" {
+					key.ExprRows += " AND (" + predicate + ")"
+				}
+				if key.SQLiteExprRows != "" {
+					key.SQLiteExprRows += " AND (" + predicate + ")"
 				}
 			}
 		}
@@ -1372,6 +1418,16 @@ func (t *TableModel) UniqueKeyNamed(name string) *UniqueKey {
 		}
 	}
 	return nil
+}
+
+// qualifiedColumnList is every column of the table, qualified by its table,
+// joined by ", ", in column order.
+func (t *TableModel) qualifiedColumnList() string {
+	cols := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		cols[i] = c.Qualified
+	}
+	return strings.Join(cols, ", ")
 }
 
 // attachReferences gives each table the to-one relations that point at it.

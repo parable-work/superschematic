@@ -12,7 +12,7 @@ use super::{
     audience_conditions, invalid, Bound, Column, CoreCreate, CoreDeadline, CoreDelete,
     CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition, Dialect,
     Error, Fence, FieldCell, FieldKeys, FindOptions, Marks, OrderBy, PageOptions, Session, Table,
-    UniqueKey, Values, WriteOptions,
+    UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -144,12 +144,37 @@ pub(crate) struct UpsertManyPlan<'a> {
     /// is then deleted, unless only if changed left it.
     pub(crate) sets: bool,
     /// The encrypted columns the update takes from each input, which a
-    /// second statement seals under the key of the row it updates (D89).
+    /// batched second statement seals under the key of each updated row (D89).
     pub(crate) sealing: Vec<&'a Column>,
     /// The unique key, and its columns in its fields' order, by whose
     /// values a returned row is matched to its input.
     pub(crate) key: &'a UniqueKey,
     pub(crate) key_columns: Vec<&'a Column>,
+    /// Expression-key metadata when `key` is a unique index over an expression (D105).
+    pub(crate) expr: Option<ParsedExpressionKey>,
+}
+
+/// Expression-key SQL metadata derived from `UniqueKey::held` (D105).
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedExpressionKey {
+    pub(crate) expr_sql: String,
+    pub(crate) col_types: Option<Vec<String>>,
+    pub(crate) eval_sql: String,
+    pub(crate) rows_sql: String,
+}
+
+/// One parameter-bounded chunk of a batched encrypted-field reseal in `upsert_many`.
+pub(crate) struct ResealChunk {
+    pub(crate) statement: Statement,
+    pub(crate) expected: Vec<(usize, String)>,
+}
+
+struct PendingReseal {
+    idx: usize,
+    key_bound: Bound,
+    key_str: String,
+    values: Vec<Option<String>>,
+    set: Vec<bool>,
 }
 
 /// A batch of an upsert of many rows.
@@ -1698,39 +1723,49 @@ impl<'a> Plan<'a> {
             }
             rows.push(cells);
         }
-        let inserted: Vec<bool> = (0..order.len())
-            .map(|i| rows.iter().any(|row| row[i].is_some()))
-            .collect();
-        let columns: Vec<&str> = order
-            .iter()
-            .zip(&inserted)
-            .filter(|(_, inserted)| **inserted)
-            .map(|(column, _)| column.column.as_str())
-            .collect();
-        let mut args = Vec::new();
-        let mut tuples = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut cells = Vec::with_capacity(columns.len());
-            for (cell, inserted) in row.into_iter().zip(&inserted) {
-                if !inserted {
-                    continue;
-                }
-                match cell {
-                    Some(bound) => {
-                        args.push(bound);
-                        cells.push(self.placeholder(args.len())?);
-                    }
-                    None => cells.push(c.default.clone()),
-                }
-            }
-            tuples.push(format!("({})", cells.join(", ")));
-        }
+        let max_params = if self.definition.max_parameters == 0 {
+            65_535
+        } else {
+            self.definition.max_parameters
+        };
+        let batch = (max_params / order.len().max(1)).max(1);
         let s = &self.table.statements;
-        let sql = fill(
-            &s.insert_many,
-            &[&columns.join(", "), &tuples.join(", "), &s.columns],
-        )?;
-        Ok(vec![Statement { sql, args }])
+        let mut statements = Vec::with_capacity(rows.len().div_ceil(batch));
+        for chunk in rows.chunks(batch) {
+            let inserted: Vec<bool> = (0..order.len())
+                .map(|i| chunk.iter().any(|row| row[i].is_some()))
+                .collect();
+            let columns: Vec<&str> = order
+                .iter()
+                .zip(&inserted)
+                .filter(|(_, inserted)| **inserted)
+                .map(|(column, _)| column.column.as_str())
+                .collect();
+            let mut args = Vec::new();
+            let mut tuples = Vec::with_capacity(chunk.len());
+            for row in chunk {
+                let mut cells = Vec::with_capacity(columns.len());
+                for (cell, inserted) in row.iter().zip(&inserted) {
+                    if !inserted {
+                        continue;
+                    }
+                    match cell {
+                        Some(bound) => {
+                            args.push(bound.clone());
+                            cells.push(self.placeholder(args.len())?);
+                        }
+                        None => cells.push(c.default.clone()),
+                    }
+                }
+                tuples.push(format!("({})", cells.join(", ")));
+            }
+            let sql = fill(
+                &s.insert_many,
+                &[&columns.join(", "), &tuples.join(", "), &s.columns],
+            )?;
+            statements.push(Statement { sql, args });
+        }
+        Ok(statements)
     }
 
     /// The assignments of `update`, each value appended to `args`, in
@@ -2165,12 +2200,6 @@ impl<'a> Plan<'a> {
         self.known_members(input, "upsert")?;
         let name = on.join(",");
         let key = self.unique_key(&name)?;
-        if only_if_changed && key.rows.is_empty() {
-            return Err(invalid(format!(
-                "upsert_one of {} on {name}, a unique index over an expression, cannot read back the row it leaves as it was; upsert on another key",
-                table.name
-            )));
-        }
         let sealed = self.sealed(self.stamped(input)?, "upsert")?;
         let cells = self.insert_cells(&sealed)?;
         let mut args = Vec::with_capacity(cells.len());
@@ -2278,12 +2307,12 @@ impl<'a> Plan<'a> {
         }
         let name = on.join(",");
         let key = self.unique_key(&name)?;
-        if key.rows.is_empty() {
-            return Err(invalid(format!(
-                "upsert_many of {} on {name}, a unique index over an expression, cannot read back the rows it leaves as they were or match the rows it returns to its inputs by their columns; upsert on another key, or with upsert_one alone",
-                table.name
-            )));
-        }
+        let key_columns = self.key_columns(&name)?;
+        let expr = if key.rows.is_empty() {
+            Some(self.parse_expression_key(&name, key, &key_columns)?)
+        } else {
+            None
+        };
         let settable = |column: &&Column| !column.key && column.audit.is_none() && !column.internal;
         for named in fields {
             let found = table
@@ -2328,7 +2357,6 @@ impl<'a> Plan<'a> {
         let order = self.insert_order();
         let most = ((self.definition.max_parameters - UPSERT_STAMPS) / order.len().max(1)).max(1);
         let batch = options.batch.unwrap_or(most).min(most);
-        let key_columns = self.key_columns(&name)?;
 
         let mut rows = Vec::with_capacity(inputs.len());
         for input in inputs {
@@ -2362,18 +2390,22 @@ impl<'a> Plan<'a> {
             let mut key_cells = Vec::with_capacity(chunk.len());
             for (i, cells) in chunk.iter().enumerate() {
                 let held: Option<Vec<Bound>> = key_at.iter().map(|&at| cells[at].clone()).collect();
-                let text = match &held {
-                    Some(bounds) => {
-                        let mut parts = Vec::with_capacity(bounds.len());
-                        for (column, bound) in key_columns.iter().zip(bounds) {
-                            parts.push(key_text(column, &bound.value));
+                let text = if expr.is_some() {
+                    None
+                } else {
+                    match &held {
+                        Some(bounds) => {
+                            let mut parts = Vec::with_capacity(bounds.len());
+                            for (column, bound) in key_columns.iter().zip(bounds) {
+                                parts.push(key_text(column, &bound.value));
+                            }
+                            parts
+                                .into_iter()
+                                .collect::<Option<Vec<_>>>()
+                                .map(|parts| parts.join("\u{1f}"))
                         }
-                        parts
-                            .into_iter()
-                            .collect::<Option<Vec<_>>>()
-                            .map(|parts| parts.join("\u{1f}"))
+                        None => None,
                     }
-                    None => None,
                 };
                 if let Some(text) = &text {
                     if let Some(first) = keys
@@ -2407,16 +2439,26 @@ impl<'a> Plan<'a> {
                 }
             }
             let mut statements = Vec::with_capacity(groups.len());
+            let expr_sql = expr.as_ref().map(|e| e.expr_sql.as_str());
             for (_, members) in groups {
                 let group: Vec<&Vec<Option<Bound>>> = members.iter().map(|&i| &chunk[i]).collect();
                 statements.push((
-                    self.upsert_rows(&order, &group, key, &plain, options.only_if_changed)?,
+                    self.upsert_rows(
+                        &order,
+                        &group,
+                        key,
+                        &plain,
+                        options.only_if_changed,
+                        expr_sql,
+                    )?,
                     members,
                 ));
             }
             let before = match self.definition.dialect {
-                Dialect::Sqlite => self.rows_of_keys(key, key_cells.iter().flatten())?,
-                Dialect::Postgres => None,
+                Dialect::Sqlite if expr.is_none() => {
+                    self.rows_of_keys(key, key_cells.iter().flatten())?
+                }
+                _ => None,
             };
             batches.push(UpsertBatch {
                 inputs: (start..start + chunk.len()).collect(),
@@ -2432,6 +2474,467 @@ impl<'a> Plan<'a> {
             sealing,
             key,
             key_columns,
+            expr,
+        })
+    }
+
+    /// Validates a behavior-table `upsert_many` call and returns the chosen
+    /// columns to apply from each input on conflict (D103, D104, D116).
+    pub(crate) fn core_upsert_many(
+        &self,
+        on: &[&str],
+        fields: &[&str],
+        options: super::UpsertManyOptions,
+    ) -> Result<Vec<&'a Column>, Error> {
+        let table = self.table;
+        if table.behaviors.as_ref().is_some_and(|b| b.no_upsert) {
+            return Err(invalid(format!(
+                "upsert_many of {}: the table's behaviors keep sub-tables or arm deadlines, so the table has no upserts in any language (D103); create the row with create_one",
+                table.name
+            )));
+        }
+        let name = on.join(",");
+        let _ = self.unique_key(&name)?;
+        if options.batch == Some(0) {
+            return Err(invalid(format!(
+                "upsert_many writes 1 or more {} rows a statement, not 0",
+                table.name
+            )));
+        }
+        let settable = |column: &&Column| !column.key && column.audit.is_none() && !column.internal;
+        for named in fields {
+            let found = table
+                .columns
+                .iter()
+                .find(|column| column.name == *named || column.field == *named);
+            let Some(column) = found.filter(|c| settable(c)) else {
+                return Err(invalid(format!(
+                    "upsert_many of {} sets the fields an update sets, not {named:?}",
+                    table.name
+                )));
+            };
+            if self.owned().contains(&column.name) {
+                return Err(invalid(format!(
+                    "upsert_many of {} sets the fields an update sets, not {}, which a behavior owns (D103): only its operations change it",
+                    table.name, column.name
+                )));
+            }
+        }
+        let named = |column: &&Column| {
+            fields
+                .iter()
+                .any(|named| column.name == *named || column.field == *named)
+        };
+        Ok(table
+            .columns
+            .iter()
+            .filter(|column| column.relation.is_none())
+            .chain(
+                table
+                    .columns
+                    .iter()
+                    .filter(|column| column.relation.is_some()),
+            )
+            .filter(settable)
+            .filter(named)
+            .collect())
+    }
+
+    /// Derives the SQL expression, Postgres cast types, batched evaluation
+    /// query, and batched ordinality lookup query from `key.held` (D105).
+    fn parse_expression_key(
+        &self,
+        name: &str,
+        key: &UniqueKey,
+        key_columns: &[&Column],
+    ) -> Result<ParsedExpressionKey, Error> {
+        let held = &key.held;
+        if held.is_empty() {
+            return Err(Error::Definition(format!(
+                "{}'s unique key {name}, over an expression, has no read of the row that holds it",
+                self.table.name
+            )));
+        }
+        let where_marker = " WHERE (";
+        let eq_marker = ") = (SELECT (";
+        let where_idx = held.find(where_marker).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s unique key {name}, over an expression, has an unrecognized held query",
+                self.table.name
+            ))
+        })?;
+        let expr_start = where_idx + where_marker.len();
+        let eq_rel = held[expr_start..].find(eq_marker).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s unique key {name}, over an expression, has an unrecognized held query",
+                self.table.name
+            ))
+        })?;
+        let eq_idx = expr_start + eq_rel;
+        let expr_sql = held[expr_start..eq_idx].to_owned();
+        let qual_cols = if self.table.statements.qualified_columns.is_empty() {
+            self.table
+                .columns
+                .iter()
+                .map(|c| c.qualified.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            self.table.statements.qualified_columns.clone()
+        };
+        let quoted_cols = key_columns
+            .iter()
+            .map(|c| c.column.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.definition.dialect == Dialect::Sqlite {
+            let tail_marker = format!(") AS {})", self.table.table);
+            let predicate_suffix = held[eq_idx..]
+                .find(&tail_marker)
+                .map(|pos| &held[eq_idx + pos + tail_marker.len()..])
+                .unwrap_or("");
+            let mut sqlite_cols = Vec::with_capacity(key_columns.len() + 1);
+            sqlite_cols.push("column1 AS _ss_ord".to_owned());
+            for (i, c) in key_columns.iter().enumerate() {
+                sqlite_cols.push(format!("column{} AS {}", i + 2, c.column));
+            }
+            let sqlite_from = format!(
+                "(SELECT {} FROM (VALUES %s)) AS {}",
+                sqlite_cols.join(", "),
+                self.table.table
+            );
+            return Ok(ParsedExpressionKey {
+                eval_sql: format!(
+                    "SELECT _ss_ord, CAST(({expr_sql}) AS TEXT) AS _upsert_key FROM {sqlite_from}"
+                ),
+                rows_sql: format!(
+                    "WITH _ss_eval AS (SELECT _ss_ord, ({expr_sql}) AS _ss_key FROM {sqlite_from}) SELECT {qual_cols}, _ss_eval._ss_ord FROM _ss_eval JOIN {} ON ({expr_sql}) = _ss_eval._ss_key{predicate_suffix}",
+                    self.table.table
+                ),
+                expr_sql,
+                col_types: None,
+            });
+        }
+        let values_marker = "FROM (VALUES (";
+        let values_rel = held[eq_idx..].find(values_marker).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s unique key {name}, over an expression, has an unrecognized VALUES cast list",
+                self.table.name
+            ))
+        })?;
+        let casts_start = eq_idx + values_rel + values_marker.len();
+        let as_marker = format!(")) AS {} (", self.table.table);
+        let as_rel = held[casts_start..].find(&as_marker).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s unique key {name}, over an expression, has an unrecognized VALUES cast list",
+                self.table.name
+            ))
+        })?;
+        let casts_text = &held[casts_start..casts_start + as_rel];
+        let col_types: Vec<String> = casts_text
+            .split(", ")
+            .map(|part| {
+                part.rfind(" AS ")
+                    .and_then(|pos| part.strip_suffix(')').map(|s| s[pos + 4..].to_owned()))
+                    .unwrap_or_else(|| "TEXT".to_owned())
+            })
+            .collect();
+        let tail_marker = format!(")) AS {} ({quoted_cols}))", self.table.table);
+        let predicate_suffix = held[casts_start..]
+            .find(&tail_marker)
+            .map(|pos| &held[casts_start + pos + tail_marker.len()..])
+            .unwrap_or("");
+        let pg_alias_cols = format!("_ss_ord, {quoted_cols}");
+        Ok(ParsedExpressionKey {
+            eval_sql: format!(
+                "SELECT _ss_ord, CAST(({expr_sql}) AS TEXT) AS _upsert_key FROM (VALUES %s) AS {} ({pg_alias_cols})",
+                self.table.table
+            ),
+            rows_sql: format!(
+                "WITH _ss_eval AS (SELECT _ss_ord, ({expr_sql}) AS _ss_key FROM (VALUES %s) AS {} ({pg_alias_cols})) SELECT {qual_cols}, _ss_eval._ss_ord FROM _ss_eval JOIN {} ON ({expr_sql}) = _ss_eval._ss_key{predicate_suffix}",
+                self.table.table, self.table.table
+            ),
+            expr_sql,
+            col_types: Some(col_types),
+        })
+    }
+
+    /// Builds a batched expression-key VALUES query from `template`.
+    fn expr_keys_statement<'k>(
+        &self,
+        template: &str,
+        col_types: Option<&[String]>,
+        keys: impl Iterator<Item = &'k Vec<Bound>>,
+    ) -> Result<Option<Statement>, Error> {
+        let mut args = Vec::new();
+        let mut tuples = Vec::new();
+        for (ord, cells) in keys.enumerate() {
+            let mut parts = Vec::with_capacity(cells.len() + 1);
+            parts.push(ord.to_string());
+            for (j, cell) in cells.iter().enumerate() {
+                args.push(cell.clone());
+                let ph = self.placeholder(args.len())?;
+                match col_types {
+                    Some(types) => {
+                        let ty = types.get(j).map(String::as_str).unwrap_or("TEXT");
+                        parts.push(format!("CAST({ph} AS {ty})"));
+                    }
+                    None => parts.push(ph),
+                }
+            }
+            tuples.push(format!("({})", parts.join(", ")));
+        }
+        if tuples.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Statement {
+            sql: fill(template, &[&tuples.join(", ")])?,
+            args,
+        }))
+    }
+
+    /// Evaluates `expr` over `keys` in one batched query, returning `(_ss_ord, _upsert_key)`.
+    pub(crate) fn eval_expr_keys<'k>(
+        &self,
+        expr: &ParsedExpressionKey,
+        keys: impl Iterator<Item = &'k Vec<Bound>>,
+    ) -> Result<Option<Statement>, Error> {
+        self.expr_keys_statement(&expr.eval_sql, expr.col_types.as_deref(), keys)
+    }
+
+    /// Reads the rows holding `expr`'s evaluated values for `keys`, matched by `_ss_ord`.
+    pub(crate) fn expr_rows_of_keys<'k>(
+        &self,
+        expr: &ParsedExpressionKey,
+        keys: impl Iterator<Item = &'k Vec<Bound>>,
+    ) -> Result<Option<Statement>, Error> {
+        self.expr_keys_statement(&expr.rows_sql, expr.col_types.as_deref(), keys)
+    }
+
+    /// Plans batched `UPDATE ... FROM (VALUES ...) RETURNING ...` statements
+    /// for all non-inserted rows whose decrypted `Encrypted<T>` values differ
+    /// from their inputs (D89).
+    pub(crate) fn reseal_many(
+        &self,
+        matched: &[Option<Upserted<Values>>],
+        inputs: &[Values],
+        batch_inputs: &[usize],
+        sealing: &[&Column],
+    ) -> Result<Vec<ResealChunk>, Error> {
+        if sealing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut col_used = vec![false; sealing.len()];
+        let mut pending = Vec::new();
+        for (i, slot) in matched.iter().enumerate() {
+            let Some(upserted) = slot.as_ref() else {
+                continue;
+            };
+            if upserted.status == UpsertStatus::Inserted {
+                continue;
+            }
+            let input = &inputs[batch_inputs[i]];
+            let id = upserted
+                .row
+                .get(&self.table.key)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let mut values = vec![None; sealing.len()];
+            let mut set = vec![false; sealing.len()];
+            let mut row_changed = false;
+            for (k, column) in sealing.iter().enumerate() {
+                let wanted = input.get(&column.name).cloned().unwrap_or(Value::Null);
+                let held = upserted.row.get(&column.name).filter(|v| !v.is_null());
+                let same = match held {
+                    None => wanted.is_null(),
+                    Some(v) => v == &wanted,
+                };
+                if same {
+                    continue;
+                }
+                if wanted.is_null() {
+                    if column.required {
+                        return Err(invalid(format!(
+                            "upsert {}: {} cannot be null",
+                            self.table.name, column.name
+                        )));
+                    }
+                } else {
+                    let sealed_val = self.seal(column, &wanted, &id, "upsert")?;
+                    values[k] = sealed_val.as_str().map(str::to_owned);
+                }
+                set[k] = true;
+                col_used[k] = true;
+                row_changed = true;
+            }
+            if row_changed {
+                let key_bound = self.key(&id)?;
+                let key_str = text_of_value(&id);
+                pending.push(PendingReseal {
+                    idx: i,
+                    key_bound,
+                    key_str,
+                    values,
+                    set,
+                });
+            }
+        }
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut active_cols = Vec::new();
+        let mut partial = vec![false; sealing.len()];
+        let mut params_per_row = 1usize;
+        for (k, &used) in col_used.iter().enumerate() {
+            if !used {
+                continue;
+            }
+            active_cols.push(k);
+            params_per_row += 1;
+            if pending.iter().any(|p| !p.set[k]) {
+                partial[k] = true;
+                params_per_row += 1;
+            }
+        }
+        let max_params = if self.definition.max_parameters == 0 {
+            65_535
+        } else {
+            self.definition.max_parameters
+        };
+        let max_rows = ((max_params.saturating_sub(1)) / params_per_row).max(1);
+        let mut v_cols = Vec::with_capacity(params_per_row);
+        v_cols.push("_ss_key".to_owned());
+        for (col_pos, &k) in active_cols.iter().enumerate() {
+            v_cols.push(format!("_ss_v{col_pos}"));
+            if partial[k] {
+                v_cols.push(format!("_ss_set{col_pos}"));
+            }
+        }
+        let mut chunks = Vec::new();
+        for sub in pending.chunks(max_rows) {
+            chunks.push(self.build_reseal_chunk(
+                sub,
+                sealing,
+                &active_cols,
+                &partial,
+                &v_cols,
+                params_per_row,
+            )?);
+        }
+        Ok(chunks)
+    }
+
+    fn build_reseal_chunk(
+        &self,
+        sub: &[PendingReseal],
+        sealing: &[&Column],
+        active_cols: &[usize],
+        partial: &[bool],
+        v_cols: &[String],
+        params_per_row: usize,
+    ) -> Result<ResealChunk, Error> {
+        let key_col = self.table.key_column();
+        let sqlite = self.definition.dialect == Dialect::Sqlite;
+        let s = &self.table.statements;
+        let mut args = Vec::new();
+        let mut tuples = Vec::with_capacity(sub.len());
+        let mut expected = Vec::with_capacity(sub.len());
+        for p in sub {
+            let mut parts = Vec::with_capacity(params_per_row);
+            args.push(p.key_bound.clone());
+            let key_ph = self.placeholder(args.len())?;
+            if sqlite {
+                parts.push(key_ph);
+            } else {
+                let key_type = if key_col.uuid {
+                    "UUID"
+                } else if key_col.numeric {
+                    "NUMERIC"
+                } else if p.key_bound.value.is_number() {
+                    "BIGINT"
+                } else {
+                    "TEXT"
+                };
+                parts.push(format!("CAST({key_ph} AS {key_type})"));
+            }
+            for &k in active_cols {
+                let val = match &p.values[k] {
+                    Some(s) => Value::String(s.clone()),
+                    None => Value::Null,
+                };
+                args.push(Bound {
+                    value: val,
+                    marks: Marks::TEXT,
+                });
+                let val_ph = self.placeholder(args.len())?;
+                parts.push(if sqlite {
+                    val_ph
+                } else {
+                    format!("CAST({val_ph} AS TEXT)")
+                });
+                if partial[k] {
+                    if sqlite {
+                        args.push(Bound {
+                            value: Value::from(i64::from(p.set[k])),
+                            marks: Marks::TEXT,
+                        });
+                        parts.push(self.placeholder(args.len())?);
+                    } else {
+                        args.push(Bound {
+                            value: Value::Bool(p.set[k]),
+                            marks: Marks {
+                                boolean: true,
+                                ..Marks::TEXT
+                            },
+                        });
+                        let set_ph = self.placeholder(args.len())?;
+                        parts.push(format!("CAST({set_ph} AS BOOLEAN)"));
+                    }
+                }
+            }
+            tuples.push(format!("({})", parts.join(", ")));
+            expected.push((p.idx, p.key_str.clone()));
+        }
+        let mut set_clauses = Vec::with_capacity(active_cols.len() + 4);
+        for (col_pos, &k) in active_cols.iter().enumerate() {
+            let column = sealing[k];
+            if partial[k] {
+                set_clauses.push(format!(
+                    "{} = CASE WHEN _v._ss_set{col_pos} THEN _v._ss_v{col_pos} ELSE {} END",
+                    column.column, column.qualified
+                ));
+            } else {
+                set_clauses.push(format!("{} = _v._ss_v{col_pos}", column.column));
+            }
+        }
+        self.stamp(&mut set_clauses, &Values::new(), &mut args)?;
+        self.advance(&mut set_clauses);
+        let sql = if sqlite {
+            format!(
+                "WITH _v({}) AS (VALUES {}) UPDATE {} SET {} FROM _v WHERE {} = _v._ss_key{} RETURNING {}",
+                v_cols.join(", "),
+                tuples.join(", "),
+                self.table.table,
+                set_clauses.join(", "),
+                key_col.qualified,
+                s.live,
+                s.columns
+            )
+        } else {
+            format!(
+                "UPDATE {} SET {} FROM (VALUES {}) AS _v({}) WHERE {} = _v._ss_key{} RETURNING {}",
+                self.table.table,
+                set_clauses.join(", "),
+                tuples.join(", "),
+                v_cols.join(", "),
+                key_col.qualified,
+                s.live,
+                s.columns
+            )
+        };
+        Ok(ResealChunk {
+            statement: Statement { sql, args },
+            expected,
         })
     }
 
@@ -2449,6 +2952,7 @@ impl<'a> Plan<'a> {
         key: &UniqueKey,
         fields: &[&'a Column],
         only_if_changed: bool,
+        expr_sql: Option<&str>,
     ) -> Result<Statement, Error> {
         let c = &self.definition.clauses;
         let inserted: Vec<bool> = (0..order.len())
@@ -2501,7 +3005,7 @@ impl<'a> Plan<'a> {
                 conditions.push(fill(&c.changed, &[&current.join(", "), &next.join(", ")])?);
             }
         }
-        let sql = fill(
+        let mut sql = fill(
             &s.upsert,
             &[
                 &columns.join(", "),
@@ -2511,6 +3015,9 @@ impl<'a> Plan<'a> {
                 &self.where_of(&conditions),
             ],
         )?;
+        if let Some(expr) = expr_sql {
+            sql.push_str(&format!(", CAST(({expr}) AS TEXT) AS _upsert_key"));
+        }
         Ok(Statement { sql, args })
     }
 
@@ -3110,6 +3617,14 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// A key value formatted as text for matching batched reseal rows back to their inputs.
+fn text_of_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 /// Holds `value` to what `column` holds, as far as its JSON form says: a
 /// UUID that reads as one, a boolean that is one. The dialect's client
 /// refuses the rest as it writes the value.
@@ -3284,5 +3799,211 @@ mod tests {
         assert!(plan
             .filter_conditions(table, bad_point.as_object(), &mut Vec::new(), false)
             .is_err());
+    }
+
+    fn postgres_upsert_definition(max_parameters: usize) -> Definition {
+        let json = format!(
+            r#"{{
+              "dialect": "postgres",
+              "maxParameters": {max_parameters},
+              "clauses": {{
+                "eq": "%s = $%d", "ne": "%s IS DISTINCT FROM $%d", "gt": "%s > $%d", "gte": "%s >= $%d",
+                "lt": "%s < $%d", "lte": "%s <= $%d", "ilike": "%s ILIKE $%d", "in": "%s IN (%s)",
+                "noneOf": "(%s IN (%s)) IS NOT TRUE",
+                "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                "search": "%s ILIKE $%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                "set": "%s = $%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "$%d",
+                "default": "DEFAULT", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+                "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+                "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL",
+                "setExcluded": "%s = EXCLUDED.%s", "excluded": "EXCLUDED.%s"
+              }},
+              "defaultLimit": 100,
+              "tables": [{{
+                "name": "Category",
+                "table": "category",
+                "key": "id",
+                "fences": [{{
+                  "field": "rotation",
+                  "column": "rotation",
+                  "covers": ["secret"],
+                  "bump": "rotation = category.rotation + 1",
+                  "constraint": "category_rotation_fence"
+                }}],
+                "columns": [
+                  {{"name": "id", "column": "id", "field": "id", "qualified": "category.id", "key": true, "required": true}},
+                  {{"name": "label", "column": "label", "field": "label", "qualified": "category.label", "required": true}},
+                  {{"name": "kind", "column": "kind", "field": "kind", "qualified": "category.kind", "required": true}},
+                  {{"name": "secret", "column": "secret", "field": "secret", "qualified": "category.secret", "encrypted": true}},
+                  {{"name": "rotation", "column": "rotation", "field": "rotation", "qualified": "category.rotation", "required": true}}
+                ],
+                "uniqueKeys": {{
+                  "id": {{
+                    "conflict": "(id)",
+                    "keep": "id = category.id",
+                    "rows": "SELECT \"id\", \"label\", \"kind\", \"secret\", \"rotation\" FROM category WHERE (id) IN (%s)"
+                  }},
+                  "label": {{
+                    "conflict": "((lower(label)))",
+                    "keep": "label = category.label",
+                    "held": "SELECT \"id\", \"label\", \"kind\", \"secret\", \"rotation\" FROM category WHERE (lower(label)) = (SELECT (lower(label)) FROM (VALUES (CAST($1 AS TEXT))) AS category (label))"
+                  }}
+                }},
+                "statements": {{
+                  "columns": "\"id\", \"label\", \"kind\", \"secret\", \"rotation\"",
+                  "qualifiedColumns": "category.id, category.label, category.kind, category.secret, category.rotation",
+                  "insert": "INSERT INTO category (%s) VALUES (%s) RETURNING %s",
+                  "insertMany": "INSERT INTO category (%s) VALUES %s RETURNING %s",
+                  "upsert": "INSERT INTO category (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"label\", \"kind\", \"secret\", \"rotation\", (xmax = 0) AS _upsert_inserted"
+                }}
+              }}]
+            }}"#
+        );
+        Definition::parse(&json).expect("definition")
+    }
+
+    #[test]
+    fn create_many_chunks_past_max_parameters_on_postgres() {
+        // 5 insertable columns, max_parameters = 12 => batch size = 12 / 5 = 2 rows/chunk.
+        let definition = postgres_upsert_definition(12);
+        let table = definition.table("Category").expect("table");
+        let keys = crate::orm::FieldKeyring::parse("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
+            .expect("keys");
+        let session = Session {
+            keys: Some(&keys),
+            ..Session::default()
+        };
+        let plan = Plan::new(&definition, table, &session).expect("plan");
+        let row = |i: usize| -> Values {
+            serde_json::json!({
+                "id": format!("c-{i}"),
+                "label": format!("L{i}"),
+                "kind": "personal",
+                "secret": format!("s-{i}"),
+                "rotation": 0
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        };
+        let two = plan.create_many(&[row(1), row(2)]).expect("two rows");
+        assert_eq!(two.len(), 1);
+        assert_eq!(two[0].args.len(), 10);
+
+        let five = plan
+            .create_many(&[row(1), row(2), row(3), row(4), row(5)])
+            .expect("five rows");
+        assert_eq!(five.len(), 3);
+        assert_eq!(five[0].args.len(), 10);
+        assert_eq!(five[1].args.len(), 10);
+        assert_eq!(five[2].args.len(), 5);
+    }
+
+    #[test]
+    fn expression_key_upsert_one_and_many_and_batched_reseal_on_postgres() {
+        let definition = postgres_upsert_definition(65_535);
+        let table = definition.table("Category").expect("table");
+        let keys = crate::orm::FieldKeyring::parse("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
+            .expect("keys");
+        let session = Session {
+            keys: Some(&keys),
+            ..Session::default()
+        };
+        let plan = Plan::new(&definition, table, &session).expect("plan");
+
+        // Expression-key upsert_one with only_if_changed succeeds and retains `held`.
+        let input = serde_json::json!({
+            "id": "c-1",
+            "label": "GROCERIES",
+            "kind": "business",
+            "rotation": 0
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let update = serde_json::json!({ "kind": "business" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let one = plan
+            .upsert_one(&input, &["label"], &update, true)
+            .expect("upsert_one with only_if_changed on expression key");
+        assert!(one.held.is_some());
+        assert!(one.statement.sql.contains("IS DISTINCT FROM"));
+
+        // Expression-key upsert_many appends CAST((lower(label)) AS TEXT) AS _upsert_key
+        // and derives batched eval/rows statements.
+        let inputs = vec![
+            serde_json::json!({ "id": "c-1", "label": "GROCERIES", "kind": "business", "secret": "new-1", "rotation": 0 })
+                .as_object()
+                .unwrap()
+                .clone(),
+            serde_json::json!({ "id": "c-2", "label": "UTILITIES", "kind": "home", "secret": "new-2", "rotation": 0 })
+                .as_object()
+                .unwrap()
+                .clone(),
+        ];
+        let many = plan
+            .upsert_many(
+                &inputs,
+                &["label"],
+                &["kind", "secret"],
+                crate::orm::UpsertManyOptions {
+                    only_if_changed: true,
+                    batch: None,
+                },
+            )
+            .expect("expression-key upsert_many");
+        let expr = many.expr.as_ref().expect("parsed expression key");
+        assert_eq!(expr.expr_sql, "lower(label)");
+        assert!(
+            many.batches[0].statements[0]
+                .0
+                .sql
+                .ends_with(", CAST((lower(label)) AS TEXT) AS _upsert_key"),
+            "{}",
+            many.batches[0].statements[0].0.sql
+        );
+        let eval_stmt = plan
+            .eval_expr_keys(expr, many.batches[0].key_cells.iter().flatten())
+            .expect("eval_expr_keys")
+            .expect("non-empty eval");
+        assert!(
+            eval_stmt.sql.contains("SELECT _ss_ord, CAST((lower(label)) AS TEXT) AS _upsert_key FROM (VALUES (0, CAST($1 AS TEXT)), (1, CAST($2 AS TEXT))) AS category (_ss_ord, label)"),
+            "{}",
+            eval_stmt.sql
+        );
+
+        // Batched reseal_many plans one UPDATE ... FROM (VALUES ...) statement
+        // advancing the fence covering `secret`.
+        let matched = vec![
+            Some(Upserted {
+                row: serde_json::json!({ "id": "c-1", "label": "Groceries", "kind": "business", "secret": "old-1", "rotation": 0 })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                status: UpsertStatus::Updated,
+            }),
+            Some(Upserted {
+                row: serde_json::json!({ "id": "c-2", "label": "Utilities", "kind": "home", "secret": "old-2", "rotation": 0 })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                status: UpsertStatus::Unchanged,
+            }),
+        ];
+        let chunks = plan
+            .reseal_many(&matched, &inputs, &[0, 1], &many.sealing)
+            .expect("reseal_many");
+        assert_eq!(chunks.len(), 1);
+        let sql = &chunks[0].statement.sql;
+        assert!(
+            sql.starts_with("UPDATE category SET secret = _v._ss_v0, rotation = category.rotation + 1 FROM (VALUES (CAST($1 AS TEXT), CAST($2 AS TEXT)), (CAST($3 AS TEXT), CAST($4 AS TEXT))) AS _v(_ss_key, _ss_v0) WHERE category.id = _v._ss_key RETURNING "),
+            "{sql}"
+        );
+        assert_eq!(
+            chunks[0].expected,
+            vec![(0, "c-1".to_owned()), (1, "c-2".to_owned())]
+        );
     }
 }

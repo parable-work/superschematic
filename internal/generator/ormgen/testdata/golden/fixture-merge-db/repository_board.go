@@ -31,6 +31,16 @@ var BoardQuotedFields = map[string]string{
 	"title": `title`,
 }
 
+// BoardSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through BoardRepository.QueryRows.
+var BoardSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `board`,
+	Columns: `"id", "title"`,
+}
+
 // boardSortColumns are the columns of Board's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -820,9 +830,10 @@ func (r *BoardRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Board, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *BoardRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Board, error) {
+// scanReturned scans a row of every column of Board in BoardSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *BoardRepository) scanReturned(row pgx.Row, extra ...any) (*types.Board, error) {
 	result := &types.Board{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -835,8 +846,8 @@ func (r *BoardRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Boar
 
 		&result.Title,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -847,6 +858,36 @@ func (r *BoardRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Boar
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Board (opening any Encrypted<T> fields as FindMany does).
+// Callers must select BoardSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *BoardRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Board, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Board rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Board{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Board row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Board rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -872,15 +913,11 @@ func (r *BoardRepository) UpsertOne(ctx context.Context, input *types.Board, on 
 // none is open.
 func (r *BoardRepository) UpsertOneResult(ctx context.Context, input *types.Board, on BoardUniqueKey, update *BoardUpdate, opts *UpsertOptions) (UpsertResult[*types.Board], error) {
 	var none UpsertResult[*types.Board]
-	key, ok := boardUniqueKeys[on]
-	if !ok {
+	if _, ok := boardUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Board has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Board", string(on))
 	}
 	if update == nil {
 		update = &BoardUpdate{}
@@ -1029,9 +1066,6 @@ func (r *BoardRepository) UpsertMany(ctx context.Context, inputs []*types.Board,
 	if !ok {
 		return nil, fmt.Errorf("orm: Board has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Board", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1045,7 +1079,7 @@ func (r *BoardRepository) UpsertMany(ctx context.Context, inputs []*types.Board,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Board]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (BoardFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (BoardFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Board], error) {
@@ -1236,7 +1270,7 @@ func (r *BoardRepository) rowsOfKeys(ctx context.Context, on BoardUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Board{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1279,7 +1313,7 @@ func (r *BoardRepository) heldOfKey(ctx context.Context, on BoardUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Board row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1373,7 +1407,7 @@ func (r *BoardRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Board, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

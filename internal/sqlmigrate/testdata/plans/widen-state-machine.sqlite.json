@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "66a76b55aa11f0099a526e205e7fbc3450fef359b90288e76287b325ea21d43c",
-  "from": "c119178d995b6cd1a55326f283e17b29060c825164ae01791d1b22ccc854702d",
-  "hash": "d80ef4045dc64c5fdda21ff839ebc318b18b4407387c182de3bcd382d8e42918",
+  "expanded": "a6bb97651717e91ba05c529807e51c57bfd0cc95a43b808287d8766d717d1649",
+  "from": "5ce45f26e8c59255531a1a3f504c33db4a421d46c1a6ddd3238a0b50a140c2ba",
+  "hash": "097aa0cb0ee821fad75f76a460b7e0521c33518846b6711334a790275af401ec",
   "service": "shop-db",
   "steps": [
     {
@@ -44,7 +44,23 @@
       "transactional": true
     },
     {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderStatus",
+          "reason": "Enum OrderStatus adds wire value 'cancelled' used by Order.status: older Go, Rust and Python servers and clients refuse unknown enum members on decode during a rolling deploy until regenerated.",
+          "subject": "enum/OrderStatus"
+        }
+      ],
       "index": 2,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderStatus",
+      "transactional": true
+    },
+    {
+      "index": 3,
       "op": "replaceTrigger",
       "phase": "contract",
       "statements": [
@@ -55,7 +71,7 @@
       "transactional": true
     }
   ],
-  "to": "05293b1a48a81f8fcb2721d849ed8b454cafe3ef700ffa640fe44a233ff3145e",
+  "to": "afcfe89cd32ae3036691d37f0bd4bde19af7cf1cc71e75878c60356f1e6f850d",
   "toModel": null,
   "version": 1
 }

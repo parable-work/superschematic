@@ -663,60 +663,69 @@ func (r *RefundRepository) upsertInputs(ctx context.Context, inputs []*RefundCre
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["Payments"]["due"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsDue); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.due %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["authorized"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsAuthorized); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.authorized %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["captured"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsCaptured); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.captured %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["refunded"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsRefunded); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.refunded %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["outstanding"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsOutstanding); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.outstanding %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["overpaid"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsOverpaid); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.overpaid %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["currency"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsCurrency); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.currency %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Payments"]["state"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentsState); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's Payments.state %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Refund: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Refund: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Refund's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *RefundRepository) applyPreparedOwned(row *types.Refund, owned rules.Owned) error {
+	if value, ok := owned["Payments"]["due"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsDue); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.due %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["authorized"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsAuthorized); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.authorized %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["captured"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsCaptured); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.captured %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["refunded"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsRefunded); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.refunded %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["outstanding"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsOutstanding); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.outstanding %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["overpaid"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsOverpaid); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.overpaid %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["currency"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsCurrency); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.currency %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Payments"]["state"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentsState); err != nil {
+			return fmt.Errorf("upsert Refund: the core's Payments.state %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Refund: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Refund: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Refund (for validation and ordering)
@@ -755,6 +764,16 @@ var RefundQuotedFields = map[string]string{
 	"status_entered_at":    `status_entered_at`,
 	"_version":             `_version`,
 	"order_id":             `order_id`,
+}
+
+// RefundSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through RefundRepository.QueryRows.
+var RefundSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `refund`,
+	Columns: `"id", "amount_cents", "reason", "order_id", "payments_due", "payments_authorized", "payments_captured", "payments_refunded", "payments_outstanding", "payments_overpaid", "payments_currency", "payments_state", "status", "status_entered_at", "_version"`,
 }
 
 // refundSortColumns are the columns of Refund's sort fields, by
@@ -2260,9 +2279,10 @@ func (r *RefundRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Refund, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *RefundRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Refund, error) {
+// scanReturned scans a row of every column of Refund in RefundSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *RefundRepository) scanReturned(row pgx.Row, extra ...any) (*types.Refund, error) {
 	result := &types.Refund{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2312,8 +2332,8 @@ func (r *RefundRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ref
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2362,6 +2382,36 @@ func (r *RefundRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ref
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Refund (opening any Encrypted<T> fields as FindMany does).
+// Callers must select RefundSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *RefundRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Refund, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Refund rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Refund{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Refund row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Refund rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2892,7 +2942,7 @@ func (r *RefundRepository) rowsOfKeys(ctx context.Context, on RefundUniqueKey, k
 	defer rows.Close()
 	found := map[string]*types.Refund{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2935,7 +2985,7 @@ func (r *RefundRepository) heldOfKey(ctx context.Context, on RefundUniqueKey, ke
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Refund row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

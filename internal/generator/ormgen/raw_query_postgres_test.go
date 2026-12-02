@@ -78,6 +78,19 @@ func TestRawQueryOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "P
 		t.Fatalf("labels = %v, want [Salt Flour]", labels)
 	}
 
+	// QueryRows decodes a raw SELECT of ShelfSQL.Columns directly into []*types.Shelf.
+	shelves, err := db.Shelf.QueryRows(ctx, "SELECT "+ShelfSQL.Columns+" FROM shelf WHERE label <> $1 ORDER BY label DESC", "None")
+	if err != nil {
+		t.Fatalf("QueryRows: %v", err)
+	}
+	if len(shelves) != 2 || shelves[0].Label != "Salt" || shelves[1].Label != "Flour" {
+		t.Fatalf("QueryRows = %+v, want [Salt Flour]", shelves)
+	}
+	empty, err := db.Shelf.QueryRows(ctx, "SELECT "+ShelfSQL.Columns+" FROM shelf WHERE label = $1", "Sugar")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("QueryRows empty = %+v, %v; want empty slice", empty, err)
+	}
+
 	// QueryRow reads one row, and a read of none scans pgx.ErrNoRows.
 	var count int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM shelf").Scan(&count); err != nil || count != 2 {
@@ -100,6 +113,14 @@ func TestRawQueryOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "P
 		}
 		if during != 2 {
 			return fmt.Errorf("a raw read during the transaction counted %d shelves, want 2", during)
+		}
+		// Repository QueryRows runs on the transaction when called on tx.
+		txShelves, err := tx.GetShelfRepository().QueryRows(ctx, "SELECT "+ShelfSQL.Columns+" FROM shelf ORDER BY label ASC")
+		if err != nil {
+			return err
+		}
+		if len(txShelves) != 3 {
+			return fmt.Errorf("tx QueryRows returned %d shelves, want 3", len(txShelves))
 		}
 		return nil
 	})
@@ -154,6 +175,9 @@ func TestNoOpRawQuery(t *testing.T) {
 	var one int
 	if err := db.QueryRow(context.Background(), "SELECT 1").Scan(&one); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("no-op query row = %v, want pgx.ErrNoRows", err)
+	}
+	if shelves, err := db.Shelf.QueryRows(context.Background(), "SELECT 1"); err != nil || len(shelves) != 0 {
+		t.Fatalf("no-op QueryRows = %+v, %v; want empty slice, nil", shelves, err)
 	}
 }
 `

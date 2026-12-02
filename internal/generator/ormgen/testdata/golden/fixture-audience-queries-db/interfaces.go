@@ -17,6 +17,7 @@ type ReadOnlyDocumentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) (*types.Document, error)
 	FindMany(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) ([]*types.Document, int, error)
 	FindPage(ctx context.Context, filter *DocumentFilter, opts *DocumentPageOptions) (*DocumentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Document, error)
 }
 
 // DocumentRepositoryInterface defines the contract for Document data access.
@@ -26,6 +27,7 @@ type DocumentRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) (*types.Document, error)
 	FindMany(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) ([]*types.Document, int, error)
 	FindPage(ctx context.Context, filter *DocumentFilter, opts *DocumentPageOptions) (*DocumentPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Document, error)
 	CreateOne(ctx context.Context, input *types.Document) (*types.Document, error)
 	CreateMany(ctx context.Context, inputs []*types.Document) ([]*types.Document, error)
 	UpsertOne(ctx context.Context, input *types.Document, on DocumentUniqueKey, update *DocumentUpdate) (*types.Document, error)
@@ -44,6 +46,7 @@ type ReadOnlyFolderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *FolderFilter, opts *FolderFindOptions) (*types.Folder, error)
 	FindMany(ctx context.Context, filter *FolderFilter, opts *FolderFindOptions) ([]*types.Folder, int, error)
 	FindPage(ctx context.Context, filter *FolderFilter, opts *FolderPageOptions) (*FolderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Folder, error)
 }
 
 // FolderRepositoryInterface defines the contract for Folder data access.
@@ -53,6 +56,7 @@ type FolderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *FolderFilter, opts *FolderFindOptions) (*types.Folder, error)
 	FindMany(ctx context.Context, filter *FolderFilter, opts *FolderFindOptions) ([]*types.Folder, int, error)
 	FindPage(ctx context.Context, filter *FolderFilter, opts *FolderPageOptions) (*FolderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Folder, error)
 	CreateOne(ctx context.Context, input *types.Folder) (*types.Folder, error)
 	CreateMany(ctx context.Context, inputs []*types.Folder) ([]*types.Folder, error)
 	UpsertOne(ctx context.Context, input *types.Folder, on FolderUniqueKey, update *FolderUpdate) (*types.Folder, error)
@@ -275,6 +279,10 @@ func (r *NoOpDocumentRepository) FindPage(_ context.Context, _ *DocumentFilter, 
 	return &DocumentPage{Rows: []*types.Document{}}, nil
 }
 
+func (r *NoOpDocumentRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Document, error) {
+	return []*types.Document{}, nil
+}
+
 func (r *NoOpDocumentRepository) CreateOne(_ context.Context, input *types.Document) (*types.Document, error) {
 	return input, nil
 }
@@ -355,6 +363,10 @@ func (r *NoOpFolderRepository) FindMany(_ context.Context, _ *FolderFilter, _ *F
 
 func (r *NoOpFolderRepository) FindPage(_ context.Context, _ *FolderFilter, _ *FolderPageOptions) (*FolderPage, error) {
 	return &FolderPage{Rows: []*types.Folder{}}, nil
+}
+
+func (r *NoOpFolderRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Folder, error) {
+	return []*types.Folder{}, nil
 }
 
 func (r *NoOpFolderRepository) CreateOne(_ context.Context, input *types.Folder) (*types.Folder, error) {

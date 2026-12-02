@@ -1,5 +1,22 @@
 {
   "dialect": "postgres",
+  "enums": [
+    {
+      "name": "TenantStatus",
+      "uses": [
+        {
+          "column": "status",
+          "kind": "column",
+          "table": "tenant",
+          "target": "Tenant.status"
+        }
+      ],
+      "values": [
+        "active",
+        "suspended"
+      ]
+    }
+  ],
   "extensions": [
     "citext",
     "pg_trgm",

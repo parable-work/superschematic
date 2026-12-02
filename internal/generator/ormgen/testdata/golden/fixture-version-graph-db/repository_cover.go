@@ -94,6 +94,16 @@ var CoverQuotedFields = map[string]string{
 	"ref_id":         `ref_id`,
 }
 
+// CoverSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through CoverRepository.QueryRows.
+var CoverSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `cover`,
+	Columns: `"id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
+}
+
 // coverSortColumns are the columns of Cover's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1733,9 +1743,10 @@ func (r *CoverRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Cover, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *CoverRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Cover, error) {
+// scanReturned scans a row of every column of Cover in CoverSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *CoverRepository) scanReturned(row pgx.Row, extra ...any) (*types.Cover, error) {
 	result := &types.Cover{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1760,8 +1771,8 @@ func (r *CoverRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Cove
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1778,6 +1789,36 @@ func (r *CoverRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Cove
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Cover (opening any Encrypted<T> fields as FindMany does).
+// Callers must select CoverSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *CoverRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Cover, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Cover rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Cover{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Cover row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Cover rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1803,15 +1844,11 @@ func (r *CoverRepository) UpsertOne(ctx context.Context, input *types.Cover, on 
 // none is open.
 func (r *CoverRepository) UpsertOneResult(ctx context.Context, input *types.Cover, on CoverUniqueKey, update *CoverUpdate, opts *UpsertOptions) (UpsertResult[*types.Cover], error) {
 	var none UpsertResult[*types.Cover]
-	key, ok := coverUniqueKeys[on]
-	if !ok {
+	if _, ok := coverUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Cover has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Cover", string(on))
 	}
 	if update == nil {
 		update = &CoverUpdate{}
@@ -2024,9 +2061,6 @@ func (r *CoverRepository) UpsertMany(ctx context.Context, inputs []*types.Cover,
 	if !ok {
 		return nil, fmt.Errorf("orm: Cover has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Cover", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2043,7 +2077,7 @@ func (r *CoverRepository) UpsertMany(ctx context.Context, inputs []*types.Cover,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Cover]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (CoverFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (CoverFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Cover], error) {
@@ -2287,7 +2321,7 @@ func (r *CoverRepository) rowsOfKeys(ctx context.Context, on CoverUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Cover{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2330,7 +2364,7 @@ func (r *CoverRepository) heldOfKey(ctx context.Context, on CoverUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Cover row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2457,7 +2491,7 @@ func (r *CoverRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Cover, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

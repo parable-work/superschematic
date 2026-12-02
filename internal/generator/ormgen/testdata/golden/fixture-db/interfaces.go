@@ -23,6 +23,7 @@ type ReadOnlyTenantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TenantFilter, opts *TenantFindOptions) (*types.Tenant, error)
 	FindMany(ctx context.Context, filter *TenantFilter, opts *TenantFindOptions) ([]*types.Tenant, int, error)
 	FindPage(ctx context.Context, filter *TenantFilter, opts *TenantPageOptions) (*TenantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tenant, error)
 }
 
 // TenantRepositoryInterface defines the contract for Tenant data access.
@@ -37,6 +38,7 @@ type TenantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TenantFilter, opts *TenantFindOptions) (*types.Tenant, error)
 	FindMany(ctx context.Context, filter *TenantFilter, opts *TenantFindOptions) ([]*types.Tenant, int, error)
 	FindPage(ctx context.Context, filter *TenantFilter, opts *TenantPageOptions) (*TenantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tenant, error)
 	CreateOne(ctx context.Context, input *types.Tenant) (*types.Tenant, error)
 	CreateMany(ctx context.Context, inputs []*types.Tenant) ([]*types.Tenant, error)
 	UpsertOne(ctx context.Context, input *types.Tenant, on TenantUniqueKey, update *TenantUpdate) (*types.Tenant, error)
@@ -63,6 +65,7 @@ type ReadOnlyTenantUserRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TenantUserFilter, opts *TenantUserFindOptions) (*types.TenantUser, error)
 	FindMany(ctx context.Context, filter *TenantUserFilter, opts *TenantUserFindOptions) ([]*types.TenantUser, int, error)
 	FindPage(ctx context.Context, filter *TenantUserFilter, opts *TenantUserPageOptions) (*TenantUserPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TenantUser, error)
 }
 
 // TenantUserRepositoryInterface defines the contract for TenantUser data access.
@@ -78,6 +81,7 @@ type TenantUserRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TenantUserFilter, opts *TenantUserFindOptions) (*types.TenantUser, error)
 	FindMany(ctx context.Context, filter *TenantUserFilter, opts *TenantUserFindOptions) ([]*types.TenantUser, int, error)
 	FindPage(ctx context.Context, filter *TenantUserFilter, opts *TenantUserPageOptions) (*TenantUserPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TenantUser, error)
 	CreateOne(ctx context.Context, input *types.TenantUser) (*types.TenantUser, error)
 	CreateMany(ctx context.Context, inputs []*types.TenantUser) ([]*types.TenantUser, error)
 	UpsertOne(ctx context.Context, input *types.TenantUser, on TenantUserUniqueKey, update *TenantUserUpdate) (*types.TenantUser, error)
@@ -302,6 +306,10 @@ func (r *NoOpTenantRepository) FindPage(_ context.Context, _ *TenantFilter, _ *T
 	return &TenantPage{Rows: []*types.Tenant{}}, nil
 }
 
+func (r *NoOpTenantRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Tenant, error) {
+	return []*types.Tenant{}, nil
+}
+
 func (r *NoOpTenantRepository) CreateOne(_ context.Context, input *types.Tenant) (*types.Tenant, error) {
 	return input, nil
 }
@@ -414,6 +422,10 @@ func (r *NoOpTenantUserRepository) FindMany(_ context.Context, _ *TenantUserFilt
 
 func (r *NoOpTenantUserRepository) FindPage(_ context.Context, _ *TenantUserFilter, _ *TenantUserPageOptions) (*TenantUserPage, error) {
 	return &TenantUserPage{Rows: []*types.TenantUser{}}, nil
+}
+
+func (r *NoOpTenantUserRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.TenantUser, error) {
+	return []*types.TenantUser{}, nil
 }
 
 func (r *NoOpTenantUserRepository) CreateOne(_ context.Context, input *types.TenantUser) (*types.TenantUser, error) {

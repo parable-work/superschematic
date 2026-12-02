@@ -1,5 +1,38 @@
 {
   "dialect": "sqlite",
+  "enums": [
+    {
+      "name": "StepKind",
+      "uses": [
+        {
+          "column": "kind",
+          "kind": "column",
+          "table": "step",
+          "target": "Step.kind"
+        }
+      ],
+      "values": [
+        "note",
+        "review",
+        "verify"
+      ]
+    },
+    {
+      "name": "Verdict",
+      "uses": [
+        {
+          "column": "result",
+          "kind": "json",
+          "table": "step",
+          "target": "Step.result"
+        }
+      ],
+      "values": [
+        "approved",
+        "changes_requested"
+      ]
+    }
+  ],
   "service": "fixture-variant-field-db",
   "tables": [
     {

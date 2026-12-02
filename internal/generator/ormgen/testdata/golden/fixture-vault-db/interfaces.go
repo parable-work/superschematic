@@ -17,6 +17,7 @@ type ReadOnlyApiCredentialRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) (*types.ApiCredential, error)
 	FindMany(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) ([]*types.ApiCredential, int, error)
 	FindPage(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialPageOptions) (*ApiCredentialPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.ApiCredential, error)
 }
 
 // ApiCredentialRepositoryInterface defines the contract for ApiCredential data access.
@@ -26,6 +27,7 @@ type ApiCredentialRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) (*types.ApiCredential, error)
 	FindMany(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) ([]*types.ApiCredential, int, error)
 	FindPage(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialPageOptions) (*ApiCredentialPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.ApiCredential, error)
 	CreateOne(ctx context.Context, input *types.ApiCredential) (*types.ApiCredential, error)
 	CreateMany(ctx context.Context, inputs []*types.ApiCredential) ([]*types.ApiCredential, error)
 	UpsertOne(ctx context.Context, input *types.ApiCredential, on ApiCredentialUniqueKey, update *ApiCredentialUpdate) (*types.ApiCredential, error)
@@ -45,6 +47,7 @@ type ReadOnlyPlaidItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemFindOptions) (*types.PlaidItem, error)
 	FindMany(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemFindOptions) ([]*types.PlaidItem, int, error)
 	FindPage(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemPageOptions) (*PlaidItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.PlaidItem, error)
 }
 
 // PlaidItemRepositoryInterface defines the contract for PlaidItem data access.
@@ -54,6 +57,7 @@ type PlaidItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemFindOptions) (*types.PlaidItem, error)
 	FindMany(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemFindOptions) ([]*types.PlaidItem, int, error)
 	FindPage(ctx context.Context, filter *PlaidItemFilter, opts *PlaidItemPageOptions) (*PlaidItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.PlaidItem, error)
 	CreateOne(ctx context.Context, input *types.PlaidItem) (*types.PlaidItem, error)
 	CreateMany(ctx context.Context, inputs []*types.PlaidItem) ([]*types.PlaidItem, error)
 	UpsertOne(ctx context.Context, input *types.PlaidItem, on PlaidItemUniqueKey, update *PlaidItemUpdate) (*types.PlaidItem, error)
@@ -257,6 +261,10 @@ func (r *NoOpApiCredentialRepository) FindPage(_ context.Context, _ *ApiCredenti
 	return &ApiCredentialPage{Rows: []*types.ApiCredential{}}, nil
 }
 
+func (r *NoOpApiCredentialRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.ApiCredential, error) {
+	return []*types.ApiCredential{}, nil
+}
+
 func (r *NoOpApiCredentialRepository) CreateOne(_ context.Context, input *types.ApiCredential) (*types.ApiCredential, error) {
 	return input, nil
 }
@@ -341,6 +349,10 @@ func (r *NoOpPlaidItemRepository) FindMany(_ context.Context, _ *PlaidItemFilter
 
 func (r *NoOpPlaidItemRepository) FindPage(_ context.Context, _ *PlaidItemFilter, _ *PlaidItemPageOptions) (*PlaidItemPage, error) {
 	return &PlaidItemPage{Rows: []*types.PlaidItem{}}, nil
+}
+
+func (r *NoOpPlaidItemRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.PlaidItem, error) {
+	return []*types.PlaidItem{}, nil
 }
 
 func (r *NoOpPlaidItemRepository) CreateOne(_ context.Context, input *types.PlaidItem) (*types.PlaidItem, error) {

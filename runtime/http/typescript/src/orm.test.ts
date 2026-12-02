@@ -465,3 +465,116 @@ describe('per-fence compare-and-set (expectedFences, D119)', () => {
     }
   });
 });
+
+describe('createMany parameter batching on Postgres (#663)', () => {
+  test('chunks createMany past 65535 parameters inside a transaction, and sends one statement without BEGIN when within one chunk', async () => {
+    const pgClauses: Clauses = {
+      eq: '%s = $%d',
+      gt: '%s > $%d',
+      gte: '%s >= $%d',
+      lt: '%s < $%d',
+      lte: '%s <= $%d',
+      ilike: '%s ILIKE $%d',
+      in: '%s IN (%s)',
+      isNull: '%s IS NULL',
+      isNotNull: '%s IS NOT NULL',
+      search: "%s ILIKE $%d ESCAPE '\\'",
+      exists: 'EXISTS (%s)',
+      notExists: 'NOT EXISTS (%s)',
+      set: '%s = $%d',
+      setNull: '%s = NULL',
+      pageKey: 'page_key.%s',
+      placeholder: '$%d',
+      default: 'DEFAULT',
+      where: ' WHERE ',
+      and: ' AND ',
+      orderBy: ' ORDER BY ',
+      orderTerm: '%s %s',
+      limit: ' LIMIT %d',
+      offset: ' OFFSET %d',
+      setExcluded: '%s = EXCLUDED.%s',
+      excluded: 'EXCLUDED.%s',
+      changed: '(%s) IS DISTINCT FROM (%s)',
+      never: 'FALSE',
+      null: 'NULL',
+      notIn: '%s NOT IN (%s)',
+      or: ' OR ',
+      group: '(%s)',
+    };
+    const wideCols = Array.from({ length: 10 }, (_, i) => ({
+      name: `c${i}`,
+      column: `c${i}`,
+      field: `c${i}`,
+      qualified: `wide.c${i}`,
+      required: true,
+    }));
+    const colList = '"id", ' + wideCols.map(c => `"${c.column}"`).join(', ');
+    const def: OrmDefinition = {
+      clauses: pgClauses,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      tables: {
+        wide: {
+          name: 'Wide',
+          table: 'wide',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: 'wide.id', key: true, required: true },
+            ...wideCols,
+          ],
+          statements: {
+            columns: colList,
+            qualifiedColumns: 'wide.id, ' + wideCols.map(c => c.qualified).join(', '),
+            insertMany: 'INSERT INTO wide (%s) VALUES %s RETURNING %s',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+      },
+    };
+    // 11 columns in insertOrder -> batch = floor(65535 / 11) = 5957 rows.
+    const sent: { text: string; argCount: number }[] = [];
+    const handle = async (config: { text: string; values?: readonly unknown[] }) => {
+      const argCount = config.values?.length ?? 0;
+      sent.push({ text: config.text, argCount });
+      if (config.text.startsWith('INSERT INTO wide')) {
+        const count = argCount / 11;
+        const rows = Array.from({ length: count }, (_, idx) => {
+          const base = idx * 11;
+          const row: Record<string, unknown> = { id: config.values![base] };
+          for (let j = 0; j < 10; j++) row[`c${j}`] = config.values![base + 1 + j];
+          return row;
+        });
+        return { rows, rowCount: rows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    };
+    const pool = {
+      query: handle,
+      connect: async () => ({ query: handle, release: () => {} }),
+    };
+    const orm = ormOf<{ wide: { createMany(inputs: readonly Record<string, unknown>[]): Promise<Record<string, unknown>[]> } }>(pool as never, def);
+    const makeRow = (n: number) => {
+      const row: Record<string, unknown> = { id: `r-${n}` };
+      for (let j = 0; j < 10; j++) row[`c${j}`] = `v-${n}-${j}`;
+      return row;
+    };
+
+    // Single chunk: no BEGIN/COMMIT.
+    const small = await orm.wide.createMany([makeRow(0), makeRow(1)]);
+    expect(small.length).toBe(2);
+    expect(sent.map(s => s.text.split(' ')[0])).toEqual(['INSERT']);
+    expect(sent[0]!.argCount).toBe(22);
+
+    // Past 65535 parameters: 6000 rows * 11 params = 66000 > 65535 -> 2 chunks in a transaction!
+    sent.length = 0;
+    const largeInputs = Array.from({ length: 6000 }, (_, i) => makeRow(i));
+    const large = await orm.wide.createMany(largeInputs);
+    expect(large.length).toBe(6000);
+    expect(large[0]!.id).toBe('r-0');
+    expect(large[5999]!.id).toBe('r-5999');
+    expect(sent.map(s => s.text.split(' ')[0])).toEqual(['BEGIN', 'INSERT', 'INSERT', 'COMMIT']);
+    expect(sent[1]!.argCount).toBe(5957 * 11);
+    expect(sent[2]!.argCount).toBe(43 * 11);
+  });
+});

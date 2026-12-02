@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -65,6 +68,100 @@ func TestNoteUpsertsOnPostgres(t *testing.T) {
 		}
 	}
 }
+
+// TestNoteUpsertsOnSQLite holds the generated Go ORM's behavior-table upserts
+// (UpsertOne, UpsertOneResult, UpsertMany) on SQLite to the exact same 9 cases
+// as TestNoteUpsertsOnPostgres (D104, #663).
+func TestNoteUpsertsOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated Note upserts' end-to-end check in -short mode")
+	}
+	paths := testpaths.Local(t)
+	archive := filepath.Join(paths.RulesGo, "lib", runtime.GOOS+"_"+runtime.GOARCH, "libsuperschematic_rules.a")
+	if _, err := os.Stat(archive); err != nil {
+		t.Skipf("the behaviors' core's archive is not staged at %s: run scripts/rules-archive.sh (make rules-archive)", archive)
+	}
+	ormDir := generateBehaviorORMModule(t, paths, approvalsFixture, func(o *Options) { o.SQLite = true })
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, approvalsFixture), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", approvalsFixture, err)
+	}
+	out := runSQLiteTestIn(t, ormDir, schema, approvalsFixture, noteUpsertsSQLiteTest, "TestNoteUpsertsOnSQLite")
+	for _, name := range noteUpsertCases {
+		if want := "--- PASS: TestNoteUpsertsOnSQLite/" + strings.ReplaceAll(name, " ", "_"); !strings.Contains(out, want) {
+			t.Errorf("the generated SQLite module's test did not pass %q:\n%s", name, out)
+		}
+	}
+}
+
+var noteUpsertsSQLiteTest = strings.NewReplacer(
+	"\"github.com/jackc/pgx/v5/pgxpool\"",
+	"\"database/sql\"\n\t\"path/filepath\"\n\t_ \"modernc.org/sqlite\"",
+	"func TestNoteUpsertsOnPostgres(t *testing.T) {",
+	"func TestNoteUpsertsOnSQLite(t *testing.T) {",
+	`	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the Note upserts against Postgres")
+	}
+	createSQL, err := os.ReadFile("testdata/create.sql")
+	if err != nil {
+		t.Fatalf("read create.sql: %v", err)
+	}
+	ctx := context.Background()
+	base, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer base.Close()
+	schema := fmt.Sprintf("ormgen_note_upserts_%d", time.Now().UnixNano())
+	if _, err := base.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	defer func() { _, _ = base.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") }()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse database URL: %v", err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect schema pool: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(createSQL)); err != nil {
+		pool.Close()
+		t.Fatalf("apply create.sql: %v", err)
+	}
+	db, err := ConnectWithPool(pool)
+	if err != nil {
+		pool.Close()
+		t.Fatalf("connect generated orm: %v", err)
+	}
+	defer db.Close()`,
+	`	ctx := context.Background()
+	sqliteDDL, err := os.ReadFile("testdata/sqlite.sql")
+	if err != nil {
+		t.Fatalf("read sqlite.sql: %v", err)
+	}
+	raw, err := sql.Open("sqlite", SQLiteDSN(filepath.Join(t.TempDir(), "notes.sqlite")))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, string(sqliteDDL)); err != nil {
+		t.Fatalf("apply sqlite.sql: %v", err)
+	}
+	db, err := OpenSQLite(ctx, raw)
+	if err != nil {
+		t.Fatalf("open generated sqlite orm: %v", err)
+	}
+	defer db.Close()`,
+	`			var at *time.Time
+			if err := pool.QueryRow(ctx, "SELECT title, _version, deleted_at FROM note WHERE id = $1", deleted.Id.ToUUID()).Scan(&title, &version, &at); err != nil {`,
+	`			var at *string
+			if err := raw.QueryRowContext(ctx, "SELECT title, _version, deleted_at FROM note WHERE id = ?1", deleted.Id.ToUUID().String()).Scan(&title, &version, &at); err != nil {`,
+	"\t\"time\"\n",
+	"",
+).Replace(noteUpsertsORMTest)
 
 // noteUpsertsORMTest is the generated module's test: the cases of
 // noteUpsertCases on the generated repository, in a schema of its own.

@@ -652,6 +652,17 @@ func (r Repository) HasArrayRelationships() bool {
 	return false
 }
 
+// HasExpressionKeys reports whether any unique key of the repository is over a
+// SQL expression (D83, D105).
+func (r Repository) HasExpressionKeys() bool {
+	for _, key := range r.UniqueKeys {
+		if key.Expression {
+			return true
+		}
+	}
+	return false
+}
+
 // Field represents a database column backed by a schema field.
 type Field struct {
 	Name               string // schema field name (e.g. "displayName")

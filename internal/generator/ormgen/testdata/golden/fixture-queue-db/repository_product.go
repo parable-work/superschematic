@@ -31,6 +31,16 @@ var ProductQuotedFields = map[string]string{
 	"name": `"name"`,
 }
 
+// ProductSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through ProductRepository.QueryRows.
+var ProductSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `product`,
+	Columns: `"id", "name"`,
+}
+
 // productSortColumns are the columns of Product's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -820,9 +830,10 @@ func (r *ProductRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Product, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *ProductRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Product, error) {
+// scanReturned scans a row of every column of Product in ProductSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *ProductRepository) scanReturned(row pgx.Row, extra ...any) (*types.Product, error) {
 	result := &types.Product{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -835,8 +846,8 @@ func (r *ProductRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Pr
 
 		&result.Name,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -847,6 +858,36 @@ func (r *ProductRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Pr
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Product (opening any Encrypted<T> fields as FindMany does).
+// Callers must select ProductSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *ProductRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Product, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Product rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Product{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Product row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Product rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -872,15 +913,11 @@ func (r *ProductRepository) UpsertOne(ctx context.Context, input *types.Product,
 // none is open.
 func (r *ProductRepository) UpsertOneResult(ctx context.Context, input *types.Product, on ProductUniqueKey, update *ProductUpdate, opts *UpsertOptions) (UpsertResult[*types.Product], error) {
 	var none UpsertResult[*types.Product]
-	key, ok := productUniqueKeys[on]
-	if !ok {
+	if _, ok := productUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Product has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Product", string(on))
 	}
 	if update == nil {
 		update = &ProductUpdate{}
@@ -1029,9 +1066,6 @@ func (r *ProductRepository) UpsertMany(ctx context.Context, inputs []*types.Prod
 	if !ok {
 		return nil, fmt.Errorf("orm: Product has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Product", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1045,7 +1079,7 @@ func (r *ProductRepository) UpsertMany(ctx context.Context, inputs []*types.Prod
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Product]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (ProductFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (ProductFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Product], error) {
@@ -1236,7 +1270,7 @@ func (r *ProductRepository) rowsOfKeys(ctx context.Context, on ProductUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Product{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1279,7 +1313,7 @@ func (r *ProductRepository) heldOfKey(ctx context.Context, on ProductUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Product row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1373,7 +1407,7 @@ func (r *ProductRepository) createBatch(ctx context.Context, batch [][]batchInse
 	defer rows.Close()
 	results := make([]*types.Product, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

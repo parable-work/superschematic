@@ -283,5 +283,6 @@ export function mcpBridge<E extends Env = Env>(
       requiresAuth: false,
     },
     ...(options.served ? { served: options.served } : {}),
+    openAPI: openAPIJSON,
   });
 }

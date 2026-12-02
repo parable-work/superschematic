@@ -1,10 +1,32 @@
 {
   "dialect": "sqlite",
-  "expanded": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
-  "from": "d7973eea205c9c56b041a80a5a0714bcf5b4916f30b7e13e825aec2e148c01c0",
-  "hash": "7780b383a3dfc624756680280991f9fb54c23a472793d1eea879f6f79c90548e",
+  "expanded": "c241aa626786de0dc7fbd20e0cdbea066a079e34edf760aa425273567bb14cdd",
+  "from": "28cc1cac1e6ae449e8fc62aa9443ca6344c17fe8907dd7004141236a254810e4",
+  "hash": "069a7d8eec3ca449e7ff98c76ffdc59397afe3e6368614e45beb7cb4f1fdc3f7",
   "service": "shop-db",
   "steps": [
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: stored rows holding 'cancelled' become unreadable to generated Go, Rust and Python decoders.",
+          "subject": "enum/OrderStatus"
+        },
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: servers built from the previous version may still write 'cancelled' during rollout, which new decoders refuse.",
+          "subject": "enum/OrderStatus"
+        }
+      ],
+      "index": 1,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderStatus",
+      "transactional": true
+    },
     {
       "hazards": [
         {
@@ -26,7 +48,7 @@
           "subject": "table/order"
         }
       ],
-      "index": 1,
+      "index": 2,
       "op": "copyTable",
       "phase": "contract",
       "statements": [
@@ -49,7 +71,7 @@
       "transactional": true
     }
   ],
-  "to": "b68fe8cf68aac71481aae5c5b3aaf8c4d4ff005f17b1b4a57da23b81328a413d",
+  "to": "a2e12a37185346b1c58592bd0e82a59d6d8db83d77620dc4952727e793f1d096",
   "toModel": null,
   "version": 1
 }

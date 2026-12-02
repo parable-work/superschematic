@@ -315,14 +315,23 @@ func (r *CompanyRepository) upsertInputs(ctx context.Context, inputs []*CompanyC
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["name"]["name"]; ok {
-			if err := json.Unmarshal(value, &row.Name); err != nil {
-				return nil, fmt.Errorf("upsert Company: the core's name.name %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Company's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *CompanyRepository) applyPreparedOwned(row *types.Company, owned rules.Owned) error {
+	if value, ok := owned["name"]["name"]; ok {
+		if err := json.Unmarshal(value, &row.Name); err != nil {
+			return fmt.Errorf("upsert Company: the core's name.name %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Company (for validation and ordering)
@@ -339,6 +348,16 @@ var CompanyQuotedFields = map[string]string{
 	"city":     `city`,
 	"name":     `"name"`,
 	"_version": `_version`,
+}
+
+// CompanySQL holds the quoted table name and SELECT column list for
+// raw queries decoded through CompanyRepository.QueryRows.
+var CompanySQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `company`,
+	Columns: `"id", "city", "name", "_version"`,
 }
 
 // companySortColumns are the columns of Company's sort fields, by
@@ -1115,9 +1134,10 @@ func (r *CompanyRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Company, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *CompanyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Company, error) {
+// scanReturned scans a row of every column of Company in CompanySQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *CompanyRepository) scanReturned(row pgx.Row, extra ...any) (*types.Company, error) {
 	result := &types.Company{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1134,8 +1154,8 @@ func (r *CompanyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1146,6 +1166,36 @@ func (r *CompanyRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Company (opening any Encrypted<T> fields as FindMany does).
+// Callers must select CompanySQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *CompanyRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Company, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Company rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Company{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Company row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Company rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1447,7 +1497,7 @@ func (r *CompanyRepository) rowsOfKeys(ctx context.Context, on CompanyUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Company{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1490,7 +1540,7 @@ func (r *CompanyRepository) heldOfKey(ctx context.Context, on CompanyUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Company row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

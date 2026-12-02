@@ -190,7 +190,7 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 			statements = append(statements, p.Statements...)
 		}
 		return one(sqliteStep(c, statements...)), nil
-	case opGraphContent:
+	case opGraphContent, opEnumContract:
 		return noSQL(c), nil
 	case opCreateTrigger:
 		if c.backfill {

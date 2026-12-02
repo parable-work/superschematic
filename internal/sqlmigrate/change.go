@@ -43,6 +43,7 @@ const (
 	opReplaceView      op = "replaceView"
 	opCommentOnTable   op = "commentOnTable"
 	opGraphContent     op = "changeGraphContent"
+	opEnumContract     op = "changeEnumContract"
 	opSetNotNull       op = "setNotNull"
 	opDropDefault      op = "dropDefault"
 	opDropCheck        op = "dropCheck"
@@ -104,6 +105,7 @@ var rank = map[op]int{
 	opCommentOnTable:   17,
 	opRunRawSQL:        17,
 	opGraphContent:     18,
+	opEnumContract:     19,
 
 	opSetNotNull:     20,
 	opDropDefault:    20,
@@ -316,6 +318,8 @@ func rawSQLSubject(id string) string { return "rawSql/" + id }
 func roleSubject(table, name string) string { return "role/" + table + "/" + name }
 
 func seedRowSubject(table, key string) string { return "row/" + table + "/" + key }
+
+func enumSubject(name string) string { return "enum/" + name }
 
 // backfillSQL is the backfill statement c runs when c.backfill is set:
 // the trigger's when-change backfill when whenBackfill is set, else its

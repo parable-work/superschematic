@@ -31,6 +31,16 @@ var DocumentQuotedFields = map[string]string{
 	"title": `title`,
 }
 
+// DocumentSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through DocumentRepository.QueryRows.
+var DocumentSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `document`,
+	Columns: `"id", "title"`,
+}
+
 // documentSortColumns are the columns of Document's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -820,9 +830,10 @@ func (r *DocumentRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Document, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *DocumentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Document, error) {
+// scanReturned scans a row of every column of Document in DocumentSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *DocumentRepository) scanReturned(row pgx.Row, extra ...any) (*types.Document, error) {
 	result := &types.Document{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -835,8 +846,8 @@ func (r *DocumentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.D
 
 		&result.Title,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -847,6 +858,36 @@ func (r *DocumentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.D
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Document (opening any Encrypted<T> fields as FindMany does).
+// Callers must select DocumentSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *DocumentRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Document, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Document rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Document{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Document row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Document rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -872,15 +913,11 @@ func (r *DocumentRepository) UpsertOne(ctx context.Context, input *types.Documen
 // none is open.
 func (r *DocumentRepository) UpsertOneResult(ctx context.Context, input *types.Document, on DocumentUniqueKey, update *DocumentUpdate, opts *UpsertOptions) (UpsertResult[*types.Document], error) {
 	var none UpsertResult[*types.Document]
-	key, ok := documentUniqueKeys[on]
-	if !ok {
+	if _, ok := documentUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Document has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Document", string(on))
 	}
 	if update == nil {
 		update = &DocumentUpdate{}
@@ -1029,9 +1066,6 @@ func (r *DocumentRepository) UpsertMany(ctx context.Context, inputs []*types.Doc
 	if !ok {
 		return nil, fmt.Errorf("orm: Document has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Document", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1045,7 +1079,7 @@ func (r *DocumentRepository) UpsertMany(ctx context.Context, inputs []*types.Doc
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Document]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (DocumentFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (DocumentFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Document], error) {
@@ -1236,7 +1270,7 @@ func (r *DocumentRepository) rowsOfKeys(ctx context.Context, on DocumentUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Document{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1279,7 +1313,7 @@ func (r *DocumentRepository) heldOfKey(ctx context.Context, on DocumentUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Document row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1373,7 +1407,7 @@ func (r *DocumentRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.Document, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

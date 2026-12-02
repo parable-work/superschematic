@@ -17,6 +17,7 @@ type ReadOnlyAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 }
 
 // AccountRepositoryInterface defines the contract for Account data access.
@@ -26,6 +27,7 @@ type AccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) (*types.Account, error)
 	FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error)
 	FindPage(ctx context.Context, filter *AccountFilter, opts *AccountPageOptions) (*AccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Account, error)
 	CreateOne(ctx context.Context, input *types.Account) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*types.Account) ([]*types.Account, error)
 	UpsertOne(ctx context.Context, input *types.Account, on AccountUniqueKey, update *AccountUpdate) (*types.Account, error)
@@ -44,6 +46,7 @@ type ReadOnlyEntryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) (*types.Entry, error)
 	FindMany(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, int, error)
 	FindPage(ctx context.Context, filter *EntryFilter, opts *EntryPageOptions) (*EntryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Entry, error)
 }
 
 // EntryRepositoryInterface defines the contract for Entry data access.
@@ -53,6 +56,7 @@ type EntryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) (*types.Entry, error)
 	FindMany(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, int, error)
 	FindPage(ctx context.Context, filter *EntryFilter, opts *EntryPageOptions) (*EntryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Entry, error)
 	CreateOne(ctx context.Context, input *types.Entry) (*types.Entry, error)
 	CreateMany(ctx context.Context, inputs []*types.Entry) ([]*types.Entry, error)
 	UpsertOne(ctx context.Context, input *types.Entry, on EntryUniqueKey, update *EntryUpdate) (*types.Entry, error)
@@ -255,6 +259,10 @@ func (r *NoOpAccountRepository) FindPage(_ context.Context, _ *AccountFilter, _ 
 	return &AccountPage{Rows: []*types.Account{}}, nil
 }
 
+func (r *NoOpAccountRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Account, error) {
+	return []*types.Account{}, nil
+}
+
 func (r *NoOpAccountRepository) CreateOne(_ context.Context, input *types.Account) (*types.Account, error) {
 	return input, nil
 }
@@ -335,6 +343,10 @@ func (r *NoOpEntryRepository) FindMany(_ context.Context, _ *EntryFilter, _ *Ent
 
 func (r *NoOpEntryRepository) FindPage(_ context.Context, _ *EntryFilter, _ *EntryPageOptions) (*EntryPage, error) {
 	return &EntryPage{Rows: []*types.Entry{}}, nil
+}
+
+func (r *NoOpEntryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Entry, error) {
+	return []*types.Entry{}, nil
 }
 
 func (r *NoOpEntryRepository) CreateOne(_ context.Context, input *types.Entry) (*types.Entry, error) {

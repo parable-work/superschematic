@@ -108,6 +108,16 @@ var IngredientQuotedFields = map[string]string{
 	"ref_id":         `ref_id`,
 }
 
+// IngredientSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through IngredientRepository.QueryRows.
+var IngredientSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `ingredient`,
+	Columns: `"id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
+}
+
 // ingredientSortColumns are the columns of Ingredient's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1906,9 +1916,10 @@ func (r *IngredientRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Ingredient, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *IngredientRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ingredient, error) {
+// scanReturned scans a row of every column of Ingredient in IngredientSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *IngredientRepository) scanReturned(row pgx.Row, extra ...any) (*types.Ingredient, error) {
 	result := &types.Ingredient{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1939,8 +1950,8 @@ func (r *IngredientRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1963,6 +1974,36 @@ func (r *IngredientRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Ingredient (opening any Encrypted<T> fields as FindMany does).
+// Callers must select IngredientSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *IngredientRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Ingredient, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Ingredient rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Ingredient{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Ingredient row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Ingredient rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1988,15 +2029,11 @@ func (r *IngredientRepository) UpsertOne(ctx context.Context, input *types.Ingre
 // none is open.
 func (r *IngredientRepository) UpsertOneResult(ctx context.Context, input *types.Ingredient, on IngredientUniqueKey, update *IngredientUpdate, opts *UpsertOptions) (UpsertResult[*types.Ingredient], error) {
 	var none UpsertResult[*types.Ingredient]
-	key, ok := ingredientUniqueKeys[on]
-	if !ok {
+	if _, ok := ingredientUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Ingredient has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Ingredient", string(on))
 	}
 	if update == nil {
 		update = &IngredientUpdate{}
@@ -2241,9 +2278,6 @@ func (r *IngredientRepository) UpsertMany(ctx context.Context, inputs []*types.I
 	if !ok {
 		return nil, fmt.Errorf("orm: Ingredient has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Ingredient", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2260,7 +2294,7 @@ func (r *IngredientRepository) UpsertMany(ctx context.Context, inputs []*types.I
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Ingredient]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (IngredientFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (IngredientFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Ingredient], error) {
@@ -2530,7 +2564,7 @@ func (r *IngredientRepository) rowsOfKeys(ctx context.Context, on IngredientUniq
 	defer rows.Close()
 	found := map[string]*types.Ingredient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2573,7 +2607,7 @@ func (r *IngredientRepository) heldOfKey(ctx context.Context, on IngredientUniqu
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Ingredient row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2716,7 +2750,7 @@ func (r *IngredientRepository) createBatch(ctx context.Context, batch [][]batchI
 	defer rows.Close()
 	results := make([]*types.Ingredient, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

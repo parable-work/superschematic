@@ -17,6 +17,7 @@ type ReadOnlyBankAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BankAccountFilter, opts *BankAccountFindOptions) (*types.BankAccount, error)
 	FindMany(ctx context.Context, filter *BankAccountFilter, opts *BankAccountFindOptions) ([]*types.BankAccount, int, error)
 	FindPage(ctx context.Context, filter *BankAccountFilter, opts *BankAccountPageOptions) (*BankAccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.BankAccount, error)
 }
 
 // BankAccountRepositoryInterface defines the contract for BankAccount data access.
@@ -26,6 +27,7 @@ type BankAccountRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *BankAccountFilter, opts *BankAccountFindOptions) (*types.BankAccount, error)
 	FindMany(ctx context.Context, filter *BankAccountFilter, opts *BankAccountFindOptions) ([]*types.BankAccount, int, error)
 	FindPage(ctx context.Context, filter *BankAccountFilter, opts *BankAccountPageOptions) (*BankAccountPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.BankAccount, error)
 	CreateOne(ctx context.Context, input *types.BankAccount) (*types.BankAccount, error)
 	CreateMany(ctx context.Context, inputs []*types.BankAccount) ([]*types.BankAccount, error)
 	UpsertOne(ctx context.Context, input *types.BankAccount, on BankAccountUniqueKey, update *BankAccountUpdate) (*types.BankAccount, error)
@@ -44,6 +46,7 @@ type ReadOnlyLineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 }
 
 // LineItemRepositoryInterface defines the contract for LineItem data access.
@@ -53,6 +56,7 @@ type LineItemRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error)
 	FindMany(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, int, error)
 	FindPage(ctx context.Context, filter *LineItemFilter, opts *LineItemPageOptions) (*LineItemPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LineItem, error)
 	CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error)
 	CreateMany(ctx context.Context, inputs []*types.LineItem) ([]*types.LineItem, error)
 	UpsertOne(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate) (*types.LineItem, error)
@@ -255,6 +259,10 @@ func (r *NoOpBankAccountRepository) FindPage(_ context.Context, _ *BankAccountFi
 	return &BankAccountPage{Rows: []*types.BankAccount{}}, nil
 }
 
+func (r *NoOpBankAccountRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.BankAccount, error) {
+	return []*types.BankAccount{}, nil
+}
+
 func (r *NoOpBankAccountRepository) CreateOne(_ context.Context, input *types.BankAccount) (*types.BankAccount, error) {
 	return input, nil
 }
@@ -335,6 +343,10 @@ func (r *NoOpLineItemRepository) FindMany(_ context.Context, _ *LineItemFilter, 
 
 func (r *NoOpLineItemRepository) FindPage(_ context.Context, _ *LineItemFilter, _ *LineItemPageOptions) (*LineItemPage, error) {
 	return &LineItemPage{Rows: []*types.LineItem{}}, nil
+}
+
+func (r *NoOpLineItemRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LineItem, error) {
+	return []*types.LineItem{}, nil
 }
 
 func (r *NoOpLineItemRepository) CreateOne(_ context.Context, input *types.LineItem) (*types.LineItem, error) {

@@ -100,6 +100,16 @@ var TenantUserQuotedFields = map[string]string{
 	"tenant_id":    `tenant_id`,
 }
 
+// TenantUserSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through TenantUserRepository.QueryRows.
+var TenantUserSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `tenant_user`,
+	Columns: `"created_at", "updated_at", "id", "tenant_id", "display_name", "deleted_at", "deleted_by", "_version"`,
+}
+
 // tenantUserSortColumns are the columns of TenantUser's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1579,9 +1589,10 @@ func (r *TenantUserRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of TenantUser, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *TenantUserRepository) scanReturned(row pgx.Row, inserted *bool) (*types.TenantUser, error) {
+// scanReturned scans a row of every column of TenantUser in TenantUserSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *TenantUserRepository) scanReturned(row pgx.Row, extra ...any) (*types.TenantUser, error) {
 	result := &types.TenantUser{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1609,8 +1620,8 @@ func (r *TenantUserRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1628,6 +1639,36 @@ func (r *TenantUserRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.TenantUser (opening any Encrypted<T> fields as FindMany does).
+// Callers must select TenantUserSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *TenantUserRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.TenantUser, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query TenantUser rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.TenantUser{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan TenantUser row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating TenantUser rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1654,15 +1695,11 @@ func (r *TenantUserRepository) UpsertOne(ctx context.Context, input *types.Tenan
 // none is open.
 func (r *TenantUserRepository) UpsertOneResult(ctx context.Context, input *types.TenantUser, on TenantUserUniqueKey, update *TenantUserUpdate, opts *UpsertOptions) (UpsertResult[*types.TenantUser], error) {
 	var none UpsertResult[*types.TenantUser]
-	key, ok := tenantUserUniqueKeys[on]
-	if !ok {
+	if _, ok := tenantUserUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: TenantUser has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "TenantUser", string(on))
 	}
 	if update == nil {
 		update = &TenantUserUpdate{}
@@ -1860,9 +1897,6 @@ func (r *TenantUserRepository) UpsertMany(ctx context.Context, inputs []*types.T
 	if !ok {
 		return nil, fmt.Errorf("orm: TenantUser has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "TenantUser", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1891,7 +1925,7 @@ func (r *TenantUserRepository) UpsertMany(ctx context.Context, inputs []*types.T
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.TenantUser]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (TenantUserFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (TenantUserFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.TenantUser], error) {
@@ -2118,7 +2152,7 @@ func (r *TenantUserRepository) rowsOfKeys(ctx context.Context, on TenantUserUniq
 	defer rows.Close()
 	found := map[string]*types.TenantUser{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2161,7 +2195,7 @@ func (r *TenantUserRepository) heldOfKey(ctx context.Context, on TenantUserUniqu
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the TenantUser row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2285,7 +2319,7 @@ func (r *TenantUserRepository) createBatch(ctx context.Context, batch [][]batchI
 	defer rows.Close()
 	results := make([]*types.TenantUser, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

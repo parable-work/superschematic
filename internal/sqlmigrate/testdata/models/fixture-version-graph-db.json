@@ -1,5 +1,65 @@
 {
   "dialect": "postgres",
+  "enums": [
+    {
+      "name": "RecipeEntityKind",
+      "uses": [
+        {
+          "column": "entity_kind",
+          "kind": "column",
+          "table": "recipe_patch",
+          "target": "RecipePatch.entityKind"
+        },
+        {
+          "column": "entity_kind",
+          "kind": "column",
+          "table": "recipe_snapshot_entry",
+          "target": "RecipeSnapshotEntry.entityKind"
+        }
+      ],
+      "values": [
+        "cover",
+        "ingredient",
+        "note",
+        "part",
+        "step",
+        "tasting",
+        "utensil"
+      ]
+    },
+    {
+      "name": "RecipePatchOperation",
+      "uses": [
+        {
+          "column": "operation",
+          "kind": "column",
+          "table": "recipe_patch",
+          "target": "RecipePatch.operation"
+        }
+      ],
+      "values": [
+        "ADD",
+        "DELETE",
+        "UPDATE"
+      ]
+    },
+    {
+      "name": "Verdict",
+      "uses": [
+        {
+          "column": "verdict",
+          "kind": "column",
+          "table": "tasting",
+          "target": "Tasting.verdict"
+        }
+      ],
+      "values": [
+        "again",
+        "never",
+        "tweak"
+      ]
+    }
+  ],
   "extensions": [
     "pgcrypto"
   ],

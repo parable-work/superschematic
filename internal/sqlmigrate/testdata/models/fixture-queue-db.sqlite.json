@@ -1,5 +1,28 @@
 {
   "dialect": "sqlite",
+  "enums": [
+    {
+      "name": "Priority",
+      "uses": [
+        {
+          "column": "priority",
+          "kind": "queue",
+          "table": "order_changed_queue",
+          "target": "OrderChanged.priority"
+        },
+        {
+          "column": "priority",
+          "kind": "queue",
+          "table": "order_placed_queue",
+          "target": "OrderPlaced.priority"
+        }
+      ],
+      "values": [
+        "high",
+        "low"
+      ]
+    }
+  ],
   "service": "fixture-queue-db",
   "tables": [
     {

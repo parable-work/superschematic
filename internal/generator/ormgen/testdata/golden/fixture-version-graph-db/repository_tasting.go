@@ -183,6 +183,16 @@ var TastingQuotedFields = map[string]string{
 	"ref_id":         `ref_id`,
 }
 
+// TastingSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through TastingRepository.QueryRows.
+var TastingSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `tasting`,
+	Columns: `"id", "recipe_id", "taster", "salty", "score", "servings", "tasted_on", "tasted_at", "served_at", "rested", "verdict", "remarks", "tags", "helpers", "bites", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
+}
+
 // tastingSortColumns are the columns of Tasting's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -2352,9 +2362,10 @@ func (r *TastingRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Tasting, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *TastingRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tasting, error) {
+// scanReturned scans a row of every column of Tasting in TastingSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *TastingRepository) scanReturned(row pgx.Row, extra ...any) (*types.Tasting, error) {
 	result := &types.Tasting{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2409,8 +2420,8 @@ func (r *TastingRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ta
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -2449,6 +2460,36 @@ func (r *TastingRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ta
 	return result, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Tasting (opening any Encrypted<T> fields as FindMany does).
+// Callers must select TastingSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *TastingRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Tasting, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Tasting rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Tasting{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Tasting row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Tasting rows: %w", err)
+	}
+	return results, nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -2472,15 +2513,11 @@ func (r *TastingRepository) UpsertOne(ctx context.Context, input *types.Tasting,
 // none is open.
 func (r *TastingRepository) UpsertOneResult(ctx context.Context, input *types.Tasting, on TastingUniqueKey, update *TastingUpdate, opts *UpsertOptions) (UpsertResult[*types.Tasting], error) {
 	var none UpsertResult[*types.Tasting]
-	key, ok := tastingUniqueKeys[on]
-	if !ok {
+	if _, ok := tastingUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Tasting has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Tasting", string(on))
 	}
 	if update == nil {
 		update = &TastingUpdate{}
@@ -2857,9 +2894,6 @@ func (r *TastingRepository) UpsertMany(ctx context.Context, inputs []*types.Tast
 	if !ok {
 		return nil, fmt.Errorf("orm: Tasting has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Tasting", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -2876,7 +2910,7 @@ func (r *TastingRepository) UpsertMany(ctx context.Context, inputs []*types.Tast
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Tasting]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (TastingFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (TastingFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Tasting], error) {
@@ -3262,7 +3296,7 @@ func (r *TastingRepository) rowsOfKeys(ctx context.Context, on TastingUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Tasting{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3305,7 +3339,7 @@ func (r *TastingRepository) heldOfKey(ctx context.Context, on TastingUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Tasting row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3514,7 +3548,7 @@ func (r *TastingRepository) createBatch(ctx context.Context, batch [][]batchInse
 	defer rows.Close()
 	results := make([]*types.Tasting, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

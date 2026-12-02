@@ -333,42 +333,51 @@ func (r *SandboxRepository) upsertInputs(ctx context.Context, inputs []*SandboxC
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Sandbox: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Sandbox: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
-		}
-		if value, ok := owned["observed"]["observed"]; ok {
-			if err := json.Unmarshal(value, &row.Observed); err != nil {
-				return nil, fmt.Errorf("upsert Sandbox: the core's observed.observed %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["observed"]["observedAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Sandbox: the core's observed.observedAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.ObservedObservedAt = &value
-		}
-		if value, ok := owned["observed"]["drift"]; ok {
-			if err := json.Unmarshal(value, &row.ObservedDrift); err != nil {
-				return nil, fmt.Errorf("upsert Sandbox: the core's observed.drift %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["observed"]["reconciledAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Sandbox: the core's observed.reconciledAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.ObservedReconciledAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Sandbox's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *SandboxRepository) applyPreparedOwned(row *types.Sandbox, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Sandbox: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Sandbox: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	if value, ok := owned["observed"]["observed"]; ok {
+		if err := json.Unmarshal(value, &row.Observed); err != nil {
+			return fmt.Errorf("upsert Sandbox: the core's observed.observed %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["observed"]["observedAt"]); err != nil {
+		return fmt.Errorf("upsert Sandbox: the core's observed.observedAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.ObservedObservedAt = &value
+	}
+	if value, ok := owned["observed"]["drift"]; ok {
+		if err := json.Unmarshal(value, &row.ObservedDrift); err != nil {
+			return fmt.Errorf("upsert Sandbox: the core's observed.drift %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["observed"]["reconciledAt"]); err != nil {
+		return fmt.Errorf("upsert Sandbox: the core's observed.reconciledAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.ObservedReconciledAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Sandbox (for validation and ordering)
@@ -395,6 +404,16 @@ var SandboxQuotedFields = map[string]string{
 	"observed_drift":         `observed_drift`,
 	"observed_reconciled_at": `observed_reconciled_at`,
 	"_version":               `_version`,
+}
+
+// SandboxSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through SandboxRepository.QueryRows.
+var SandboxSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `sandbox`,
+	Columns: `"id", "name", "status", "status_entered_at", "observed", "observed_observed_at", "observed_drift", "observed_reconciled_at", "_version"`,
 }
 
 // sandboxSortColumns are the columns of Sandbox's sort fields, by
@@ -1449,9 +1468,10 @@ func (r *SandboxRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Sandbox, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *SandboxRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Sandbox, error) {
+// scanReturned scans a row of every column of Sandbox in SandboxSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *SandboxRepository) scanReturned(row pgx.Row, extra ...any) (*types.Sandbox, error) {
 	result := &types.Sandbox{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1484,8 +1504,8 @@ func (r *SandboxRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Sa
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1517,6 +1537,36 @@ func (r *SandboxRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Sa
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Sandbox (opening any Encrypted<T> fields as FindMany does).
+// Callers must select SandboxSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *SandboxRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Sandbox, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Sandbox rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Sandbox{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Sandbox row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Sandbox rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1916,7 +1966,7 @@ func (r *SandboxRepository) rowsOfKeys(ctx context.Context, on SandboxUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Sandbox{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1959,7 +2009,7 @@ func (r *SandboxRepository) heldOfKey(ctx context.Context, on SandboxUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Sandbox row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

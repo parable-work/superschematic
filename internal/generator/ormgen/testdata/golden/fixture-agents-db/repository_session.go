@@ -326,42 +326,51 @@ func (r *SessionRepository) upsertInputs(ctx context.Context, inputs []*SessionC
 		if err != nil {
 			return nil, err
 		}
-		if at, err := rules.TimeOfMillis(owned["Presence"]["deadline"]); err != nil {
-			return nil, fmt.Errorf("upsert Session: the core's Presence.deadline: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.PresenceDeadline = &value
-		}
-		if at, err := rules.TimeOfMillis(owned["Presence"]["lastBeatAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Session: the core's Presence.lastBeatAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.PresenceLastBeatAt = &value
-		}
-		if value, ok := owned["Presence"]["missed"]; ok {
-			if err := json.Unmarshal(value, &row.PresenceMissed); err != nil {
-				return nil, fmt.Errorf("upsert Session: the core's Presence.missed %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["Presence"]["released"]; ok {
-			if err := json.Unmarshal(value, &row.PresenceReleased); err != nil {
-				return nil, fmt.Errorf("upsert Session: the core's Presence.released %s: %w", value, err)
-			}
-		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Session: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Session: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Session's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *SessionRepository) applyPreparedOwned(row *types.Session, owned rules.Owned) error {
+	if at, err := rules.TimeOfMillis(owned["Presence"]["deadline"]); err != nil {
+		return fmt.Errorf("upsert Session: the core's Presence.deadline: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.PresenceDeadline = &value
+	}
+	if at, err := rules.TimeOfMillis(owned["Presence"]["lastBeatAt"]); err != nil {
+		return fmt.Errorf("upsert Session: the core's Presence.lastBeatAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.PresenceLastBeatAt = &value
+	}
+	if value, ok := owned["Presence"]["missed"]; ok {
+		if err := json.Unmarshal(value, &row.PresenceMissed); err != nil {
+			return fmt.Errorf("upsert Session: the core's Presence.missed %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["Presence"]["released"]; ok {
+		if err := json.Unmarshal(value, &row.PresenceReleased); err != nil {
+			return fmt.Errorf("upsert Session: the core's Presence.released %s: %w", value, err)
+		}
+	}
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Session: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Session: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Session (for validation and ordering)
@@ -390,6 +399,16 @@ var SessionQuotedFields = map[string]string{
 	"status":                `status`,
 	"status_entered_at":     `status_entered_at`,
 	"_version":              `_version`,
+}
+
+// SessionSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through SessionRepository.QueryRows.
+var SessionSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `"session"`,
+	Columns: `"id", "device", "agent", "presence_deadline", "presence_last_beat_at", "presence_missed", "presence_released", "status", "status_entered_at", "_version"`,
 }
 
 // sessionSortColumns are the columns of Session's sort fields, by
@@ -1470,9 +1489,10 @@ func (r *SessionRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Session, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *SessionRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Session, error) {
+// scanReturned scans a row of every column of Session in SessionSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *SessionRepository) scanReturned(row pgx.Row, extra ...any) (*types.Session, error) {
 	result := &types.Session{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1507,8 +1527,8 @@ func (r *SessionRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Se
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1541,6 +1561,36 @@ func (r *SessionRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Se
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Session (opening any Encrypted<T> fields as FindMany does).
+// Callers must select SessionSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *SessionRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Session, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Session rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Session{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Session row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Session rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1965,7 +2015,7 @@ func (r *SessionRepository) rowsOfKeys(ctx context.Context, on SessionUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Session{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2008,7 +2058,7 @@ func (r *SessionRepository) heldOfKey(ctx context.Context, on SessionUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Session row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

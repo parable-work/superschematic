@@ -33,6 +33,16 @@ var BankAccountQuotedFields = map[string]string{
 	"name": `"name"`,
 }
 
+// BankAccountSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through BankAccountRepository.QueryRows.
+var BankAccountSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `bank_account`,
+	Columns: `"id", "code", "name"`,
+}
+
 // bankAccountSortColumns are the columns of BankAccount's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -854,9 +864,10 @@ func (r *BankAccountRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of BankAccount, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *BankAccountRepository) scanReturned(row pgx.Row, inserted *bool) (*types.BankAccount, error) {
+// scanReturned scans a row of every column of BankAccount in BankAccountSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *BankAccountRepository) scanReturned(row pgx.Row, extra ...any) (*types.BankAccount, error) {
 	result := &types.BankAccount{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -871,8 +882,8 @@ func (r *BankAccountRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 
 		&result.Name,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -883,6 +894,36 @@ func (r *BankAccountRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.BankAccount (opening any Encrypted<T> fields as FindMany does).
+// Callers must select BankAccountSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *BankAccountRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.BankAccount, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query BankAccount rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.BankAccount{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan BankAccount row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating BankAccount rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -908,15 +949,11 @@ func (r *BankAccountRepository) UpsertOne(ctx context.Context, input *types.Bank
 // none is open.
 func (r *BankAccountRepository) UpsertOneResult(ctx context.Context, input *types.BankAccount, on BankAccountUniqueKey, update *BankAccountUpdate, opts *UpsertOptions) (UpsertResult[*types.BankAccount], error) {
 	var none UpsertResult[*types.BankAccount]
-	key, ok := bankAccountUniqueKeys[on]
-	if !ok {
+	if _, ok := bankAccountUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: BankAccount has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "BankAccount", string(on))
 	}
 	if update == nil {
 		update = &BankAccountUpdate{}
@@ -1077,9 +1114,6 @@ func (r *BankAccountRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if !ok {
 		return nil, fmt.Errorf("orm: BankAccount has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "BankAccount", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1093,7 +1127,7 @@ func (r *BankAccountRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.BankAccount]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (BankAccountFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (BankAccountFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.BankAccount], error) {
@@ -1295,7 +1329,7 @@ func (r *BankAccountRepository) rowsOfKeys(ctx context.Context, on BankAccountUn
 	defer rows.Close()
 	found := map[string]*types.BankAccount{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1338,7 +1372,7 @@ func (r *BankAccountRepository) heldOfKey(ctx context.Context, on BankAccountUni
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the BankAccount row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1438,7 +1472,7 @@ func (r *BankAccountRepository) createBatch(ctx context.Context, batch [][]batch
 	defer rows.Close()
 	results := make([]*types.BankAccount, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

@@ -17,6 +17,7 @@ type ReadOnlyChunkRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ChunkFilter, opts *ChunkFindOptions) (*types.Chunk, error)
 	FindMany(ctx context.Context, filter *ChunkFilter, opts *ChunkFindOptions) ([]*types.Chunk, int, error)
 	FindPage(ctx context.Context, filter *ChunkFilter, opts *ChunkPageOptions) (*ChunkPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Chunk, error)
 	Nearest(ctx context.Context, field ChunkVectorField, vector types.EmbeddingVector, opts *ChunkNearestOptions) ([]ChunkNeighbour, error)
 }
 
@@ -27,6 +28,7 @@ type ChunkRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ChunkFilter, opts *ChunkFindOptions) (*types.Chunk, error)
 	FindMany(ctx context.Context, filter *ChunkFilter, opts *ChunkFindOptions) ([]*types.Chunk, int, error)
 	FindPage(ctx context.Context, filter *ChunkFilter, opts *ChunkPageOptions) (*ChunkPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Chunk, error)
 	CreateOne(ctx context.Context, input *types.Chunk) (*types.Chunk, error)
 	CreateMany(ctx context.Context, inputs []*types.Chunk) ([]*types.Chunk, error)
 	UpsertOne(ctx context.Context, input *types.Chunk, on ChunkUniqueKey, update *ChunkUpdate) (*types.Chunk, error)
@@ -48,6 +50,7 @@ type ReadOnlyLedgerLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLineFindOptions) (*types.LedgerLine, error)
 	FindMany(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLineFindOptions) ([]*types.LedgerLine, int, error)
 	FindPage(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLinePageOptions) (*LedgerLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LedgerLine, error)
 }
 
 // LedgerLineRepositoryInterface defines the contract for LedgerLine data access.
@@ -57,6 +60,7 @@ type LedgerLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLineFindOptions) (*types.LedgerLine, error)
 	FindMany(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLineFindOptions) ([]*types.LedgerLine, int, error)
 	FindPage(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLinePageOptions) (*LedgerLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.LedgerLine, error)
 	CreateOne(ctx context.Context, input *types.LedgerLine) (*types.LedgerLine, error)
 	CreateMany(ctx context.Context, inputs []*types.LedgerLine) ([]*types.LedgerLine, error)
 	UpsertOne(ctx context.Context, input *types.LedgerLine, on LedgerLineUniqueKey, update *LedgerLineUpdate) (*types.LedgerLine, error)
@@ -75,6 +79,7 @@ type ReadOnlyPassageRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PassageFilter, opts *PassageFindOptions) (*types.Passage, error)
 	FindMany(ctx context.Context, filter *PassageFilter, opts *PassageFindOptions) ([]*types.Passage, int, error)
 	FindPage(ctx context.Context, filter *PassageFilter, opts *PassagePageOptions) (*PassagePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Passage, error)
 	Nearest(ctx context.Context, field PassageVectorField, vector types.EmbeddingVector, opts *PassageNearestOptions) ([]PassageNeighbour, error)
 }
 
@@ -85,6 +90,7 @@ type PassageRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PassageFilter, opts *PassageFindOptions) (*types.Passage, error)
 	FindMany(ctx context.Context, filter *PassageFilter, opts *PassageFindOptions) ([]*types.Passage, int, error)
 	FindPage(ctx context.Context, filter *PassageFilter, opts *PassagePageOptions) (*PassagePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Passage, error)
 	CreateOne(ctx context.Context, input *types.Passage) (*types.Passage, error)
 	CreateMany(ctx context.Context, inputs []*types.Passage) ([]*types.Passage, error)
 	UpsertOne(ctx context.Context, input *types.Passage, on PassageUniqueKey, update *PassageUpdate) (*types.Passage, error)
@@ -105,6 +111,7 @@ type ReadOnlyTextEmbeddingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingFindOptions) (*types.TextEmbedding, error)
 	FindMany(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingFindOptions) ([]*types.TextEmbedding, int, error)
 	FindPage(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingPageOptions) (*TextEmbeddingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TextEmbedding, error)
 	Nearest(ctx context.Context, field TextEmbeddingVectorField, vector types.EmbeddingVector, opts *TextEmbeddingNearestOptions) ([]TextEmbeddingNeighbour, error)
 }
 
@@ -115,6 +122,7 @@ type TextEmbeddingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingFindOptions) (*types.TextEmbedding, error)
 	FindMany(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingFindOptions) ([]*types.TextEmbedding, int, error)
 	FindPage(ctx context.Context, filter *TextEmbeddingFilter, opts *TextEmbeddingPageOptions) (*TextEmbeddingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.TextEmbedding, error)
 	CreateOne(ctx context.Context, input *types.TextEmbedding) (*types.TextEmbedding, error)
 	CreateMany(ctx context.Context, inputs []*types.TextEmbedding) ([]*types.TextEmbedding, error)
 	UpsertOne(ctx context.Context, input *types.TextEmbedding, on TextEmbeddingUniqueKey, update *TextEmbeddingUpdate) (*types.TextEmbedding, error)
@@ -337,6 +345,10 @@ func (r *NoOpChunkRepository) FindPage(_ context.Context, _ *ChunkFilter, _ *Chu
 	return &ChunkPage{Rows: []*types.Chunk{}}, nil
 }
 
+func (r *NoOpChunkRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Chunk, error) {
+	return []*types.Chunk{}, nil
+}
+
 func (r *NoOpChunkRepository) CreateOne(_ context.Context, input *types.Chunk) (*types.Chunk, error) {
 	return input, nil
 }
@@ -431,6 +443,10 @@ func (r *NoOpLedgerLineRepository) FindPage(_ context.Context, _ *LedgerLineFilt
 	return &LedgerLinePage{Rows: []*types.LedgerLine{}}, nil
 }
 
+func (r *NoOpLedgerLineRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.LedgerLine, error) {
+	return []*types.LedgerLine{}, nil
+}
+
 func (r *NoOpLedgerLineRepository) CreateOne(_ context.Context, input *types.LedgerLine) (*types.LedgerLine, error) {
 	return input, nil
 }
@@ -511,6 +527,10 @@ func (r *NoOpPassageRepository) FindMany(_ context.Context, _ *PassageFilter, _ 
 
 func (r *NoOpPassageRepository) FindPage(_ context.Context, _ *PassageFilter, _ *PassagePageOptions) (*PassagePage, error) {
 	return &PassagePage{Rows: []*types.Passage{}}, nil
+}
+
+func (r *NoOpPassageRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Passage, error) {
+	return []*types.Passage{}, nil
 }
 
 func (r *NoOpPassageRepository) CreateOne(_ context.Context, input *types.Passage) (*types.Passage, error) {
@@ -601,6 +621,10 @@ func (r *NoOpTextEmbeddingRepository) FindMany(_ context.Context, _ *TextEmbeddi
 
 func (r *NoOpTextEmbeddingRepository) FindPage(_ context.Context, _ *TextEmbeddingFilter, _ *TextEmbeddingPageOptions) (*TextEmbeddingPage, error) {
 	return &TextEmbeddingPage{Rows: []*types.TextEmbedding{}}, nil
+}
+
+func (r *NoOpTextEmbeddingRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.TextEmbedding, error) {
+	return []*types.TextEmbedding{}, nil
 }
 
 func (r *NoOpTextEmbeddingRepository) CreateOne(_ context.Context, input *types.TextEmbedding) (*types.TextEmbedding, error) {

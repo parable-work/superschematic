@@ -33,6 +33,16 @@ var ContactQuotedFields = map[string]string{
 	"company_id": `company_id`,
 }
 
+// ContactSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through ContactRepository.QueryRows.
+var ContactSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `contact`,
+	Columns: `"id", "company_id", "email"`,
+}
+
 // contactSortColumns are the columns of Contact's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1054,9 +1064,10 @@ func (r *ContactRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Contact, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *ContactRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Contact, error) {
+// scanReturned scans a row of every column of Contact in ContactSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *ContactRepository) scanReturned(row pgx.Row, extra ...any) (*types.Contact, error) {
 	result := &types.Contact{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1072,8 +1083,8 @@ func (r *ContactRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 
 		&result.Email,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1087,6 +1098,36 @@ func (r *ContactRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Co
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Contact (opening any Encrypted<T> fields as FindMany does).
+// Callers must select ContactSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *ContactRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Contact, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Contact rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Contact{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Contact row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Contact rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1112,15 +1153,11 @@ func (r *ContactRepository) UpsertOne(ctx context.Context, input *types.Contact,
 // none is open.
 func (r *ContactRepository) UpsertOneResult(ctx context.Context, input *types.Contact, on ContactUniqueKey, update *ContactUpdate, opts *UpsertOptions) (UpsertResult[*types.Contact], error) {
 	var none UpsertResult[*types.Contact]
-	key, ok := contactUniqueKeys[on]
-	if !ok {
+	if _, ok := contactUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Contact has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Contact", string(on))
 	}
 	if update == nil {
 		update = &ContactUpdate{}
@@ -1287,9 +1324,6 @@ func (r *ContactRepository) UpsertMany(ctx context.Context, inputs []*types.Cont
 	if !ok {
 		return nil, fmt.Errorf("orm: Contact has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Contact", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1303,7 +1337,7 @@ func (r *ContactRepository) UpsertMany(ctx context.Context, inputs []*types.Cont
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Contact]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (ContactFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (ContactFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Contact], error) {
@@ -1508,7 +1542,7 @@ func (r *ContactRepository) rowsOfKeys(ctx context.Context, on ContactUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Contact{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1551,7 +1585,7 @@ func (r *ContactRepository) heldOfKey(ctx context.Context, on ContactUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Contact row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1654,7 +1688,7 @@ func (r *ContactRepository) createBatch(ctx context.Context, batch [][]batchInse
 	defer rows.Close()
 	results := make([]*types.Contact, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

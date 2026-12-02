@@ -401,6 +401,7 @@ func TestMCPInstructionsEmittedInTSRouter(t *testing.T) {
 		"import { mcpInstructions, mcpTools } from './mcp';",
 		"export { mcpInstructions };",
 		"{ ...options.mcp, instructions: options.mcp?.instructions ?? mcpInstructions }",
+		"openAPI: openAPIJSON,",
 		"instructions: mcpInstructions,",
 	} {
 		if !strings.Contains(string(routerSrc), want) {

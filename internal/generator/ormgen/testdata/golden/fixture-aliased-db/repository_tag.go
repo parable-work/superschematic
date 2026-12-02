@@ -304,14 +304,23 @@ func (r *TagRepository) upsertInputs(ctx context.Context, inputs []*TagCreate) (
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["label"]["name"]; ok {
-			if err := json.Unmarshal(value, &row.Label); err != nil {
-				return nil, fmt.Errorf("upsert Tag: the core's label.name %s: %w", value, err)
-			}
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Tag's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *TagRepository) applyPreparedOwned(row *types.Tag, owned rules.Owned) error {
+	if value, ok := owned["label"]["name"]; ok {
+		if err := json.Unmarshal(value, &row.Label); err != nil {
+			return fmt.Errorf("upsert Tag: the core's label.name %s: %w", value, err)
+		}
+	}
+	return nil
 }
 
 // Allowed fields for Tag (for validation and ordering)
@@ -326,6 +335,16 @@ var TagQuotedFields = map[string]string{
 	"id":       `id`,
 	"label":    `label`,
 	"_version": `_version`,
+}
+
+// TagSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through TagRepository.QueryRows.
+var TagSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `tag`,
+	Columns: `"id", "label", "_version"`,
 }
 
 // tagSortColumns are the columns of Tag's sort fields, by
@@ -1080,9 +1099,10 @@ func (r *TagRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Tag, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *TagRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tag, error) {
+// scanReturned scans a row of every column of Tag in TagSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *TagRepository) scanReturned(row pgx.Row, extra ...any) (*types.Tag, error) {
 	result := &types.Tag{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1097,8 +1117,8 @@ func (r *TagRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tag, e
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1109,6 +1129,36 @@ func (r *TagRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Tag, e
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Tag (opening any Encrypted<T> fields as FindMany does).
+// Callers must select TagSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *TagRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Tag, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Tag rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Tag{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Tag row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Tag rows: %w", err)
+	}
+	return results, nil
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -1387,7 +1437,7 @@ func (r *TagRepository) rowsOfKeys(ctx context.Context, on TagUniqueKey, keys []
 	defer rows.Close()
 	found := map[string]*types.Tag{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1430,7 +1480,7 @@ func (r *TagRepository) heldOfKey(ctx context.Context, on TagUniqueKey, keyValue
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Tag row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

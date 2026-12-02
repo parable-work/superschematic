@@ -327,22 +327,103 @@ impl<C: Client> Runner<'_, C> {
         Ok(created)
     }
 
+    /// Runs `work` atomically: inside a savepoint when already in a
+    /// transaction (or on SQLite, where `SAVEPOINT` starts an implicit
+    /// transaction), or inside `BEGIN` / `COMMIT` on Postgres outside one.
+    async fn run_atomically<T>(
+        &self,
+        name: &str,
+        work: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let stmt = |sql: String| Statement {
+            sql,
+            args: Vec::new(),
+        };
+        let savepoint = stmt(format!("SAVEPOINT {name}"));
+        match self.client.execute(self.table, &savepoint).await {
+            Ok(_) => match work.await {
+                Ok(value) => {
+                    self.client
+                        .execute(self.table, &stmt(format!("RELEASE SAVEPOINT {name}")))
+                        .await?;
+                    Ok(value)
+                }
+                Err(err) => {
+                    let _ = self
+                        .client
+                        .execute(self.table, &stmt(format!("ROLLBACK TO SAVEPOINT {name}")))
+                        .await;
+                    let _ = self
+                        .client
+                        .execute(self.table, &stmt(format!("RELEASE SAVEPOINT {name}")))
+                        .await;
+                    Err(err)
+                }
+            },
+            Err(err)
+                if self.plan.definition.dialect == Dialect::Postgres
+                    && matches!(
+                        &err,
+                        Error::Database(message)
+                            if message.contains("in transaction")
+                                || message.contains("25P01")
+                                || message.contains("SAVEPOINT")
+                    ) =>
+            {
+                self.client
+                    .execute(self.table, &stmt("BEGIN".to_owned()))
+                    .await?;
+                match work.await {
+                    Ok(value) => {
+                        self.client
+                            .execute(self.table, &stmt("COMMIT".to_owned()))
+                            .await?;
+                        Ok(value)
+                    }
+                    Err(err) => {
+                        let _ = self
+                            .client
+                            .execute(self.table, &stmt("ROLLBACK".to_owned()))
+                            .await;
+                        Err(err)
+                    }
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     pub(crate) async fn create_many(&self, inputs: &[Values]) -> Result<Vec<Values>, Error> {
-        let mut rows = Vec::with_capacity(inputs.len());
         if self.table.behaviors.is_some() {
             // Each row a create of the core's, in order.
+            let mut rows = Vec::with_capacity(inputs.len());
             for input in inputs {
                 rows.push(self.create_one(input).await?);
             }
             return Ok(rows);
         }
         if inputs.is_empty() {
-            return Ok(rows);
+            return Ok(Vec::new());
         }
-        for statement in self.plan.create_many(inputs)? {
-            rows.extend(self.query(&statement).await?);
-        }
-        self.require_created_reach_many(&rows).await?;
+        let statements = self.plan.create_many(inputs)?;
+        let rows = if statements.len() > 1 {
+            self.run_atomically("create_many", async {
+                let mut rows = Vec::with_capacity(inputs.len());
+                for statement in &statements {
+                    rows.extend(self.query(statement).await?);
+                }
+                self.require_created_reach_many(&rows).await?;
+                Ok(rows)
+            })
+            .await?
+        } else {
+            let mut rows = Vec::with_capacity(inputs.len());
+            for statement in &statements {
+                rows.extend(self.query(statement).await?);
+            }
+            self.require_created_reach_many(&rows).await?;
+            rows
+        };
         if !rows.is_empty() {
             self.wake_search();
         }
@@ -522,6 +603,306 @@ impl<C: Client> Runner<'_, C> {
     /// not found. An encrypted field the update sets is sealed under the
     /// key of each row it updates by a second statement, as `upsert_one`
     /// seals it.
+    async fn core_upsert_many(
+        &self,
+        inputs: &[Values],
+        on: &[&str],
+        fields: &[&str],
+        options: UpsertManyOptions,
+    ) -> Result<Vec<Upserted<Values>>, Error> {
+        let chosen = self.plan.core_upsert_many(on, fields, options)?;
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.run_atomically("upsert_many", async {
+            let mut out = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                let mut update = Values::new();
+                for column in &chosen {
+                    let value = match input.get(&column.name) {
+                        Some(Value::Null) if column.json && column.required => Value::Null,
+                        Some(value)
+                            if !value.is_null()
+                                && !(column.default.is_some() && value.as_str() == Some("")) =>
+                        {
+                            value.clone()
+                        }
+                        _ => column.default.clone().unwrap_or(Value::Null),
+                    };
+                    update.insert(column.name.clone(), value);
+                }
+                out.push(
+                    self.core_upsert(
+                        input,
+                        on,
+                        &update,
+                        UpsertOptions {
+                            only_if_changed: options.only_if_changed,
+                        },
+                    )
+                    .await?,
+                );
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn eval_batch_expr_keys<'b>(
+        &self,
+        expr: &super::plan::ParsedExpressionKey,
+        batch: &'b super::plan::UpsertBatch,
+    ) -> Result<(Vec<Option<String>>, Vec<usize>, Vec<&'b Vec<super::Bound>>), Error> {
+        let mut expr_keys: Vec<Option<String>> = vec![None; batch.inputs.len()];
+        let mut keyed_idx = Vec::new();
+        let mut keyed_cells = Vec::new();
+        for (i, cell) in batch.key_cells.iter().enumerate() {
+            if let Some(bounds) = cell {
+                keyed_idx.push(i);
+                keyed_cells.push(bounds);
+            }
+        }
+        if let Some(eval_stmt) = self
+            .plan
+            .eval_expr_keys(expr, keyed_cells.iter().copied())?
+        {
+            let ord_col = Column {
+                name: "_ss_ord".to_owned(),
+                ..Column::default()
+            };
+            let key_col = Column {
+                name: "_upsert_key".to_owned(),
+                ..Column::default()
+            };
+            self.plan.session.traced(&eval_stmt.sql);
+            for row in self
+                .client
+                .cells(self.table, &eval_stmt, &[&ord_col, &key_col])
+                .await?
+            {
+                if let Some(ord) = row.first().and_then(Value::as_u64) {
+                    if let Some(&idx) = keyed_idx.get(ord as usize) {
+                        expr_keys[idx] = extra_key_text(row.get(1));
+                    }
+                }
+            }
+        }
+        Ok((expr_keys, keyed_idx, keyed_cells))
+    }
+
+    async fn sqlite_before_expr_keys(
+        &self,
+        expr: &super::plan::ParsedExpressionKey,
+        batch: &super::plan::UpsertBatch,
+        on: &[&str],
+        expr_keys: &[Option<String>],
+        keyed_idx: &[usize],
+        keyed_cells: &[&Vec<super::Bound>],
+    ) -> Result<HashSet<usize>, Error> {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut active_idx = Vec::new();
+        let mut active_cells = Vec::new();
+        for (&i, &cells) in keyed_idx.iter().zip(keyed_cells) {
+            let Some(text) = expr_keys[i].as_deref() else {
+                continue;
+            };
+            if let Some(&first) = seen.get(text) {
+                return Err(super::invalid(format!(
+                    "upsert_many of {}: inputs {} and {} of one statement hold one {}, and an upsert changes a row once",
+                    self.table.name,
+                    batch.inputs[first],
+                    batch.inputs[i],
+                    on.join(",")
+                )));
+            }
+            seen.insert(text, i);
+            active_idx.push(i);
+            active_cells.push(cells);
+        }
+        let mut existed_idx = HashSet::new();
+        if let Some(before) = self
+            .plan
+            .expr_rows_of_keys(expr, active_cells.into_iter())?
+        {
+            for (_, extras) in self.rows(&before, 1).await? {
+                if let Some(ord) = extras.first().and_then(Value::as_u64) {
+                    if let Some(&idx) = active_idx.get(ord as usize) {
+                        existed_idx.insert(idx);
+                    }
+                }
+            }
+        }
+        Ok(existed_idx)
+    }
+
+    async fn resolve_unreturned_batch(
+        &self,
+        plan: &super::plan::UpsertManyPlan<'_>,
+        batch: &super::plan::UpsertBatch,
+        on: &[&str],
+        only_if_changed: bool,
+        matched: &mut [Option<Upserted<Values>>],
+    ) -> Result<(), Error> {
+        let left: Vec<usize> = (0..matched.len())
+            .filter(|&i| matched[i].is_none())
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        if !only_if_changed && plan.sets {
+            return Err(self.deleted(on));
+        }
+        let mut cells = Vec::with_capacity(left.len());
+        for &i in &left {
+            cells.push(batch.key_cells[i].as_ref().ok_or_else(|| {
+                Error::NotFound(format!(
+                    "no {} row holds an unset {}",
+                    self.table.name,
+                    on.join(",")
+                ))
+            })?);
+        }
+        if let Some(expr) = &plan.expr {
+            let read = self
+                .plan
+                .expr_rows_of_keys(expr, cells.into_iter())?
+                .ok_or_else(|| self.deleted(on))?;
+            let mut held: HashMap<usize, Values> = HashMap::new();
+            for (row, extras) in self.rows(&read, 1).await? {
+                if let Some(ord) = extras.first().and_then(Value::as_u64) {
+                    held.insert(ord as usize, row);
+                }
+            }
+            for (ord, &i) in left.iter().enumerate() {
+                let row = held
+                    .remove(&ord)
+                    .filter(|row| self.live(row))
+                    .ok_or_else(|| self.deleted(on))?;
+                matched[i] = Some(Upserted {
+                    row: self.plan.open(row)?,
+                    status: UpsertStatus::Unchanged,
+                });
+            }
+            return Ok(());
+        }
+        let read = self
+            .plan
+            .rows_of_keys(plan.key, cells.into_iter())?
+            .ok_or_else(|| self.deleted(on))?;
+        let mut held: HashMap<String, Values> = HashMap::new();
+        for (row, _) in self.rows(&read, 0).await? {
+            if let Some(text) = row_key_text(&plan.key_columns, &row) {
+                held.insert(text, row);
+            }
+        }
+        for i in left {
+            let row = batch.keys[i]
+                .as_ref()
+                .and_then(|key| held.get(key))
+                .filter(|row| self.live(row))
+                .cloned()
+                .ok_or_else(|| self.deleted(on))?;
+            matched[i] = Some(Upserted {
+                row: self.plan.open(row)?,
+                status: UpsertStatus::Unchanged,
+            });
+        }
+        Ok(())
+    }
+
+    async fn apply_reseal_chunks(
+        &self,
+        matched: &mut [Option<Upserted<Values>>],
+        inputs: &[Values],
+        batch_inputs: &[usize],
+        sealing: &[&Column],
+    ) -> Result<(), Error> {
+        if sealing.is_empty() {
+            return Ok(());
+        }
+        for chunk in self
+            .plan
+            .reseal_many(matched, inputs, batch_inputs, sealing)?
+        {
+            let mut by_key: HashMap<String, Values> = HashMap::new();
+            for row in self.query(&chunk.statement).await? {
+                let key_str = text_of(row.get(&self.table.key).unwrap_or(&Value::Null));
+                by_key.insert(key_str, row);
+            }
+            for (idx, key_str) in chunk.expected {
+                let row = by_key
+                    .remove(&key_str)
+                    .ok_or_else(|| self.not_found(&Value::String(key_str)))?;
+                matched[idx] = Some(Upserted {
+                    row,
+                    status: UpsertStatus::Updated,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn match_returned_rows(
+        &self,
+        plan: &super::plan::UpsertManyPlan<'_>,
+        batch: &super::plan::UpsertBatch,
+        on: &[&str],
+        sqlite: bool,
+        members: &[usize],
+        batch_keys: &[Option<String>],
+        existed: &HashSet<String>,
+        existed_idx: &HashSet<usize>,
+        returned: Vec<(Values, Vec<Value>)>,
+        matched: &mut [Option<Upserted<Values>>],
+    ) -> Result<(), Error> {
+        let (mut waiting, mut unkeyed) = build_waiting_queues(members, batch_keys);
+        for (row, extras) in returned {
+            let text = if plan.expr.is_some() {
+                extra_key_text(if sqlite {
+                    extras.first()
+                } else {
+                    extras.get(UPSERT_INSERTED)
+                })
+            } else {
+                row_key_text(&plan.key_columns, &row)
+            };
+            let i = text
+                .as_deref()
+                .and_then(|text| waiting.get_mut(text).and_then(VecDeque::pop_front))
+                .or_else(|| unkeyed.pop_front())
+                .ok_or_else(|| {
+                    Error::Database(format!(
+                        "upsert_many of {} wrote a row whose {} no input holds",
+                        self.table.name,
+                        on.join(",")
+                    ))
+                })?;
+            let inserted = if sqlite {
+                if plan.expr.is_some() {
+                    !existed_idx.contains(&i)
+                } else {
+                    batch.keys[i]
+                        .as_ref()
+                        .is_none_or(|key| !existed.contains(key))
+                }
+            } else {
+                extras.first().and_then(Value::as_bool) == Some(true)
+            };
+            matched[i] = Some(Upserted {
+                row: self.plan.open(row)?,
+                status: if inserted {
+                    UpsertStatus::Inserted
+                } else if plan.sets {
+                    UpsertStatus::Updated
+                } else {
+                    UpsertStatus::Unchanged
+                },
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) async fn upsert_many(
         &self,
         inputs: &[Values],
@@ -530,116 +911,81 @@ impl<C: Client> Runner<'_, C> {
         options: UpsertManyOptions,
     ) -> Result<Vec<Upserted<Values>>, Error> {
         self.refuse_held_upsert("upsert_many")?;
+        if self.table.behaviors.is_some() {
+            return self.core_upsert_many(inputs, on, fields, options).await;
+        }
         let plan = self.plan.upsert_many(inputs, on, fields, options)?;
         let sqlite = self.plan.definition.dialect == Dialect::Sqlite;
         let mut results: Vec<Option<Upserted<Values>>> = vec![None; inputs.len()];
+        let extra = match (sqlite, plan.expr.is_some()) {
+            (true, false) => 0,
+            (true, true) => 1,
+            (false, false) => UPSERT_INSERTED,
+            (false, true) => UPSERT_INSERTED + 1,
+        };
         for batch in &plan.batches {
-            let existed: HashSet<String> = match &batch.before {
-                Some(before) => self
+            let mut expr_keys: Vec<Option<String>> = vec![None; batch.inputs.len()];
+            let mut expr_evaluated = false;
+            let mut existed_idx: HashSet<usize> = HashSet::new();
+            let mut existed: HashSet<String> = HashSet::new();
+            if let Some(expr) = &plan.expr {
+                if sqlite {
+                    let (evals, keyed_idx, keyed_cells) =
+                        self.eval_batch_expr_keys(expr, batch).await?;
+                    expr_keys = evals;
+                    expr_evaluated = true;
+                    existed_idx = self
+                        .sqlite_before_expr_keys(
+                            expr,
+                            batch,
+                            on,
+                            &expr_keys,
+                            &keyed_idx,
+                            &keyed_cells,
+                        )
+                        .await?;
+                }
+            } else if let Some(before) = &batch.before {
+                existed = self
                     .rows(before, 0)
                     .await?
                     .iter()
                     .filter_map(|(row, _)| row_key_text(&plan.key_columns, row))
-                    .collect(),
-                None => HashSet::new(),
-            };
+                    .collect();
+            }
             let mut matched: Vec<Option<Upserted<Values>>> = vec![None; batch.inputs.len()];
             for (statement, members) in &batch.statements {
-                let mut waiting: HashMap<&str, VecDeque<usize>> = HashMap::new();
-                let mut unkeyed: VecDeque<usize> = VecDeque::new();
-                for &i in members {
-                    match &batch.keys[i] {
-                        Some(text) => waiting.entry(text.as_str()).or_default().push_back(i),
-                        None => unkeyed.push_back(i),
+                let returned = self.rows(statement, extra).await?;
+                if let Some(expr) = &plan.expr {
+                    if !returned.is_empty() && !expr_evaluated {
+                        expr_keys = self.eval_batch_expr_keys(expr, batch).await?.0;
+                        expr_evaluated = true;
                     }
                 }
-                let extra = if sqlite { 0 } else { UPSERT_INSERTED };
-                for (row, extras) in self.rows(statement, extra).await? {
-                    let text = row_key_text(&plan.key_columns, &row);
-                    let i = text
-                        .as_deref()
-                        .and_then(|text| waiting.get_mut(text).and_then(VecDeque::pop_front))
-                        .or_else(|| unkeyed.pop_front())
-                        .ok_or_else(|| {
-                            Error::Database(format!(
-                                "upsert_many of {} wrote a row whose {} no input holds",
-                                self.table.name,
-                                on.join(",")
-                            ))
-                        })?;
-                    let inserted = if sqlite {
-                        batch.keys[i]
-                            .as_ref()
-                            .is_none_or(|key| !existed.contains(key))
-                    } else {
-                        extras.first().and_then(Value::as_bool) == Some(true)
-                    };
-                    matched[i] = Some(Upserted {
-                        row: self.plan.open(row)?,
-                        status: if inserted {
-                            UpsertStatus::Inserted
-                        } else if plan.sets {
-                            UpsertStatus::Updated
-                        } else {
-                            UpsertStatus::Unchanged
-                        },
-                    });
-                }
+                let batch_keys = if plan.expr.is_some() {
+                    &expr_keys
+                } else {
+                    &batch.keys
+                };
+                self.match_returned_rows(
+                    &plan,
+                    batch,
+                    on,
+                    sqlite,
+                    members,
+                    batch_keys,
+                    &existed,
+                    &existed_idx,
+                    returned,
+                    &mut matched,
+                )?;
             }
-            // A row no statement returned is one it left as it was, when the
-            // update sets no field or only if changed, or a deleted one.
-            let left: Vec<usize> = (0..matched.len())
-                .filter(|&i| matched[i].is_none())
-                .collect();
-            if !left.is_empty() {
-                if !options.only_if_changed && plan.sets {
-                    return Err(self.deleted(on));
-                }
-                let mut cells = Vec::with_capacity(left.len());
-                for &i in &left {
-                    cells.push(batch.key_cells[i].as_ref().ok_or_else(|| {
-                        Error::NotFound(format!(
-                            "no {} row holds an unset {}",
-                            self.table.name,
-                            on.join(",")
-                        ))
-                    })?);
-                }
-                let read = self
-                    .plan
-                    .rows_of_keys(plan.key, cells.into_iter())?
-                    .ok_or_else(|| self.deleted(on))?;
-                let mut held: HashMap<String, Values> = HashMap::new();
-                for (row, _) in self.rows(&read, 0).await? {
-                    if let Some(text) = row_key_text(&plan.key_columns, &row) {
-                        held.insert(text, row);
-                    }
-                }
-                for i in left {
-                    let row = batch.keys[i]
-                        .as_ref()
-                        .and_then(|key| held.get(key))
-                        .filter(|row| self.live(row))
-                        .cloned()
-                        .ok_or_else(|| self.deleted(on))?;
-                    matched[i] = Some(Upserted {
-                        row: self.plan.open(row)?,
-                        status: UpsertStatus::Unchanged,
-                    });
-                }
-            }
+            self.resolve_unreturned_batch(&plan, batch, on, options.only_if_changed, &mut matched)
+                .await?;
+            self.apply_reseal_chunks(&mut matched, inputs, &batch.inputs, &plan.sealing)
+                .await?;
             for (i, upserted) in matched.into_iter().enumerate() {
-                let input = &inputs[batch.inputs[i]];
-                let upserted = upserted.ok_or_else(|| self.deleted(on))?;
-                let mut sealing = Values::new();
-                for column in &plan.sealing {
-                    sealing.insert(
-                        column.name.clone(),
-                        input.get(&column.name).cloned().unwrap_or(Value::Null),
-                    );
-                }
-                results[batch.inputs[i]] =
-                    Some(self.resealed(upserted, &Values::new(), &sealing).await?);
+                results[batch.inputs[i]] = Some(upserted.ok_or_else(|| self.deleted(on))?);
             }
         }
         let out: Vec<Upserted<Values>> = results.into_iter().flatten().collect();
@@ -1302,6 +1648,29 @@ fn text_of(key: &Value) -> String {
     }
 }
 
+fn extra_key_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(other.to_string()),
+    }
+}
+
+fn build_waiting_queues<'a>(
+    members: &[usize],
+    keys: &'a [Option<String>],
+) -> (HashMap<&'a str, VecDeque<usize>>, VecDeque<usize>) {
+    let mut waiting: HashMap<&'a str, VecDeque<usize>> = HashMap::new();
+    let mut unkeyed: VecDeque<usize> = VecDeque::new();
+    for &i in members {
+        match &keys[i] {
+            Some(text) => waiting.entry(text.as_str()).or_default().push_back(i),
+            None => unkeyed.push_back(i),
+        }
+    }
+    (waiting, unkeyed)
+}
+
 /// The output of `work`, which a client that answers at once finishes on
 /// its first poll: a repository on SQLite, whose statements run as they
 /// are called. Work that waits is the runtime's fault.
@@ -1313,5 +1682,718 @@ pub(crate) fn finish<T>(work: impl Future<Output = Result<T, Error>>) -> Result<
         Poll::Pending => Err(Error::Database(
             "the SQLite repository waited, which it never does".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Mock Postgres client verifying `run_atomically` wraps multi-chunk
+    /// `create_many` in `BEGIN`/`COMMIT` outside a transaction, rolls back on
+    /// chunk failure, and uses `SAVEPOINT`/`RELEASE` inside a transaction.
+    struct MockPgClient {
+        in_tx: bool,
+        fail_on_insert: Option<usize>,
+        log: Mutex<Vec<String>>,
+        inserts: Mutex<usize>,
+    }
+
+    impl Client for MockPgClient {
+        async fn rows(
+            &self,
+            _table: &Table,
+            statement: &Statement,
+            _extra: usize,
+        ) -> Result<Vec<(Values, Vec<Value>)>, Error> {
+            self.log.lock().unwrap().push(statement.sql.clone());
+            let mut count = self.inserts.lock().unwrap();
+            *count += 1;
+            if self.fail_on_insert == Some(*count) {
+                return Err(Error::Database("chunk failed".to_owned()));
+            }
+            // Return one minimal row per 2 bound args (id, label).
+            let mut out = Vec::new();
+            for pair in statement.args.chunks(2) {
+                let mut row = Values::new();
+                row.insert("id".to_owned(), pair[0].value.clone());
+                row.insert("label".to_owned(), pair[1].value.clone());
+                out.push((row, Vec::new()));
+            }
+            Ok(out)
+        }
+
+        async fn cells(
+            &self,
+            _table: &Table,
+            _statement: &Statement,
+            _columns: &[&Column],
+        ) -> Result<Vec<Vec<Value>>, Error> {
+            Ok(Vec::new())
+        }
+
+        async fn execute(&self, _table: &Table, statement: &Statement) -> Result<u64, Error> {
+            self.log.lock().unwrap().push(statement.sql.clone());
+            if !self.in_tx && statement.sql.starts_with("SAVEPOINT ") {
+                return Err(Error::Database(
+                    "ERROR: SAVEPOINT can only be used in transaction blocks (25P01)".to_owned(),
+                ));
+            }
+            Ok(0)
+        }
+
+        async fn scalar(
+            &self,
+            _table: &Table,
+            _statement: &Statement,
+        ) -> Result<Option<i64>, Error> {
+            Ok(None)
+        }
+
+        async fn core_create(&self, _create: CoreCreate<'_>) -> Result<String, Error> {
+            unreachable!()
+        }
+        async fn core_update(&self, _update: CoreUpdate<'_>) -> Result<(), Error> {
+            unreachable!()
+        }
+        async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+            unreachable!()
+        }
+        async fn core_operation(&self, _operation: CoreOperation<'_>) -> Result<Value, Error> {
+            unreachable!()
+        }
+        async fn core_table_operation(
+            &self,
+            _operation: CoreTableOperation<'_>,
+        ) -> Result<Value, Error> {
+            unreachable!()
+        }
+        async fn core_read(&self, _read: CoreRead<'_>) -> Result<Value, Error> {
+            unreachable!()
+        }
+        async fn core_deadline(&self, _deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {
+            unreachable!()
+        }
+    }
+
+    fn mock_pg_def() -> super::super::Definition {
+        super::super::Definition::parse(
+            r#"{
+              "dialect": "postgres",
+              "maxParameters": 4,
+              "clauses": {
+                "eq": "%s = $%d", "ne": "%s IS DISTINCT FROM $%d", "gt": "%s > $%d", "gte": "%s >= $%d",
+                "lt": "%s < $%d", "lte": "%s <= $%d", "ilike": "%s ILIKE $%d", "in": "%s IN (%s)",
+                "noneOf": "(%s IN (%s)) IS NOT TRUE",
+                "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                "search": "%s ILIKE $%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                "set": "%s = $%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "$%d",
+                "default": "DEFAULT", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+                "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+                "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL"
+              },
+              "defaultLimit": 100,
+              "tables": [{
+                "name": "Item",
+                "table": "item",
+                "key": "id",
+                "columns": [
+                  {"name": "id", "column": "id", "field": "id", "qualified": "item.id", "key": true, "required": true},
+                  {"name": "label", "column": "label", "field": "label", "qualified": "item.label", "required": true}
+                ],
+                "statements": {
+                  "columns": "\"id\", \"label\"",
+                  "insertMany": "INSERT INTO item (%s) VALUES %s RETURNING %s"
+                }
+              }]
+            }"#,
+        )
+        .expect("def")
+    }
+
+    fn item_input(id: &str, label: &str) -> Values {
+        serde_json::json!({ "id": id, "label": label })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn create_many_multi_chunk_uses_transaction_or_savepoint_on_postgres() {
+        let def = mock_pg_def();
+        let table = def.table("Item").unwrap();
+        let session = super::super::Session::default();
+        let inputs = vec![
+            item_input("1", "a"),
+            item_input("2", "b"),
+            item_input("3", "c"),
+        ];
+
+        // Single chunk (2 rows = 4 params <= 4): no BEGIN/SAVEPOINT.
+        let single_client = MockPgClient {
+            in_tx: false,
+            fail_on_insert: None,
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let single_runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &single_client,
+        };
+        let created = single_runner.create_many(&inputs[..2]).await.unwrap();
+        assert_eq!(created.len(), 2);
+        assert_eq!(single_client.log.lock().unwrap().len(), 1);
+
+        // Multi-chunk outside a transaction: SAVEPOINT fails -> BEGIN -> 2 INSERTs -> COMMIT.
+        let outside_client = MockPgClient {
+            in_tx: false,
+            fail_on_insert: None,
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let outside_runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &outside_client,
+        };
+        let created = outside_runner.create_many(&inputs).await.unwrap();
+        assert_eq!(created.len(), 3);
+        {
+            let log = outside_client.log.lock().unwrap();
+            assert_eq!(log[0], "SAVEPOINT create_many");
+            assert_eq!(log[1], "BEGIN");
+            assert!(log[2].starts_with("INSERT INTO item"));
+            assert!(log[3].starts_with("INSERT INTO item"));
+            assert_eq!(log[4], "COMMIT");
+        }
+
+        // Multi-chunk outside a transaction that fails on chunk 2 rolls back.
+        let fail_client = MockPgClient {
+            in_tx: false,
+            fail_on_insert: Some(2),
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let fail_runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &fail_client,
+        };
+        assert!(fail_runner.create_many(&inputs).await.is_err());
+        assert_eq!(
+            fail_client.log.lock().unwrap().last().map(String::as_str),
+            Some("ROLLBACK")
+        );
+
+        // Multi-chunk inside a transaction uses SAVEPOINT / RELEASE SAVEPOINT.
+        let inside_client = MockPgClient {
+            in_tx: true,
+            fail_on_insert: None,
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let inside_runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &inside_client,
+        };
+        let created = inside_runner.create_many(&inputs).await.unwrap();
+        assert_eq!(created.len(), 3);
+        let log = inside_client.log.lock().unwrap();
+        assert_eq!(log[0], "SAVEPOINT create_many");
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("RELEASE SAVEPOINT create_many")
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod sqlite_tests {
+        use super::super::super::sqlite::{rusqlite, Repositories, Rules};
+        use super::super::super::{
+            CoreCreate, CoreDelete, CoreOperation, CoreUpdate, Definition, Error, FieldKeyring,
+            Refusal, UpsertManyOptions, UpsertOptions, UpsertStatus, Values,
+        };
+        use serde_json::{json, Value};
+        use std::sync::Mutex;
+
+        fn sqlite_definition() -> Definition {
+            Definition::parse(
+                r#"{
+                  "dialect": "sqlite",
+                  "maxParameters": 999,
+                  "clauses": {
+                    "eq": "%s = ?%d", "ne": "%s IS NOT ?%d", "gt": "%s > ?%d", "gte": "%s >= ?%d",
+                    "lt": "%s < ?%d", "lte": "%s <= ?%d", "ilike": "%s LIKE ?%d", "in": "%s IN (%s)",
+                    "noneOf": "NOT COALESCE(%s IN (%s), 0)",
+                    "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                    "search": "%s LIKE ?%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                    "set": "%s = ?%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "?%d",
+                    "default": "", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+                    "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+                    "changed": "(%s) IS NOT (%s)", "never": "0", "null": "NULL",
+                    "setExcluded": "%s = EXCLUDED.%s", "excluded": "EXCLUDED.%s"
+                  },
+                  "defaultLimit": 100,
+                  "tables": [
+                    {
+                      "name": "Category",
+                      "table": "category",
+                      "key": "id",
+                      "columns": [
+                        {"name": "id", "column": "id", "field": "id", "qualified": "category.id", "key": true, "required": true},
+                        {"name": "label", "column": "label", "field": "label", "qualified": "category.label", "required": true},
+                        {"name": "kind", "column": "kind", "field": "kind", "qualified": "category.kind", "required": true}
+                      ],
+                      "uniqueKeys": {
+                        "id": {
+                          "conflict": "(id)",
+                          "keep": "id = category.id",
+                          "rows": "SELECT \"id\", \"label\", \"kind\" FROM category WHERE (id) IN (VALUES %s)"
+                        },
+                        "label": {
+                          "conflict": "((lower(label)))",
+                          "keep": "label = category.label",
+                          "held": "SELECT \"id\", \"label\", \"kind\" FROM category WHERE (lower(label)) = (SELECT (lower(label)) FROM (SELECT ?1 AS label) AS category)"
+                        }
+                      },
+                      "statements": {
+                        "columns": "\"id\", \"label\", \"kind\"",
+                        "qualifiedColumns": "category.id, category.label, category.kind",
+                        "getOne": "SELECT \"id\", \"label\", \"kind\" FROM category WHERE id = ?1",
+                        "insert": "INSERT INTO category (%s) VALUES (%s) RETURNING %s",
+                        "upsert": "INSERT INTO category (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"label\", \"kind\""
+                      }
+                    },
+                    {
+                      "name": "Vault",
+                      "table": "vault",
+                      "key": "id",
+                      "fences": [{
+                        "field": "rotation",
+                        "column": "rotation",
+                        "covers": ["secret_a", "secret_b"],
+                        "bump": "rotation = vault.rotation + 1",
+                        "constraint": "vault_rotation_fence"
+                      }],
+                      "columns": [
+                        {"name": "id", "column": "id", "field": "id", "qualified": "vault.id", "key": true, "required": true},
+                        {"name": "code", "column": "code", "field": "code", "qualified": "vault.code", "required": true},
+                        {"name": "label", "column": "label", "field": "label", "qualified": "vault.label", "required": true},
+                        {"name": "secretA", "column": "secret_a", "field": "secretA", "qualified": "vault.secret_a", "encrypted": true, "required": true},
+                        {"name": "secretB", "column": "secret_b", "field": "secret_b", "qualified": "vault.secret_b", "encrypted": true},
+                        {"name": "rotation", "column": "rotation", "field": "rotation", "qualified": "vault.rotation", "required": true}
+                      ],
+                      "uniqueKeys": {
+                        "code": {
+                          "conflict": "(code)",
+                          "keep": "code = vault.code",
+                          "rows": "SELECT \"id\", \"code\", \"label\", \"secret_a\", \"secret_b\", \"rotation\" FROM vault WHERE (code) IN (VALUES %s)"
+                        }
+                      },
+                      "statements": {
+                        "columns": "\"id\", \"code\", \"label\", \"secret_a\", \"secret_b\", \"rotation\"",
+                        "qualifiedColumns": "vault.id, vault.code, vault.label, vault.secret_a, vault.secret_b, vault.rotation",
+                        "getOne": "SELECT \"id\", \"code\", \"label\", \"secret_a\", \"secret_b\", \"rotation\" FROM vault WHERE id = ?1",
+                        "insert": "INSERT INTO vault (%s) VALUES (%s) RETURNING %s",
+                        "upsert": "INSERT INTO vault (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"code\", \"label\", \"secret_a\", \"secret_b\", \"rotation\""
+                      }
+                    },
+                    {
+                      "name": "Note",
+                      "table": "note",
+                      "key": "id",
+                      "behaviors": {
+                        "owned": ["status"],
+                        "noUpsert": false
+                      },
+                      "columns": [
+                        {"name": "id", "column": "id", "field": "id", "qualified": "note.id", "key": true, "required": true},
+                        {"name": "slug", "column": "slug", "field": "slug", "qualified": "note.slug", "required": true},
+                        {"name": "title", "column": "title", "field": "title", "qualified": "note.title", "required": true},
+                        {"name": "author", "column": "author", "field": "author", "qualified": "note.author", "required": true},
+                        {"name": "status", "column": "status", "field": "status", "qualified": "note.status", "required": true}
+                      ],
+                      "uniqueKeys": {
+                        "slug": {
+                          "conflict": "(slug)",
+                          "keep": "slug = note.slug",
+                          "rows": "SELECT \"id\", \"slug\", \"title\", \"author\", \"status\" FROM note WHERE (slug) IN (VALUES %s)"
+                        }
+                      },
+                      "statements": {
+                        "columns": "\"id\", \"slug\", \"title\", \"author\", \"status\"",
+                        "qualifiedColumns": "note.id, note.slug, note.title, note.author, note.status",
+                        "getOne": "SELECT \"id\", \"slug\", \"title\", \"author\", \"status\" FROM note WHERE id = ?1",
+                        "findOne": "SELECT %s FROM note%s%s LIMIT 1",
+                        "insert": "INSERT INTO note (%s) VALUES (%s) RETURNING %s"
+                      }
+                    }
+                  ]
+                }"#,
+            )
+            .expect("sqlite def")
+        }
+
+        fn obj(value: Value) -> Values {
+            value.as_object().unwrap().clone()
+        }
+
+        #[test]
+        fn sqlite_create_many_rolls_back_atomically_on_constraint_error() {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE category (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL);
+                 CREATE UNIQUE INDEX idx_category_label ON category (lower(label));",
+            )
+            .unwrap();
+            let def = sqlite_definition();
+            let orm = Repositories::new(&conn, &def).unwrap();
+            let repo = orm.table("Category").unwrap();
+            let err = repo.create_many(&[
+                obj(json!({ "id": "c-1", "label": "Alpha", "kind": "k" })),
+                obj(json!({ "id": "c-2", "label": "ALPHA", "kind": "k" })),
+            ]);
+            assert!(err.is_err());
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM category", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "c-1 must be rolled back when c-2 fails");
+        }
+
+        #[test]
+        fn sqlite_expression_key_upsert_one_and_upsert_many() {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE category (id TEXT PRIMARY KEY, label TEXT NOT NULL, kind TEXT NOT NULL);
+                 CREATE UNIQUE INDEX idx_category_label ON category (lower(label));",
+            )
+            .unwrap();
+            let def = sqlite_definition();
+            let orm = Repositories::new(&conn, &def).unwrap();
+            let repo = orm.table("Category").unwrap();
+
+            let first = repo
+                .upsert_one(
+                    &obj(json!({ "id": "c-1", "label": "Groceries", "kind": "personal" })),
+                    &["label"],
+                    &obj(json!({ "kind": "personal" })),
+                    UpsertOptions {
+                        only_if_changed: true,
+                    },
+                )
+                .unwrap();
+            assert_eq!(first.status, UpsertStatus::Inserted);
+
+            // Expression-key upsert_one with only_if_changed=true returns Unchanged when kind matches.
+            let unchanged = repo
+                .upsert_one(
+                    &obj(json!({ "id": "c-x", "label": "GROCERIES", "kind": "personal" })),
+                    &["label"],
+                    &obj(json!({ "kind": "personal" })),
+                    UpsertOptions {
+                        only_if_changed: true,
+                    },
+                )
+                .unwrap();
+            assert_eq!(unchanged.status, UpsertStatus::Unchanged);
+            assert_eq!(unchanged.row["id"], "c-1");
+            assert_eq!(unchanged.row["label"], "Groceries");
+
+            // Expression-key upsert_many: one unchanged, one updated, one inserted.
+            let batch = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "c-u1", "label": "groceries", "kind": "personal" })),
+                        obj(json!({ "id": "c-2", "label": "Rent", "kind": "home" })),
+                    ],
+                    &["label"],
+                    &["kind"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(batch[0].status, UpsertStatus::Unchanged);
+            assert_eq!(batch[0].row["id"], "c-1");
+            assert_eq!(batch[1].status, UpsertStatus::Inserted);
+            assert_eq!(batch[1].row["id"], "c-2");
+
+            let batch2 = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "c-u2", "label": "GROCERIES", "kind": "business" })),
+                        obj(json!({ "id": "c-u3", "label": "RENT", "kind": "home" })),
+                        obj(json!({ "id": "c-3", "label": "Travel", "kind": "work" })),
+                    ],
+                    &["label"],
+                    &["kind"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(batch2[0].status, UpsertStatus::Updated);
+            assert_eq!(batch2[0].row["id"], "c-1");
+            assert_eq!(batch2[0].row["kind"], "business");
+            assert_eq!(batch2[1].status, UpsertStatus::Unchanged);
+            assert_eq!(batch2[1].row["id"], "c-2");
+            assert_eq!(batch2[2].status, UpsertStatus::Inserted);
+            assert_eq!(batch2[2].row["id"], "c-3");
+
+            // Duplicate colliding expression keys in one batch are refused before writing.
+            let dup = repo.upsert_many(
+                &[
+                    obj(json!({ "id": "c-4", "label": "Dup", "kind": "a" })),
+                    obj(json!({ "id": "c-5", "label": "DUP", "kind": "b" })),
+                ],
+                &["label"],
+                &["kind"],
+                UpsertManyOptions::default(),
+            );
+            assert!(
+                matches!(dup, Err(Error::Invalid(ref msg)) if msg.contains("inputs 0 and 1")),
+                "{dup:?}"
+            );
+        }
+
+        #[test]
+        fn sqlite_upsert_many_batches_encrypted_reseal_with_fence() {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE vault (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, label TEXT NOT NULL, secret_a TEXT NOT NULL, secret_b TEXT, rotation INTEGER NOT NULL DEFAULT 0);",
+            )
+            .unwrap();
+            let def = sqlite_definition();
+            let keys = FieldKeyring::parse("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=").unwrap();
+            let traced = Mutex::new(Vec::<String>::new());
+            let trace = |sql: &str| traced.lock().unwrap().push(sql.to_owned());
+            let orm = Repositories::new(&conn, &def)
+                .unwrap()
+                .with_keys(&keys)
+                .with_trace(&trace);
+            let repo = orm.table("Vault").unwrap();
+
+            let first = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "v-1", "code": "a", "label": "A", "secretA": "sa-1", "secretB": "sb-1", "rotation": 0 })),
+                        obj(json!({ "id": "v-2", "code": "b", "label": "B", "secretA": "sa-2", "secretB": "sb-2", "rotation": 0 })),
+                        obj(json!({ "id": "v-3", "code": "c", "label": "C", "secretA": "sa-3", "secretB": "sb-3", "rotation": 0 })),
+                    ],
+                    &["code"],
+                    &["label", "secretA", "secretB"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                first.iter().map(|u| u.status).collect::<Vec<_>>(),
+                vec![UpsertStatus::Inserted; 3]
+            );
+
+            // Second upsert: v-1 changes secretA only, v-2 clears secretB to null,
+            // v-3 is unchanged, v-4 is newly inserted. Must execute ONE batched UPDATE!
+            traced.lock().unwrap().clear();
+            let second = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "v-x1", "code": "a", "label": "A", "secretA": "sa-1b", "secretB": "sb-1", "rotation": 0 })),
+                        obj(json!({ "id": "v-x2", "code": "b", "label": "B", "secretA": "sa-2", "secretB": null, "rotation": 0 })),
+                        obj(json!({ "id": "v-x3", "code": "c", "label": "C", "secretA": "sa-3", "secretB": "sb-3", "rotation": 0 })),
+                        obj(json!({ "id": "v-4", "code": "d", "label": "D", "secretA": "sa-4", "secretB": "sb-4", "rotation": 0 })),
+                    ],
+                    &["code"],
+                    &["label", "secretA", "secretB"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(second[0].status, UpsertStatus::Updated);
+            assert_eq!(second[0].row["secretA"], "sa-1b");
+            assert_eq!(second[0].row["secretB"], "sb-1");
+            assert_eq!(second[0].row["rotation"], 1);
+            assert_eq!(second[1].status, UpsertStatus::Updated);
+            assert_eq!(second[1].row["secretA"], "sa-2");
+            assert_eq!(second[1].row["secretB"], Value::Null);
+            assert_eq!(second[1].row["rotation"], 1);
+            assert_eq!(second[2].status, UpsertStatus::Unchanged);
+            assert_eq!(second[2].row["rotation"], 0);
+            assert_eq!(second[3].status, UpsertStatus::Inserted);
+            assert_eq!(second[3].row["secretA"], "sa-4");
+
+            let reseal_updates: Vec<String> = traced
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|sql| sql.contains("UPDATE vault SET"))
+                .cloned()
+                .collect();
+            assert_eq!(reseal_updates.len(), 1, "{reseal_updates:#?}");
+            assert!(
+                reseal_updates[0].starts_with("WITH _v("),
+                "{}",
+                reseal_updates[0]
+            );
+        }
+
+        struct MockNoteRules;
+
+        impl Rules for MockNoteRules {
+            fn create(
+                &self,
+                connection: &rusqlite::Connection,
+                create: CoreCreate<'_>,
+            ) -> Result<String, Error> {
+                let id = create.fields["id"].as_str().unwrap().to_owned();
+                connection
+                    .execute(
+                        "INSERT INTO note (id, slug, title, author, status) VALUES (?1, ?2, ?3, ?4, 'draft')",
+                        rusqlite::params![
+                            &id,
+                            create.fields["slug"].as_str().unwrap(),
+                            create.fields["title"].as_str().unwrap(),
+                            create.fields["author"].as_str().unwrap(),
+                        ],
+                    )
+                    .map_err(|e| Error::Database(e.to_string()))?;
+                Ok(id)
+            }
+
+            fn update(
+                &self,
+                connection: &rusqlite::Connection,
+                update: CoreUpdate<'_>,
+            ) -> Result<(), Error> {
+                let current_author: String = connection
+                    .query_row(
+                        "SELECT author FROM note WHERE id = ?1",
+                        [&update.key],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| Error::Database(e.to_string()))?;
+                if let Some(next_author) = update.fields.get("author").and_then(Value::as_str) {
+                    if next_author != current_author {
+                        return Err(Error::Refused(Box::new(Refusal {
+                            status: 422,
+                            code: "invalid_instance".to_owned(),
+                            message: "author is constant".to_owned(),
+                            details: Value::Null,
+                        })));
+                    }
+                }
+                if let Some(title) = update.fields.get("title").and_then(Value::as_str) {
+                    connection
+                        .execute(
+                            "UPDATE note SET title = ?1 WHERE id = ?2",
+                            rusqlite::params![title, &update.key],
+                        )
+                        .map_err(|e| Error::Database(e.to_string()))?;
+                }
+                Ok(())
+            }
+
+            fn delete(
+                &self,
+                _connection: &rusqlite::Connection,
+                _delete: CoreDelete<'_>,
+            ) -> Result<(), Error> {
+                unreachable!()
+            }
+
+            fn operation(
+                &self,
+                _connection: &rusqlite::Connection,
+                _operation: CoreOperation<'_>,
+            ) -> Result<Value, Error> {
+                unreachable!()
+            }
+        }
+
+        #[test]
+        fn sqlite_behavior_upsert_many_runs_through_core_and_rolls_back_atomically() {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE note (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, author TEXT NOT NULL, status TEXT NOT NULL);",
+            )
+            .unwrap();
+            let def = sqlite_definition();
+            let rules = MockNoteRules;
+            let orm = Repositories::new(&conn, &def).unwrap().with_rules(&rules);
+            let repo = orm.table("Note").unwrap();
+
+            // First batch inserts two notes through the core.
+            let created = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "n-1", "slug": "s-1", "title": "One", "author": "alice" })),
+                        obj(json!({ "id": "n-2", "slug": "s-2", "title": "Two", "author": "alice" })),
+                    ],
+                    &["slug"],
+                    &["title"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(created[0].status, UpsertStatus::Inserted);
+            assert_eq!(created[0].row["status"], "draft");
+            assert_eq!(created[1].status, UpsertStatus::Inserted);
+
+            // Second batch updates s-1, leaves s-2 unchanged, and inserts s-3.
+            let updated = repo
+                .upsert_many(
+                    &[
+                        obj(json!({ "id": "n-x1", "slug": "s-1", "title": "One Revised", "author": "alice" })),
+                        obj(json!({ "id": "n-x2", "slug": "s-2", "title": "Two", "author": "alice" })),
+                        obj(json!({ "id": "n-3", "slug": "s-3", "title": "Three", "author": "alice" })),
+                    ],
+                    &["slug"],
+                    &["title"],
+                    UpsertManyOptions {
+                        only_if_changed: true,
+                        batch: None,
+                    },
+                )
+                .unwrap();
+            assert_eq!(updated[0].status, UpsertStatus::Updated);
+            assert_eq!(updated[0].row["title"], "One Revised");
+            assert_eq!(updated[1].status, UpsertStatus::Unchanged);
+            assert_eq!(updated[2].status, UpsertStatus::Inserted);
+
+            // Third batch: input 0 inserts s-4, input 1 tries to change s-1's constant author -> refused,
+            // and SAVEPOINT rollback ensures s-4 was NOT persisted!
+            let refused = repo.upsert_many(
+                &[
+                    obj(json!({ "id": "n-4", "slug": "s-4", "title": "Four", "author": "alice" })),
+                    obj(json!({ "id": "n-x3", "slug": "s-1", "title": "One Again", "author": "bob" })),
+                ],
+                &["slug"],
+                &["title", "author"],
+                UpsertManyOptions::default(),
+            );
+            assert!(
+                matches!(refused, Err(Error::Refused(ref r)) if r.code == "invalid_instance"),
+                "{refused:?}"
+            );
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM note WHERE slug = 's-4'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                count, 0,
+                "s-4 must roll back when s-1's core update refuses"
+            );
+        }
     }
 }

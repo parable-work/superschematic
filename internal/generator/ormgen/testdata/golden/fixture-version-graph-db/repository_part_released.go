@@ -44,6 +44,16 @@ var PartReleasedQuotedFields = map[string]string{
 	"commit_id":  `commit_id`,
 }
 
+// PartReleasedSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through PartReleasedRepository.QueryRows.
+var PartReleasedSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `part_released`,
+	Columns: `"id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence"`,
+}
+
 // partReleasedSortColumns are the columns of PartReleased's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1287,4 +1297,91 @@ func (r *PartReleasedRepository) pageKeyExists(ctx context.Context, key any) err
 		return fmt.Errorf("%w: no PartReleased row has the key's id", ErrPageKey)
 	}
 	return nil
+}
+
+// scanReturned scans a row of every column of PartReleased in PartReleasedSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *PartReleasedRepository) scanReturned(row pgx.Row, extra ...any) (*types.PartReleased, error) {
+	result := &types.PartReleased{}
+	// Create temporary variables for nullable fields that need pointer scanning
+
+	var tempParentKey *types.IdentityUUID
+
+	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
+	var tempRelRecipe *types.IdentityUUID
+	var tempRelCommit *types.IdentityUUID
+
+	// Scan all fields in schema order (matches DDL column order)
+	dest := []any{
+
+		&result.Id,
+
+		&tempRelRecipe,
+
+		&result.EntityKey,
+
+		&tempParentKey,
+
+		&result.Rank,
+
+		&result.Heading,
+
+		&tempRelCommit,
+
+		&result.Sequence,
+	}
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
+	}
+	if err := row.Scan(dest...); err != nil {
+		return nil, err
+	}
+
+	// Copy nullable fields when present
+
+	if tempParentKey != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.ParentKey = tempParentKey
+	}
+
+	// Set relationship IDs from scanned FK values
+	if tempRelRecipe != nil {
+		result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
+	}
+	if tempRelCommit != nil {
+		result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
+	}
+
+	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.PartReleased (opening any Encrypted<T> fields as FindMany does).
+// Callers must select PartReleasedSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *PartReleasedRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.PartReleased, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query PartReleased rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.PartReleased{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan PartReleased row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating PartReleased rows: %w", err)
+	}
+	return results, nil
 }

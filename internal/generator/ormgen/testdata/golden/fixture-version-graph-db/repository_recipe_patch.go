@@ -41,6 +41,16 @@ var RecipePatchQuotedFields = map[string]string{
 	"commit_id":      `commit_id`,
 }
 
+// RecipePatchSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through RecipePatchRepository.QueryRows.
+var RecipePatchSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `recipe_patch`,
+	Columns: `"id", "commit_id", "entity_kind", "entity_key", "entity_id", "entity_version", "operation"`,
+}
+
 // recipePatchSortColumns are the columns of RecipePatch's sort fields, by
 // field, as FindPage's ORDER BY and keyset write them: qualified by the table,
 // and by page_key, the alias of the subquery that reads the key's row. They
@@ -1179,9 +1189,10 @@ func (r *RecipePatchRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of RecipePatch, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *RecipePatchRepository) scanReturned(row pgx.Row, inserted *bool) (*types.RecipePatch, error) {
+// scanReturned scans a row of every column of RecipePatch in RecipePatchSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *RecipePatchRepository) scanReturned(row pgx.Row, extra ...any) (*types.RecipePatch, error) {
 	result := &types.RecipePatch{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1205,8 +1216,8 @@ func (r *RecipePatchRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 
 		&result.Operation,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1220,6 +1231,36 @@ func (r *RecipePatchRepository) scanReturned(row pgx.Row, inserted *bool) (*type
 	}
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.RecipePatch (opening any Encrypted<T> fields as FindMany does).
+// Callers must select RecipePatchSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *RecipePatchRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.RecipePatch, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query RecipePatch rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.RecipePatch{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan RecipePatch row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating RecipePatch rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1245,15 +1286,11 @@ func (r *RecipePatchRepository) UpsertOne(ctx context.Context, input *types.Reci
 // none is open.
 func (r *RecipePatchRepository) UpsertOneResult(ctx context.Context, input *types.RecipePatch, on RecipePatchUniqueKey, update *RecipePatchUpdate, opts *UpsertOptions) (UpsertResult[*types.RecipePatch], error) {
 	var none UpsertResult[*types.RecipePatch]
-	key, ok := recipePatchUniqueKeys[on]
-	if !ok {
+	if _, ok := recipePatchUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: RecipePatch has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "RecipePatch", string(on))
 	}
 	if update == nil {
 		update = &RecipePatchUpdate{}
@@ -1468,9 +1505,6 @@ func (r *RecipePatchRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if !ok {
 		return nil, fmt.Errorf("orm: RecipePatch has no unique key %q", string(on))
 	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "RecipePatch", string(on))
-	}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -1484,7 +1518,7 @@ func (r *RecipePatchRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.RecipePatch]{}, nil
 	}
-	if len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipePatchFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipePatchFields{}) {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.RecipePatch], error) {
@@ -1733,7 +1767,7 @@ func (r *RecipePatchRepository) rowsOfKeys(ctx context.Context, on RecipePatchUn
 	defer rows.Close()
 	found := map[string]*types.RecipePatch{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1776,7 +1810,7 @@ func (r *RecipePatchRepository) heldOfKey(ctx context.Context, on RecipePatchUni
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the RecipePatch row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1903,7 +1937,7 @@ func (r *RecipePatchRepository) createBatch(ctx context.Context, batch [][]batch
 	defer rows.Close()
 	results := make([]*types.RecipePatch, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows, nil)
+		result, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}

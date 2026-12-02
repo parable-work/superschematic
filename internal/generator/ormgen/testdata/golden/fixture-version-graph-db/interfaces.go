@@ -25,6 +25,7 @@ type ReadOnlyCoverRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CoverFilter, opts *CoverFindOptions) (*types.Cover, error)
 	FindMany(ctx context.Context, filter *CoverFilter, opts *CoverFindOptions) ([]*types.Cover, int, error)
 	FindPage(ctx context.Context, filter *CoverFilter, opts *CoverPageOptions) (*CoverPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Cover, error)
 }
 
 // CoverRepositoryInterface defines the contract for Cover data access.
@@ -41,6 +42,7 @@ type CoverRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CoverFilter, opts *CoverFindOptions) (*types.Cover, error)
 	FindMany(ctx context.Context, filter *CoverFilter, opts *CoverFindOptions) ([]*types.Cover, int, error)
 	FindPage(ctx context.Context, filter *CoverFilter, opts *CoverPageOptions) (*CoverPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Cover, error)
 	CreateOne(ctx context.Context, input *types.Cover) (*types.Cover, error)
 	CreateMany(ctx context.Context, inputs []*types.Cover) ([]*types.Cover, error)
 	UpsertOne(ctx context.Context, input *types.Cover, on CoverUniqueKey, update *CoverUpdate) (*types.Cover, error)
@@ -68,6 +70,7 @@ type ReadOnlyIngredientRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *IngredientFilter, opts *IngredientFindOptions) (*types.Ingredient, error)
 	FindMany(ctx context.Context, filter *IngredientFilter, opts *IngredientFindOptions) ([]*types.Ingredient, int, error)
 	FindPage(ctx context.Context, filter *IngredientFilter, opts *IngredientPageOptions) (*IngredientPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ingredient, error)
 }
 
 // IngredientRepositoryInterface defines the contract for Ingredient data access.
@@ -86,6 +89,7 @@ type IngredientRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *IngredientFilter, opts *IngredientFindOptions) (*types.Ingredient, error)
 	FindMany(ctx context.Context, filter *IngredientFilter, opts *IngredientFindOptions) ([]*types.Ingredient, int, error)
 	FindPage(ctx context.Context, filter *IngredientFilter, opts *IngredientPageOptions) (*IngredientPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ingredient, error)
 	CreateOne(ctx context.Context, input *types.Ingredient) (*types.Ingredient, error)
 	CreateMany(ctx context.Context, inputs []*types.Ingredient) ([]*types.Ingredient, error)
 	UpsertOne(ctx context.Context, input *types.Ingredient, on IngredientUniqueKey, update *IngredientUpdate) (*types.Ingredient, error)
@@ -113,6 +117,7 @@ type ReadOnlyNoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 }
 
 // NoteRepositoryInterface defines the contract for Note data access.
@@ -129,6 +134,7 @@ type NoteRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error)
 	FindMany(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, int, error)
 	FindPage(ctx context.Context, filter *NoteFilter, opts *NotePageOptions) (*NotePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Note, error)
 	CreateOne(ctx context.Context, input *types.Note) (*types.Note, error)
 	CreateMany(ctx context.Context, inputs []*types.Note) ([]*types.Note, error)
 	UpsertOne(ctx context.Context, input *types.Note, on NoteUniqueKey, update *NoteUpdate) (*types.Note, error)
@@ -156,6 +162,7 @@ type ReadOnlyPartRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PartFilter, opts *PartFindOptions) (*types.Part, error)
 	FindMany(ctx context.Context, filter *PartFilter, opts *PartFindOptions) ([]*types.Part, int, error)
 	FindPage(ctx context.Context, filter *PartFilter, opts *PartPageOptions) (*PartPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Part, error)
 }
 
 // PartRepositoryInterface defines the contract for Part data access.
@@ -172,6 +179,7 @@ type PartRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PartFilter, opts *PartFindOptions) (*types.Part, error)
 	FindMany(ctx context.Context, filter *PartFilter, opts *PartFindOptions) ([]*types.Part, int, error)
 	FindPage(ctx context.Context, filter *PartFilter, opts *PartPageOptions) (*PartPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Part, error)
 	CreateOne(ctx context.Context, input *types.Part) (*types.Part, error)
 	CreateMany(ctx context.Context, inputs []*types.Part) ([]*types.Part, error)
 	UpsertOne(ctx context.Context, input *types.Part, on PartUniqueKey, update *PartUpdate) (*types.Part, error)
@@ -192,6 +200,7 @@ type ReadOnlyPartReleasedRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedFindOptions) (*types.PartReleased, error)
 	FindMany(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedFindOptions) ([]*types.PartReleased, int, error)
 	FindPage(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedPageOptions) (*PartReleasedPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.PartReleased, error)
 }
 
 // PartReleasedRepositoryInterface defines the contract for reading
@@ -203,6 +212,7 @@ type PartReleasedRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedFindOptions) (*types.PartReleased, error)
 	FindMany(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedFindOptions) ([]*types.PartReleased, int, error)
 	FindPage(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedPageOptions) (*PartReleasedPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.PartReleased, error)
 }
 
 // ReadOnlyRecipeRepositoryInterface is the reads of RecipeRepositoryInterface (D150).
@@ -212,6 +222,7 @@ type ReadOnlyRecipeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeFilter, opts *RecipeFindOptions) (*types.Recipe, error)
 	FindMany(ctx context.Context, filter *RecipeFilter, opts *RecipeFindOptions) ([]*types.Recipe, int, error)
 	FindPage(ctx context.Context, filter *RecipeFilter, opts *RecipePageOptions) (*RecipePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Recipe, error)
 }
 
 // RecipeRepositoryInterface defines the contract for Recipe data access.
@@ -221,6 +232,7 @@ type RecipeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeFilter, opts *RecipeFindOptions) (*types.Recipe, error)
 	FindMany(ctx context.Context, filter *RecipeFilter, opts *RecipeFindOptions) ([]*types.Recipe, int, error)
 	FindPage(ctx context.Context, filter *RecipeFilter, opts *RecipePageOptions) (*RecipePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Recipe, error)
 	CreateOne(ctx context.Context, input *types.Recipe) (*types.Recipe, error)
 	CreateMany(ctx context.Context, inputs []*types.Recipe) ([]*types.Recipe, error)
 	UpsertOne(ctx context.Context, input *types.Recipe, on RecipeUniqueKey, update *RecipeUpdate) (*types.Recipe, error)
@@ -239,6 +251,7 @@ type ReadOnlyRecipeCommitRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitFindOptions) (*types.RecipeCommit, error)
 	FindMany(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitFindOptions) ([]*types.RecipeCommit, int, error)
 	FindPage(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitPageOptions) (*RecipeCommitPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeCommit, error)
 }
 
 // RecipeCommitRepositoryInterface defines the contract for RecipeCommit data access.
@@ -248,6 +261,7 @@ type RecipeCommitRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitFindOptions) (*types.RecipeCommit, error)
 	FindMany(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitFindOptions) ([]*types.RecipeCommit, int, error)
 	FindPage(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitPageOptions) (*RecipeCommitPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeCommit, error)
 	CreateOne(ctx context.Context, input *types.RecipeCommit) (*types.RecipeCommit, error)
 	CreateMany(ctx context.Context, inputs []*types.RecipeCommit) ([]*types.RecipeCommit, error)
 	UpsertOne(ctx context.Context, input *types.RecipeCommit, on RecipeCommitUniqueKey, update *RecipeCommitUpdate) (*types.RecipeCommit, error)
@@ -266,6 +280,7 @@ type ReadOnlyRecipePatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchFindOptions) (*types.RecipePatch, error)
 	FindMany(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchFindOptions) ([]*types.RecipePatch, int, error)
 	FindPage(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchPageOptions) (*RecipePatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipePatch, error)
 }
 
 // RecipePatchRepositoryInterface defines the contract for RecipePatch data access.
@@ -275,6 +290,7 @@ type RecipePatchRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchFindOptions) (*types.RecipePatch, error)
 	FindMany(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchFindOptions) ([]*types.RecipePatch, int, error)
 	FindPage(ctx context.Context, filter *RecipePatchFilter, opts *RecipePatchPageOptions) (*RecipePatchPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipePatch, error)
 	CreateOne(ctx context.Context, input *types.RecipePatch) (*types.RecipePatch, error)
 	CreateMany(ctx context.Context, inputs []*types.RecipePatch) ([]*types.RecipePatch, error)
 	UpsertOne(ctx context.Context, input *types.RecipePatch, on RecipePatchUniqueKey, update *RecipePatchUpdate) (*types.RecipePatch, error)
@@ -302,6 +318,7 @@ type ReadOnlyRecipeRefRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefFindOptions) (*types.RecipeRef, error)
 	FindMany(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefFindOptions) ([]*types.RecipeRef, int, error)
 	FindPage(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefPageOptions) (*RecipeRefPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeRef, error)
 }
 
 // RecipeRefRepositoryInterface defines the contract for RecipeRef data access.
@@ -320,6 +337,7 @@ type RecipeRefRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefFindOptions) (*types.RecipeRef, error)
 	FindMany(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefFindOptions) ([]*types.RecipeRef, int, error)
 	FindPage(ctx context.Context, filter *RecipeRefFilter, opts *RecipeRefPageOptions) (*RecipeRefPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeRef, error)
 	CreateOne(ctx context.Context, input *types.RecipeRef) (*types.RecipeRef, error)
 	CreateMany(ctx context.Context, inputs []*types.RecipeRef) ([]*types.RecipeRef, error)
 	UpsertOne(ctx context.Context, input *types.RecipeRef, on RecipeRefUniqueKey, update *RecipeRefUpdate) (*types.RecipeRef, error)
@@ -348,6 +366,7 @@ type ReadOnlyRecipeReleaseRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleaseFindOptions) (*types.RecipeRelease, error)
 	FindMany(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleaseFindOptions) ([]*types.RecipeRelease, int, error)
 	FindPage(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleasePageOptions) (*RecipeReleasePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeRelease, error)
 }
 
 // RecipeReleaseRepositoryInterface defines the contract for RecipeRelease data access.
@@ -364,6 +383,7 @@ type RecipeReleaseRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleaseFindOptions) (*types.RecipeRelease, error)
 	FindMany(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleaseFindOptions) ([]*types.RecipeRelease, int, error)
 	FindPage(ctx context.Context, filter *RecipeReleaseFilter, opts *RecipeReleasePageOptions) (*RecipeReleasePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeRelease, error)
 	CreateOne(ctx context.Context, input *types.RecipeRelease) (*types.RecipeRelease, error)
 	CreateMany(ctx context.Context, inputs []*types.RecipeRelease) ([]*types.RecipeRelease, error)
 	UpsertOne(ctx context.Context, input *types.RecipeRelease, on RecipeReleaseUniqueKey, update *RecipeReleaseUpdate) (*types.RecipeRelease, error)
@@ -384,6 +404,7 @@ type ReadOnlyRecipeSnapshotEntryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryFindOptions) (*types.RecipeSnapshotEntry, error)
 	FindMany(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryFindOptions) ([]*types.RecipeSnapshotEntry, int, error)
 	FindPage(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryPageOptions) (*RecipeSnapshotEntryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeSnapshotEntry, error)
 }
 
 // RecipeSnapshotEntryRepositoryInterface defines the contract for RecipeSnapshotEntry data access.
@@ -393,6 +414,7 @@ type RecipeSnapshotEntryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryFindOptions) (*types.RecipeSnapshotEntry, error)
 	FindMany(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryFindOptions) ([]*types.RecipeSnapshotEntry, int, error)
 	FindPage(ctx context.Context, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryPageOptions) (*RecipeSnapshotEntryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RecipeSnapshotEntry, error)
 	CreateOne(ctx context.Context, input *types.RecipeSnapshotEntry) (*types.RecipeSnapshotEntry, error)
 	CreateMany(ctx context.Context, inputs []*types.RecipeSnapshotEntry) ([]*types.RecipeSnapshotEntry, error)
 	UpsertOne(ctx context.Context, input *types.RecipeSnapshotEntry, on RecipeSnapshotEntryUniqueKey, update *RecipeSnapshotEntryUpdate) (*types.RecipeSnapshotEntry, error)
@@ -418,6 +440,7 @@ type ReadOnlyStepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 }
 
 // StepRepositoryInterface defines the contract for Step data access.
@@ -436,6 +459,7 @@ type StepRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error)
 	FindMany(ctx context.Context, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, int, error)
 	FindPage(ctx context.Context, filter *StepFilter, opts *StepPageOptions) (*StepPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Step, error)
 	CreateOne(ctx context.Context, input *types.Step) (*types.Step, error)
 	CreateMany(ctx context.Context, inputs []*types.Step) ([]*types.Step, error)
 	UpsertOne(ctx context.Context, input *types.Step, on StepUniqueKey, update *StepUpdate) (*types.Step, error)
@@ -463,6 +487,7 @@ type ReadOnlyTastingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TastingFilter, opts *TastingFindOptions) (*types.Tasting, error)
 	FindMany(ctx context.Context, filter *TastingFilter, opts *TastingFindOptions) ([]*types.Tasting, int, error)
 	FindPage(ctx context.Context, filter *TastingFilter, opts *TastingPageOptions) (*TastingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tasting, error)
 }
 
 // TastingRepositoryInterface defines the contract for Tasting data access.
@@ -479,6 +504,7 @@ type TastingRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TastingFilter, opts *TastingFindOptions) (*types.Tasting, error)
 	FindMany(ctx context.Context, filter *TastingFilter, opts *TastingFindOptions) ([]*types.Tasting, int, error)
 	FindPage(ctx context.Context, filter *TastingFilter, opts *TastingPageOptions) (*TastingPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Tasting, error)
 	CreateOne(ctx context.Context, input *types.Tasting) (*types.Tasting, error)
 	CreateMany(ctx context.Context, inputs []*types.Tasting) ([]*types.Tasting, error)
 	UpsertOne(ctx context.Context, input *types.Tasting, on TastingUniqueKey, update *TastingUpdate) (*types.Tasting, error)
@@ -506,6 +532,7 @@ type ReadOnlyUtensilRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UtensilFilter, opts *UtensilFindOptions) (*types.Utensil, error)
 	FindMany(ctx context.Context, filter *UtensilFilter, opts *UtensilFindOptions) ([]*types.Utensil, int, error)
 	FindPage(ctx context.Context, filter *UtensilFilter, opts *UtensilPageOptions) (*UtensilPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Utensil, error)
 }
 
 // UtensilRepositoryInterface defines the contract for Utensil data access.
@@ -522,6 +549,7 @@ type UtensilRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UtensilFilter, opts *UtensilFindOptions) (*types.Utensil, error)
 	FindMany(ctx context.Context, filter *UtensilFilter, opts *UtensilFindOptions) ([]*types.Utensil, int, error)
 	FindPage(ctx context.Context, filter *UtensilFilter, opts *UtensilPageOptions) (*UtensilPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Utensil, error)
 	CreateOne(ctx context.Context, input *types.Utensil) (*types.Utensil, error)
 	CreateMany(ctx context.Context, inputs []*types.Utensil) ([]*types.Utensil, error)
 	UpsertOne(ctx context.Context, input *types.Utensil, on UtensilUniqueKey, update *UtensilUpdate) (*types.Utensil, error)
@@ -873,6 +901,10 @@ func (r *NoOpCoverRepository) FindPage(_ context.Context, _ *CoverFilter, _ *Cov
 	return &CoverPage{Rows: []*types.Cover{}}, nil
 }
 
+func (r *NoOpCoverRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Cover, error) {
+	return []*types.Cover{}, nil
+}
+
 func (r *NoOpCoverRepository) CreateOne(_ context.Context, input *types.Cover) (*types.Cover, error) {
 	return input, nil
 }
@@ -999,6 +1031,10 @@ func (r *NoOpIngredientRepository) FindPage(_ context.Context, _ *IngredientFilt
 	return &IngredientPage{Rows: []*types.Ingredient{}}, nil
 }
 
+func (r *NoOpIngredientRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Ingredient, error) {
+	return []*types.Ingredient{}, nil
+}
+
 func (r *NoOpIngredientRepository) CreateOne(_ context.Context, input *types.Ingredient) (*types.Ingredient, error) {
 	return input, nil
 }
@@ -1115,6 +1151,10 @@ func (r *NoOpNoteRepository) FindMany(_ context.Context, _ *NoteFilter, _ *NoteF
 
 func (r *NoOpNoteRepository) FindPage(_ context.Context, _ *NoteFilter, _ *NotePageOptions) (*NotePage, error) {
 	return &NotePage{Rows: []*types.Note{}}, nil
+}
+
+func (r *NoOpNoteRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Note, error) {
+	return []*types.Note{}, nil
 }
 
 func (r *NoOpNoteRepository) CreateOne(_ context.Context, input *types.Note) (*types.Note, error) {
@@ -1235,6 +1275,10 @@ func (r *NoOpPartRepository) FindPage(_ context.Context, _ *PartFilter, _ *PartP
 	return &PartPage{Rows: []*types.Part{}}, nil
 }
 
+func (r *NoOpPartRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Part, error) {
+	return []*types.Part{}, nil
+}
+
 func (r *NoOpPartRepository) CreateOne(_ context.Context, input *types.Part) (*types.Part, error) {
 	return input, nil
 }
@@ -1326,6 +1370,10 @@ func (r *NoOpPartReleasedRepository) FindPage(_ context.Context, _ *PartReleased
 	return &PartReleasedPage{Rows: []*types.PartReleased{}}, nil
 }
 
+func (r *NoOpPartReleasedRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.PartReleased, error) {
+	return []*types.PartReleased{}, nil
+}
+
 func (db *NoOpDatabase) GetRecipeRepository() RecipeRepositoryInterface {
 	return db.Recipe
 }
@@ -1363,6 +1411,10 @@ func (r *NoOpRecipeRepository) FindMany(_ context.Context, _ *RecipeFilter, _ *R
 
 func (r *NoOpRecipeRepository) FindPage(_ context.Context, _ *RecipeFilter, _ *RecipePageOptions) (*RecipePage, error) {
 	return &RecipePage{Rows: []*types.Recipe{}}, nil
+}
+
+func (r *NoOpRecipeRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Recipe, error) {
+	return []*types.Recipe{}, nil
 }
 
 func (r *NoOpRecipeRepository) CreateOne(_ context.Context, input *types.Recipe) (*types.Recipe, error) {
@@ -1447,6 +1499,10 @@ func (r *NoOpRecipeCommitRepository) FindPage(_ context.Context, _ *RecipeCommit
 	return &RecipeCommitPage{Rows: []*types.RecipeCommit{}}, nil
 }
 
+func (r *NoOpRecipeCommitRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RecipeCommit, error) {
+	return []*types.RecipeCommit{}, nil
+}
+
 func (r *NoOpRecipeCommitRepository) CreateOne(_ context.Context, input *types.RecipeCommit) (*types.RecipeCommit, error) {
 	return input, nil
 }
@@ -1527,6 +1583,10 @@ func (r *NoOpRecipePatchRepository) FindMany(_ context.Context, _ *RecipePatchFi
 
 func (r *NoOpRecipePatchRepository) FindPage(_ context.Context, _ *RecipePatchFilter, _ *RecipePatchPageOptions) (*RecipePatchPage, error) {
 	return &RecipePatchPage{Rows: []*types.RecipePatch{}}, nil
+}
+
+func (r *NoOpRecipePatchRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RecipePatch, error) {
+	return []*types.RecipePatch{}, nil
 }
 
 func (r *NoOpRecipePatchRepository) CreateOne(_ context.Context, input *types.RecipePatch) (*types.RecipePatch, error) {
@@ -1645,6 +1705,10 @@ func (r *NoOpRecipeRefRepository) FindMany(_ context.Context, _ *RecipeRefFilter
 
 func (r *NoOpRecipeRefRepository) FindPage(_ context.Context, _ *RecipeRefFilter, _ *RecipeRefPageOptions) (*RecipeRefPage, error) {
 	return &RecipeRefPage{Rows: []*types.RecipeRef{}}, nil
+}
+
+func (r *NoOpRecipeRefRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RecipeRef, error) {
+	return []*types.RecipeRef{}, nil
 }
 
 func (r *NoOpRecipeRefRepository) CreateOne(_ context.Context, input *types.RecipeRef) (*types.RecipeRef, error) {
@@ -1769,6 +1833,10 @@ func (r *NoOpRecipeReleaseRepository) FindPage(_ context.Context, _ *RecipeRelea
 	return &RecipeReleasePage{Rows: []*types.RecipeRelease{}}, nil
 }
 
+func (r *NoOpRecipeReleaseRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RecipeRelease, error) {
+	return []*types.RecipeRelease{}, nil
+}
+
 func (r *NoOpRecipeReleaseRepository) CreateOne(_ context.Context, input *types.RecipeRelease) (*types.RecipeRelease, error) {
 	return input, nil
 }
@@ -1857,6 +1925,10 @@ func (r *NoOpRecipeSnapshotEntryRepository) FindMany(_ context.Context, _ *Recip
 
 func (r *NoOpRecipeSnapshotEntryRepository) FindPage(_ context.Context, _ *RecipeSnapshotEntryFilter, _ *RecipeSnapshotEntryPageOptions) (*RecipeSnapshotEntryPage, error) {
 	return &RecipeSnapshotEntryPage{Rows: []*types.RecipeSnapshotEntry{}}, nil
+}
+
+func (r *NoOpRecipeSnapshotEntryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RecipeSnapshotEntry, error) {
+	return []*types.RecipeSnapshotEntry{}, nil
 }
 
 func (r *NoOpRecipeSnapshotEntryRepository) CreateOne(_ context.Context, input *types.RecipeSnapshotEntry) (*types.RecipeSnapshotEntry, error) {
@@ -1977,6 +2049,10 @@ func (r *NoOpStepRepository) FindPage(_ context.Context, _ *StepFilter, _ *StepP
 	return &StepPage{Rows: []*types.Step{}}, nil
 }
 
+func (r *NoOpStepRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Step, error) {
+	return []*types.Step{}, nil
+}
+
 func (r *NoOpStepRepository) CreateOne(_ context.Context, input *types.Step) (*types.Step, error) {
 	return input, nil
 }
@@ -2095,6 +2171,10 @@ func (r *NoOpTastingRepository) FindPage(_ context.Context, _ *TastingFilter, _ 
 	return &TastingPage{Rows: []*types.Tasting{}}, nil
 }
 
+func (r *NoOpTastingRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Tasting, error) {
+	return []*types.Tasting{}, nil
+}
+
 func (r *NoOpTastingRepository) CreateOne(_ context.Context, input *types.Tasting) (*types.Tasting, error) {
 	return input, nil
 }
@@ -2211,6 +2291,10 @@ func (r *NoOpUtensilRepository) FindMany(_ context.Context, _ *UtensilFilter, _ 
 
 func (r *NoOpUtensilRepository) FindPage(_ context.Context, _ *UtensilFilter, _ *UtensilPageOptions) (*UtensilPage, error) {
 	return &UtensilPage{Rows: []*types.Utensil{}}, nil
+}
+
+func (r *NoOpUtensilRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Utensil, error) {
+	return []*types.Utensil{}, nil
 }
 
 func (r *NoOpUtensilRepository) CreateOne(_ context.Context, input *types.Utensil) (*types.Utensil, error) {

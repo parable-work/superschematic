@@ -710,6 +710,25 @@ func (r *OrderSQLiteRepository) FindPage(ctx context.Context, filter *OrderFilte
 	return page, nil
 }
 
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Order. Callers must select OrderSQL.Columns in
+// order; the SQL is run verbatim without appending automatic @audience or
+// soft-delete predicates.
+func (r *OrderSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Order, error) {
+	records, err := orderSQLite.query(ctx, r.q(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Order rows: %w", err)
+	}
+	rows, err := r.decode(ctx, records, OrderFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []*types.Order{}, nil
+	}
+	return rows, nil
+}
+
 // stampCreate sets the audit fields of who wrote input, as the Postgres
 // repository's CreateOne does.
 func (r *OrderSQLiteRepository) stampCreate(ctx context.Context, input *types.Order) error {
@@ -819,20 +838,181 @@ func (r *OrderSQLiteRepository) DeleteOne(ctx context.Context, id types.Identity
 	})
 }
 
-// UpsertOne is refused on SQLite: an upsert of a table that composes
-// behaviors runs on Postgres alone (D116).
-func (r *OrderSQLiteRepository) UpsertOne(context.Context, *OrderCreate, OrderUniqueKey, *OrderUpdate) (*types.Order, error) {
-	return nil, sqliteRefused("Order", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOne inserts input, or, when a row already holds its value of the
+// unique key on, applies update to that row through the behaviors' core on
+// SQLite (D103, D104, D116).
+func (r *OrderSQLiteRepository) UpsertOne(ctx context.Context, input *OrderCreate, on OrderUniqueKey, update *OrderUpdate) (*types.Order, error) {
+	result, err := r.UpsertOneResult(ctx, input, on, update, nil)
+	if err != nil {
+		return nil, err
+	}
+	return result.Row, nil
 }
 
-// UpsertOneResult is refused on SQLite, as UpsertOne is.
-func (r *OrderSQLiteRepository) UpsertOneResult(context.Context, *OrderCreate, OrderUniqueKey, *OrderUpdate, *UpsertOptions) (UpsertResult[*types.Order], error) {
-	return UpsertResult[*types.Order]{}, sqliteRefused("Order", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertOneResult is UpsertOne, and what it did with the row: inserted it,
+// updated the row that held the key through the behaviors' core, or left it
+// unchanged (D89, D104, D116).
+func (r *OrderSQLiteRepository) UpsertOneResult(ctx context.Context, input *OrderCreate, on OrderUniqueKey, update *OrderUpdate, opts *UpsertOptions) (UpsertResult[*types.Order], error) {
+	var none UpsertResult[*types.Order]
+	key, ok := orderSQLiteUniqueKeys[on]
+	if !ok {
+		return none, fmt.Errorf("orm: Order has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	if update == nil {
+		update = &OrderUpdate{}
+	}
+	var out UpsertResult[*types.Order]
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, update, opts.OnlyIfChanged)
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return out, nil
 }
 
-// UpsertMany is refused on SQLite, as UpsertOne is.
-func (r *OrderSQLiteRepository) UpsertMany(context.Context, []*OrderCreate, OrderUniqueKey, OrderFields, *UpsertOptions) ([]UpsertResult[*types.Order], error) {
-	return nil, sqliteRefused("Order", "composes behaviors, whose upserts run on Postgres alone")
+// UpsertMany runs each input through the behavior prepare-insert / core-update
+// loop inside one SQLite transaction (D89, D104, D116). A refusal or not-found
+// on any input rolls back the entire transaction.
+func (r *OrderSQLiteRepository) UpsertMany(ctx context.Context, inputs []*OrderCreate, on OrderUniqueKey, update OrderFields, opts *UpsertOptions) ([]UpsertResult[*types.Order], error) {
+	key, ok := orderSQLiteUniqueKeys[on]
+	if !ok {
+		return nil, fmt.Errorf("orm: Order has no unique key %q", string(on))
+	}
+	if opts == nil {
+		opts = &UpsertOptions{}
+	}
+	if update.Id {
+		return nil, fmt.Errorf("orm: UpsertMany of Order sets the fields an update sets, not id")
+	}
+	if update.Version {
+		return nil, fmt.Errorf("orm: UpsertMany of Order sets the fields an update sets, not _version")
+	}
+	if update.Status {
+		return nil, fmt.Errorf("orm: UpsertMany of Order sets the fields an update sets, not %q, which behavior Workflow on status owns (D103): only its operations change it", "status")
+	}
+	if update.StatusEnteredAt {
+		return nil, fmt.Errorf("orm: UpsertMany of Order sets the fields an update sets, not %q, which behavior Workflow on status owns (D103): only its operations change it", "statusEnteredAt")
+	}
+	if _, err := upsertBatch("Order", opts.Batch, 6552); err != nil {
+		return nil, err
+	}
+	out := make([]UpsertResult[*types.Order], 0, len(inputs))
+	if len(inputs) == 0 {
+		return out, nil
+	}
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		pg := r.pg()
+		for _, input := range inputs {
+			perRow := pg.upsertUpdate(input.row(), update)
+			res, err := r.behaviorUpsertOneTx(ctx, tx, input, on, key, perRow, opts.OnlyIfChanged)
+			if err != nil {
+				return err
+			}
+			out = append(out, res)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// behaviorUpsertOneTx executes a single behavior-table upsert inside tx:
+// prepares owned fields via rules.PrepareCreate, probes the unique key,
+// inserts when absent, or updates through UpdateOne (rules.RunUpdate) when a
+// live row already holds the key.
+func (r *OrderSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input *OrderCreate, on OrderUniqueKey, key sqliteUniqueKey, update *OrderUpdate, onlyIfChanged bool) (UpsertResult[*types.Order], error) {
+	var none UpsertResult[*types.Order]
+	pg := r.pg()
+	row := input.row()
+	if err := r.stampCreate(ctx, row); err != nil {
+		return none, err
+	}
+	owned, err := rules.PrepareCreate(ctx, sqliteRulesHost(tx), "Order", pg.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: pg.createKey(row)})
+	if err != nil {
+		return none, err
+	}
+	if err := pg.applyPreparedOwned(row, owned); err != nil {
+		return none, err
+	}
+	record, err := sqliteMembersOf(row)
+	if err != nil {
+		return none, fmt.Errorf("upsert Order: %w", err)
+	}
+	columns, values, err := orderSQLite.cellsOf(record)
+	if err != nil {
+		return none, err
+	}
+	heldRec, err := orderSQLite.held(ctx, tx, key, columns, values)
+	if err != nil {
+		return none, err
+	}
+	in := &OrderSQLiteRepository{db: r.db, tx: tx}
+	if heldRec != nil {
+		if orderSQLite.softDelete && !sqliteIsNull(heldRec["deletedAt"]) {
+			return none, fmt.Errorf("the Order row that holds the key %s is deleted: %w", string(on), ErrNotFound)
+		}
+		heldRows, err := in.decode(ctx, []sqliteRecord{heldRec}, OrderFields{}, false)
+		if err != nil {
+			return none, err
+		}
+		held := heldRows[0]
+		var setArgs []any
+		sets, _, _, err := in.sets(update, &setArgs)
+		if err != nil {
+			return none, err
+		}
+		if len(sets) == 0 {
+			return UpsertResult[*types.Order]{Row: held, Status: UpsertUnchanged}, nil
+		}
+		id := *held.Id
+		if onlyIfChanged {
+			keyArg, err := orderSQLite.keyArg(id)
+			if err != nil {
+				return none, err
+			}
+			cmpArgs := []any{keyArg}
+			_, compare, next, err := in.sets(update, &cmpArgs)
+			if err != nil {
+				return none, err
+			}
+			if len(compare) == 0 {
+				return UpsertResult[*types.Order]{Row: held, Status: UpsertUnchanged}, nil
+			}
+			checkQuery := orderSQLite.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
+			changedRows, err := orderSQLite.query(ctx, tx, checkQuery, cmpArgs...)
+			if err != nil {
+				return none, err
+			}
+			if len(changedRows) == 0 {
+				return UpsertResult[*types.Order]{Row: held, Status: UpsertUnchanged}, nil
+			}
+		}
+		updated, err := in.UpdateOne(ctx, id, update)
+		if err != nil {
+			return none, err
+		}
+		return UpsertResult[*types.Order]{Row: updated, Status: UpsertUpdated}, nil
+	}
+	written, err := orderSQLite.insert(ctx, tx, record)
+	if err != nil {
+		return none, err
+	}
+	inserted, err := in.decode(ctx, []sqliteRecord{written}, OrderFields{}, false)
+	if err != nil {
+		return none, err
+	}
+	return UpsertResult[*types.Order]{Row: inserted[0], Status: UpsertInserted}, nil
 }
 
 // Status returns the operations of Order's status on SQLite.

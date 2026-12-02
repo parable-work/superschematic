@@ -276,31 +276,40 @@ func (r *ShipmentRepository) upsertInputs(ctx context.Context, inputs []*Shipmen
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := owned["status"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.Status); err != nil {
-				return nil, fmt.Errorf("upsert Shipment: the core's status.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Shipment: the core's status.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.StatusEnteredAt = &value
-		}
-		if value, ok := owned["paymentStatus"]["status"]; ok {
-			if err := json.Unmarshal(value, &row.PaymentStatus); err != nil {
-				return nil, fmt.Errorf("upsert Shipment: the core's paymentStatus.status %s: %w", value, err)
-			}
-		}
-		if at, err := rules.TimeOfMillis(owned["paymentStatus"]["enteredAt"]); err != nil {
-			return nil, fmt.Errorf("upsert Shipment: the core's paymentStatus.enteredAt: %w", err)
-		} else if at != nil {
-			value := types.TemporalDateTime(*at)
-			row.PaymentStatusEnteredAt = &value
+		if err := r.applyPreparedOwned(row, owned); err != nil {
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// applyPreparedOwned sets the fields owned by Shipment's behaviors onto
+// row from the values rules.PrepareCreate returned.
+func (r *ShipmentRepository) applyPreparedOwned(row *types.Shipment, owned rules.Owned) error {
+	if value, ok := owned["status"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.Status); err != nil {
+			return fmt.Errorf("upsert Shipment: the core's status.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["status"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Shipment: the core's status.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.StatusEnteredAt = &value
+	}
+	if value, ok := owned["paymentStatus"]["status"]; ok {
+		if err := json.Unmarshal(value, &row.PaymentStatus); err != nil {
+			return fmt.Errorf("upsert Shipment: the core's paymentStatus.status %s: %w", value, err)
+		}
+	}
+	if at, err := rules.TimeOfMillis(owned["paymentStatus"]["enteredAt"]); err != nil {
+		return fmt.Errorf("upsert Shipment: the core's paymentStatus.enteredAt: %w", err)
+	} else if at != nil {
+		value := types.TemporalDateTime(*at)
+		row.PaymentStatusEnteredAt = &value
+	}
+	return nil
 }
 
 // Allowed fields for Shipment (for validation and ordering)
@@ -323,6 +332,16 @@ var ShipmentQuotedFields = map[string]string{
 	"payment_status":            `payment_status`,
 	"payment_status_entered_at": `payment_status_entered_at`,
 	"_version":                  `_version`,
+}
+
+// ShipmentSQL holds the quoted table name and SELECT column list for
+// raw queries decoded through ShipmentRepository.QueryRows.
+var ShipmentSQL = struct {
+	Table   string
+	Columns string
+}{
+	Table:   `shipment`,
+	Columns: `"id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
 }
 
 // shipmentSortColumns are the columns of Shipment's sort fields, by
@@ -1242,9 +1261,10 @@ func (r *ShipmentRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Shipment, as a write returns
-// it, and, with inserted, the flag an upsert returns after them (D89).
-func (r *ShipmentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Shipment, error) {
+// scanReturned scans a row of every column of Shipment in ShipmentSQL.Columns
+// order, plus any trailing extra scan targets (such as an upsert's _inserted
+// flag or evaluated expression key).
+func (r *ShipmentRepository) scanReturned(row pgx.Row, extra ...any) (*types.Shipment, error) {
 	result := &types.Shipment{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1270,8 +1290,8 @@ func (r *ShipmentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.S
 
 		&result.Version,
 	}
-	if inserted != nil {
-		dest = append(dest, inserted)
+	if len(extra) > 0 {
+		dest = append(dest, extra...)
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -1291,6 +1311,36 @@ func (r *ShipmentRepository) scanReturned(row pgx.Row, inserted *bool) (*types.S
 	// Set relationship IDs from scanned FK values
 
 	return result, nil
+}
+
+// QueryRows runs a raw SELECT query and decodes each returned row into
+// types.Shipment (opening any Encrypted<T> fields as FindMany does).
+// Callers must select ShipmentSQL.Columns in order; the SQL is run
+// verbatim without appending automatic @audience or soft-delete predicates.
+func (r *ShipmentRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Shipment, error) {
+	var rows pgx.Rows
+	var err error
+	if r.tx != nil {
+		rows, err = r.tx.Query(ctx, query, args...)
+	} else {
+		rows, err = r.db.pool.Query(ctx, query, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Shipment rows: %w", err)
+	}
+	defer rows.Close()
+	results := []*types.Shipment{}
+	for rows.Next() {
+		row, err := r.scanReturned(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan Shipment row: %w", err)
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating Shipment rows: %w", err)
+	}
+	return results, nil
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1323,15 +1373,11 @@ func (r *ShipmentRepository) UpsertOne(ctx context.Context, input *ShipmentCreat
 // update of the row the key holds (D104).
 func (r *ShipmentRepository) UpsertOneResult(ctx context.Context, input *ShipmentCreate, on ShipmentUniqueKey, update *ShipmentUpdate, opts *UpsertOptions) (UpsertResult[*types.Shipment], error) {
 	var none UpsertResult[*types.Shipment]
-	key, ok := shipmentUniqueKeys[on]
-	if !ok {
+	if _, ok := shipmentUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Shipment has no unique key %q", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
-	}
-	if opts.OnlyIfChanged && key.rows == "" {
-		return none, upsertExpressionKey("UpsertOneResult", "Shipment", string(on))
 	}
 	if update == nil {
 		update = &ShipmentUpdate{}
@@ -1428,7 +1474,7 @@ func (r *ShipmentRepository) upsertChanged(ctx context.Context, id types.Identit
 		return false, nil
 	}
 	query := `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1528,9 +1574,6 @@ func (r *ShipmentRepository) upsertRow(ctx context.Context, input *types.Shipmen
 	setClauses = []string{key.keep}
 	where := upsertWhere(``, compareCurrent, compareNext, true)
 	if sets {
-		if key.rows == "" {
-			return nil, fmt.Errorf("orm: UpsertOne of Shipment on %s, a unique index over an expression: an upsert of a table that composes behaviors updates the row the key holds through the core (D103), and needs a key over columns to find it; upsert on another key", string(on))
-		}
 		values = values[:inserts]
 		where = upsertWhere(``, nil, nil, true)
 	}
@@ -1604,12 +1647,8 @@ func (r *ShipmentRepository) upsertRow(ctx context.Context, input *types.Shipmen
 // turn; a key over an expression, whose rows the statement's cannot be
 // matched to the inputs by, is refused.
 func (r *ShipmentRepository) UpsertMany(ctx context.Context, inputs []*ShipmentCreate, on ShipmentUniqueKey, update ShipmentFields, opts *UpsertOptions) ([]UpsertResult[*types.Shipment], error) {
-	key, ok := shipmentUniqueKeys[on]
-	if !ok {
+	if _, ok := shipmentUniqueKeys[on]; !ok {
 		return nil, fmt.Errorf("orm: Shipment has no unique key %q", string(on))
-	}
-	if key.rows == "" {
-		return nil, upsertExpressionKey("UpsertMany", "Shipment", string(on))
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
@@ -1886,7 +1925,7 @@ func (r *ShipmentRepository) rowsOfKeys(ctx context.Context, on ShipmentUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Shipment{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows, nil)
+		row, err := r.scanReturned(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1929,7 +1968,7 @@ func (r *ShipmentRepository) heldOfKey(ctx context.Context, on ShipmentUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read, nil)
+	row, err := r.scanReturned(read)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Shipment row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}

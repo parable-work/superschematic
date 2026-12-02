@@ -17,6 +17,7 @@ type ReadOnlyOrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 }
 
 // OrderRepositoryInterface defines the contract for Order data access.
@@ -26,6 +27,7 @@ type OrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 	CreateOne(ctx context.Context, input *OrderCreate) (*types.Order, error)
 	CreateMany(ctx context.Context, inputs []*OrderCreate) ([]*types.Order, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *OrderUpdate) (*types.Order, error)
@@ -43,6 +45,7 @@ type ReadOnlyRefundRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) (*types.Refund, error)
 	FindMany(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) ([]*types.Refund, int, error)
 	FindPage(ctx context.Context, filter *RefundFilter, opts *RefundPageOptions) (*RefundPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Refund, error)
 }
 
 // RefundRepositoryInterface defines the contract for Refund data access.
@@ -52,6 +55,7 @@ type RefundRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) (*types.Refund, error)
 	FindMany(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) ([]*types.Refund, int, error)
 	FindPage(ctx context.Context, filter *RefundFilter, opts *RefundPageOptions) (*RefundPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Refund, error)
 	CreateOne(ctx context.Context, input *RefundCreate) (*types.Refund, error)
 	CreateMany(ctx context.Context, inputs []*RefundCreate) ([]*types.Refund, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *RefundUpdate) (*types.Refund, error)
@@ -252,6 +256,10 @@ func (r *NoOpOrderRepository) FindPage(_ context.Context, _ *OrderFilter, _ *Ord
 	return &OrderPage{Rows: []*types.Order{}}, nil
 }
 
+func (r *NoOpOrderRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Order, error) {
+	return []*types.Order{}, nil
+}
+
 func (r *NoOpOrderRepository) CreateOne(_ context.Context, input *OrderCreate) (*types.Order, error) {
 	return input.row(), nil
 }
@@ -380,6 +388,10 @@ func (r *NoOpRefundRepository) FindMany(_ context.Context, _ *RefundFilter, _ *R
 
 func (r *NoOpRefundRepository) FindPage(_ context.Context, _ *RefundFilter, _ *RefundPageOptions) (*RefundPage, error) {
 	return &RefundPage{Rows: []*types.Refund{}}, nil
+}
+
+func (r *NoOpRefundRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Refund, error) {
+	return []*types.Refund{}, nil
 }
 
 func (r *NoOpRefundRepository) CreateOne(_ context.Context, input *RefundCreate) (*types.Refund, error) {
