@@ -341,13 +341,18 @@ gives back the rest. Its edges are the server's: `cloudflare.drainer-workers`,
 
 Its version holds `QUEUE_WAKES` and, for each other drainer whose queues
 it may write to, `WAKE_<WORKER>`, a service binding to that drainer's
-wake relay (#600): `<worker>.wake-relay.worker`, `.version` and
-`.deployment`, a Worker named as the drainer's with `-wake` after it,
-workers.dev off, which runs the embedded `wake-relay.js` with the
-drainer's Workflow bound as `WORKFLOW`; its version waits for the
-Workflow. A drainer's Worker waits for each relay it binds, and nothing
-of it waits for another drainer's version, so drainers that wake each
-other leave the graph acyclic.
+wake relay (#600, #862): `<worker>.wake-relay.worker`, `.bootstrap`,
+`.version` and `.deployment`, a Worker named as the drainer's with `-wake`
+after it, workers.dev off. Its `.bootstrap` node deploys a frozen
+zero-binding placeholder (`wake-relay-bootstrap.js`, `deploy: true`) in
+infrastructure so waking drainers' versions can bind `WAKE_<WORKER>` on a
+first deploy without Cloudflare error 10145, while `.version` runs the
+embedded `wake-relay.js` with the drainer's Workflow bound as `WORKFLOW`
+(waiting for both `.bootstrap` and the Workflow) and `.deployment` switches
+100% of traffic to it during rollout. A drainer's Worker waits for each
+relay Worker it binds, its version waits for each relay's `.bootstrap`,
+and nothing of it waits for another drainer's version, so drainers that
+wake each other leave the graph acyclic.
 
 | Setting | Type | |
 | --- | --- | --- |

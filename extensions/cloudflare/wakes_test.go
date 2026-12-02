@@ -136,9 +136,26 @@ func TestADrainerWakesAnotherThroughItsRelay(t *testing.T) {
 		if sub := worker.Properties["subdomain"].(map[string]any); sub["enabled"] != false || sub["previewsEnabled"] != false {
 			t.Errorf("%s's relay turns workers.dev on: %v", drainer, sub)
 		}
+		bootstrap := node(t, env, relay+".bootstrap")
+		if bootstrap.Type != cloudflare.TypeWorkerVersion || bootstrap.Phase != ir.PhaseInfrastructure || !slices.Equal(bootstrap.DependsOn, []string{relay + ".worker"}) {
+			t.Errorf("%s's relay bootstrap is %+v, want WorkerVersion in infrastructure waiting on its Worker alone", drainer, bootstrap)
+		}
+		if bootstrap.Properties["deploy"] != true {
+			t.Errorf("%s's relay bootstrap deploy = %v, want true", drainer, bootstrap.Properties["deploy"])
+		}
+		if bootstrap.Properties["mainModule"] != cloudflare.WakeRelayBootstrapModule {
+			t.Errorf("%s's relay bootstrap runs %v, want %s", drainer, bootstrap.Properties["mainModule"], cloudflare.WakeRelayBootstrapModule)
+		}
+		if _, hasBindings := bootstrap.Properties["bindings"]; hasBindings {
+			t.Errorf("%s's relay bootstrap unexpectedly binds %v", drainer, bootstrap.Properties["bindings"])
+		}
+		bootModules := bootstrap.Properties["modules"].([]any)
+		if content, _ := bootModules[0].(map[string]any)["contentBase64"].(string); len(bootModules) != 1 || content != base64.StdEncoding.EncodeToString([]byte(cloudflare.WakeRelayBootstrapScript())) {
+			t.Errorf("%s's relay bootstrap holds modules %v, want the embedded bootstrap script alone", drainer, bootModules)
+		}
 		version := node(t, env, relay+".version")
-		if !slices.Equal(version.DependsOn, []string{relay + ".worker", drainer + ".workflow"}) {
-			t.Errorf("%s's relay version waits for %v, want its Worker and its drainer's Workflow", drainer, version.DependsOn)
+		if !slices.Equal(version.DependsOn, []string{relay + ".bootstrap", relay + ".worker", drainer + ".workflow"}) {
+			t.Errorf("%s's relay version waits for %v, want its bootstrap, its Worker and its drainer's Workflow", drainer, version.DependsOn)
 		}
 		if version.Properties["mainModule"] != cloudflare.WakeRelayModule {
 			t.Errorf("%s's relay runs %v, want %s", drainer, version.Properties["mainModule"], cloudflare.WakeRelayModule)
@@ -157,7 +174,7 @@ func TestADrainerWakesAnotherThroughItsRelay(t *testing.T) {
 		if err := json.Unmarshal([]byte(bindings[ir.QueueWakesVariable]["text"].(string)), &wakes); err != nil {
 			t.Fatalf("%s's QUEUE_WAKES: %v", drainer, err)
 		}
-		var relays []string
+		var relays, bootstraps []string
 		for other, name := range drainers {
 			for _, queue := range queues[other] {
 				got, woken := wakes[queue]
@@ -179,9 +196,13 @@ func TestADrainerWakesAnotherThroughItsRelay(t *testing.T) {
 				t.Errorf("%s binds %s as %v, want a service binding to %s's relay", drainer, name, b, other)
 			}
 			relays = append(relays, other+".wake-relay.worker")
+			bootstraps = append(bootstraps, other+".wake-relay.bootstrap")
 		}
 		if deps := node(t, env, drainer+".worker").DependsOn; !containsAll(deps, relays) {
 			t.Errorf("%s's Worker waits for %v, want the relays %v among them", drainer, deps, relays)
+		}
+		if deps := node(t, env, drainer+".version").DependsOn; !containsAll(deps, bootstraps) {
+			t.Errorf("%s's version waits for %v, want the relay bootstraps %v among them", drainer, deps, bootstraps)
 		}
 		for _, dep := range node(t, env, drainer+".version").DependsOn {
 			if strings.HasSuffix(dep, ".workflow") {
@@ -324,5 +345,352 @@ func TestWakesKeyedByDatabaseAndQueue(t *testing.T) {
 	}
 	if _, bare := wakes["EmbedLineItem"]; bare {
 		t.Errorf("QUEUE_WAKES unexpectedly contains bare EmbedLineItem key: %+v", wakes)
+	}
+}
+
+// assertWakeRelayBootstrapInvariants verifies the #862 graph invariants for an
+// environment:
+//   - the full resource graph is strictly acyclic;
+//   - every WAKE_<WORKER> service binding targets a wake relay whose
+//     infrastructure-phase .bootstrap WorkerVersion deploys (deploy=true) with
+//     no bindings strictly earlier in both DeployOrder and DependsOn than the
+//     waking drainer's WorkerVersion;
+//   - every wake relay has exactly one WorkersDeployment (in rollout), which
+//     routes 100% traffic to wake-relay.js bound to WORKFLOW strictly after
+//     the bootstrap version.
+func assertWakeRelayBootstrapInvariants(t *testing.T, env *ir.ResolvedEnvironment) {
+	t.Helper()
+	byID := map[string]*ir.Resource{}
+	indeg := map[string]int{}
+	dependents := map[string][]string{}
+	for _, res := range env.Resources.Resources {
+		byID[res.ID] = res
+		indeg[res.ID] = 0
+	}
+	for _, res := range env.Resources.Resources {
+		for _, dep := range res.DependsOn {
+			if byID[dep] == nil {
+				t.Fatalf("resource %s depends on missing resource %s", res.ID, dep)
+			}
+			dependents[dep] = append(dependents[dep], res.ID)
+			indeg[res.ID]++
+		}
+	}
+	var queue []string
+	for _, res := range env.Resources.Resources {
+		if indeg[res.ID] == 0 {
+			queue = append(queue, res.ID)
+		}
+	}
+	topoPos := map[string]int{}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		topoPos[id] = len(topoPos)
+		for _, next := range dependents[id] {
+			indeg[next]--
+			if indeg[next] == 0 {
+				queue = append(queue, next)
+			}
+		}
+	}
+	if len(topoPos) != len(env.Resources.Resources) {
+		t.Fatalf("resource graph has a cycle: sorted %d of %d nodes", len(topoPos), len(env.Resources.Resources))
+	}
+	stepIndex := map[string]int{}
+	stepKind := map[string]ir.DeployStepKind{}
+	for i, step := range env.DeployOrder {
+		for _, id := range step.Resources {
+			stepIndex[id] = i
+			stepKind[id] = step.Step
+		}
+	}
+	deploymentsByScript := map[string][]string{}
+	for _, res := range env.Resources.Resources {
+		if res.Type == cloudflare.TypeWorkersDeployment {
+			if out, ok := res.Properties["scriptName"].(ir.Output); ok {
+				deploymentsByScript[out.Resource] = append(deploymentsByScript[out.Resource], res.ID)
+			}
+		}
+	}
+	checkedWakes := 0
+	checkedRelays := map[string]bool{}
+	for _, res := range env.Resources.Resources {
+		if res.Type != cloudflare.TypeWorkerVersion {
+			continue
+		}
+		rawBindings, _ := res.Properties["bindings"].([]any)
+		for _, raw := range rawBindings {
+			b, _ := raw.(map[string]any)
+			name, _ := b["name"].(string)
+			if b["type"] != "service" || !strings.HasPrefix(name, "WAKE_") {
+				continue
+			}
+			checkedWakes++
+			out, ok := b["service"].(ir.Output)
+			if !ok || !strings.HasSuffix(out.Resource, ".wake-relay.worker") || out.Name != "name" {
+				t.Fatalf("%s binding %s targets %v, want <worker>.wake-relay.worker name output", res.ID, name, b["service"])
+			}
+			relay := strings.TrimSuffix(out.Resource, ".worker")
+			bootID := relay + ".bootstrap"
+			boot := byID[bootID]
+			if boot == nil {
+				t.Fatalf("%s binds %s to %s, which has no bootstrap node %s", res.ID, name, out.Resource, bootID)
+			}
+			if boot.Type != cloudflare.TypeWorkerVersion || boot.Phase != ir.PhaseInfrastructure {
+				t.Errorf("%s = (%s, phase %s), want WorkerVersion in infrastructure", bootID, boot.Type, boot.Phase)
+			}
+			if boot.Properties["deploy"] != true {
+				t.Errorf("%s deploy = %v, want true so target script has a live deployment before rollout", bootID, boot.Properties["deploy"])
+			}
+			if wid, _ := boot.Properties["workerId"].(ir.Output); wid != (ir.Output{Resource: out.Resource, Name: "id"}) {
+				t.Errorf("%s workerId = %v, want %s id", bootID, boot.Properties["workerId"], out.Resource)
+			}
+			if _, hasBindings := boot.Properties["bindings"]; hasBindings {
+				t.Errorf("%s must hold no bindings, got %v", bootID, boot.Properties["bindings"])
+			}
+			if stepKind[bootID] != ir.StepInfrastructure {
+				t.Errorf("%s lands in step %q, want %q", bootID, stepKind[bootID], ir.StepInfrastructure)
+			}
+			if stepIndex[bootID] >= stepIndex[res.ID] {
+				t.Errorf("%s (step %d) is not strictly earlier than waking version %s (step %d)", bootID, stepIndex[bootID], res.ID, stepIndex[res.ID])
+			}
+			if !slices.Contains(res.DependsOn, bootID) {
+				t.Errorf("waking version %s does not depend on %s (dependsOn=%v)", res.ID, bootID, res.DependsOn)
+			}
+			if topoPos[bootID] >= topoPos[res.ID] {
+				t.Errorf("%s (topo %d) is not strictly before %s (topo %d)", bootID, topoPos[bootID], res.ID, topoPos[res.ID])
+			}
+			if checkedRelays[relay] {
+				continue
+			}
+			checkedRelays[relay] = true
+			if got := deploymentsByScript[out.Resource]; !slices.Equal(got, []string{relay + ".deployment"}) {
+				t.Errorf("relay %s has WorkersDeployment resources %v, want single %s.deployment", relay, got, relay)
+			}
+			ver := byID[relay+".version"]
+			dep := byID[relay+".deployment"]
+			if ver == nil || dep == nil {
+				t.Fatalf("relay %s missing rollout version or deployment", relay)
+			}
+			if ver.Phase != ir.PhaseRollout || dep.Phase != ir.PhaseRollout {
+				t.Errorf("relay %s rollout nodes have phases (%s, %s), want rollout", relay, ver.Phase, dep.Phase)
+			}
+			if !slices.Contains(ver.DependsOn, bootID) {
+				t.Errorf("%s must depend on %s so real relay replaces bootstrap even in single-pass apply", ver.ID, bootID)
+			}
+			if stepIndex[bootID] >= stepIndex[dep.ID] || topoPos[bootID] >= topoPos[dep.ID] {
+				t.Errorf("%s must precede %s in both step and dependency order", bootID, dep.ID)
+			}
+			versions, _ := dep.Properties["versions"].([]any)
+			if len(versions) != 1 {
+				t.Fatalf("%s versions = %v, want single 100%% entry", dep.ID, versions)
+			}
+			entry := versions[0].(map[string]any)
+			if entry["percentage"] != float64(100) && entry["percentage"] != 100 {
+				t.Errorf("%s percentage = %v, want 100", dep.ID, entry["percentage"])
+			}
+			if vid, _ := entry["versionId"].(ir.Output); vid != (ir.Output{Resource: ver.ID, Name: "id"}) {
+				t.Errorf("%s routes to %v, want %s id", dep.ID, entry["versionId"], ver.ID)
+			}
+		}
+	}
+	if checkedWakes == 0 {
+		t.Fatal("expected at least one relayed WAKE_ service binding to verify")
+	}
+}
+
+// TestWakeRelayBootstrapOrdering (#862): mutually waking drainers (both a
+// 2-drainer pair and a 3-drainer set) resolve to an acyclic graph where every
+// WAKE_<WORKER> service binding targets a wake relay that has an active
+// bootstrap deployment in infrastructure strictly before any waking drainer's
+// WorkerVersion uploads in rollout.
+func TestWakeRelayBootstrapOrdering(t *testing.T) {
+	reg := assemble(t)
+	for name, services := range map[string][]stack.Service{
+		"two mutually waking drainers":   ledgerServices(),
+		"three mutually waking drainers": behaviorLedger(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, errs := resolveOver(t, reg, ledgerStack(), services, "Staging")
+			if errs != nil {
+				t.Fatal(errs)
+			}
+			assertWakeRelayBootstrapInvariants(t, env)
+		})
+	}
+}
+
+// TestWakeRelayAddingAndRemovingDrainer (#862): adding a new drainer to an
+// existing stack with mutually waking drainers deploys the new relay's
+// bootstrap in infrastructure before existing drainers' updated versions bind
+// WAKE_<NEW>, while leaving existing relays' bootstrap/version/deployment nodes
+// untouched; removing a drainer tears down its relay with no dangling
+// references.
+func TestWakeRelayAddingAndRemovingDrainer(t *testing.T) {
+	reg := assemble(t)
+	before, errs := resolveOver(t, reg, ledgerStack(), ledgerServices(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	assertWakeRelayBootstrapInvariants(t, before)
+
+	// Add a third drainer (LineItemTimers) sharing finances-db.
+	afterAdd, errs := resolveOver(t, reg, ledgerStack(), behaviorLedger(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	assertWakeRelayBootstrapInvariants(t, afterAdd)
+
+	const added = "finances-api-line-item-timers"
+	for _, existing := range []string{"finances-api-embed-line-items", "finances-api-sync-plaid-item"} {
+		for _, suffix := range []string{".wake-relay.bootstrap", ".wake-relay.version", ".wake-relay.deployment"} {
+			id := existing + suffix
+			if got, want := mustJSON(t, node(t, afterAdd, id)), mustJSON(t, node(t, before, id)); got != want {
+				t.Errorf("adding %s mutated existing relay node %s:\ngot:  %s\nwant: %s", added, id, got, want)
+			}
+		}
+		if deps := node(t, afterAdd, existing+".version").DependsOn; !slices.Contains(deps, added+".wake-relay.bootstrap") {
+			t.Errorf("existing drainer %s.version depends on %v, want %s.wake-relay.bootstrap", existing, deps, added)
+		}
+		if deps := node(t, afterAdd, existing+".worker").DependsOn; !slices.Contains(deps, added+".wake-relay.worker") {
+			t.Errorf("existing drainer %s.worker depends on %v, want %s.wake-relay.worker", existing, deps, added)
+		}
+	}
+
+	// Remove SyncPlaidItem, leaving EmbedLineItems and LineItemTimers.
+	twoLeft := behaviorLedger()
+	for i := range twoLeft {
+		if twoLeft[i].Name == "finances-api" {
+			twoLeft[i].Workers = slices.DeleteFunc(slices.Clone(twoLeft[i].Workers), func(w ir.Worker) bool {
+				return w.Name == "SyncPlaidItem"
+			})
+		}
+	}
+	afterRemoveOne, errs := resolveOver(t, reg, ledgerStack(), twoLeft, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	assertWakeRelayBootstrapInvariants(t, afterRemoveOne)
+	for _, res := range afterRemoveOne.Resources.Resources {
+		if strings.Contains(res.ID, "sync-plaid-item") {
+			t.Errorf("removed drainer left resource %s", res.ID)
+		}
+		for _, dep := range res.DependsOn {
+			if strings.Contains(dep, "sync-plaid-item") {
+				t.Errorf("resource %s still depends on removed drainer resource %s", res.ID, dep)
+			}
+		}
+	}
+
+	// Remove LineItemTimers too, leaving a single drainer (EmbedLineItems) that
+	// needs no wake relay at all.
+	oneLeft := ledgerServices()
+	for i := range oneLeft {
+		if oneLeft[i].Name == "finances-api" {
+			oneLeft[i].Workers = slices.DeleteFunc(slices.Clone(oneLeft[i].Workers), func(w ir.Worker) bool {
+				return w.Name == "SyncPlaidItem"
+			})
+		}
+	}
+	afterRemoveAllPeers, errs := resolveOver(t, reg, ledgerStack(), oneLeft, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	for _, res := range afterRemoveAllPeers.Resources.Resources {
+		if strings.Contains(res.ID, ".wake-relay.") {
+			t.Errorf("single drainer unexpectedly kept wake relay resource %s", res.ID)
+		}
+	}
+}
+
+// TestWakeRelayBootstrapSteadyStateNoFlap (#862): successive bundle rollouts
+// and drainer setting changes leave every wake relay's .bootstrap, .version,
+// and .deployment nodes completely unchanged, so steady-state deploys never
+// re-deploy the bootstrap placeholder or flap live wake-relay traffic.
+func TestWakeRelayBootstrapSteadyStateNoFlap(t *testing.T) {
+	reg := assemble(t)
+	env, errs := resolveOver(t, reg, ledgerStack(), behaviorLedger(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	bundleFor := func(hexByte string) map[string]stack.Bundle {
+		digest := "sha256:" + strings.Repeat(hexByte, 64)
+		sum := strings.Repeat(hexByte, 64)
+		files := map[string]string{
+			cloudflare.MainModule:      sum,
+			cloudflare.SourceMap:       sum,
+			cloudflare.WasmModule:      sum,
+			cloudflare.RulesWasmModule: sum,
+		}
+		out := map[string]stack.Bundle{}
+		for _, d := range env.Deployables {
+			if d.HasBundle() {
+				out[d.Name] = stack.Bundle{Digest: digest, Files: files}
+			}
+		}
+		return out
+	}
+	roll1, err := stack.PinBundles(env, bundleFor("a"))
+	if err != nil {
+		t.Fatalf("PinBundles roll1: %v", err)
+	}
+	roll2, err := stack.PinBundles(env, bundleFor("b"))
+	if err != nil {
+		t.Fatalf("PinBundles roll2: %v", err)
+	}
+
+	sChanged := ledgerStack()
+	sChanged.Environments[0].Settings = append(sChanged.Environments[0].Settings,
+		&ir.DeployableSettings{
+			Of:     worker("LineItemTimers"),
+			Values: map[string]any{"drainSeconds": float64(15), "cpuMs": float64(60000), "logs": false},
+		},
+	)
+	envChanged, errs := resolveOver(t, reg, sChanged, behaviorLedger(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+
+	for _, drainer := range []string{"finances-api-line-item-timers", "finances-api-sync-plaid-item", "finances-api-embed-line-items"} {
+		for _, suffix := range []string{".wake-relay.bootstrap", ".wake-relay.version", ".wake-relay.deployment"} {
+			id := drainer + suffix
+			r1 := mustJSON(t, node(t, roll1, id))
+			r2 := mustJSON(t, node(t, roll2, id))
+			if r1 != r2 {
+				t.Errorf("%s changed across bundle rollouts (would flap):\nroll1: %s\nroll2: %s", id, r1, r2)
+			}
+			rc := mustJSON(t, node(t, envChanged, id))
+			if r1 != rc {
+				t.Errorf("%s changed when drainer settings changed:\nbase:    %s\nchanged: %s", id, r1, rc)
+			}
+		}
+	}
+}
+
+// TestContainerWorkerWakesDrainerThroughBootstrappedRelay (#862): a worker on
+// cloudflare.container-worker sharing a database with a cloudflare.drainer
+// wakes that drainer through its bootstrapped wake relay, with its version
+// waiting on the relay's infrastructure bootstrap node.
+func TestContainerWorkerWakesDrainerThroughBootstrappedRelay(t *testing.T) {
+	s := ledgerStack()
+	s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+		Of:       worker("SyncPlaidItem"),
+		Platform: cloudflare.ContainerWorker,
+	})
+	env, errs := resolveOver(t, assemble(t), s, ledgerServices(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	assertWakeRelayBootstrapInvariants(t, env)
+	const (
+		cw      = "finances-api-sync-plaid-item"
+		drainer = "finances-api-embed-line-items"
+	)
+	if deps := node(t, env, cw+".version").DependsOn; !slices.Contains(deps, drainer+".wake-relay.bootstrap") {
+		t.Errorf("container worker %s.version depends on %v, want %s.wake-relay.bootstrap", cw, deps, drainer)
+	}
+	if deps := node(t, env, cw+".worker").DependsOn; !slices.Contains(deps, drainer+".wake-relay.worker") {
+		t.Errorf("container worker %s.worker depends on %v, want %s.wake-relay.worker", cw, deps, drainer)
 	}
 }

@@ -3,7 +3,6 @@ package cloudflare
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -174,19 +173,22 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 		}
 	}
 	// A drainer wakes another drainer through the other's wake relay
-	// (#600, wakes.go): a service binding to the relay's Worker, which its
-	// own Worker waits for, so nothing waits for the other's version.
-	relays, err := addWakes(d, version, true)
+	// (#600, #862, wakes.go): a service binding to the relay's Worker, which
+	// its own Worker waits for (destroy ordering), and whose bootstrap
+	// deployment its version waits for (so Cloudflare resolves WAKE_<WORKER>
+	// on first deploy without error 10145), so nothing waits for the other's
+	// version.
+	waits, err := addWakes(d, version, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
 	logs := settingBool(d.Settings, "logs", true)
 	out := registry.Lowered{Resources: workerNodes(d, v, false, logs, version)}
 	// The Worker waits for each Worker its service bindings name, so a
-	// destroy removes it, with its bindings, first (calls.go).
-	deps := append(bindingDependencies(d), relays...)
-	slices.Sort(deps)
-	out.Resources[0].DependsOn = slices.Compact(deps)
+	// destroy removes it, with its bindings, first (calls.go), and its
+	// version waits for each wake relay's bootstrap deployment (#862).
+	out.Resources[0].DependsOn = bindingDependencies(d)
+	waitForWakes(out.Resources, waits)
 	if run.Instances > 0 {
 		// The Workflow a wake creates an instance of, of the class the
 		// deployment's version exports, so it waits for the deployment

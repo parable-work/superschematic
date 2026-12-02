@@ -473,9 +473,40 @@
         },
         "dependsOn": [
           "finances-api-embed-line-items.worker",
+          "finances-api-sync-plaid-item.wake-relay.bootstrap",
           "finances-api-sync-plaid-item.wake-relay.worker"
         ],
         "phase": "rollout",
+        "owners": [
+          "finances-api-embed-line-items"
+        ]
+      },
+      {
+        "id": "finances-api-embed-line-items.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "finances-api-embed-line-items.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "finances-api-embed-line-items.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "finances-api-embed-line-items"
         ]
@@ -542,6 +573,7 @@
           }
         },
         "dependsOn": [
+          "finances-api-embed-line-items.wake-relay.bootstrap",
           "finances-api-embed-line-items.wake-relay.worker",
           "finances-api-embed-line-items.workflow"
         ],
@@ -956,10 +988,41 @@
           }
         },
         "dependsOn": [
+          "finances-api-embed-line-items.wake-relay.bootstrap",
           "finances-api-embed-line-items.wake-relay.worker",
           "finances-api-sync-plaid-item.worker"
         ],
         "phase": "rollout",
+        "owners": [
+          "finances-api-sync-plaid-item"
+        ]
+      },
+      {
+        "id": "finances-api-sync-plaid-item.wake-relay.bootstrap",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "compatibilityDate": "2026-09-15",
+          "deploy": true,
+          "mainModule": "wake-relay-bootstrap.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gQm9vdHN0cmFwIHBsYWNlaG9sZGVyIGZvciBhIGRyYWluZXIncyB3YWtlIHJlbGF5ICgjODYyOyB3YWtlcy5nbykuCi8vIERlcGxveWVkIG9uY2UgaW4gaW5mcmFzdHJ1Y3R1cmUgc28gd2FraW5nIGRyYWluZXJzIGNhbiBiaW5kIFdBS0VfPFdPUktFUj4KLy8gYmVmb3JlIHRoZSB3b2tlbiBkcmFpbmVyJ3MgV29ya2Zsb3cgZXhpc3RzOyByZXBsYWNlZCBpbiByb2xsb3V0IGJ5Ci8vIHdha2UtcmVsYXkuanMgYm91bmQgdG8gV09SS0ZMT1cuCgppbXBvcnQgeyBXb3JrZXJFbnRyeXBvaW50IH0gZnJvbSAnY2xvdWRmbGFyZTp3b3JrZXJzJzsKCmV4cG9ydCBkZWZhdWx0IGNsYXNzIFdha2VSZWxheUJvb3RzdHJhcCBleHRlbmRzIFdvcmtlckVudHJ5cG9pbnQgewogIGFzeW5jIGNyZWF0ZSgpIHt9CgogIGFzeW5jIGZldGNoKCkgewogICAgcmV0dXJuIG5ldyBSZXNwb25zZSgnYm9vdHN0cmFwcGluZycsIHsgc3RhdHVzOiA1MDMgfSk7CiAgfQp9Cg==",
+              "contentType": "application/javascript+module",
+              "name": "wake-relay-bootstrap.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "finances-api-sync-plaid-item.wake-relay.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "finances-api-sync-plaid-item.wake-relay.worker"
+        ],
+        "phase": "infrastructure",
         "owners": [
           "finances-api-sync-plaid-item"
         ]
@@ -1026,6 +1089,7 @@
           }
         },
         "dependsOn": [
+          "finances-api-sync-plaid-item.wake-relay.bootstrap",
           "finances-api-sync-plaid-item.wake-relay.worker",
           "finances-api-sync-plaid-item.workflow"
         ],
@@ -1251,9 +1315,11 @@
     {
       "step": "infrastructure",
       "resources": [
+        "finances-api-embed-line-items.wake-relay.bootstrap",
         "finances-api-embed-line-items.wake-relay.worker",
         "finances-api-embed-line-items.worker",
         "finances-api-sync-all-plaid-items.worker",
+        "finances-api-sync-plaid-item.wake-relay.bootstrap",
         "finances-api-sync-plaid-item.wake-relay.worker",
         "finances-api-sync-plaid-item.worker",
         "finances-api.worker"
