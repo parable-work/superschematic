@@ -185,6 +185,15 @@ default that breaks them fails the build. A new order starts `Placed`:
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" from="export abstract class Order extends" to="status: Default" />
 
+The Go, Rust and Python types fill a default wherever the type is decoded:
+in the document itself and in a nested object, a list item and a map value
+that leave the field out. The TypeScript validating parsers,
+`parse<Type>Json`, `parse<Type>JsonNonStrict`, `parse<Type>Yaml` and
+`parse<Type>YamlNonStrict`, fill the same ones before they validate, so a
+nested object that leaves a defaulted field out is not refused as missing
+a required field. `apply<Type>Defaults` does the filling alone: it returns
+a copy of a value with every default filled in, and validates nothing.
+
 A list and a map take one default each, the empty one:
 `Default<T[], '[]'>` and `Default<Record<string, T>, '{}'>`. A payload
 that leaves the key out then reads as an empty list or an empty map in
@@ -444,10 +453,9 @@ declare:
 
 An `@omitEmpty` field is not in the `required` list of the type's OpenAPI
 schema, since a document without it is valid, and the Rust validators do
-not ask for it. The TypeScript validating parse, `parse<Type>Json`, fills
-the defaults of the document's own type and not those of a value nested in
-it, as for every default: read a document whose nested values may leave an
-`@omitEmpty` field out with `parse<Type>FromJSON`.
+not ask for it. The TypeScript validating parse, `parse<Type>Json`, reads
+its absent key as empty in the document and in every value nested in it,
+as it fills every default.
 
 Each rule is `writeNull`, `omitEmpty` or `orderedKeys: true` on the field
 in a JSON or YAML schema. The TypeScript writer (`format --to=ts`) writes

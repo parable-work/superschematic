@@ -99,7 +99,8 @@ function parseMatchingLineRowInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -145,6 +146,16 @@ export function parseMatchingLineRowYaml(input: string | unknown): MatchingLineR
 
 export function parseMatchingLineRowYamlNonStrict(input: string | unknown): MatchingLineRow {
   return parseMatchingLineRowInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a MatchingLineRow with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseMatchingLineRowJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyMatchingLineRowDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

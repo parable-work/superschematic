@@ -113,7 +113,8 @@ function parsePolicyInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -159,6 +160,16 @@ export function parsePolicyYaml(input: string | unknown): Policy {
 
 export function parsePolicyYamlNonStrict(input: string | unknown): Policy {
   return parsePolicyInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Policy with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parsePolicyJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyPolicyDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

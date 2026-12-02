@@ -141,7 +141,8 @@ function parseReviewCommentsFollowsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -187,6 +188,16 @@ export function parseReviewCommentsFollowsYaml(input: string | unknown): ReviewC
 
 export function parseReviewCommentsFollowsYamlNonStrict(input: string | unknown): ReviewCommentsFollows {
   return parseReviewCommentsFollowsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a ReviewCommentsFollows with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseReviewCommentsFollowsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyReviewCommentsFollowsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

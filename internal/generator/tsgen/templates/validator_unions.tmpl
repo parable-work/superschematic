@@ -4,7 +4,7 @@ import type { ValidationResult } from '{{$.Naming.ScalarNpmPackage}}/validation'
 import { ParseError } from './errors';
 import type { {{join .UnionNames ", "}} } from '../types';
 {{- range .UnionMemberImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, parse{{$name}}JsonNonStrict{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, parse{{$name}}JsonNonStrict, apply{{$name}}Defaults{{end}} } from '{{.Module}}';
 {{- end}}
 {{- range .UnionReads.ScalarImports}}
 import { {{join .Names ", "}} } from '{{.Module}}';
@@ -12,11 +12,15 @@ import { {{join .Names ", "}} } from '{{.Module}}';
 
 /**
  * A union member as the union reads it: its parse<Member>FromJSON, which
- * reads the payload into its runtime types, and its
- * parse<Member>JsonNonStrict, which fills its defaults in and checks its
- * rules.
+ * reads the payload into its runtime types, its parse<Member>JsonNonStrict,
+ * which fills its defaults in and checks its rules, and its
+ * apply<Member>Defaults, which returns a copy with its defaults filled in.
  */
-type UnionMember = readonly [parse: (input: unknown) => unknown, check: (input: unknown) => unknown];
+type UnionMember = readonly [
+  parse: (input: unknown) => unknown,
+  check: (input: unknown) => unknown,
+  defaults: (input: unknown) => unknown,
+];
 
 /**
  * The reason every union refusal carries, as the Go and Rust decoders
@@ -256,7 +260,7 @@ function checkUnionMember(member: UnionMember, payload: Record<string, unknown>)
 /** {{.Name}}'s members, in the order READ_UNIONS lists them. */
 const {{.Name}}Members: readonly UnionMember[] = [
 {{- range .Members}}
-  [parse{{.Name}}FromJSON, parse{{.Name}}JsonNonStrict],
+  [parse{{.Name}}FromJSON, parse{{.Name}}JsonNonStrict, apply{{.Name}}Defaults],
 {{- end}}
 ];
 
@@ -311,6 +315,23 @@ export function validate{{.Name}}(value: {{.Name}} | null | undefined): Validati
     const index = pickUnionMember({{jsonString .Name}}, payload);
     return index < 0 ? true : (checkUnionMember({{.Name}}Members[index], payload) ?? true);
   });
+}
+
+/**
+ * Returns a copy of a {{.Name}} with the @default values of the member it is
+ * filled in: the member pickUnionMember picks, by the member's
+ * apply<Member>Defaults. A type's parse<Type>Json fills its union fields
+ * with it, so the value it returns holds the defaults validate{{.Name}}
+ * checked the member with. A value that is not an object, or that no member
+ * reads, is returned as it is.
+ */
+export function apply{{.Name}}Defaults(input: unknown): unknown {
+  const payload = unionPayload(input);
+  if (payload === undefined) {
+    return input;
+  }
+  const index = withPicks(() => pickUnionMember({{jsonString .Name}}, payload));
+  return index < 0 ? input : {{.Name}}Members[index][2](payload);
 }
 
 /**
@@ -371,6 +392,21 @@ export function parse{{.Name}}FromJSONBy(by: unknown, input: unknown): {{.Name}}
     return parse{{.Name}}FromJSON(input);
   }
   return {{.Name}}Members[index][0]({ ...payload }) as {{.Name}};
+}
+
+/**
+ * Returns a copy of a field's {{.Name}} with the @default values of the
+ * member its sibling {{.By}} names, by, filled in by the member's
+ * apply<Member>Defaults. A value by names no member for, or one that is no
+ * object, is returned as it is, for validate{{.Name}}By to refuse.
+ */
+export function apply{{.Name}}DefaultsBy(by: unknown, input: unknown): unknown {
+  const index = {{.Name}}Arms.get(by);
+  const payload = unionPayload(input);
+  if (index === undefined || payload === undefined) {
+    return input;
+  }
+  return {{.Name}}Members[index][2](payload);
 }
 {{- end}}
 {{end -}}

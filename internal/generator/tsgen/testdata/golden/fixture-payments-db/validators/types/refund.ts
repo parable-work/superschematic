@@ -201,7 +201,8 @@ function parseRefundInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -247,6 +248,16 @@ export function parseRefundYaml(input: string | unknown): Refund {
 
 export function parseRefundYamlNonStrict(input: string | unknown): Refund {
   return parseRefundInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Refund with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseRefundJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyRefundDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

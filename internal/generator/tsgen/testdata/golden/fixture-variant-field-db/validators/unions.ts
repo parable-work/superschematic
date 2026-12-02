@@ -3,16 +3,20 @@
 import type { ValidationResult } from 'superscalar/validation';
 import { ParseError } from './errors';
 import type { StepResult } from '../types';
-import { parseReviewResultFromJSON, parseReviewResultJsonNonStrict } from './types/reviewresult';
-import { parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict } from './types/verifyresult';
+import { parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults } from './types/reviewresult';
+import { parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults } from './types/verifyresult';
 
 /**
  * A union member as the union reads it: its parse<Member>FromJSON, which
- * reads the payload into its runtime types, and its
- * parse<Member>JsonNonStrict, which fills its defaults in and checks its
- * rules.
+ * reads the payload into its runtime types, its parse<Member>JsonNonStrict,
+ * which fills its defaults in and checks its rules, and its
+ * apply<Member>Defaults, which returns a copy with its defaults filled in.
  */
-type UnionMember = readonly [parse: (input: unknown) => unknown, check: (input: unknown) => unknown];
+type UnionMember = readonly [
+  parse: (input: unknown) => unknown,
+  check: (input: unknown) => unknown,
+  defaults: (input: unknown) => unknown,
+];
 
 /**
  * The reason every union refusal carries, as the Go and Rust decoders
@@ -280,8 +284,8 @@ function checkUnionMember(member: UnionMember, payload: Record<string, unknown>)
 
 /** StepResult's members, in the order READ_UNIONS lists them. */
 const StepResultMembers: readonly UnionMember[] = [
-  [parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict],
-  [parseReviewResultFromJSON, parseReviewResultJsonNonStrict],
+  [parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults],
+  [parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults],
 ];
 
 /**
@@ -326,6 +330,23 @@ export function validateStepResult(value: StepResult | null | undefined): Valida
     const index = pickUnionMember("StepResult", payload);
     return index < 0 ? true : (checkUnionMember(StepResultMembers[index], payload) ?? true);
   });
+}
+
+/**
+ * Returns a copy of a StepResult with the @default values of the member it is
+ * filled in: the member pickUnionMember picks, by the member's
+ * apply<Member>Defaults. A type's parse<Type>Json fills its union fields
+ * with it, so the value it returns holds the defaults validateStepResult
+ * checked the member with. A value that is not an object, or that no member
+ * reads, is returned as it is.
+ */
+export function applyStepResultDefaults(input: unknown): unknown {
+  const payload = unionPayload(input);
+  if (payload === undefined) {
+    return input;
+  }
+  const index = withPicks(() => pickUnionMember("StepResult", payload));
+  return index < 0 ? input : StepResultMembers[index][2](payload);
 }
 
 /**
@@ -384,4 +405,19 @@ export function parseStepResultFromJSONBy(by: unknown, input: unknown): StepResu
     return parseStepResultFromJSON(input);
   }
   return StepResultMembers[index][0]({ ...payload }) as StepResult;
+}
+
+/**
+ * Returns a copy of a field's StepResult with the @default values of the
+ * member its sibling kind names, by, filled in by the member's
+ * apply<Member>Defaults. A value by names no member for, or one that is no
+ * object, is returned as it is, for validateStepResultBy to refuse.
+ */
+export function applyStepResultDefaultsBy(by: unknown, input: unknown): unknown {
+  const index = StepResultArms.get(by);
+  const payload = unionPayload(input);
+  if (index === undefined || payload === undefined) {
+    return input;
+  }
+  return StepResultMembers[index][2](payload);
 }

@@ -18,7 +18,7 @@ import { validateTemporalDateTimeRequired, validateTemporalDateTime } from '../s
 
 import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscalar/scalars';
 
-import { parseFolderFromJSON, validateFolder } from './folder';
+import { parseFolderFromJSON, validateFolder, applyFolderDefaults } from './folder';
 
 /**
  * Validates a Document object
@@ -196,7 +196,8 @@ function parseDocumentInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["audience"] === undefined || candidate["audience"] === null) {
     candidate["audience"] = "inherit";
@@ -208,6 +209,10 @@ function parseDocumentInput(
 
   if (candidate["effectiveAgents"] === undefined || candidate["effectiveAgents"] === null) {
     candidate["effectiveAgents"] = "followRole";
+  }
+
+  if (candidate["folder"] !== null && candidate["folder"] !== undefined) {
+    candidate["folder"] = applyFolderDefaults(candidate["folder"]);
   }
 
   if (strict) {
@@ -254,6 +259,37 @@ export function parseDocumentYaml(input: string | unknown): Document {
 
 export function parseDocumentYamlNonStrict(input: string | unknown): Document {
   return parseDocumentInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Document with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseDocumentJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyDocumentDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["audience"] === undefined || candidate["audience"] === null) {
+    candidate["audience"] = "inherit";
+  }
+
+  if (candidate["agentAccess"] === undefined || candidate["agentAccess"] === null) {
+    candidate["agentAccess"] = "readOnly";
+  }
+
+  if (candidate["effectiveAgents"] === undefined || candidate["effectiveAgents"] === null) {
+    candidate["effectiveAgents"] = "followRole";
+  }
+
+  if (candidate["folder"] !== null && candidate["folder"] !== undefined) {
+    candidate["folder"] = applyFolderDefaults(candidate["folder"]);
+  }
+
+  return candidate;
 }
 
 /**

@@ -124,7 +124,8 @@ function parseAccountBudgetHoldsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -170,6 +171,16 @@ export function parseAccountBudgetHoldsYaml(input: string | unknown): AccountBud
 
 export function parseAccountBudgetHoldsYamlNonStrict(input: string | unknown): AccountBudgetHolds {
   return parseAccountBudgetHoldsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a AccountBudgetHolds with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseAccountBudgetHoldsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyAccountBudgetHoldsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

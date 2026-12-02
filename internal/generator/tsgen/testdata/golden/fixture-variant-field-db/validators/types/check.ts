@@ -82,7 +82,8 @@ function parseCheckInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -128,6 +129,16 @@ export function parseCheckYaml(input: string | unknown): Check {
 
 export function parseCheckYamlNonStrict(input: string | unknown): Check {
   return parseCheckInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Check with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseCheckJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyCheckDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

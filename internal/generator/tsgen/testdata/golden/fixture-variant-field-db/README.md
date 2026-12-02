@@ -70,7 +70,7 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 
 - `types/` - Pure TypeScript types (no runtime); use `@schemas/fixture-variant-field-db-types/types` for zero-runtime imports
 - `validators/` - Validation functions; use `@schemas/fixture-variant-field-db-types/validators/scalars/<name>` for granular imports
-- `validators/unions.ts` - `parse<Union>FromJSON` for each union: it picks the member as the Go and Rust decoders do (by the discriminator when every member gives it a value, else by the payload's keys, the members' tags and the fields each member requires) and reads it with the member's `parse<Type>FromJSON`; a type's parser reads its union fields with it. `validate<Union>` validates the member it picks by the member's rules, and a type's validator validates its union fields with it
+- `validators/unions.ts` - `parse<Union>FromJSON` for each union: it picks the member as the Go and Rust decoders do (by the discriminator when every member gives it a value, else by the payload's keys, the members' tags and the fields each member requires) and reads it with the member's `parse<Type>FromJSON`; a type's parser reads its union fields with it. `validate<Union>` validates the member it picks by the member's rules, and a type's validator validates its union fields with it. `apply<Union>Defaults` returns a copy of a value with the defaults of the member it picks filled in, and a type's `parse<Type>Json` fills its union fields with it
 - `mask/` - Secret-masking helpers for types with @secret fields
 - `index.ts` - Main export (re-exports all; backward compatible)
 

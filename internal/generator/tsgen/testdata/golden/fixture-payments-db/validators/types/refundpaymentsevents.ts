@@ -141,7 +141,8 @@ function parseRefundPaymentsEventsInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -187,6 +188,16 @@ export function parseRefundPaymentsEventsYaml(input: string | unknown): RefundPa
 
 export function parseRefundPaymentsEventsYamlNonStrict(input: string | unknown): RefundPaymentsEvents {
   return parseRefundPaymentsEventsInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a RefundPaymentsEvents with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseRefundPaymentsEventsJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyRefundPaymentsEventsDefaults(input: unknown): unknown {
+  return input;
 }
 
 /**

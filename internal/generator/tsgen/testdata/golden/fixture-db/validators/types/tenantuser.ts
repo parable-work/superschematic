@@ -18,7 +18,7 @@ import { validateIdentityUUIDRequired, validateIdentityUUID } from '../scalars/i
 
 import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscalar/scalars';
 
-import { parseTenantFromJSON, validateTenant } from './tenant';
+import { parseTenantFromJSON, validateTenant, applyTenantDefaults } from './tenant';
 
 /**
  * Validates a TenantUser object
@@ -150,7 +150,12 @@ function parseTenantUserInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
+
+  if (candidate["tenant"] !== null && candidate["tenant"] !== undefined) {
+    candidate["tenant"] = applyTenantDefaults(candidate["tenant"]);
+  }
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -196,6 +201,25 @@ export function parseTenantUserYaml(input: string | unknown): TenantUser {
 
 export function parseTenantUserYamlNonStrict(input: string | unknown): TenantUser {
   return parseTenantUserInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a TenantUser with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseTenantUserJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyTenantUserDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["tenant"] !== null && candidate["tenant"] !== undefined) {
+    candidate["tenant"] = applyTenantDefaults(candidate["tenant"]);
+  }
+
+  return candidate;
 }
 
 /**

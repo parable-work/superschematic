@@ -106,7 +106,8 @@ function parseParcelInput(
 
   const candidate = parsed as Record<string, unknown>;
 
-  // Apply @default values from the schema for keys absent from the payload.
+  // Apply @default values from the schema for keys absent from the payload,
+  // in the document and in every object nested in it.
 
   if (candidate["version"] === undefined || candidate["version"] === null) {
     candidate["version"] = 0 as GenericInt64;
@@ -156,6 +157,25 @@ export function parseParcelYaml(input: string | unknown): Parcel {
 
 export function parseParcelYamlNonStrict(input: string | unknown): Parcel {
   return parseParcelInput(input, false, 'yaml', (value) => loadYaml(value));
+}
+
+/**
+ * Returns a copy of a Parcel with the schema's @default values filled
+ * in for the keys it leaves out, in the object and in every object nested in
+ * it, as parseParcelJson fills them. A value that is not an object is
+ * returned as it is.
+ */
+export function applyParcelDefaults(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["version"] === undefined || candidate["version"] === null) {
+    candidate["version"] = 0 as GenericInt64;
+  }
+
+  return candidate;
 }
 
 /**
