@@ -1585,9 +1585,9 @@ whose handlers `RegisterRoutes` mounts behind the auth, traffic controls
 and request log of their routes, routes each request to the API that
 registers its method and path, answers `GET /healthz` and `GET /readyz`,
 listens on `$PORT` (8080 when unset), logs JSON, and drains on SIGTERM.
-It closes a connection that was idle for 620 seconds, and states that
-time in the `Keep-Alive` header of each HTTP/1 response, which a generated
-SDK follows
+It keeps an idle connection open until the client closes it, so it states
+no `Keep-Alive`, and a generated SDK keeps an idle connection for 30
+seconds at most either way
 ([Idle connections](/superschematic/guides/client-sdks/#idle-connections)).
 The build refuses two served APIs that register one method and path, a
 manual route included.

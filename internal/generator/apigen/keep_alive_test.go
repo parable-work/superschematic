@@ -53,8 +53,8 @@ func TestTheRoutesStateTheServersIdleTimeout(t *testing.T) {
 	if got := keepAliveOf(t, 60*time.Second, labels, http.StatusOK); got != "timeout=60" {
 		t.Errorf("Keep-Alive = %q on a server with a 60-second idle timeout, want timeout=60", got)
 	}
-	if got := keepAliveOf(t, 620*time.Second, labels, http.StatusOK); got != "timeout=620" {
-		t.Errorf("Keep-Alive = %q on a server with a 620-second idle timeout, want timeout=620", got)
+	if got := keepAliveOf(t, 15*time.Second, labels, http.StatusOK); got != "timeout=15" {
+		t.Errorf("Keep-Alive = %q on a server with a 15-second idle timeout, want timeout=15", got)
 	}
 	if got := keepAliveOf(t, 60*time.Second, "/api/nowhere", http.StatusNotFound); got != "timeout=60" {
 		t.Errorf("Keep-Alive = %q on a 404, want timeout=60", got)

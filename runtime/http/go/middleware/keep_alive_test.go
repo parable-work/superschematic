@@ -36,7 +36,7 @@ func keepAliveOf(t *testing.T, idle, read time.Duration) string {
 
 func TestKeepAliveHintStatesTheServerIdleTimeout(t *testing.T) {
 	assert.Equal(t, "timeout=60", keepAliveOf(t, 60*time.Second, 0))
-	assert.Equal(t, "timeout=620", keepAliveOf(t, 620*time.Second, 5*time.Second))
+	assert.Equal(t, "timeout=300", keepAliveOf(t, 300*time.Second, 5*time.Second))
 }
 
 func TestKeepAliveHintRoundsDownToWholeSeconds(t *testing.T) {

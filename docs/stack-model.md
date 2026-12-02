@@ -1831,17 +1831,15 @@ only what the last build wrote.
 - listens on `$PORT`, 8080 when unset, logs JSON through zap, and on
   SIGTERM or SIGINT stops taking requests and gives those in flight 10
   seconds to finish;
-- closes a connection that was idle for 620 seconds, its `http.Server`'s
-  `IdleTimeout`, and states that time in the `Keep-Alive: timeout=620`
-  header of each HTTP/1 response, through the HTTP runtime's
-  `middleware.KeepAliveHint` around the handler. A generated SDK keeps its
-  idle connection for less, so it writes no request to a connection the
-  server is closing. A load balancer does not read the header, and 620
-  seconds is longer than the 600 a Google Cloud load balancer keeps an idle
-  connection to the server. `RegisterRoutes` adds the same middleware to
-  each API's router, which reads the idle timeout from the server that
-  serves the request, so a `main` of the engineer's own states the value
-  it set.
+- sets no idle timeout on its `http.Server`, so it keeps an idle
+  connection open until the client closes it, and states no `Keep-Alive`.
+  The HTTP runtime's `middleware.KeepAliveHint` is around the handler, and
+  `RegisterRoutes` adds it to each API's router: it states the idle
+  timeout of the server that serves a request in `Keep-Alive: timeout=N`,
+  and nothing for a server without one. So a `main` of the engineer's own
+  that sets `IdleTimeout` on its server states the value it set. A
+  generated SDK keeps an idle connection for 30 seconds at most either
+  way.
 
 An API whose operations have a service clause also takes a service
 authenticator, a `serviceauth.Verifier` over the API's callers field

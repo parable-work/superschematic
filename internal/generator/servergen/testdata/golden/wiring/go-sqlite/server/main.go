@@ -8,11 +8,10 @@
 // settings and the fields its edges derive, one variable per member (section
 // 3.4). It listens on $PORT, 8080 when unset, answers GET /healthz while the
 // process runs and GET /readyz while its databases answer, and on SIGTERM or
-// SIGINT stops taking requests and lets those in flight finish. It closes a
-// connection that was idle for 620 seconds, and states that time in the
-// Keep-Alive header of each HTTP/1 response. When the environment names an
-// OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT), it exports a span per request
-// and per call to another API (D67).
+// SIGINT stops taking requests and lets those in flight finish. It keeps an
+// idle connection open until the client closes it. When the environment
+// names an OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT), it exports a span per
+// request and per call to another API (D67).
 //
 // Each API's implementation is the package at the naming file's
 // [implementation_paths] go template, which the build scaffolded once when
@@ -56,15 +55,6 @@ const (
 
 	// readinessTimeout bounds each check /readyz makes.
 	readinessTimeout = 2 * time.Second
-
-	// idleTimeout is how long the server keeps an idle keep-alive
-	// connection. Each HTTP/1 response states it in Keep-Alive, and a
-	// generated SDK keeps its idle connection for less. A load balancer
-	// does not read the header: it keeps an idle connection to the server
-	// for a time of its own, 600 seconds on Google Cloud. idleTimeout is
-	// longer, so the load balancer closes the connection first, as the SDK
-	// does.
-	idleTimeout = 620 * time.Second
 )
 
 func main() {
@@ -247,9 +237,9 @@ func dispatch(apis []served) http.Handler {
 
 // serve listens on $PORT until ctx ends. Then it lets a second signal end
 // the process, answers /readyz 503, and gives the requests in flight
-// shutdownTimeout to finish. It closes a connection idle for idleTimeout,
-// which KeepAliveHint reads from the server and states on every HTTP/1
-// response, the probes' among them.
+// shutdownTimeout to finish. The server has no idle timeout: it keeps an
+// idle connection open until the client closes it, so KeepAliveHint, which
+// states a server's idle timeout in Keep-Alive, states nothing here.
 func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, draining *atomic.Bool, handler http.Handler) error {
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -259,7 +249,6 @@ func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, dra
 		Addr:              net.JoinHostPort("", port),
 		Handler:           runtimemiddleware.KeepAliveHint(handler),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       idleTimeout,
 	}
 	errc := make(chan error, 1)
 	go func() {

@@ -19,9 +19,10 @@ use crate::runtime::{BinaryStream, MultipartBody, RequestInterceptor, RequestOpt
 /// connection at that moment fails with "error sending request".
 ///
 /// A server states its idle timeout in the `Keep-Alive: timeout=N` header
-/// of an HTTP/1 response, as the generated Go and TypeScript servers do.
-/// The client then keeps an idle connection for half of N, and never longer
-/// than this value ([`HttpClient::pool_idle_timeout`]).
+/// of an HTTP/1 response, as a generated TypeScript server does, and a Go
+/// server whose `http.Server` has one. The client then keeps an idle
+/// connection for half of N, and never longer than this value
+/// ([`HttpClient::pool_idle_timeout`]).
 pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many times a call is sent again after a 429 unless
