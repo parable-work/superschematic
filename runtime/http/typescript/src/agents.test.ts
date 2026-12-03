@@ -1,5 +1,19 @@
 import { describe, expect, test } from 'bun:test';
-import { AgentsError, createAgents, defaultAutonomy, effectiveAutonomy, narrowReaches, narrowTrust, paramsHash, trustOf } from './agents.js';
+import {
+  AgentsError,
+  computeConfirmationMode,
+  createAgents,
+  defaultAutonomy,
+  effectiveAutonomy,
+  narrowReaches,
+  narrowTrust,
+  normalizeConfirmationPolicy,
+  normalizeCoordinatorContext,
+  paramsHash,
+  trustOf,
+  validateCheckoutSpec,
+  type CoordinatorEventEnvelope,
+} from './agents.js';
 import { Injection, SecretValue, runAgentInstance, type CredentialProvider } from './providers/index.js';
 import type { QueueDefinition } from './queue.js';
 
@@ -651,10 +665,14 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     extraDefinitions?: Array<Record<string, unknown>>;
     policies?: Array<Record<string, unknown>>;
     tools?: Record<string, any>;
+    onCoordinatorEvent?: (tx: any, envelope: CoordinatorEventEnvelope) => Promise<void> | void;
+    omitNotifier?: boolean;
   } = {}) {
     let seq = 0;
     const enqueued: Array<{ sql: string; values: unknown[] }> = [];
     const deliveries: Array<Record<string, unknown>> = [];
+    const raisedEvents: Array<Record<string, unknown>> = [];
+    const coordinatorEvents: CoordinatorEventEnvelope[] = [];
     const filedAttachments: Array<Record<string, unknown>> = [];
     const addedReferences: Array<Record<string, unknown>> = [];
     const seenModelTurns: any[] = [];
@@ -702,6 +720,8 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
         _version: 1,
         tools: [
           'message_user',
+          'report_to_coordinator',
+          'propose_approval',
           'request_action',
           'handoff_run',
           'list_attachments',
@@ -859,7 +879,9 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     };
 
     const notifier: any = {
-      async raise() {},
+      async raise(_tx: unknown, input: Record<string, unknown>) {
+        raisedEvents.push(input);
+      },
       async identitiesOf(principal: { kind: string; id: string }) {
         if (principal.id === 'user-alice') {
           return [
@@ -930,8 +952,16 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       orm,
       requests,
       endpoint: 'http://app.test/api/agents',
-      notifier,
+      ...(opts.omitNotifier ? {} : { notifier }),
       providers,
+      ...(opts.onCoordinatorEvent
+        ? {
+            onCoordinatorEvent: async (tx, env) => {
+              coordinatorEvents.push(env);
+              await opts.onCoordinatorEvent!(tx, env);
+            },
+          }
+        : {}),
       ...(bucket ? { bucket, fileProcessor: stubFileProcessor } : {}),
       ...(opts.allowConfirmedInThreadWrites !== undefined ? { allowConfirmedInThreadWrites: opts.allowConfirmedInThreadWrites } : {}),
       ...(opts.disambiguateReply ? { disambiguateReply: opts.disambiguateReply } : {}),
@@ -1020,9 +1050,13 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       agents,
       orm,
       runs,
+      approvals,
+      policies,
       grants,
       enqueued,
       deliveries,
+      raisedEvents,
+      coordinatorEvents,
       filedAttachments,
       addedReferences,
       seenModelTurns,
@@ -1373,5 +1407,764 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     })) as { result: any };
     expect(linked.result.linked).toBe(true);
     expect(h.addedReferences[0]).toMatchObject({ from: { table: 'Record', key: 'rec-1' }, to: { table: 'Message', key: 'msg-1' }, role: 'source' });
+  });
+
+  test('pure WS1/WS2 helpers validate checkout specs, confirmation tiers, and coordinator contexts strictly', () => {
+    // Coordinator context normalization
+    expect(normalizeCoordinatorContext(null)).toBeNull();
+    expect(normalizeCoordinatorContext({ agent: 'coordinator' })).toBeNull();
+    expect(normalizeCoordinatorContext({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' });
+    expect(
+      normalizeCoordinatorContext({
+        sessionId: '  sess-1 ',
+        agent: ' coordinator ',
+        originChannel: ' imessage ',
+        isGroup: true,
+        participants: [
+          { kind: 'user', subject: 'user-alice' },
+          { kind: 'user', subject: 'user-alice' },
+          { kind: 'user', subject: 'user-bob' },
+        ],
+      })
+    ).toEqual({
+      sessionId: 'sess-1',
+      agent: 'coordinator',
+      originChannel: 'imessage',
+      isGroup: true,
+      participants: [
+        { kind: 'user', subject: 'user-alice' },
+        { kind: 'user', subject: 'user-bob' },
+      ],
+    });
+
+    // Confirmation policy normalization
+    expect(normalizeConfirmationPolicy(undefined)).toBeUndefined();
+    expect(
+      normalizeConfirmationPolicy({
+        confirmationMode: 'conversational',
+        maxConversationalAmountCents: 10000,
+        requireRefundable: true,
+        minChannelTrust: 'high',
+      })
+    ).toEqual({
+      confirmationMode: 'conversational',
+      maxConversationalAmountCents: 10000,
+      requireRefundable: true,
+      minChannelTrust: 'high',
+    });
+
+    // Checkout validation
+    const valid = validateCheckoutSpec({
+      merchant: 'AMC Theatres',
+      allowedOrigin: 'https://www.amctheatres.com/',
+      amountCents: 3800,
+      currency: 'USD',
+      refundable: true,
+      description: '2 tickets for The Odyssey Tuesday 2pm',
+      paymentCardRef: 'op://Personal/Card',
+    });
+    expect(valid.allowedOrigin).toBe('https://www.amctheatres.com');
+
+    for (const badOrigin of [
+      'http://www.amctheatres.com',
+      'https://www.amctheatres.com/checkout',
+      'https://www.amctheatres.com?promo=1',
+      'https://user:pass@www.amctheatres.com',
+      'https://www.amctheatres.com#pay',
+      'https://www.amctheatres.com//',
+      'not-a-url',
+    ]) {
+      expect(() => validateCheckoutSpec({ ...valid, allowedOrigin: badOrigin })).toThrow(AgentsError);
+    }
+    expect(() => validateCheckoutSpec({ ...valid, amountCents: 12.5 })).toThrow(AgentsError);
+    expect(() => validateCheckoutSpec({ ...valid, amountCents: -1 })).toThrow(AgentsError);
+    expect(() => validateCheckoutSpec({ ...valid, currency: 'usd' })).toThrow(AgentsError);
+    expect(() => validateCheckoutSpec({ ...valid, refundable: 'yes' })).toThrow(AgentsError);
+
+    // Confirmation tier computation (fail-closed)
+    expect(computeConfirmationMode(undefined, valid)).toBe('ephemeral_link');
+    expect(computeConfirmationMode({ confirmationMode: 'conversational' }, valid)).toBe('ephemeral_link');
+    expect(computeConfirmationMode({ confirmationMode: 'conversational', maxConversationalAmountCents: 3799 }, valid)).toBe('ephemeral_link');
+    expect(computeConfirmationMode({ confirmationMode: 'conversational', maxConversationalAmountCents: 3800 }, valid)).toBe('conversational');
+    expect(
+      computeConfirmationMode(
+        { confirmationMode: 'conversational', maxConversationalAmountCents: 10000, requireRefundable: true },
+        { ...valid, refundable: false }
+      )
+    ).toBe('ephemeral_link');
+    expect(
+      computeConfirmationMode(
+        { confirmationMode: 'conversational', maxConversationalAmountCents: 10000, requireRefundable: false },
+        { ...valid, refundable: false }
+      )
+    ).toBe('conversational');
+  });
+
+  test('WS1: coordinator-owned run routes report_to_coordinator, message_user, request_action, ask-gates, propose_approval, and finish exclusively through onCoordinatorEvent while direct mode stays unchanged', async () => {
+    const txSeen: boolean[] = [];
+    const h = makeHarness({
+      policies: [{ id: 'pol-del', agent: 'agent-assistant', operation: 'delete_record', operationClass: null, mode: 'ask', permission: 'agents.approve' }],
+      onCoordinatorEvent: tx => {
+        txSeen.push(Boolean(tx));
+      },
+    });
+
+    const coordinator = {
+      sessionId: 'session-household-1',
+      agent: 'coordinator',
+      originChannel: 'imessage',
+      isGroup: true,
+      participants: [
+        { kind: 'user' as const, subject: 'user-alice' },
+        { kind: 'user' as const, subject: 'user-bob' },
+      ],
+    };
+
+    // agents.request folds coordinator into input._coordinator so SQL queue columns preserve it.
+    await h.agents.request(h.orm, {
+      agent: 'assistant',
+      trigger: 'principal',
+      requestedBy: { kind: 'user', subject: 'user-alice' },
+      coordinator,
+      input: { task: 'Book tickets' },
+    });
+    const enqueuedValues = h.enqueued.at(-1)!.values;
+    const rawInputVal = enqueuedValues.find(
+      v =>
+        (typeof v === 'string' && v.includes('session-household-1')) ||
+        (v && typeof v === 'object' && (v as Record<string, unknown>)._coordinator !== undefined)
+    );
+    expect(rawInputVal).toBeDefined();
+    const parsedInput = typeof rawInputVal === 'string' ? JSON.parse(rawInputVal) : (rawInputVal as Record<string, unknown>);
+    expect(parsedInput._coordinator).toEqual(coordinator);
+
+    // 1. Coordinator-owned run: zero direct notifier deliveries or raises.
+    const coordRun = await h.seedRun({
+      id: 'run-coord-1',
+      input: { task: 'Book tickets', _coordinator: coordinator },
+    });
+    const coordTools = await h.agents.mcpTools(coordRun.principal);
+    expect((await coordTools.list()).some(t => t.name === 'report_to_coordinator')).toBe(true);
+
+    // report_to_coordinator progress + needs_input
+    const progRes = (await coordTools.call('report_to_coordinator', {
+      kind: 'progress',
+      message: 'Checking showtimes at AMC',
+      stage: 'search',
+    })) as { result: any };
+    expect(progRes.result).toMatchObject({ reported: true, kind: 'progress', sessionId: 'session-household-1', waiting: false });
+
+    const askRes = (await coordTools.call('report_to_coordinator', {
+      kind: 'needs_input',
+      message: 'Do you prefer 2pm or 5pm?',
+      options: ['2pm', '5pm'],
+      followUpAfterSeconds: 300,
+    })) as { result: any };
+    expect(askRes.result).toMatchObject({
+      reported: true,
+      kind: 'needs_input',
+      waiting: true,
+      awaitReply: true,
+      waitingFor: 'reply',
+      replyThreadId: 'session-household-1',
+      followUpAfterSeconds: 300,
+    });
+
+    // message_user routes to coordinator, never deliverDirect
+    const msgRes = (await coordTools.call('message_user', {
+      body: 'Which seats do you want?',
+      expectReply: true,
+    })) as { result: any };
+    expect(msgRes.result).toMatchObject({
+      deliveredTo: 'coordinator',
+      sessionId: 'session-household-1',
+      waiting: true,
+      awaitReply: true,
+      waitingFor: 'reply',
+    });
+
+    // request_action emits needs_action
+    const actRes = (await coordTools.call('request_action', {
+      spec: {
+        context: { reason: 'Enter reward number', title: 'AMC Stubs' },
+        blocks: [{ id: 'member', type: 'text', label: 'Member ID' }],
+      },
+      waitForSubmission: true,
+    })) as { result: any };
+    expect(actRes.result.actionId).toBeTruthy();
+
+    // Ask-gate on delete_record persists approval, auto-creates action, emits needs_approval (zero notifier.raise)
+    const delGate = (await coordTools.call('delete_record', { id: 'rec-1' })) as { problem: any };
+    expect(delGate.problem).toMatchObject({ status: 428, code: 'approval_required' });
+
+    // propose_approval emits needs_approval
+    const propRes = (await coordTools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 3800,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets Tuesday 2pm',
+      },
+    })) as { result: any };
+    expect(propRes.result).toMatchObject({ waiting: true, waitingFor: 'approval', confirmationMode: 'ephemeral_link' });
+    expect(propRes.result.actionId).toBeTruthy();
+
+    // finish/cancel emits failed/completed via onCoordinatorEvent inside tx
+    await h.agents.cancel(coordRun.id, 'done', 'Booked 2 tickets at AMC');
+
+    expect(h.deliveries).toHaveLength(0);
+    expect(h.raisedEvents).toHaveLength(0);
+    expect(txSeen.every(Boolean)).toBe(true);
+    expect(h.coordinatorEvents.map(e => e.event.kind)).toEqual([
+      'progress',
+      'needs_input',
+      'needs_input',
+      'needs_action',
+      'needs_approval',
+      'needs_approval',
+      'completed',
+    ]);
+    // Verify ask-gate needs_approval auto-attached ephemeral action link
+    const gateApprovalEvent = h.coordinatorEvents[4]!.event;
+    expect(gateApprovalEvent.kind).toBe('needs_approval');
+    if (gateApprovalEvent.kind === 'needs_approval') {
+      expect(gateApprovalEvent.operation).toBe('delete_record');
+      expect(gateApprovalEvent.actionId).toBeTruthy();
+      expect(gateApprovalEvent.actionUrl).toContain(`/a/${gateApprovalEvent.actionId}`);
+    }
+    const completedEvent = h.coordinatorEvents[6]!.event;
+    expect(completedEvent).toEqual({ kind: 'completed', summary: 'Booked 2 tickets at AMC', outcome: 'done' });
+
+    // 2. Direct-mode run (no _coordinator): report_to_coordinator absent, message_user uses deliverDirect, ask-gate uses raise.
+    const eventCountBeforeDirect = h.coordinatorEvents.length;
+    const directRun = await h.seedRun({ id: 'run-direct-1' });
+    const directTools = await h.agents.mcpTools(directRun.principal);
+    expect((await directTools.list()).some(t => t.name === 'report_to_coordinator')).toBe(false);
+
+    const directMsg = (await directTools.call('message_user', { body: 'Direct question', expectReply: true })) as { result: any };
+    expect(directMsg.result).toMatchObject({ sent: true, channel: 'chat' });
+    expect(h.deliveries).toHaveLength(1);
+
+    const directGate = (await directTools.call('delete_record', { id: 'rec-1' })) as { problem: any };
+    expect(directGate.problem).toMatchObject({ status: 428, code: 'approval_required' });
+    expect(h.raisedEvents.length).toBeGreaterThanOrEqual(1);
+    expect(h.coordinatorEvents).toHaveLength(eventCountBeforeDirect);
+  });
+
+  test('WS1: respondToRun supports group-safe participant responses, warm/cold/live modes, and atomic rollback on approval failure', async () => {
+    const h = makeHarness({
+      policies: [
+        {
+          id: 'pol-conv',
+          agent: 'agent-assistant',
+          operation: 'propose_approval',
+          operationClass: null,
+          mode: 'ask',
+          permission: 'agents.approve',
+          confirmation: {
+            confirmationMode: 'conversational',
+            maxConversationalAmountCents: 10000,
+            requireRefundable: true,
+            minChannelTrust: 'high',
+          },
+        },
+      ],
+      onCoordinatorEvent: () => {},
+    });
+
+    const coordinator = {
+      sessionId: 'grp-household-42',
+      agent: 'coordinator',
+      originChannel: 'imessage',
+      isGroup: true,
+      participants: [
+        { kind: 'user' as const, subject: 'user-alice' },
+        { kind: 'user' as const, subject: 'user-bob' },
+      ],
+    };
+
+    const run = await h.seedRun({
+      id: 'run-grp-1',
+      status: 'running',
+      requestedBy: 'user-alice',
+      actingFor: 'user-alice',
+      input: { task: 'Plan movie night', _coordinator: coordinator },
+    });
+
+    const bobParticipantOnly = { subject: 'user-bob', kind: 'user' as const, permissions: [] as string[] };
+    const bobApprover = { subject: 'user-bob', kind: 'user' as const, permissions: ['agents.approve'] };
+    const malloryOutsider = { subject: 'user-mallory', kind: 'user' as const, permissions: [] as string[] };
+
+    // Non-participant and agent principals are refused (403).
+    await expect(
+      h.agents.respondToRun(malloryOutsider, run.id, { body: 'Go ahead', channel: 'imessage' })
+    ).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+    await expect(
+      h.agents.respondToRun(run.principal, run.id, { body: 'Self reply', channel: 'imessage' })
+    ).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+
+    // 1. Running run -> steered_live by second participant Bob (without needing agents.approve).
+    const liveRes = await h.agents.respondToRun(bobParticipantOnly, run.id, {
+      body: 'Let us do the 2pm showing',
+      channel: 'imessage',
+      messageId: 'imsg-100',
+    });
+    expect(liveRes).toEqual({ runId: run.id, mode: 'steered_live' });
+    expect(h.enqueued).toHaveLength(0);
+    expect((run.row.input as any)._steering).toHaveLength(1);
+    expect((run.row.input as any)._steering[0]).toMatchObject({
+      from: 'user-bob',
+      fromKind: 'user',
+      channel: 'imessage',
+      messageId: 'imsg-100',
+      message: 'Let us do the 2pm showing',
+    });
+
+    // 2. Warm-held waiting run -> woken_warm (sets wakePending, zero { step: 'start' } enqueue).
+    run.row.status = 'waiting';
+    run.row.instance = 'sandbox-warm-1';
+    (run.row.input as any)._checkpoint = {
+      version: 1,
+      approvalId: '',
+      waitingFor: 'reply',
+      suspended: false,
+      warm: true,
+      warmUntil: new Date(h.nowRef.value.getTime() + 120_000).toISOString(),
+      suspendedAt: h.nowRef.value.toISOString(),
+      sessionEntries: [],
+      pendingToolCalls: [],
+    };
+    const warmRes = await h.agents.respondToRun(bobParticipantOnly, run.id, {
+      body: 'Row G seats',
+      channel: 'imessage',
+    });
+    expect(warmRes).toEqual({ runId: run.id, mode: 'woken_warm' });
+    expect((run.row.input as any)._checkpoint.wakePending).toBe(true);
+    expect(h.enqueued).toHaveLength(0);
+
+    // 3. Cold-suspended waiting run with atomic approval failure -> no steering added, no enqueue!
+    const tools = await h.agents.mcpTools(run.principal);
+    const prop = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 4200,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets for The Odyssey Tuesday 2pm',
+        paymentCardRef: 'op://Household/Sapphire',
+      },
+    })) as { result: { approvalId: string; confirmationMode: string } };
+    expect(prop.result.confirmationMode).toBe('conversational');
+
+    run.row.status = 'waiting';
+    run.row.instance = null;
+    (run.row.input as any)._checkpoint = {
+      version: 1,
+      approvalId: prop.result.approvalId,
+      waitingFor: 'approval',
+      suspended: true,
+      suspendedAt: h.nowRef.value.toISOString(),
+      sessionEntries: [],
+      pendingToolCalls: [],
+    };
+
+    const steeringBeforeFail = ((run.row.input as any)._steering as unknown[]).length;
+    await expect(
+      h.agents.respondToRun(bobApprover, run.id, {
+        body: 'Yes',
+        channel: 'sms',
+        channelTrust: 'standard', // below required minChannelTrust: 'high'
+        approval: { approvalId: prop.result.approvalId, decision: 'approved' },
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'ephemeral_link_required' });
+    expect((run.row.input as any)._steering).toHaveLength(steeringBeforeFail);
+    expect(h.enqueued).toHaveLength(0);
+
+    // 4. Cold-suspended waiting run with valid high-trust confirmation by Bob -> enqueued_cold + approval settled + PaymentAuthorization minted.
+    const coldRes = await h.agents.respondToRun(bobApprover, run.id, {
+      body: 'Yes book the AMC Odyssey tickets',
+      channel: 'imessage',
+      channelTrust: 'high',
+      messageId: 'imsg-101',
+      approval: { approvalId: prop.result.approvalId, decision: 'approved' },
+    });
+    expect(coldRes.mode).toBe('enqueued_cold');
+    expect(coldRes.approvalResult?.decision).toBe('approved');
+    expect(coldRes.approvalResult?.paymentAuthorization).toMatchObject({
+      approvalId: prop.result.approvalId,
+      allowedOrigin: 'https://www.amctheatres.com',
+      maxAmountCents: 4200,
+      currency: 'USD',
+      paymentCardRef: 'op://Household/Sapphire',
+      approvedBy: 'user-bob',
+    });
+    expect(h.enqueued).toHaveLength(1);
+    const settledApproval = await h.approvals.findOne({ id: { eq: prop.result.approvalId } });
+    expect(settledApproval).toMatchObject({ state: 'approved', decidedBy: 'user-bob', decidedVia: 'imessage' });
+    expect((run.row.input as any)._steering.at(-1)).toMatchObject({
+      from: 'user-bob',
+      approvalId: prop.result.approvalId,
+      decision: 'approved',
+    });
+    expect((run.row.input as any)._authorizedPayments).toHaveLength(1);
+  });
+
+  test('WS2: setPolicy enforces moneyMovement ask invariant, persists confirmation tiers, and propose_approval computes conversational vs ephemeral_link tiers', async () => {
+    const h = makeHarness({ onCoordinatorEvent: () => {} });
+    const admin = { subject: 'admin-1', kind: 'user' as const, permissions: ['agents.autonomy'] };
+
+    // moneyMovement and propose_approval can NEVER be set to auto or tell.
+    await expect(
+      h.agents.setPolicy(admin, { operationClass: 'moneyMovement', mode: 'auto' })
+    ).rejects.toMatchObject({ status: 400, code: 'money_asks' });
+    await expect(
+      h.agents.setPolicy(admin, { operation: 'propose_approval', mode: 'tell' })
+    ).rejects.toMatchObject({ status: 400, code: 'money_asks' });
+
+    const coordinator = { sessionId: 'sess-tiers', agent: 'coordinator', originChannel: 'imessage' };
+    const run = await h.seedRun({ id: 'run-tiers', input: { task: 'Checkout test', _coordinator: coordinator } });
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. Without conversational policy -> forces ephemeral_link + auto-creates AgentAction.
+    const noPolRes = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 2500,
+        currency: 'USD',
+        refundable: true,
+        description: '1 ticket',
+      },
+    })) as { result: any };
+    expect(noPolRes.result.confirmationMode).toBe('ephemeral_link');
+    expect(noPolRes.result.actionId).toBeTruthy();
+    expect(noPolRes.result.actionUrl).toBe(`http://app.test/a/${noPolRes.result.actionId}`);
+    const autoAction = await h.agents.actions.get(noPolRes.result.actionId);
+    expect(autoAction?.state).toBe('open');
+    expect(autoAction?.spec.blocks[0]).toMatchObject({ type: 'approval', approvalId: noPolRes.result.approvalId });
+
+    // 2. Configure conversational policy <= $100 refundable.
+    const savedPol = await h.agents.setPolicy(admin, {
+      agent: 'assistant',
+      operation: 'propose_approval',
+      mode: 'ask',
+      confirmation: {
+        confirmationMode: 'conversational',
+        maxConversationalAmountCents: 10000,
+        requireRefundable: true,
+        minChannelTrust: 'high',
+      },
+    });
+    expect(savedPol.confirmation).toEqual({
+      confirmationMode: 'conversational',
+      maxConversationalAmountCents: 10000,
+      requireRefundable: true,
+      minChannelTrust: 'high',
+    });
+
+    // Under cap + refundable -> conversational (no action created).
+    const convRes = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 4500,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets refundable',
+      },
+    })) as { result: any };
+    expect(convRes.result.confirmationMode).toBe('conversational');
+    expect(convRes.result.actionId).toBeUndefined();
+
+    // Over cap -> forced ephemeral_link + auto-created AgentAction.
+    const overCapRes = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'Delta Air Lines',
+        allowedOrigin: 'https://www.delta.com',
+        amountCents: 45000,
+        currency: 'USD',
+        refundable: true,
+        description: 'Round-trip flight',
+      },
+    })) as { result: any };
+    expect(overCapRes.result.confirmationMode).toBe('ephemeral_link');
+    expect(overCapRes.result.actionId).toBeTruthy();
+
+    // Non-refundable under cap -> forced ephemeral_link + auto-created AgentAction.
+    const nonRefRes = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'Ticketmaster',
+        allowedOrigin: 'https://www.ticketmaster.com',
+        amountCents: 4500,
+        currency: 'USD',
+        refundable: false,
+        description: 'Final sale concert pass',
+      },
+    })) as { result: any };
+    expect(nonRefRes.result.confirmationMode).toBe('ephemeral_link');
+    expect(nonRefRes.result.actionId).toBeTruthy();
+
+    // Entered trust run -> always forced ephemeral_link even under cap + refundable.
+    const enteredRun = await h.seedRun({ id: 'run-tiers-entered', trust: 'entered', input: { task: 'Untrusted', _coordinator: coordinator } });
+    const enteredTools = await h.agents.mcpTools(enteredRun.principal);
+    const enteredRes = (await enteredTools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 1500,
+        currency: 'USD',
+        refundable: true,
+        description: 'Matinee ticket',
+      },
+    })) as { result: any };
+    expect(enteredRes.result.confirmationMode).toBe('ephemeral_link');
+    expect(enteredRes.result.actionId).toBeTruthy();
+  });
+
+  test('WS2: confirmApproval enforces principal/RBAC/tier/trust checks, server-side unambiguity gate across concurrent approvals, and PaymentAuthorization minting via both confirmApproval and /a/<id>', async () => {
+    const h = makeHarness({
+      policies: [
+        {
+          id: 'pol-conv',
+          agent: 'agent-assistant',
+          operation: 'propose_approval',
+          operationClass: null,
+          mode: 'ask',
+          permission: 'agents.approve',
+          confirmation: {
+            confirmationMode: 'conversational',
+            maxConversationalAmountCents: 10000,
+            requireRefundable: true,
+            minChannelTrust: 'high',
+          },
+        },
+      ],
+      onCoordinatorEvent: () => {},
+    });
+
+    const coordinator = { sessionId: 'sess-unambig-1', agent: 'coordinator', originChannel: 'imessage' };
+    const runA = await h.seedRun({ id: 'run-a', input: { task: 'Movie tickets', _coordinator: coordinator } });
+    const runB = await h.seedRun({ id: 'run-b', input: { task: 'Museum tickets', _coordinator: coordinator } });
+    const toolsA = await h.agents.mcpTools(runA.principal);
+    const toolsB = await h.agents.mcpTools(runB.principal);
+
+    const alice = { subject: 'user-alice', kind: 'user' as const, permissions: ['agents.approve'] };
+    const noPermUser = { subject: 'user-alice', kind: 'user' as const, permissions: ['records.read'] };
+
+    // Create 2 concurrent conversational approvals in the same coordinator session + 1 ephemeral_link approval.
+    const propA = (await toolsA.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 3800,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets for The Odyssey Tuesday 2pm',
+        paymentCardRef: 'op://Personal/Amex',
+      },
+    })) as { result: { approvalId: string } };
+
+    const propB = (await toolsB.call('propose_approval', {
+      checkout: {
+        merchant: 'MoMA',
+        allowedOrigin: 'https://www.moma.org',
+        amountCents: 5600,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets for Friday evening gallery',
+        paymentCardRef: 'op://Personal/Visa',
+      },
+    })) as { result: { approvalId: string } };
+
+    const propLink = (await toolsA.call('propose_approval', {
+      checkout: {
+        merchant: 'United Airlines',
+        allowedOrigin: 'https://www.united.com',
+        amountCents: 35000,
+        currency: 'USD',
+        refundable: false,
+        description: 'Non-refundable flight',
+      },
+    })) as { result: { approvalId: string; actionId: string; actionUrl: string } };
+
+    // 1. Rejects agent principal (403) and missing agents.approve (403).
+    await expect(
+      h.agents.confirmApproval(runA.principal, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+      })
+    ).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+    await expect(
+      h.agents.confirmApproval(noPermUser, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+      })
+    ).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+
+    // 2. Rejects ephemeral_link approval with 409 ephemeral_link_required + existing actionUrl.
+    let linkErr: AgentsError | undefined;
+    try {
+      await h.agents.confirmApproval(alice, propLink.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+      });
+    } catch (e) {
+      linkErr = e as AgentsError;
+    }
+    expect(linkErr).toBeInstanceOf(AgentsError);
+    expect(linkErr?.status).toBe(409);
+    expect(linkErr?.code).toBe('ephemeral_link_required');
+    expect(linkErr?.details).toEqual({ actionId: propLink.result.actionId, actionUrl: propLink.result.actionUrl });
+
+    // 3. Rejects low channelTrust ('standard' < 'high') with 409 ephemeral_link_required + freshly minted actionUrl.
+    let trustErr: AgentsError | undefined;
+    try {
+      await h.agents.confirmApproval(alice, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'sms',
+        channelTrust: 'standard',
+      });
+    } catch (e) {
+      trustErr = e as AgentsError;
+    }
+    expect(trustErr?.status).toBe(409);
+    expect(trustErr?.code).toBe('ephemeral_link_required');
+    expect(typeof trustErr?.details?.actionUrl).toBe('string');
+
+    // 4. Unambiguity gate with multiple pending approvals on the same session:
+    //    (a) bare confirm without disambiguation -> 409 ambiguous_confirmation + candidates
+    let ambigErr: AgentsError | undefined;
+    try {
+      await h.agents.confirmApproval(alice, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+      });
+    } catch (e) {
+      ambigErr = e as AgentsError;
+    }
+    expect(ambigErr?.status).toBe(409);
+    expect(ambigErr?.code).toBe('ambiguous_confirmation');
+    expect(Array.isArray(ambigErr?.details?.candidates)).toBe(true);
+    expect((ambigErr?.details?.candidates as unknown[]).length).toBe(3);
+
+    //    (b) generic stopword or shared token ("Yes" / "tickets") -> still 409 ambiguous_confirmation
+    await expect(
+      h.agents.confirmApproval(alice, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+        disambiguation: { explicitReference: 'Yes please approve the tickets' },
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'ambiguous_confirmation' });
+
+    //    (c) mismatched inReplyToMessageId -> still 409 ambiguous_confirmation
+    await h.agents.recordApprovalPromptMessage(propA.result.approvalId, 'imsg-prompt-amc');
+    await expect(
+      h.agents.confirmApproval(alice, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+        disambiguation: { inReplyToMessageId: 'imsg-prompt-other' },
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'ambiguous_confirmation' });
+
+    //    (d) exact matching inReplyToMessageId -> succeeds atomically & mints PaymentAuthorization
+    const confirmedA = await h.agents.confirmApproval(alice, propA.result.approvalId, {
+      decision: 'approved',
+      channel: 'imessage',
+      channelTrust: 'high',
+      userMessageId: 'imsg-reply-1',
+      disambiguation: { inReplyToMessageId: 'imsg-prompt-amc' },
+    });
+    expect(confirmedA.decision).toBe('approved');
+    expect(confirmedA.paymentAuthorization).toMatchObject({
+      approvalId: propA.result.approvalId,
+      allowedOrigin: 'https://www.amctheatres.com',
+      maxAmountCents: 3800,
+      currency: 'USD',
+      paymentCardRef: 'op://Personal/Amex',
+      approvedBy: 'user-alice',
+    });
+    expect((runA.row.input as any)._authorizedPayments).toEqual([confirmedA.paymentAuthorization]);
+
+    //    (e) re-confirming already decided approval -> 409 already_decided
+    await expect(
+      h.agents.confirmApproval(alice, propA.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'already_decided' });
+
+    //    (f) distinguishing explicitReference ("MoMA Friday gallery") -> succeeds atomically & mints PaymentAuthorization
+    const confirmedB = await h.agents.confirmApproval(alice, propB.result.approvalId, {
+      decision: 'approved',
+      channel: 'imessage',
+      channelTrust: 'high',
+      disambiguation: { explicitReference: 'MoMA Friday gallery' },
+    });
+    expect(confirmedB.decision).toBe('approved');
+    expect(confirmedB.paymentAuthorization).toMatchObject({
+      approvalId: propB.result.approvalId,
+      allowedOrigin: 'https://www.moma.org',
+      maxAmountCents: 5600,
+      currency: 'USD',
+      paymentCardRef: 'op://Personal/Visa',
+      approvedBy: 'user-alice',
+    });
+    expect((runB.row.input as any)._authorizedPayments).toEqual([confirmedB.paymentAuthorization]);
+
+    // 5. openConfirmationCount > 1 enforces disambiguation even when only 1 DB approval is pending.
+    const propSolo = (await toolsB.call('propose_approval', {
+      checkout: {
+        merchant: 'Blue Bottle',
+        allowedOrigin: 'https://bluebottlecoffee.com',
+        amountCents: 1800,
+        currency: 'USD',
+        refundable: true,
+        description: 'Whole bean coffee',
+      },
+    })) as { result: { approvalId: string } };
+    // Approve propLink via /a/<id>/submit first so only propSolo remains pending in DB, AND verify /a/<id> mints PaymentAuthorization!
+    const actionHandler = h.agents.actionRoutes({
+      authenticate: async () => alice,
+    });
+    const submitLinkRes = await actionHandler(
+      new Request(`http://app.test/a/${propLink.result.actionId}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ values: { approve_checkout: 'approved' } }),
+      })
+    );
+    expect(submitLinkRes?.status).toBe(200);
+    const runAPayments = (runA.row.input as any)._authorizedPayments as Array<{ approvalId: string; allowedOrigin: string; maxAmountCents: number }>;
+    expect(runAPayments.some(p => p.approvalId === propLink.result.approvalId && p.allowedOrigin === 'https://www.united.com' && p.maxAmountCents === 35000)).toBe(true);
+
+    // Now only propSolo is pending in DB, yet openConfirmationCount: 2 still demands disambiguation.
+    await expect(
+      h.agents.confirmApproval(alice, propSolo.result.approvalId, {
+        decision: 'approved',
+        channel: 'imessage',
+        channelTrust: 'high',
+        openConfirmationCount: 2,
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'ambiguous_confirmation' });
+
+    const confirmedSolo = await h.agents.confirmApproval(alice, propSolo.result.approvalId, {
+      decision: 'approved',
+      channel: 'imessage',
+      channelTrust: 'high',
+      openConfirmationCount: 2,
+      disambiguation: { explicitReference: 'Blue Bottle coffee' },
+    });
+    expect(confirmedSolo.decision).toBe('approved');
+    expect(confirmedSolo.paymentAuthorization?.allowedOrigin).toBe('https://bluebottlecoffee.com');
   });
 });

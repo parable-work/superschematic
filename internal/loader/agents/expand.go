@@ -245,6 +245,7 @@ func policyFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("operationClass", "string", "read, internalWrite, messageParty or moneyMovement; null for an operation."),
 		fielddef.Required("mode", "string", "auto, tell or ask. An operation that moves money is ask whatever a row says."),
 		fielddef.Optional("permission", "string", "The permission an approver of an ask holds; agents.approve when null."),
+		fielddef.Optional("confirmation", jsonScalar, "Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }."),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
 		{Keys: []string{"agent"}, Name: "agent"},

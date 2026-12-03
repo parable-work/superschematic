@@ -253,6 +253,177 @@ describe('createInbound', () => {
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]!.values).toContain('sms');
   });
+
+  test('WS1: steerUsers: false (and predicate) routes verified-user DM and group messages directly to userIntake while still steering external party messages', async () => {
+    const makeEnv = () => {
+      const convs: Record<string, unknown>[] = [];
+      const msgs: Record<string, unknown>[] = [];
+      const repo = (name: string, extra: Record<string, unknown>, rows: Record<string, unknown>[]) => ({
+        def: { name, key: 'id', ...extra },
+        findOne: async () => null,
+        findMany: async () => ({ rows }),
+        createOne: async (input: Record<string, unknown>) => {
+          const row = { id: `${name}-${rows.length + 1}`, ...input };
+          rows.push(row);
+          return row;
+        },
+        updateOne: async (id: string, patch: Record<string, unknown>) => {
+          const row = rows.find(r => r.id === id) ?? { id };
+          Object.assign(row, patch);
+          return row;
+        },
+        updateMany: async () => 0,
+      });
+      const sysOrm: Record<string, unknown> = {
+        conversation: repo('Conversation', { conversations: 'conversations' }, convs),
+        message: repo('Message', { conversations: 'messages' }, msgs),
+        identity: repo('ChannelIdentity', { notifier: 'channelIdentities' }, []),
+        grant: repo('AccessGrant', { access: 'grants' }, [
+          { id: 'grant-1', holder: 'party-1', holderKind: 'party', targetType: 'Ticket', targetId: 'ticket-1', revokedAt: null, endsAt: null },
+        ]),
+        customer: repo('Customer', { party: { title: 'name' } }, [{ id: 'party-1', name: 'Ben' }]),
+      };
+      const orm = {
+        ...sysOrm,
+        asSystem: () => sysOrm,
+        transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...sysOrm, asSystem: () => sysOrm }),
+      };
+      return { orm, convs, msgs };
+    };
+
+    const steerCalls: unknown[] = [];
+    const intakeCalls: unknown[] = [];
+    let replyCallCount = 0;
+
+    // 1. steerUsers: false skips steerRun on verified user 1:1 DM AND group chat, while still steering external party messages.
+    const env1 = makeEnv();
+    const inbound = createInbound({
+      orm: env1.orm,
+      runs: {} as never,
+      steerUsers: false,
+      notifier: {
+        resolveSender: async (_kind: string, address: string) => {
+          if (address === '+15550100001') {
+            return [{ id: 'ci-user', kind: 'phone', address: '+15550100001', principalKind: 'user', principal: 'user-alice', trust: 'verified' }];
+          }
+          if (address === '+15550100002') {
+            return [{ id: 'ci-party', kind: 'phone', address: '+15550100002', principalKind: 'party', principal: 'party-1', trust: 'verified' }];
+          }
+          return [];
+        },
+        reply: async (arg: { body: string }) => {
+          replyCallCount++;
+          if (arg.body.startsWith('approve #')) {
+            return { outcome: 'handled', detail: 'approved #1' };
+          }
+          return { outcome: 'unmatched', principal: { kind: 'user', id: 'user-alice' } };
+        },
+      } as never,
+      steerRun: async input => {
+        steerCalls.push(input);
+        return { steered: true, runId: 'run-open-1' };
+      },
+      userIntake: async ctx => {
+        intakeCalls.push(ctx);
+        return { outcome: 'run', detail: 'routed to coordinator' };
+      },
+    });
+
+    // Verified user 1:1 DM -> skips steerRun, invokes userIntake
+    const dmOut = await inbound.receive({
+      channel: 'chat',
+      from: '+15550100001',
+      body: 'What time is dinner?',
+    });
+    expect(dmOut.outcome).toBe('run');
+    expect(steerCalls).toHaveLength(0);
+    expect(intakeCalls).toHaveLength(1);
+    expect(replyCallCount).toBe(1);
+
+    // Verified user group message -> skips steerRun, invokes userIntake
+    const groupOut = await inbound.receive({
+      channel: 'chat',
+      from: '+15550100001',
+      threadId: 'imsg-group-1',
+      isGroup: true,
+      body: 'Book 2 tickets for Tuesday',
+    });
+    expect(groupOut.outcome).toBe('run');
+    expect(steerCalls).toHaveLength(0);
+    expect(intakeCalls).toHaveLength(2);
+
+    // Explicit deterministic notifier.reply command still handled when tryNotifierReplyFirst defaults to true
+    const approveOut = await inbound.receive({
+      channel: 'chat',
+      from: '+15550100001',
+      body: 'approve #1',
+    });
+    expect(approveOut.outcome).toBe('reply');
+    expect(steerCalls).toHaveLength(0);
+    expect(intakeCalls).toHaveLength(2);
+
+    // External party message STILL calls steerRun even though steerUsers is false!
+    const partyOut = await inbound.receive({
+      channel: 'sms',
+      from: '+15550100002',
+      body: 'On my way to the job site',
+    });
+    expect(partyOut.outcome).toBe('steered');
+    expect(steerCalls).toHaveLength(1);
+    expect((steerCalls[0] as { sender: { kind: string; subject: string } }).sender).toMatchObject({
+      kind: 'party',
+      subject: 'party-1',
+    });
+
+    // 2. Per-message steerUsers predicate + tryNotifierReplyFirst: false
+    const env2 = makeEnv();
+    let reply2Count = 0;
+    const steer2Calls: unknown[] = [];
+    const intake2Calls: unknown[] = [];
+    const inbound2 = createInbound({
+      orm: env2.orm,
+      runs: {} as never,
+      steerUsers: msg => msg.channel !== 'chat',
+      tryNotifierReplyFirst: false,
+      notifier: {
+        resolveSender: async () => [
+          { id: 'ci-user', kind: 'phone', address: '+15550100001', principalKind: 'user', principal: 'user-alice', trust: 'verified' },
+        ],
+        reply: async () => {
+          reply2Count++;
+          return { outcome: 'handled', detail: 'should not run' };
+        },
+      } as never,
+      steerRun: async input => {
+        steer2Calls.push(input);
+        return { steered: true, runId: 'run-sms-1' };
+      },
+      userIntake: async ctx => {
+        intake2Calls.push(ctx);
+        return { outcome: 'run', detail: 'coordinator handled directly' };
+      },
+    });
+
+    // On 'chat', steerUsers returns false AND tryNotifierReplyFirst is false -> goes straight to userIntake without calling notifier.reply or steerRun.
+    const chatDirect = await inbound2.receive({
+      channel: 'chat',
+      from: '+15550100001',
+      body: 'approve #1',
+    });
+    expect(chatDirect.outcome).toBe('run');
+    expect(reply2Count).toBe(0);
+    expect(steer2Calls).toHaveLength(0);
+    expect(intake2Calls).toHaveLength(1);
+
+    // On 'sms', steerUsers returns true -> steers the active run.
+    const smsSteered = await inbound2.receive({
+      channel: 'sms',
+      from: '+15550100001',
+      body: 'Yes go ahead',
+    });
+    expect(smsSteered.outcome).toBe('steered');
+    expect(steer2Calls).toHaveLength(1);
+  });
 });
 
 describe('matchInboundAddress', () => {

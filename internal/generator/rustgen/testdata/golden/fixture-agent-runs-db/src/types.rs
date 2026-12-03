@@ -5604,6 +5604,8 @@ pub struct AutonomyPolicy {
     pub mode: String,
     /// The permission an approver of an ask holds; agents.approve when null.
     pub permission: Option<String>,
+    /// Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }.
+    pub confirmation: Option<GenericJSON>,
     pub created_at: TemporalDateTime,
 }
 
@@ -5629,6 +5631,9 @@ impl Serialize for AutonomyPolicy {
         if self.permission.is_some() {
             len += 1;
         }
+        if self.confirmation.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("AutonomyPolicy", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -5646,6 +5651,9 @@ impl Serialize for AutonomyPolicy {
         if let Some(ref value) = self.permission {
             state.serialize_field("permission", value)?;
         }
+        if let Some(ref value) = self.confirmation {
+            state.serialize_field("confirmation", value)?;
+        }
         state.serialize_field("createdAt", &self.created_at)?;
         state.end()
     }
@@ -5656,7 +5664,7 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "agent", "operation", "operationClass", "mode", "permission", "createdAt"];
+        const FIELDS: &[&str] = &["id", "agent", "operation", "operationClass", "mode", "permission", "confirmation", "createdAt"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -5667,6 +5675,7 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
             F4,
             F5,
             F6,
+            F7,
             Ignore,
         }
 
@@ -5689,7 +5698,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
                     "operationClass" => Ok(Field::F3),
                     "mode" => Ok(Field::F4),
                     "permission" => Ok(Field::F5),
-                    "createdAt" => Ok(Field::F6),
+                    "confirmation" => Ok(Field::F6),
+                    "createdAt" => Ok(Field::F7),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -5723,7 +5733,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
                 let mut f_3: Option<Option<String>> = None;
                 let mut f_4: Option<String> = None;
                 let mut f_5: Option<Option<String>> = None;
-                let mut f_6: Option<TemporalDateTime> = None;
+                let mut f_6: Option<Option<GenericJSON>> = None;
+                let mut f_7: Option<TemporalDateTime> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -5764,9 +5775,25 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
                         }
                         Field::F6 => {
                             if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("confirmation"));
+                            }
+                            struct Seed6;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed6 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_6 = Some(map.next_value_seed(Seed6)?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
                                 return Err(serde::de::Error::duplicate_field("createdAt"));
                             }
-                            f_6 = Some(map.next_value()?);
+                            f_7 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -5779,7 +5806,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
                 let f_3 = f_3.unwrap_or_default();
                 let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("mode"))?;
                 let f_5 = f_5.unwrap_or_default();
-                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
                 Ok(AutonomyPolicy {
                     id: f_0,
                     agent: f_1,
@@ -5787,7 +5815,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicy {
                     operation_class: f_3,
                     mode: f_4,
                     permission: f_5,
-                    created_at: f_6,
+                    confirmation: f_6,
+                    created_at: f_7,
                 })
             }
         }

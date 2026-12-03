@@ -244,6 +244,20 @@ export interface InboundOptions {
     readonly receivedAt?: Date;
   }) => Promise<{ readonly steered: true; readonly runId: string } | null | undefined>;
   /**
+   * Controls whether verified-user inbound messages attempt direct `steerRun`
+   * before `userIntake`. Set to `false` (or a per-message predicate) on
+   * Coordinator-managed channels so the Coordinator owns intent classification
+   * and unambiguous routing across concurrent tasks. Defaults to `true`.
+   * Does NOT affect external `party` contact steering.
+   */
+  readonly steerUsers?: boolean | ((message: ReceivedMessage) => boolean);
+  /**
+   * Controls whether verified-user inbound messages first pass through
+   * `notifier.reply` (e.g., deterministic verification-code and explicit
+   * `approve #N` / `deny #N` handling) before `userIntake`. Defaults to `true`.
+   */
+  readonly tryNotifierReplyFirst?: boolean | ((message: ReceivedMessage) => boolean);
+  /**
    * Optional pre-persistence hook: runs before persisting a Message row or uploading
    * attachments for user-initiated intake and mailbox (`source: 'mailbox'`) messages.
    * Returning `{ action: 'ignore', ... }` drops the message immediately with zero DB or bucket writes.
@@ -828,10 +842,16 @@ export function createInbound(options: InboundOptions): Inbound {
     const partyIdentities = resolved.filter(i => i.principalKind === 'party');
     if (users.length > 0 && partyIdentities.length === 0) {
       const distinctUsers = new Set(users.map(u => sameId(u.principal)));
-      // 1. Resume / steer waiting or active run before notice replies.
+      const shouldSteerUser =
+        options.steerUsers === undefined
+          ? true
+          : typeof options.steerUsers === 'function'
+            ? Boolean(options.steerUsers(input))
+            : Boolean(options.steerUsers);
+      // 1. Resume / steer waiting or active run before notice replies (unless opted out via steerUsers).
       const trimmedBody = input.body.trim();
       const looksLikeNoticeCmd = CODE.test(trimmedBody) || STRUCTURED_REPLY_COMMAND.test(trimmedBody);
-      if (options.steerRun && !looksLikeNoticeCmd && distinctUsers.size === 1) {
+      if (shouldSteerUser && options.steerRun && !looksLikeNoticeCmd && distinctUsers.size === 1) {
         const steered = await options.steerRun({
           sender: { kind: 'user', subject: String(users[0]!.principal) },
           channel: input.channel,
@@ -854,17 +874,25 @@ export function createInbound(options: InboundOptions): Inbound {
       }
       // 2. Match explicit notice reply (silent fallback when userIntake or beforeInbound is enabled).
       const hasIntakePath = Boolean(options.userIntake || options.beforeInbound);
-      const reply = await options.notifier.reply({
-        channel: input.channel,
-        ...(input.slot ? { slot: input.slot } : {}),
-        from: address,
-        body: input.body,
-        ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
-        ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
-        ...(hasIntakePath && distinctUsers.size === 1 ? { silentIfUnmatched: true } : {}),
-      });
-      if (reply.outcome !== 'unmatched' || !hasIntakePath || distinctUsers.size !== 1) {
-        return { outcome: 'reply', reply, ...(input.threadId ? { threadId: input.threadId } : {}) };
+      const shouldTryReply =
+        options.tryNotifierReplyFirst === undefined
+          ? true
+          : typeof options.tryNotifierReplyFirst === 'function'
+            ? Boolean(options.tryNotifierReplyFirst(input))
+            : Boolean(options.tryNotifierReplyFirst);
+      if (shouldTryReply || !hasIntakePath || distinctUsers.size !== 1) {
+        const reply = await options.notifier.reply({
+          channel: input.channel,
+          ...(input.slot ? { slot: input.slot } : {}),
+          from: address,
+          body: input.body,
+          ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+          ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
+          ...(hasIntakePath && distinctUsers.size === 1 ? { silentIfUnmatched: true } : {}),
+        });
+        if (reply.outcome !== 'unmatched' || !hasIntakePath || distinctUsers.size !== 1) {
+          return { outcome: 'reply', reply, ...(input.threadId ? { threadId: input.threadId } : {}) };
+        }
       }
       // 3. User-initiated intake: run optional beforeInbound hook, then persist Message + attachments and hand off to userIntake.
       const identity = users[0]!;

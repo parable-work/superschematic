@@ -4601,6 +4601,8 @@ pub struct AutonomyPolicyRow {
     pub mode: String,
     /// The permission an approver of an ask holds; agents.approve when null.
     pub permission: Option<String>,
+    /// Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }.
+    pub confirmation: Option<GenericJSON>,
     pub created_at: TemporalDateTime,
 }
 
@@ -4610,13 +4612,14 @@ impl Serialize for AutonomyPolicyRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AutonomyPolicyRow", 7)?;
+        let mut state = serializer.serialize_struct("AutonomyPolicyRow", 8)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("agent", &self.agent)?;
         state.serialize_field("operation", &self.operation)?;
         state.serialize_field("operationClass", &self.operation_class)?;
         state.serialize_field("mode", &self.mode)?;
         state.serialize_field("permission", &self.permission)?;
+        state.serialize_field("confirmation", &self.confirmation)?;
         state.serialize_field("createdAt", &self.created_at)?;
         state.end()
     }
@@ -4627,7 +4630,7 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "agent", "operation", "operationClass", "mode", "permission", "createdAt"];
+        const FIELDS: &[&str] = &["id", "agent", "operation", "operationClass", "mode", "permission", "confirmation", "createdAt"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -4638,6 +4641,7 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
             F4,
             F5,
             F6,
+            F7,
             Ignore,
         }
 
@@ -4660,7 +4664,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
                     "operationClass" => Ok(Field::F3),
                     "mode" => Ok(Field::F4),
                     "permission" => Ok(Field::F5),
-                    "createdAt" => Ok(Field::F6),
+                    "confirmation" => Ok(Field::F6),
+                    "createdAt" => Ok(Field::F7),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -4694,7 +4699,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
                 let mut f_3: Option<Option<String>> = None;
                 let mut f_4: Option<String> = None;
                 let mut f_5: Option<Option<String>> = None;
-                let mut f_6: Option<TemporalDateTime> = None;
+                let mut f_6: Option<Option<GenericJSON>> = None;
+                let mut f_7: Option<TemporalDateTime> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -4735,9 +4741,15 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
                         }
                         Field::F6 => {
                             if f_6.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("confirmation"));
                             }
                             f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_7 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -4750,7 +4762,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
                 let f_3 = f_3.unwrap_or_default();
                 let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("mode"))?;
                 let f_5 = f_5.unwrap_or_default();
-                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
                 Ok(AutonomyPolicyRow {
                     id: f_0,
                     agent: f_1,
@@ -4758,7 +4771,8 @@ impl<'de> Deserialize<'de> for AutonomyPolicyRow {
                     operation_class: f_3,
                     mode: f_4,
                     permission: f_5,
-                    created_at: f_6,
+                    confirmation: f_6,
+                    created_at: f_7,
                 })
             }
         }
@@ -4782,6 +4796,8 @@ pub struct AutonomyPolicyCreate {
     pub mode: String,
     /// The permission an approver of an ask holds; agents.approve when null.
     pub permission: Option<String>,
+    /// Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }.
+    pub confirmation: Option<GenericJSON>,
 }
 
 impl Serialize for AutonomyPolicyCreate {
@@ -4806,6 +4822,9 @@ impl Serialize for AutonomyPolicyCreate {
         if self.permission.is_some() {
             len += 1;
         }
+        if self.confirmation.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("AutonomyPolicyCreate", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -4822,6 +4841,9 @@ impl Serialize for AutonomyPolicyCreate {
         state.serialize_field("mode", &self.mode)?;
         if let Some(ref value) = self.permission {
             state.serialize_field("permission", value)?;
+        }
+        if let Some(ref value) = self.confirmation {
+            state.serialize_field("confirmation", value)?;
         }
         state.end()
     }
@@ -4840,6 +4862,8 @@ pub struct AutonomyPolicyUpdate {
     pub mode: Option<String>,
     /// The permission an approver of an ask holds; agents.approve when null. `Some(None)` sets the column NULL.
     pub permission: Option<Option<String>>,
+    /// Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }. `Some(None)` sets the column NULL.
+    pub confirmation: Option<Option<GenericJSON>>,
 }
 
 impl Serialize for AutonomyPolicyUpdate {
@@ -4864,6 +4888,9 @@ impl Serialize for AutonomyPolicyUpdate {
         if self.permission.is_some() {
             len += 1;
         }
+        if self.confirmation.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("AutonomyPolicyUpdate", len)?;
         if let Some(ref value) = self.agent {
             state.serialize_field("agent", value)?;
@@ -4880,6 +4907,9 @@ impl Serialize for AutonomyPolicyUpdate {
         if let Some(ref value) = self.permission {
             state.serialize_field("permission", value)?;
         }
+        if let Some(ref value) = self.confirmation {
+            state.serialize_field("confirmation", value)?;
+        }
         state.end()
     }
 }
@@ -4894,6 +4924,7 @@ pub struct AutonomyPolicyFilter {
     pub operation_class: Option<orm::Text<String>>,
     pub mode: Option<orm::Text<String>>,
     pub permission: Option<orm::Text<String>>,
+    pub confirmation: Option<orm::Equals<GenericJSON>>,
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     pub all_of: Vec<AutonomyPolicyFilter>,
@@ -4928,6 +4959,9 @@ impl Serialize for AutonomyPolicyFilter {
         if self.permission.is_some() {
             len += 1;
         }
+        if self.confirmation.is_some() {
+            len += 1;
+        }
         if self.created_at.is_some() {
             len += 1;
         }
@@ -4958,6 +4992,9 @@ impl Serialize for AutonomyPolicyFilter {
         }
         if let Some(ref value) = self.permission {
             state.serialize_field("permission", value)?;
+        }
+        if let Some(ref value) = self.confirmation {
+            state.serialize_field("confirmation", value)?;
         }
         if let Some(ref value) = self.created_at {
             state.serialize_field("createdAt", value)?;
@@ -34153,6 +34190,20 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "confirmation",
+          "column": "confirmation",
+          "field": "confirmation",
+          "qualified": "autonomy_policy.confirmation",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "createdAt",
           "column": "created_at",
           "field": "createdAt",
@@ -34177,9 +34228,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\"",
-        "qualifiedColumns": "\"autonomy_policy\".\"id\", \"autonomy_policy\".\"agent\", \"autonomy_policy\".\"operation\", \"autonomy_policy\".\"operation_class\", \"autonomy_policy\".\"mode\", \"autonomy_policy\".\"permission\", \"autonomy_policy\".\"created_at\"",
-        "getOne": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\" FROM autonomy_policy WHERE id = $1",
+        "columns": "\"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\"",
+        "qualifiedColumns": "\"autonomy_policy\".\"id\", \"autonomy_policy\".\"agent\", \"autonomy_policy\".\"operation\", \"autonomy_policy\".\"operation_class\", \"autonomy_policy\".\"mode\", \"autonomy_policy\".\"permission\", \"autonomy_policy\".\"confirmation\", \"autonomy_policy\".\"created_at\"",
+        "getOne": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\" FROM autonomy_policy WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -34198,11 +34249,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO autonomy_policy (%s) VALUES %s RETURNING %s",
         "update": "UPDATE autonomy_policy SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\"",
+        "returning": " RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\"",
         "updateMany": "UPDATE autonomy_policy SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO autonomy_policy (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO autonomy_policy (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM autonomy_policy WHERE id = $1",
@@ -34213,7 +34264,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = autonomy_policy.id",
-          "rows": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\" FROM autonomy_policy WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\" FROM autonomy_policy WHERE (id) IN (%s)"
         }
       },
       "agents": "policies"
@@ -43340,6 +43391,20 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "confirmation",
+          "column": "confirmation",
+          "field": "confirmation",
+          "qualified": "autonomy_policy.confirmation",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "createdAt",
           "column": "created_at",
           "field": "createdAt",
@@ -43364,9 +43429,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\"",
-        "qualifiedColumns": "\"autonomy_policy\".\"id\", \"autonomy_policy\".\"agent\", \"autonomy_policy\".\"operation\", \"autonomy_policy\".\"operation_class\", \"autonomy_policy\".\"mode\", \"autonomy_policy\".\"permission\", \"autonomy_policy\".\"created_at\"",
-        "getOne": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\" FROM autonomy_policy WHERE id = ?1",
+        "columns": "\"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\"",
+        "qualifiedColumns": "\"autonomy_policy\".\"id\", \"autonomy_policy\".\"agent\", \"autonomy_policy\".\"operation\", \"autonomy_policy\".\"operation_class\", \"autonomy_policy\".\"mode\", \"autonomy_policy\".\"permission\", \"autonomy_policy\".\"confirmation\", \"autonomy_policy\".\"created_at\"",
+        "getOne": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\" FROM autonomy_policy WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -43385,11 +43450,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO autonomy_policy (%s) VALUES %s RETURNING %s",
         "update": "UPDATE autonomy_policy SET %s WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\"",
+        "returning": " RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\"",
         "updateMany": "UPDATE autonomy_policy SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO autonomy_policy (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\"",
+        "upsert": "INSERT INTO autonomy_policy (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM autonomy_policy WHERE id = ?1",
@@ -43400,7 +43465,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = autonomy_policy.id",
-          "rows": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"created_at\" FROM autonomy_policy WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"agent\", \"operation\", \"operation_class\", \"mode\", \"permission\", \"confirmation\", \"created_at\" FROM autonomy_policy WHERE (id) IN (VALUES %s)"
         }
       },
       "agents": "policies"

@@ -182,6 +182,171 @@ export interface PrincipalRef {
   readonly table?: string;
 }
 
+/** Coordinator conversation context carried on coordinator-delegated runs. */
+export interface CoordinatorContext {
+  /** Logical conversation ID owned by the Coordinator (1:1 unified thread, group thread, etc.). */
+  readonly sessionId: string;
+  /** Coordinator agent name or key that delegated this run. */
+  readonly agent?: string;
+  /** Verified participants of the conversation (1 for 1:1 unified, 2+ for group). */
+  readonly participants?: readonly PrincipalRef[];
+  /** Channel where the originating request arrived ('imessage' | 'web' | 'email' | ...). */
+  readonly originChannel?: string;
+  /** External channel thread / group-chat identifier, if any. */
+  readonly originThreadId?: string;
+  /** True when the originating conversation has multiple human participants. */
+  readonly isGroup?: boolean;
+}
+
+/** Policy governing how an `ask`-gated approval may be settled (data-driven per policy row). */
+export interface ApprovalConfirmationPolicy {
+  /** 'ephemeral_link' is the safe default for moneyMovement if unspecified. */
+  readonly confirmationMode?: 'conversational' | 'ephemeral_link';
+  /** Maximum spend in minor units (e.g. cents) eligible for conversational confirmation. */
+  readonly maxConversationalAmountCents?: number;
+  /** Require checkout.refundable === true for conversational confirmation. Default: true. */
+  readonly requireRefundable?: boolean;
+  /** Minimum channel trust level allowed to confirm conversationally. Default: 'high'. */
+  readonly minChannelTrust?: 'standard' | 'high';
+}
+
+/** Structured checkout proposal submitted by `propose_approval`. */
+export interface ApprovalCheckoutSpec {
+  readonly merchant: string;
+  /** Strict origin (scheme + host + optional port), e.g. 'https://www.amctheatres.com'. */
+  readonly allowedOrigin: string;
+  readonly amountCents: number;
+  readonly currency: string;
+  readonly refundable: boolean;
+  readonly refundableDetail?: string;
+  readonly description: string;
+  /** Optional vault or ephemeral card ref the agent plans to use. */
+  readonly paymentCardRef?: string;
+  readonly itemSummary?: Readonly<Record<string, unknown>>;
+}
+
+/** Disambiguation proof required when settling one of multiple open confirmations conversationally. */
+export interface ConfirmationDisambiguation {
+  /** Outbound providerMessageId of the prompt the user explicitly replied to (e.g. iMessage inline reply). */
+  readonly inReplyToMessageId?: string;
+  /** Explicit reference extracted from the user's message (e.g. 'Odyssey Tuesday 2pm AMC') verified against approval summary/merchant. */
+  readonly explicitReference?: string;
+}
+
+/** Input to `Agents.confirmApproval`. */
+export interface ConfirmApprovalInput {
+  readonly decision: 'approved' | 'denied';
+  readonly channel: string;
+  readonly channelTrust: 'standard' | 'high';
+  readonly userMessageId?: string;
+  readonly openConfirmationCount?: number;
+  readonly disambiguation?: ConfirmationDisambiguation;
+  readonly note?: string;
+}
+
+/** Time- and origin-scoped payment authorization minted upon approval of a checkout proposal. */
+export interface PaymentAuthorization {
+  readonly approvalId: string;
+  readonly allowedOrigin: string;
+  readonly maxAmountCents: number;
+  readonly currency: string;
+  readonly paymentCardRef?: string;
+  readonly approvedBy: string;
+  readonly approvedAt: string;
+  readonly expiresAt: string;
+}
+
+/** Result of `Agents.confirmApproval`. */
+export interface ConfirmApprovalResult {
+  readonly approvalId: string;
+  readonly decision: 'approved' | 'denied';
+  readonly paymentAuthorization?: PaymentAuthorization;
+}
+
+/** Structured lifecycle/interaction event reported from a delegated sub-agent run to its Coordinator. */
+export type CoordinatorEvent =
+  | {
+      readonly kind: 'needs_input';
+      readonly question: string;
+      readonly options?: readonly string[];
+      readonly replyThreadId?: string;
+      readonly followUpAfterSeconds?: number;
+    }
+  | {
+      readonly kind: 'needs_approval';
+      readonly approvalId: string;
+      readonly operation: string;
+      readonly operationClass: OperationClass;
+      readonly summary: string;
+      readonly confirmationMode: 'conversational' | 'ephemeral_link';
+      readonly checkout?: ApprovalCheckoutSpec;
+      readonly actionId?: string;
+      readonly actionUrl?: string;
+      readonly expiresAt?: string;
+    }
+  | {
+      readonly kind: 'needs_action';
+      readonly actionId: string;
+      readonly url: string;
+      readonly reason: string;
+      readonly title?: string;
+      readonly summary?: string;
+      readonly expiresAt: string;
+      readonly blockKinds: readonly string[];
+    }
+  | {
+      readonly kind: 'progress';
+      readonly message: string;
+      readonly stage?: string;
+    }
+  | {
+      readonly kind: 'completed';
+      readonly summary: string;
+      readonly outcome: 'done';
+    }
+  | {
+      readonly kind: 'failed' | 'blocked';
+      readonly summary: string;
+      readonly outcome: string;
+      readonly reason?: string;
+    };
+
+/** Envelope delivered to `AgentsOptions.onCoordinatorEvent` inside the emitting DB transaction. */
+export interface CoordinatorEventEnvelope {
+  readonly eventId: string;
+  readonly at: string;
+  readonly runId: string;
+  readonly agentId: string;
+  readonly agentName: string;
+  readonly coordinator: CoordinatorContext;
+  readonly subjectTable?: string;
+  readonly subjectKey?: string;
+  readonly event: CoordinatorEvent;
+}
+
+/** Input to `Agents.respondToRun`. */
+export interface RespondToRunInput {
+  readonly body: string;
+  readonly channel: string;
+  readonly channelTrust?: 'standard' | 'high';
+  readonly messageId?: string;
+  readonly inReplyToMessageId?: string;
+  /** Optional: atomically settle a pending approval alongside the reply. */
+  readonly approval?: {
+    readonly approvalId: string;
+    readonly decision: 'approved' | 'denied';
+    readonly openConfirmationCount?: number;
+    readonly disambiguation?: ConfirmationDisambiguation;
+  };
+}
+
+/** Result of `Agents.respondToRun`. */
+export interface RespondToRunResult {
+  readonly runId: string;
+  readonly mode: 'steered_live' | 'woken_warm' | 'enqueued_cold';
+  readonly approvalResult?: ConfirmApprovalResult;
+}
+
 /**
  * A message of the dispatcher's queue: a run request, whose step is start
  * (or null), and the dispatcher's own watch and followUp steps. Section 7's
@@ -203,6 +368,8 @@ export interface AgentRunRequest {
   readonly input?: Readonly<Record<string, unknown>> | null;
   readonly requestedBy?: PrincipalRef | null;
   readonly actingFor?: PrincipalRef | null;
+  /** Optional Coordinator conversation context; absent/null preserves direct-mode behavior. */
+  readonly coordinator?: CoordinatorContext | null;
   /** An inbound message's party, { table, key } (D157). */
   readonly party?: RowRef | null;
   /**
@@ -327,6 +494,9 @@ export interface SteeringDirective {
   readonly fromKind: 'user' | 'party';
   readonly channel?: string;
   readonly threadId?: string;
+  readonly messageId?: string;
+  readonly approvalId?: string;
+  readonly decision?: 'approved' | 'denied';
   readonly message: string;
   readonly untrusted?: boolean;
 }
@@ -356,6 +526,12 @@ export interface RunCheckpoint {
   readonly replyMessageId?: string;
   readonly suspended: boolean;
   readonly suspendedAt: string;
+  /** True while the run is in a warm-hold window keeping its sandbox alive. */
+  readonly warm?: boolean;
+  /** ISO timestamp when the warm-hold window expires. */
+  readonly warmUntil?: string;
+  /** True when a reply/approval arrived while warm-held and awaits runner pickup. */
+  readonly wakePending?: boolean;
   /** Pi SessionManager FileEntry[] for restoring in-memory session state on resume. */
   readonly sessionEntries?: readonly unknown[];
   /** Bucket object key holding sessionEntries when options.transcripts is configured. */
@@ -478,6 +654,12 @@ export interface AgentsOptions {
   readonly inboundMessage?: (tx: any, input: { readonly party: RowRef; readonly message: string; readonly grant: string }) => Promise<{ readonly text: string; readonly row?: RowRef; readonly trust?: string; readonly via?: string } | null>;
   /** Returns a row assigned to an agent to its queue when the agent is paused and its run cancelled. */
   readonly onReturn?: (tx: any, input: { readonly run: Readonly<Record<string, unknown>>; readonly row: RowRef }) => Promise<void>;
+  /**
+   * Optional transactional hook invoked whenever a coordinator-owned run
+   * (`run.input._coordinator`) emits a structured CoordinatorEvent (`needs_input`,
+   * `needs_approval`, `needs_action`, `progress`, `completed`, `failed`, `blocked`).
+   */
+  readonly onCoordinatorEvent?: (tx: any, envelope: CoordinatorEventEnvelope) => Promise<void> | void;
   /** Plain settings and secrets of the sandbox beside the run's own: a credential provider's slot settings, say. */
   readonly sandboxSpec?: (run: Readonly<Record<string, unknown>>, definition: Readonly<Record<string, unknown>>) => { readonly env?: Readonly<Record<string, string>>; readonly secrets?: Readonly<Record<string, SecretValue<string>>> };
   /** The behaviors' caller the dispatcher writes runs and controls as, and holds a run's lease as. */
@@ -572,6 +754,20 @@ export interface Agents {
   /** Injects a live steering directive ("commander update") into an active or waiting run. */
   steer(principal: Principal, runId: string, input: { readonly message: string; readonly channel?: string; readonly threadId?: string }): Promise<SteeringDirective>;
   /**
+   * Unified Coordinator resume/steer API: authorizes a human user (including any
+   * participant in `coordinator.participants`), optionally settles a pending approval
+   * atomically via `confirmApproval`, appends a structured steering directive, and
+   * steers live, wakes warm, or enqueues cold resume.
+   */
+  respondToRun(principal: Principal, runId: string, input: RespondToRunInput): Promise<RespondToRunResult>;
+  /**
+   * Risk-tiered conversational approval settlement with server-side unambiguity
+   * enforcement and time-/origin-scoped `PaymentAuthorization` minting.
+   */
+  confirmApproval(principal: Principal, approvalId: string, input: ConfirmApprovalInput): Promise<ConfirmApprovalResult>;
+  /** Records the outbound provider message ID sent when prompting for an approval (enables inline-reply disambiguation). */
+  recordApprovalPromptMessage(approvalId: string, providerMessageId: string): Promise<void>;
+  /**
    * Default `createInbound({ steerRun })` hook: locates an active or suspended run by `inReplyTo`
    * or `threadId` (disambiguating when multiple runs share a 1:1 thread), resolves the individual
    * sender's permissions, appends the verified reply, and wakes a reply-suspended run if waiting.
@@ -634,7 +830,17 @@ export interface Agents {
   pause(principal: Principal, agent: string | null, reason?: string): Promise<void>;
   resume(principal: Principal, agent: string | null): Promise<void>;
   /** Writes an autonomy policy row; refuses one that lets an agent move money without asking. */
-  setPolicy(principal: Principal, policy: { readonly agent?: string | null; readonly operation?: string; readonly operationClass?: OperationClass; readonly mode: Autonomy; readonly permission?: string }): Promise<Readonly<Record<string, unknown>>>;
+  setPolicy(
+    principal: Principal,
+    policy: {
+      readonly agent?: string | null;
+      readonly operation?: string;
+      readonly operationClass?: OperationClass;
+      readonly mode: Autonomy;
+      readonly permission?: string;
+      readonly confirmation?: ApprovalConfirmationPolicy | null;
+    }
+  ): Promise<Readonly<Record<string, unknown>>>;
   /** Sets an agent's budget, or every agent's for null. */
   setBudget(principal: Principal, agent: string | null, budget: { readonly limit: number | null; readonly warnAt?: number }): Promise<void>;
   /** Writes or edits an agent's definition; its credential references need agents.credentials too. */
@@ -653,11 +859,13 @@ export interface Agents {
 export class AgentsError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  readonly details?: Readonly<Record<string, unknown>>;
+  constructor(status: number, code: string, message: string, details?: Readonly<Record<string, unknown>>) {
     super(message);
     this.name = 'AgentsError';
     this.status = status;
     this.code = code;
+    if (details !== undefined) this.details = details;
   }
 }
 
@@ -787,6 +995,228 @@ export function redactTokens(text: string, secrets: readonly string[] = [], extr
 /** The SHA-256, in hex, of an operation and its parameters as canonical JSON: what an approval is bound to. */
 export function paramsHash(operation: string, params: unknown): string {
   return sha256Hex(canonicalJson({ operation, params }));
+}
+
+/** Default lifetime in seconds of a minted PaymentAuthorization (15 minutes). */
+export const DEFAULT_PAYMENT_AUTHORIZATION_TTL_SECONDS = 900;
+
+/** Normalizes a CoordinatorContext, stripping undefined keys; returns null when invalid or absent. */
+export function normalizeCoordinatorContext(raw: unknown): CoordinatorContext | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const sessionId = typeof obj.sessionId === 'string' ? obj.sessionId.trim() : '';
+  if (!sessionId) return null;
+  const agent = typeof obj.agent === 'string' && obj.agent.trim() ? obj.agent.trim() : undefined;
+  const originChannel = typeof obj.originChannel === 'string' && obj.originChannel.trim() ? obj.originChannel.trim() : undefined;
+  const originThreadId = typeof obj.originThreadId === 'string' && obj.originThreadId.trim() ? obj.originThreadId.trim() : undefined;
+  const isGroup = typeof obj.isGroup === 'boolean' ? obj.isGroup : undefined;
+  let participants: PrincipalRef[] | undefined;
+  if (Array.isArray(obj.participants)) {
+    const cleaned: PrincipalRef[] = [];
+    const seen = new Set<string>();
+    for (const entry of obj.participants) {
+      if (!entry || typeof entry !== 'object') continue;
+      const p = entry as Record<string, unknown>;
+      const kind = p.kind;
+      const subject = typeof p.subject === 'string' ? p.subject.trim() : '';
+      const table = typeof p.table === 'string' && p.table.trim() ? p.table.trim() : undefined;
+      if ((kind === 'user' || kind === 'party' || kind === 'agent' || kind === 'route') && subject) {
+        const dedupKey = `${kind}:${table ?? ''}:${idKey(subject)}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        cleaned.push({
+          kind,
+          subject,
+          ...(table ? { table } : {}),
+        });
+      }
+    }
+    if (cleaned.length > 0) participants = cleaned;
+  }
+  return {
+    sessionId,
+    ...(agent !== undefined ? { agent } : {}),
+    ...(participants !== undefined ? { participants } : {}),
+    ...(originChannel !== undefined ? { originChannel } : {}),
+    ...(originThreadId !== undefined ? { originThreadId } : {}),
+    ...(isGroup !== undefined ? { isGroup } : {}),
+  };
+}
+
+/** Normalizes an optional ApprovalConfirmationPolicy stored on an AutonomyPolicy row. */
+export function normalizeConfirmationPolicy(raw: unknown): ApprovalConfirmationPolicy | undefined {
+  let obj: unknown = raw;
+  if (typeof obj === 'string') {
+    const trimmed = obj.trim();
+    if (!trimmed) return undefined;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const rec = obj as Record<string, unknown>;
+  const confirmationMode = rec.confirmationMode === 'conversational' || rec.confirmationMode === 'ephemeral_link' ? rec.confirmationMode : undefined;
+  const maxConversationalAmountCents =
+    typeof rec.maxConversationalAmountCents === 'number' && Number.isInteger(rec.maxConversationalAmountCents) && rec.maxConversationalAmountCents >= 0
+      ? rec.maxConversationalAmountCents
+      : undefined;
+  const requireRefundable = typeof rec.requireRefundable === 'boolean' ? rec.requireRefundable : undefined;
+  const minChannelTrust = rec.minChannelTrust === 'standard' || rec.minChannelTrust === 'high' ? rec.minChannelTrust : undefined;
+  if (
+    confirmationMode === undefined &&
+    maxConversationalAmountCents === undefined &&
+    requireRefundable === undefined &&
+    minChannelTrust === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(confirmationMode !== undefined ? { confirmationMode } : {}),
+    ...(maxConversationalAmountCents !== undefined ? { maxConversationalAmountCents } : {}),
+    ...(requireRefundable !== undefined ? { requireRefundable } : {}),
+    ...(minChannelTrust !== undefined ? { minChannelTrust } : {}),
+  };
+}
+
+/** Validates an ApprovalCheckoutSpec strictly (HTTPS origin without path/query/userinfo, integer cents, ISO-4217 currency). */
+export function validateCheckoutSpec(raw: unknown): ApprovalCheckoutSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const merchant = typeof obj.merchant === 'string' ? obj.merchant.trim() : '';
+  if (!merchant) throw new AgentsError(400, 'invalid_checkout', 'checkout.merchant must be a non-empty string');
+  const rawOrigin = typeof obj.allowedOrigin === 'string' ? obj.allowedOrigin.trim() : '';
+  if (!rawOrigin) throw new AgentsError(400, 'invalid_checkout', 'checkout.allowedOrigin must be a valid https:// origin');
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout.allowedOrigin must be a valid https:// origin');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.pathname !== '/' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    (rawOrigin !== parsed.origin && rawOrigin !== `${parsed.origin}/`)
+  ) {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout.allowedOrigin must be a strict https:// origin without path, query, fragment, or userinfo');
+  }
+  const amountCents = obj.amountCents;
+  if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents < 0) {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout.amountCents must be a non-negative integer');
+  }
+  const currency = typeof obj.currency === 'string' ? obj.currency.trim() : '';
+  if (!/^[A-Z]{3}$/u.test(currency)) {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout.currency must be a 3-letter uppercase ISO 4217 code');
+  }
+  if (typeof obj.refundable !== 'boolean') {
+    throw new AgentsError(400, 'invalid_checkout', 'checkout.refundable must be a boolean');
+  }
+  const description = typeof obj.description === 'string' ? obj.description.trim() : '';
+  if (!description) throw new AgentsError(400, 'invalid_checkout', 'checkout.description must be a non-empty string');
+  const refundableDetail = typeof obj.refundableDetail === 'string' && obj.refundableDetail.trim() ? obj.refundableDetail.trim() : undefined;
+  const paymentCardRef = typeof obj.paymentCardRef === 'string' && obj.paymentCardRef.trim() ? obj.paymentCardRef.trim() : undefined;
+  const itemSummary =
+    obj.itemSummary && typeof obj.itemSummary === 'object' && !Array.isArray(obj.itemSummary)
+      ? (obj.itemSummary as Readonly<Record<string, unknown>>)
+      : undefined;
+  return {
+    merchant,
+    allowedOrigin: parsed.origin,
+    amountCents,
+    currency,
+    refundable: obj.refundable,
+    ...(refundableDetail !== undefined ? { refundableDetail } : {}),
+    description,
+    ...(paymentCardRef !== undefined ? { paymentCardRef } : {}),
+    ...(itemSummary !== undefined ? { itemSummary } : {}),
+  };
+}
+
+/** Computes the effective confirmationMode for a checkout proposal under an AutonomyPolicy confirmation tier. */
+export function computeConfirmationMode(
+  policy: ApprovalConfirmationPolicy | undefined,
+  checkout: ApprovalCheckoutSpec
+): 'conversational' | 'ephemeral_link' {
+  if (!policy || policy.confirmationMode !== 'conversational') return 'ephemeral_link';
+  if (
+    typeof policy.maxConversationalAmountCents !== 'number' ||
+    !Number.isInteger(policy.maxConversationalAmountCents) ||
+    checkout.amountCents > policy.maxConversationalAmountCents
+  ) {
+    return 'ephemeral_link';
+  }
+  const requireRefundable = policy.requireRefundable ?? true;
+  if (requireRefundable && checkout.refundable !== true) return 'ephemeral_link';
+  return 'conversational';
+}
+
+const DISAMBIGUATION_STOP_WORDS = new Set([
+  'yes',
+  'yep',
+  'yeah',
+  'ok',
+  'okay',
+  'sure',
+  'please',
+  'approve',
+  'approved',
+  'confirm',
+  'confirmed',
+  'go',
+  'ahead',
+  'do',
+  'it',
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'one',
+  'buy',
+  'book',
+  'pay',
+]);
+
+function tokenizeDisambiguation(text: string): string[] {
+  const lower = text.toLowerCase();
+  const raw = lower.match(/[a-z0-9]+/gu) ?? [];
+  const out: string[] = [];
+  for (const tok of raw) {
+    if (tok.length < 2) continue;
+    if (DISAMBIGUATION_STOP_WORDS.has(tok)) continue;
+    if (!out.includes(tok)) out.push(tok);
+  }
+  return out;
+}
+
+function approvalSearchTokens(approval: Record<string, unknown>): Set<string> {
+  const params = (approval.params as Record<string, unknown> | null) ?? {};
+  const checkout = (params.checkout as Record<string, unknown> | null) ?? {};
+  const parts: string[] = [
+    String(approval.summary ?? ''),
+    String(approval.operation ?? ''),
+    String(checkout.merchant ?? ''),
+    String(checkout.description ?? ''),
+    String(checkout.refundableDetail ?? ''),
+  ];
+  if (checkout.itemSummary && typeof checkout.itemSummary === 'object') {
+    parts.push(JSON.stringify(checkout.itemSummary));
+  }
+  return new Set(tokenizeDisambiguation(parts.join(' ')));
+}
+
+function channelTrustRank(level: unknown): number {
+  if (level === 'high') return 2;
+  if (level === 'standard') return 1;
+  return 0;
 }
 
 type Values = Record<string, any>;
@@ -1502,6 +1932,68 @@ export function createAgents(options: AgentsOptions): Agents {
     }
   };
 
+  const coordinatorOf = (run: Values | null | undefined): CoordinatorContext | null =>
+    normalizeCoordinatorContext(((run?.input as Values | null) ?? {})._coordinator);
+
+  const redactCoordinatorEvent = (event: CoordinatorEvent): CoordinatorEvent => {
+    switch (event.kind) {
+      case 'needs_input':
+        return {
+          ...event,
+          question: redactText(event.question),
+          ...(event.options ? { options: event.options.map(o => redactText(o)) } : {}),
+        };
+      case 'needs_approval':
+        return {
+          ...event,
+          summary: redactText(event.summary),
+        };
+      case 'needs_action':
+        return {
+          ...event,
+          reason: redactText(event.reason),
+          ...(event.title ? { title: redactText(event.title) } : {}),
+          ...(event.summary ? { summary: redactText(event.summary) } : {}),
+        };
+      case 'progress':
+        return {
+          ...event,
+          message: redactText(event.message),
+          ...(event.stage ? { stage: redactText(event.stage) } : {}),
+        };
+      case 'completed':
+        return {
+          ...event,
+          summary: redactText(event.summary),
+        };
+      case 'failed':
+      case 'blocked':
+        return {
+          ...event,
+          summary: redactText(event.summary),
+          ...(event.reason ? { reason: redactText(event.reason) } : {}),
+        };
+    }
+  };
+
+  const emitCoordinatorEvent = async (tx: any, run: Values, event: CoordinatorEvent): Promise<boolean> => {
+    const coordinator = coordinatorOf(run);
+    if (!coordinator || !options.onCoordinatorEvent) return false;
+    const envelope: CoordinatorEventEnvelope = {
+      eventId: crypto.randomUUID(),
+      at: now().toISOString(),
+      runId: String(run.id),
+      agentId: String(run.agent),
+      agentName: String(run.agentName ?? ''),
+      coordinator,
+      ...(run.triggerTable ? { subjectTable: String(run.triggerTable) } : {}),
+      ...(run.triggerKey ? { subjectKey: String(run.triggerKey) } : {}),
+      event: redactCoordinatorEvent(event),
+    };
+    await options.onCoordinatorEvent(tx, envelope);
+    return true;
+  };
+
   const finish = async (runId: string, outcome: string, detail?: string): Promise<void> => {
     const run = await runs().findOne({ id: { eq: runId } });
     if (!run || ['done', 'failed', 'cancelled'].includes(String(run.status))) return;
@@ -1541,9 +2033,20 @@ export function createAgents(options: AgentsOptions): Agents {
       }
     }
     const status = outcome === 'done' ? 'done' : outcome === 'failed' ? 'failed' : 'cancelled';
+    const finalDetail = detail !== undefined ? detail : typeof run.detail === 'string' && run.detail ? run.detail : null;
     // A run that asked and then ended runs again on its way to done or failed.
     if (run.status === 'waiting' && status !== 'cancelled') await moveRun(orm, runId, 'running');
-    await moveRun(orm, runId, status, { outcome, detail: detail ?? null, cost, transcript, transcriptObject, endedAt: now() });
+    await orm.transaction(async (tx: any) => {
+      await moveRun(tx, runId, status, { outcome, detail: finalDetail, cost, transcript, transcriptObject, endedAt: now() });
+      const summary = finalDetail ?? `${String(run.agentName ?? 'agent')} ${outcome}`;
+      if (outcome === 'done') {
+        await emitCoordinatorEvent(tx, run, { kind: 'completed', summary, outcome: 'done' });
+      } else if (outcome === 'blocked') {
+        await emitCoordinatorEvent(tx, run, { kind: 'blocked', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
+      } else {
+        await emitCoordinatorEvent(tx, run, { kind: 'failed', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
+      }
+    });
     // The lease is given back once the run has ended, so its end moves no state of a run in flight.
     await leaseCall(runId, 'release');
     // The instance's cost counts once the run has ended, so a cap it reaches pauses the agent without ending this run again.
@@ -1551,7 +2054,7 @@ export function createAgents(options: AgentsOptions): Agents {
     if (outcome !== 'done' && run.trigger === 'assigned' && run.triggerTable && run.triggerKey && options.onReturn) {
       await orm.transaction((tx: any) => options.onReturn!(tx, { run, row: { table: String(run.triggerTable), key: String(run.triggerKey) } }));
     }
-    await replyEnded(run, outcome, detail);
+    await replyEnded(run, outcome, finalDetail);
   };
 
   /** A run that interpreted a reply (#602) has ended: the notifier ends a reply it did not act on, and tells its sender. */
@@ -1583,7 +2086,10 @@ export function createAgents(options: AgentsOptions): Agents {
       return;
     }
     const refused = await runs().createOne(runFields(request, definition, []));
-    await moveRun(orm, String(refused.id), 'cancelled', { outcome, detail, endedAt: now() });
+    await orm.transaction(async (tx: any) => {
+      await moveRun(tx, String(refused.id), 'cancelled', { outcome, detail, endedAt: now() });
+      await emitCoordinatorEvent(tx, refused, { kind: 'failed', summary: detail, outcome, reason: detail });
+    });
     await replyEnded(refused, outcome, detail);
     if (request.trigger === 'assigned' && request.subjectTable && request.subjectKey && options.onReturn) {
       const row = { table: request.subjectTable, key: request.subjectKey };
@@ -1591,28 +2097,34 @@ export function createAgents(options: AgentsOptions): Agents {
     }
   };
 
-  const runFields = (request: AgentRunRequest, definition: Values, targets: RowRef[]): Values => ({
-    agent: definition.id,
-    agentName: definition.name,
-    definitionVersion: Number(definition._version ?? 0),
-    trigger: request.trigger ?? 'principal',
-    triggerTable: request.subjectTable ?? request.party?.table ?? null,
-    triggerKey: request.subjectKey ?? request.party?.key ?? null,
-    event: request.event ?? null,
-    input: {
-      ...(request.input ?? {}),
-      ...(request.message !== undefined && request.message !== null ? { message: request.message } : {}),
-      ...(request.threadId ? { threadId: request.threadId } : {}),
-      ...(request.isGroup ? { isGroup: true } : {}),
-      ...(request.channel ? { channel: request.channel } : {}),
-    },
-    requestedBy: request.requestedBy?.subject ?? null,
-    requestedByKind: request.requestedBy?.kind ?? null,
-    actingForKind: request.actingFor?.kind ?? (request.party ? 'party' : null),
-    actingFor: request.actingFor?.subject ?? request.party?.key ?? null,
-    actingForTable: request.actingFor?.table ?? request.party?.table ?? null,
-    targets,
-  });
+  const runFields = (request: AgentRunRequest, definition: Values, targets: RowRef[]): Values => {
+    const rawInput = (request.input as Values | null) ?? {};
+    const coord = normalizeCoordinatorContext(request.coordinator ?? rawInput._coordinator);
+    const { _coordinator: _ignoredCoord, ...cleanInput } = rawInput;
+    return {
+      agent: definition.id,
+      agentName: definition.name,
+      definitionVersion: Number(definition._version ?? 0),
+      trigger: request.trigger ?? 'principal',
+      triggerTable: request.subjectTable ?? request.party?.table ?? null,
+      triggerKey: request.subjectKey ?? request.party?.key ?? null,
+      event: request.event ?? null,
+      input: {
+        ...cleanInput,
+        ...(coord ? { _coordinator: coord } : {}),
+        ...(request.message !== undefined && request.message !== null ? { message: request.message } : {}),
+        ...(request.threadId ? { threadId: request.threadId } : {}),
+        ...(request.isGroup ? { isGroup: true } : {}),
+        ...(request.channel ? { channel: request.channel } : {}),
+      },
+      requestedBy: request.requestedBy?.subject ?? null,
+      requestedByKind: request.requestedBy?.kind ?? null,
+      actingForKind: request.actingFor?.kind ?? (request.party ? 'party' : null),
+      actingFor: request.actingFor?.subject ?? request.party?.key ?? null,
+      actingForTable: request.actingFor?.table ?? request.party?.table ?? null,
+      targets,
+    };
+  };
 
   /** The run's scope: the row it is about, the rows the request adds, and an inbound message's grant's target. */
   const scopeOf = async (request: AgentRunRequest): Promise<RowRef[] | string> => {
@@ -1941,7 +2453,16 @@ export function createAgents(options: AgentsOptions): Agents {
     if (input.trigger === 'inbound' && (!input.party || !input.grant)) {
       throw new AgentsError(400, 'invalid_request', "an inbound message's request names its party and its grant");
     }
-    await enqueue(tx, options.requests, { step: 'start', ...input }, enqueueOptions?.delaySeconds ? { delaySeconds: enqueueOptions.delaySeconds } : undefined);
+    const coord = normalizeCoordinatorContext(input.coordinator ?? (input.input as Values | null)?._coordinator);
+    const payload: AgentRunRequest = coord
+      ? {
+          step: 'start',
+          ...input,
+          coordinator: coord,
+          input: { ...((input.input as Values | null) ?? {}), _coordinator: coord },
+        }
+      : { step: 'start', ...input };
+    await enqueue(tx, options.requests, payload, enqueueOptions?.delaySeconds ? { delaySeconds: enqueueOptions.delaySeconds } : undefined);
   };
 
   // ---- the run's principal ----
@@ -2060,36 +2581,239 @@ export function createAgents(options: AgentsOptions): Agents {
 
   // ---- autonomy ----
 
-  const policyMode = async (agent: string, operation: string, cls: OperationClass): Promise<{ mode?: Autonomy; permission?: string }> => {
+  const policyMode = async (
+    agent: string,
+    operation: string,
+    cls: OperationClass
+  ): Promise<{ mode?: Autonomy; permission?: string; confirmation?: ApprovalConfirmationPolicy }> => {
     const policies = repo(self(orm), parts.policies);
     const rows = [
       ...(await policies.findMany({ agent: { eq: agent } }, { limit: 500, count: false })).rows,
       ...(await policies.findMany({ agent: { isNull: true } }, { limit: 500, count: false })).rows,
     ];
     const best = bestPolicy(rows, operation, cls);
-    return best ? { mode: best.mode as Autonomy, ...(best.permission ? { permission: String(best.permission) } : {}) } : {};
+    if (!best) return {};
+    const confirmation = normalizeConfirmationPolicy(best.confirmation ?? (best.constraints as Values | null)?.confirmation);
+    return {
+      mode: best.mode as Autonomy,
+      ...(best.permission ? { permission: String(best.permission) } : {}),
+      ...(confirmation ? { confirmation } : {}),
+    };
   };
 
-  const askApproval = async (run: Values, operation: string, cls: OperationClass, params: unknown, permission: string, summary: string): Promise<Values> => {
+  /** Ensures an open ephemeral AgentAction exists for an approval requiring an /a/<id> confirmation link. */
+  const ensureEphemeralActionForApproval = async (
+    run: Values,
+    approval: Values,
+    checkout?: ApprovalCheckoutSpec
+  ): Promise<{ readonly actionId: string; readonly actionUrl: string }> => {
+    const existingParams = (approval.params as Values | null) ?? {};
+    if (typeof existingParams.actionId === 'string' && existingParams.actionId.trim()) {
+      const existing = await actionStore.get(existingParams.actionId.trim());
+      if (existing && existing.state === 'open') {
+        return {
+          actionId: existing.id,
+          actionUrl: `${actionBaseUrl}/a/${existing.id}`,
+        };
+      }
+    }
+    const id = shortActionId();
+    const createdAt = now();
+    const approvalExpiryMs = approval.expiresAt ? new Date(approval.expiresAt).getTime() : createdAt.getTime() + actionDefaultTtl * 1000;
+    const expiresAt = new Date(Math.max(createdAt.getTime() + 60_000, Math.min(approvalExpiryMs, createdAt.getTime() + 86_400 * 1000)));
+    const target = targetsOf(run)[0];
+    const summaryText = redactText(String(approval.summary ?? checkout?.description ?? `Approve ${String(approval.operation)}`));
+    const reasonText = checkout
+      ? `Approve payment of ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} to ${checkout.merchant}`
+      : summaryText;
+    const spec: AgentActionSpec = {
+      context: {
+        reason: reasonText,
+        title: checkout ? `Confirm ${checkout.merchant} checkout` : `Approve ${String(approval.operation)}`,
+        summary: summaryText,
+        runId: String(run.id),
+        ...(target ? { target } : {}),
+      },
+      blocks: [
+        {
+          id: 'approve_checkout',
+          type: 'approval',
+          approvalId: String(approval.id),
+          label: checkout ? `Approve ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} at ${checkout.merchant}` : `Approve ${String(approval.operation)}`,
+          description: summaryText,
+          required: true,
+        },
+      ],
+    };
+    const action: AgentAction = {
+      id,
+      runId: String(run.id),
+      agentId: String(run.agent),
+      agentName: String(run.agentName ?? ''),
+      state: 'open',
+      spec,
+      ...(target ? { target } : {}),
+      createdAt: createdAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+    await actionStore.create(action);
+    const actionUrl = `${actionBaseUrl}/a/${id}`;
+    await repo(self(orm), parts.approvals).updateOne(approval.id, {
+      params: { ...existingParams, actionId: id, actionUrl },
+    });
+    return { actionId: id, actionUrl };
+  };
+
+  /** Mints a time- and origin-scoped PaymentAuthorization onto run.input._authorizedPayments when an approval carries checkout params. */
+  const mintPaymentAuthorization = async (
+    db: any,
+    runId: string,
+    approval: Values,
+    approvedBy: string,
+    approvedAt: Date
+  ): Promise<PaymentAuthorization | undefined> => {
+    const params = (approval.params as Values | null) ?? {};
+    const rawCheckout = params.checkout;
+    if (!rawCheckout || typeof rawCheckout !== 'object') return undefined;
+    let checkout: ApprovalCheckoutSpec;
+    try {
+      checkout = validateCheckoutSpec(rawCheckout);
+    } catch {
+      return undefined;
+    }
+    const currentRun = await runs(db).findOne({ id: { eq: runId } });
+    if (!currentRun) return undefined;
+    const curInput = (currentRun.input as Values | null) ?? {};
+    const existing = Array.isArray(curInput._authorizedPayments) ? (curInput._authorizedPayments as PaymentAuthorization[]) : [];
+    const already = existing.find(p => p.approvalId === String(approval.id));
+    if (already) return already;
+    const authorization: PaymentAuthorization = {
+      approvalId: String(approval.id),
+      allowedOrigin: checkout.allowedOrigin,
+      maxAmountCents: checkout.amountCents,
+      currency: checkout.currency,
+      ...(checkout.paymentCardRef ? { paymentCardRef: checkout.paymentCardRef } : {}),
+      approvedBy,
+      approvedAt: approvedAt.toISOString(),
+      expiresAt: new Date(approvedAt.getTime() + DEFAULT_PAYMENT_AUTHORIZATION_TTL_SECONDS * 1000).toISOString(),
+    };
+    await runs(db).updateOne(runId, {
+      input: {
+        ...curInput,
+        _authorizedPayments: [...existing, authorization],
+      },
+    });
+    return authorization;
+  };
+
+  /** Shared wake helper for waiting runs: marks wakePending on live warm-held runs, or enqueues cold resume once. */
+  const wakeWaitingRun = async (
+    db: any,
+    waitingRun: Values,
+    match?: { readonly approvalId?: string; readonly actionId?: string }
+  ): Promise<'woken_warm' | 'enqueued_cold' | 'noop'> => {
+    if (String(waitingRun.status) !== 'waiting') return 'noop';
+    const cp = checkpointOf(waitingRun);
+    if (!cp) return 'noop';
+    if (match?.approvalId && cp.approvalId && cp.approvalId !== match.approvalId) return 'noop';
+    if (match?.actionId && cp.actionId && cp.actionId !== match.actionId) return 'noop';
+    const curInput = (waitingRun.input as Values | null) ?? {};
+    const warmActive = Boolean(cp.warm && waitingRun.instance && (!cp.warmUntil || new Date(cp.warmUntil).getTime() > now().getTime()));
+    if (warmActive) {
+      await runs(db).updateOne(waitingRun.id, {
+        input: { ...curInput, _checkpoint: { ...cp, wakePending: true } },
+      });
+      return 'woken_warm';
+    }
+    if (cp.suspended || cp.warm) {
+      await runs(db).updateOne(waitingRun.id, {
+        input: { ...curInput, _checkpoint: { ...cp, warm: false, suspended: false, wakePending: false } },
+      });
+      await enqueue(db, options.requests, { step: 'start', run: String(waitingRun.id) });
+      return 'enqueued_cold';
+    }
+    return 'noop';
+  };
+
+  const askApproval = async (
+    run: Values,
+    operation: string,
+    cls: OperationClass,
+    params: unknown,
+    permission: string,
+    summary: string,
+    extra?: {
+      readonly confirmationMode?: 'conversational' | 'ephemeral_link';
+      readonly checkout?: ApprovalCheckoutSpec;
+      readonly actionId?: string;
+      readonly actionUrl?: string;
+      readonly hashOverride?: string;
+      readonly skipEmit?: boolean;
+    }
+  ): Promise<Values> => {
     const approvals = repo(self(orm), parts.approvals);
-    const hash = paramsHash(operation, params);
-    return orm.transaction(async (tx: any) => {
-      const created = await repo(self(tx), parts.approvals).createOne({
+    const hash = extra?.hashOverride ?? paramsHash(operation, params);
+    const expiresAt = new Date(now().getTime() + approvalTtl * 1000);
+    const storedParams =
+      extra?.confirmationMode && params && typeof params === 'object' && !Array.isArray(params) && !('confirmationMode' in (params as Values))
+        ? { ...(params as Values), _confirmationMode: extra.confirmationMode }
+        : params;
+    const isCoordinatorOwned = Boolean(coordinatorOf(run) && options.onCoordinatorEvent);
+    const effectiveConfirmationMode = extra?.confirmationMode ?? 'ephemeral_link';
+    const needsAutoAction = !extra?.skipEmit && isCoordinatorOwned && effectiveConfirmationMode === 'ephemeral_link' && !extra?.actionId;
+
+    const created = await orm.transaction(async (tx: any) => {
+      const row = await repo(self(tx), parts.approvals).createOne({
         agent: run.agent,
         run: run.id,
         operation,
         operationClass: cls,
-        params: redact(params),
+        params: redact(storedParams),
         paramsHash: hash,
         summary: redactText(summary),
         permission,
         state: 'pending',
-        expiresAt: new Date(now().getTime() + approvalTtl * 1000),
+        expiresAt,
       });
-      await raise(tx, (approvals.def as { name: string }).name, String(created.id), 'approval.requested', { operation, summary }, 'urgent');
       await runs(tx).updateOne(run.id, { approvals: Number(run.approvals ?? 0) + 1 });
-      return created;
+      if (!extra?.skipEmit && !needsAutoAction) {
+        const emitted = await emitCoordinatorEvent(tx, run, {
+          kind: 'needs_approval',
+          approvalId: String(row.id),
+          operation,
+          operationClass: cls,
+          summary: redactText(summary),
+          confirmationMode: effectiveConfirmationMode,
+          ...(extra?.checkout ? { checkout: extra.checkout } : {}),
+          ...(extra?.actionId ? { actionId: extra.actionId } : {}),
+          ...(extra?.actionUrl ? { actionUrl: extra.actionUrl } : {}),
+          expiresAt: expiresAt.toISOString(),
+        });
+        if (!emitted) {
+          await raise(tx, (approvals.def as { name: string }).name, String(row.id), 'approval.requested', { operation, summary }, 'urgent');
+        }
+      }
+      return row;
     });
+
+    if (needsAutoAction) {
+      const link = await ensureEphemeralActionForApproval(run, created, extra?.checkout);
+      await orm.transaction(async (tx: any) => {
+        await emitCoordinatorEvent(tx, run, {
+          kind: 'needs_approval',
+          approvalId: String(created.id),
+          operation,
+          operationClass: cls,
+          summary: redactText(summary),
+          confirmationMode: effectiveConfirmationMode,
+          ...(extra?.checkout ? { checkout: extra.checkout } : {}),
+          actionId: link.actionId,
+          actionUrl: link.actionUrl,
+          expiresAt: expiresAt.toISOString(),
+        });
+      });
+    }
+    return created;
   };
 
   const isDestructiveOperation = (operation: string): boolean => {
@@ -2136,7 +2860,21 @@ export function createAgents(options: AgentsOptions): Agents {
     const denied = (await approvals.findMany({ run: { eq: run.id }, operation: { eq: operation }, paramsHash: { eq: hash }, state: { eq: 'denied' } }, { limit: 1, count: false })).rows[0];
     if (denied) return { run: false, status: 403, code: 'approval_denied', detail: `${operation} was denied`, approval: String(denied.id) };
     const sender = trust === 'entered' ? ", for a sender entered by hand and not verified" : '';
-    const approval = same ?? (await askApproval(run, operation, cls, args, policy.permission ?? AGENT_PERMISSIONS.approve, `${run.agentName} asks to run ${operation} with ${canonicalJson(args)}${sender}`));
+    const gateConfirmationMode: 'conversational' | 'ephemeral_link' =
+      cls !== 'moneyMovement' && trust !== 'entered' && policy.confirmation?.confirmationMode === 'conversational'
+        ? 'conversational'
+        : 'ephemeral_link';
+    const approval =
+      same ??
+      (await askApproval(
+        run,
+        operation,
+        cls,
+        args,
+        policy.permission ?? AGENT_PERMISSIONS.approve,
+        `${run.agentName} asks to run ${operation} with ${canonicalJson(args)}${sender}`,
+        { confirmationMode: gateConfirmationMode, hashOverride: hash }
+      ));
     if (run.status === 'running') await moveRun(orm, String(run.id), 'waiting');
     return { run: false, status: 428, code: 'approval_required', detail: `${operation} runs once someone holding ${approval.permission} approves it: approval ${approval.id}`, approval: String(approval.id) };
   };
@@ -2154,7 +2892,12 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!principal.permissions.some(p => covers(p, String(approval.permission)))) throw new AgentsError(403, 'forbidden', `approving needs ${approval.permission}`);
     if (principal.kind === 'agent') throw new AgentsError(403, 'forbidden', 'an agent run may not decide an approval');
     if (approval.state !== 'pending') throw new AgentsError(409, 'not_pending', `the approval is ${approval.state}`);
-    await approvals.updateOne(id, { state, decidedBy: principal.subject, decidedVia: decideOptions.via ?? 'api', decidedAt: now() });
+    const decidedAt = now();
+    await approvals.updateOne(id, { state, decidedBy: principal.subject, decidedVia: decideOptions.via ?? 'api', decidedAt });
+    // Mint PaymentAuthorization when approving a checkout proposal (via /a/<id> action or direct decide).
+    if (state === 'approved' && approval.run) {
+      await mintPaymentAuthorization(db, String(approval.run), approval, principal.subject, decidedAt);
+    }
     // A message to a party held for this approval goes, or is refused, with it (D157).
     if (approval.holds && options.inbound) {
       if (state === 'approved') {
@@ -2175,15 +2918,200 @@ export function createAgents(options: AgentsOptions): Agents {
       if (state === 'denied') await finish(String(approval.run), 'refused', 'its approval to run past the budget was denied');
     } else if (approval.run) {
       const waitingRun = await runs(db).findOne({ id: { eq: approval.run } });
-      const cp = checkpointOf(waitingRun);
-      if (waitingRun && String(waitingRun.status) === 'waiting' && cp?.suspended && (!cp.approvalId || cp.approvalId === String(id))) {
-        await runs(db).updateOne(waitingRun.id, {
-          input: { ...((waitingRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
-        });
-        await enqueue(db, options.requests, { step: 'start', run: String(approval.run) });
-      }
+      if (waitingRun) await wakeWaitingRun(db, waitingRun, { approvalId: String(id) });
     }
   };
+
+  const recordApprovalPromptMessage: Agents['recordApprovalPromptMessage'] = async (approvalId, providerMessageId) => {
+    const trimmed = typeof providerMessageId === 'string' ? providerMessageId.trim() : '';
+    if (!trimmed) throw new AgentsError(400, 'invalid_request', 'providerMessageId must not be empty');
+    const approvals = repo(self(orm), parts.approvals);
+    const approval = await approvals.findOne({ id: { eq: approvalId } });
+    if (!approval) throw new AgentsError(404, 'not_found', 'no such approval');
+    const prevParams = (approval.params as Values | null) ?? {};
+    await approvals.updateOne(approvalId, { params: { ...prevParams, _promptMessageId: trimmed } });
+  };
+
+  /** Internal transactional implementation of confirmApproval (shared with respondToRun for atomic rollback). */
+  const confirmApprovalInTx = async (
+    db: any,
+    principal: Principal,
+    approvalId: string,
+    input: ConfirmApprovalInput,
+    opts: { readonly skipWake?: boolean; readonly expectedRunId?: string } = {}
+  ): Promise<ConfirmApprovalResult> => {
+    // 1. Human principal only.
+    if (principal.kind !== 'user') {
+      throw new AgentsError(403, 'forbidden', 'only a human user principal may confirm an approval');
+    }
+    const approvals = repo(self(db), parts.approvals);
+    const approval = await approvals.findOne({ id: { eq: approvalId } });
+    if (!approval) throw new AgentsError(404, 'not_found', 'no such approval');
+    if (opts.expectedRunId && String(approval.run ?? '') !== String(opts.expectedRunId)) {
+      throw new AgentsError(400, 'invalid_request', `approval ${approvalId} does not belong to run ${opts.expectedRunId}`);
+    }
+    // 2. RBAC.
+    if (!principal.permissions.some(p => covers(p, String(approval.permission)))) {
+      throw new AgentsError(403, 'forbidden', `confirming this approval requires ${approval.permission}`);
+    }
+    // 3. Approval state & expiry.
+    if (approval.state !== 'pending') {
+      throw new AgentsError(409, 'already_decided', `approval ${approvalId} is already ${approval.state}`);
+    }
+    const currentNow = now();
+    if (approval.expiresAt && new Date(approval.expiresAt).getTime() <= currentNow.getTime()) {
+      throw new AgentsError(409, 'approval_expired', `approval ${approvalId} has expired`);
+    }
+
+    const approvalRun = approval.run ? await runs(db).findOne({ id: { eq: approval.run } }) : null;
+    const approvalParams = (approval.params as Values | null) ?? {};
+
+    if (input.decision === 'approved') {
+      // 4. Tier enforcement.
+      const policy = await policyMode(String(approval.agent), String(approval.operation), approval.operationClass as OperationClass);
+      const confirmationMode =
+        approvalParams.confirmationMode === 'conversational' || approvalParams._confirmationMode === 'conversational'
+          ? 'conversational'
+          : 'ephemeral_link';
+      const checkout =
+        approvalParams.checkout && typeof approvalParams.checkout === 'object'
+          ? (() => {
+              try {
+                return validateCheckoutSpec(approvalParams.checkout);
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+
+      const requireEphemeralLink = async (reason: string): Promise<never> => {
+        const link = approvalRun ? await ensureEphemeralActionForApproval(approvalRun, approval, checkout) : undefined;
+        throw new AgentsError(409, 'ephemeral_link_required', reason, link ? { actionId: link.actionId, actionUrl: link.actionUrl } : undefined);
+      };
+
+      if (confirmationMode !== 'conversational') {
+        await requireEphemeralLink('this approval requires confirmation via ephemeral action link');
+      }
+      const minChannelTrust = policy.confirmation?.minChannelTrust ?? 'high';
+      if (channelTrustRank(input.channelTrust) < channelTrustRank(minChannelTrust)) {
+        await requireEphemeralLink(`channel trust "${input.channelTrust}" is below required "${minChannelTrust}" for conversational confirmation`);
+      }
+
+      // 5. Server-side unambiguity invariant.
+      const allPending = (await approvals.findMany({ state: { eq: 'pending' } }, { limit: 200, count: false })).rows.filter(
+        a => !a.expiresAt || new Date(a.expiresAt).getTime() > currentNow.getTime()
+      );
+      const targetCoord = coordinatorOf(approvalRun);
+      const targetConv = conversationOf(approvalRun);
+      const runCache = new Map<string, Values | null>();
+      if (approvalRun) runCache.set(String(approvalRun.id), approvalRun);
+      const loadRunCached = async (id: unknown): Promise<Values | null> => {
+        if (!id) return null;
+        const key = String(id);
+        if (!runCache.has(key)) runCache.set(key, await runs(db).findOne({ id: { eq: id } }));
+        return runCache.get(key) ?? null;
+      };
+
+      const scopedPending: Values[] = [];
+      for (const candidate of allPending) {
+        if (String(candidate.id) === String(approval.id)) {
+          scopedPending.push(candidate);
+          continue;
+        }
+        const candRun = await loadRunCached(candidate.run);
+        if (targetCoord) {
+          if (coordinatorOf(candRun)?.sessionId === targetCoord.sessionId) scopedPending.push(candidate);
+        } else if (approvalRun && candRun) {
+          const sameThread = Boolean(targetConv?.threadId && conversationOf(candRun)?.threadId === targetConv.threadId);
+          const sameRequester = Boolean(approvalRun.requestedBy && candRun.requestedBy && idKey(approvalRun.requestedBy) === idKey(candRun.requestedBy));
+          const sameActor = Boolean(approvalRun.actingFor && candRun.actingFor && idKey(approvalRun.actingFor) === idKey(candRun.actingFor));
+          if (sameThread || sameRequester || sameActor) scopedPending.push(candidate);
+        }
+      }
+
+      const pendingCount = Math.max(scopedPending.length, Number(input.openConfirmationCount ?? 0));
+      if (pendingCount > 1) {
+        const recordedPromptId = typeof approvalParams._promptMessageId === 'string' ? approvalParams._promptMessageId.trim() : '';
+        const inReplyTo = typeof input.disambiguation?.inReplyToMessageId === 'string' ? input.disambiguation.inReplyToMessageId.trim() : '';
+        const matchedByReply = Boolean(recordedPromptId && inReplyTo && inReplyTo === recordedPromptId);
+
+        let matchedByReference = false;
+        const explicitRef = typeof input.disambiguation?.explicitReference === 'string' ? input.disambiguation.explicitReference.trim() : '';
+        if (!matchedByReply && explicitRef) {
+          const refTokens = tokenizeDisambiguation(explicitRef);
+          const targetTokens = approvalSearchTokens(approval);
+          const matchedTargetTokens = refTokens.filter(t => targetTokens.has(t));
+          if (matchedTargetTokens.length > 0) {
+            const competitors = scopedPending.filter(c => String(c.id) !== String(approval.id));
+            if (competitors.length === 0) {
+              matchedByReference = true;
+            } else {
+              // The matched reference tokens must distinguish this approval from every competing pending approval.
+              matchedByReference = competitors.every(comp => {
+                const compTokens = approvalSearchTokens(comp);
+                return !matchedTargetTokens.every(t => compTokens.has(t));
+              });
+            }
+          }
+        }
+
+        if (!matchedByReply && !matchedByReference) {
+          throw new AgentsError(
+            409,
+            'ambiguous_confirmation',
+            `multiple confirmations (${pendingCount}) are open; explicit reply threading or distinguishing reference is required`,
+            {
+              candidates: scopedPending.map(c => {
+                const cp = (c.params as Values | null) ?? {};
+                const ck = (cp.checkout as Values | null) ?? {};
+                return {
+                  approvalId: String(c.id),
+                  operation: String(c.operation),
+                  summary: String(c.summary ?? ''),
+                  ...(typeof ck.merchant === 'string' ? { merchant: ck.merchant } : {}),
+                };
+              }),
+            }
+          );
+        }
+      }
+    }
+
+    // 6. Atomic settlement + PaymentAuthorization minting.
+    const audit = {
+      channel: input.channel,
+      channelTrust: input.channelTrust,
+      ...(input.userMessageId ? { userMessageId: input.userMessageId } : {}),
+      ...(input.disambiguation ? { disambiguation: input.disambiguation } : {}),
+      ...(input.note ? { note: redactText(input.note) } : {}),
+    };
+    await approvals.updateOne(approvalId, {
+      state: input.decision,
+      decidedBy: principal.subject,
+      decidedVia: input.channel,
+      decidedAt: currentNow,
+      params: { ...approvalParams, _decisionAudit: audit },
+    });
+
+    let paymentAuthorization: PaymentAuthorization | undefined;
+    if (input.decision === 'approved' && approval.run) {
+      paymentAuthorization = await mintPaymentAuthorization(db, String(approval.run), approval, principal.subject, currentNow);
+    }
+
+    if (!opts.skipWake && approval.run) {
+      const latestWaiting = await runs(db).findOne({ id: { eq: approval.run } });
+      if (latestWaiting) await wakeWaitingRun(db, latestWaiting, { approvalId: String(approvalId) });
+    }
+
+    return {
+      approvalId: String(approvalId),
+      decision: input.decision,
+      ...(paymentAuthorization ? { paymentAuthorization } : {}),
+    };
+  };
+
+  const confirmApproval: Agents['confirmApproval'] = async (principal, approvalId, input) =>
+    orm.transaction((tx: any) => confirmApprovalInTx(tx, principal, approvalId, input));
 
   // ---- live mid-run steering ----
 
@@ -2252,6 +3180,135 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(input.threadId ? { threadId: input.threadId } : {}),
       ...(fromKind === 'party' ? { untrusted: true } : {}),
     });
+  };
+
+  const respondToRun: Agents['respondToRun'] = async (principal, runId, input) => {
+    if (principal.kind !== 'user') {
+      throw new AgentsError(403, 'forbidden', 'only a human user principal may respond to a run');
+    }
+    const trimmedBody = typeof input.body === 'string' ? input.body.trim() : '';
+    const messageBody = trimmedBody || (input.approval ? `Approval ${input.approval.approvalId}: ${input.approval.decision}` : '');
+    if (!messageBody) {
+      throw new AgentsError(400, 'invalid_request', 'respondToRun requires a non-empty body or approval decision');
+    }
+
+    let mode: RespondToRunResult['mode'] = 'steered_live';
+    let approvalResult: ConfirmApprovalResult | undefined;
+    let createdDirective!: SteeringDirective;
+
+    await orm.transaction(async (tx: any) => {
+      const run = await runs(tx).findOne({ id: { eq: runId } });
+      if (!run) throw new AgentsError(404, 'not_found', 'no such run');
+      if (!['queued', 'running', 'waiting'].includes(String(run.status))) {
+        throw new AgentsError(409, 'run_ended', 'cannot respond to a run that has already ended');
+      }
+
+      // Group-safe authorization: requester, actingFor, listed coordinator participant, or agents.approve holder.
+      const coord = coordinatorOf(run);
+      const isParticipant = Boolean(
+        coord?.participants?.some(p => p.kind === 'user' && idKey(p.subject) === idKey(principal.subject))
+      );
+      const isOwner = Boolean(
+        (run.requestedBy && idKey(run.requestedBy) === idKey(principal.subject)) ||
+          (run.actingFor && idKey(run.actingFor) === idKey(principal.subject))
+      );
+      const hasApprovePerm = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.approve));
+      if (!isOwner && !isParticipant && !hasApprovePerm) {
+        throw new AgentsError(403, 'forbidden', `responding to run ${runId} requires run ownership, conversation participation, or ${AGENT_PERMISSIONS.approve}`);
+      }
+
+      // Atomically settle optional pending approval BEFORE appending steering or waking the run.
+      if (input.approval) {
+        const mergedDisambiguation: ConfirmationDisambiguation | undefined =
+          input.approval.disambiguation || input.inReplyToMessageId
+            ? {
+                ...(input.inReplyToMessageId ? { inReplyToMessageId: input.inReplyToMessageId } : {}),
+                ...(input.approval.disambiguation ?? {}),
+              }
+            : undefined;
+        approvalResult = await confirmApprovalInTx(
+          tx,
+          principal,
+          input.approval.approvalId,
+          {
+            decision: input.approval.decision,
+            channel: input.channel,
+            channelTrust: input.channelTrust ?? 'standard',
+            ...(input.messageId ? { userMessageId: input.messageId } : {}),
+            ...(input.approval.openConfirmationCount !== undefined ? { openConfirmationCount: input.approval.openConfirmationCount } : {}),
+            ...(mergedDisambiguation ? { disambiguation: mergedDisambiguation } : {}),
+          },
+          { skipWake: true, expectedRunId: runId }
+        );
+      }
+
+      // Reload run so any _authorizedPayments minted by confirmApprovalInTx are preserved.
+      const current = (await runs(tx).findOne({ id: { eq: runId } }))!;
+      const curInput = (current.input as Values | null) ?? {};
+      const existingSteering = steeringOf(current);
+      const nextSeq = (existingSteering.at(-1)?.seq ?? 0) + 1;
+      createdDirective = {
+        seq: nextSeq,
+        at: now().toISOString(),
+        from: principal.subject,
+        fromKind: 'user',
+        channel: input.channel,
+        ...(coord?.sessionId ? { threadId: coord.sessionId } : {}),
+        ...(input.messageId ? { messageId: input.messageId } : {}),
+        ...(input.approval ? { approvalId: input.approval.approvalId, decision: input.approval.decision } : {}),
+        message: redactText(messageBody),
+      };
+
+      const prevConv = conversationOf(current);
+      const nextConv: RunConversationState | undefined = prevConv
+        ? { ...prevConv, verifiedReplies: (prevConv.verifiedReplies ?? 0) + 1 }
+        : undefined;
+
+      const cp = checkpointOf(current);
+      let nextCheckpoint: RunCheckpoint | undefined = cp ?? undefined;
+      let shouldEnqueueCold = false;
+
+      if (String(current.status) === 'running' || String(current.status) === 'queued') {
+        mode = 'steered_live';
+      } else if (String(current.status) === 'waiting') {
+        const warmActive = Boolean(cp?.warm && current.instance && (!cp.warmUntil || new Date(cp.warmUntil).getTime() > now().getTime()));
+        if (warmActive && cp) {
+          nextCheckpoint = { ...cp, wakePending: true };
+          mode = 'woken_warm';
+        } else if (cp && (cp.suspended || cp.warm)) {
+          nextCheckpoint = { ...cp, warm: false, suspended: false, wakePending: false };
+          shouldEnqueueCold = true;
+          mode = 'enqueued_cold';
+        } else {
+          mode = 'steered_live';
+        }
+      }
+
+      await runs(tx).updateOne(runId, {
+        input: {
+          ...curInput,
+          _steering: [...existingSteering, createdDirective],
+          ...(nextConv ? { _conversation: nextConv } : {}),
+          ...(nextCheckpoint ? { _checkpoint: nextCheckpoint } : {}),
+        },
+      });
+      if (shouldEnqueueCold) {
+        await enqueue(tx, options.requests, { step: 'start', run: runId });
+      }
+    });
+
+    await append(orm, runId, [
+      {
+        kind: 'note',
+        content: `coordinator response #${createdDirective.seq} from user:${principal.subject} via ${input.channel}${input.approval ? ` (${input.approval.approvalId}=${input.approval.decision})` : ''}: ${createdDirective.message}`,
+      },
+    ]);
+
+    return {
+      runId,
+      mode,
+      ...(approvalResult ? { approvalResult } : {}),
+    };
   };
 
   const findActiveRunByThread: Agents['findActiveRunByThread'] = async threadId => {
@@ -2392,15 +3449,12 @@ export function createAgents(options: AgentsOptions): Agents {
         curInput._conversation = nextConv;
       }
       const cp = checkpointOf(current);
-      const shouldWake =
-        String(current.status) === 'waiting' && Boolean(cp?.suspended) && cp?.waitingFor === 'reply';
-      if (shouldWake && cp) {
-        curInput._checkpoint = { ...cp, suspended: false };
-      }
+      const waitingReply = String(current.status) === 'waiting' && cp?.waitingFor === 'reply';
       await runs(tx).updateOne(runId, { input: curInput });
-      if (shouldWake) {
-        await enqueue(tx, options.requests, { step: 'start', run: runId });
-        resumed = true;
+      if (waitingReply) {
+        const refreshed = (await runs(tx).findOne({ id: { eq: runId } })) ?? current;
+        const wakeOutcome = await wakeWaitingRun(tx, refreshed);
+        if (wakeOutcome !== 'noop') resumed = true;
       }
     });
     return { steered: true, runId, ...(resumed ? { resumed: true } : {}) };
@@ -2622,7 +3676,121 @@ export function createAgents(options: AgentsOptions): Agents {
         },
       });
     }
-    if (allowed(definition, 'message_user') && options.notifier) {
+    const runCoordinator = coordinatorOf(run);
+    if (runCoordinator && allowed(definition, 'report_to_coordinator')) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'report_to_coordinator',
+          description:
+            'Reports progress, a clarifying question, or a blocker back to the Coordinator owning the user conversation. Set kind: "needs_input" or waitForReply: true to pause until the user responds.',
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'message'],
+            properties: {
+              kind: { type: 'string', enum: ['progress', 'needs_input', 'blocked'] },
+              message: { type: 'string', minLength: 1 },
+              options: { type: 'array', items: { type: 'string' } },
+              waitForReply: { type: 'boolean' },
+              followUpAfterSeconds: { type: 'integer', minimum: 30, maximum: 604800 },
+              stage: { type: 'string' },
+            },
+          },
+        },
+        call: async args => {
+          const kind = args.kind === 'progress' || args.kind === 'needs_input' || args.kind === 'blocked' ? args.kind : null;
+          const messageText = typeof args.message === 'string' ? args.message.trim() : '';
+          if (!kind || !messageText) {
+            return problem(400, 'invalid_request', 'report_to_coordinator requires kind ("progress" | "needs_input" | "blocked") and a non-empty message');
+          }
+          const gated = await gate(principal, 'report_to_coordinator', args, { class: 'internalWrite', mode: 'auto' });
+          if (!gated.run) {
+            await record('report_to_coordinator', args, gated.code, {}, gated.approval);
+            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+          }
+          const optsList = Array.isArray(args.options)
+            ? (args.options as unknown[]).map(v => String(v).trim()).filter(Boolean)
+            : undefined;
+          const stage = typeof args.stage === 'string' && args.stage.trim() ? args.stage.trim() : undefined;
+          const waiting = kind === 'needs_input' || args.waitForReply === true;
+          const followUpAfterSeconds =
+            typeof args.followUpAfterSeconds === 'number' && args.followUpAfterSeconds >= 30
+              ? Math.floor(args.followUpAfterSeconds)
+              : undefined;
+          const coordEvent: CoordinatorEvent =
+            kind === 'needs_input'
+              ? {
+                  kind: 'needs_input',
+                  question: messageText,
+                  ...(optsList && optsList.length > 0 ? { options: optsList } : {}),
+                  replyThreadId: runCoordinator.sessionId,
+                  ...(followUpAfterSeconds ? { followUpAfterSeconds } : {}),
+                }
+              : kind === 'blocked'
+                ? {
+                    kind: 'blocked',
+                    summary: messageText,
+                    outcome: 'blocked',
+                    reason: messageText,
+                  }
+                : {
+                    kind: 'progress',
+                    message: messageText,
+                    ...(stage ? { stage } : {}),
+                  };
+          const recipientUserId =
+            run.actingForKind === 'user' && run.actingFor
+              ? String(run.actingFor)
+              : run.requestedByKind === 'user' && run.requestedBy
+                ? String(run.requestedBy)
+                : runCoordinator.participants?.find(p => p.kind === 'user')?.subject ?? '';
+          await orm.transaction(async (tx: any) => {
+            await emitCoordinatorEvent(tx, run, coordEvent);
+            if (waiting) {
+              const current = await runs(tx).findOne({ id: { eq: run.id } });
+              if (current) {
+                const curInput = (current.input as Values | null) ?? {};
+                const prevConv = conversationOf(current);
+                const nextConv: RunConversationState = {
+                  channel: runCoordinator.originChannel ?? prevConv?.channel ?? 'coordinator',
+                  threadId: runCoordinator.sessionId,
+                  recipientUserId,
+                  lastQuestion: messageText,
+                  askedAt: now().toISOString(),
+                  verifiedReplies: prevConv?.verifiedReplies ?? 0,
+                };
+                await runs(tx).updateOne(run.id, {
+                  input: {
+                    ...curInput,
+                    ...(curInput.threadId ? {} : { threadId: runCoordinator.sessionId }),
+                    _conversation: nextConv,
+                  },
+                });
+              }
+            }
+          });
+          await record('report_to_coordinator', { kind, waiting, ...(stage ? { stage } : {}) }, 'done', { messagesSent: 1 });
+          return {
+            result: {
+              reported: true,
+              kind,
+              sessionId: runCoordinator.sessionId,
+              waiting,
+              ...(waiting
+                ? {
+                    awaitReply: true,
+                    waitingFor: 'reply' as const,
+                    replyThreadId: runCoordinator.sessionId,
+                    ...(followUpAfterSeconds ? { followUpAfterSeconds } : {}),
+                  }
+                : {}),
+            },
+          };
+        },
+      });
+    }
+    if (allowed(definition, 'message_user') && (options.notifier || (runCoordinator && options.onCoordinatorEvent))) {
       const userChannelDefaults = options.defaultUserChannels ?? ['chat', 'sms', 'email'];
       addOffered({
         eager: true,
@@ -2652,7 +3820,7 @@ export function createAgents(options: AgentsOptions): Agents {
               ? String(run.actingFor)
               : run.requestedByKind === 'user' && run.requestedBy
                 ? String(run.requestedBy)
-                : null;
+                : runCoordinator?.participants?.find(p => p.kind === 'user')?.subject ?? null;
           if (!recipientUserId) {
             await record('message_user', args, 'forbidden', {});
             return problem(403, 'forbidden', 'message_user requires a run acting for or requested by a user');
@@ -2681,6 +3849,66 @@ export function createAgents(options: AgentsOptions): Agents {
             if (!bodyText.includes(attachedActionUrl)) {
               bodyText = `${bodyText}\n\n${attachedActionUrl}`;
             }
+          }
+
+          const followUpAfterSeconds =
+            typeof args.followUpAfterSeconds === 'number' && args.followUpAfterSeconds >= 30
+              ? Math.floor(args.followUpAfterSeconds)
+              : undefined;
+
+          // Coordinator-owned run: route exclusively through onCoordinatorEvent (never direct notifier delivery).
+          if (runCoordinator && options.onCoordinatorEvent) {
+            const waiting = Boolean(attachedActionId || args.expectReply === true);
+            const askedAt = now().toISOString();
+            await orm.transaction(async (tx: any) => {
+              const current = await runs(tx).findOne({ id: { eq: run.id } });
+              if (current) {
+                const curInput = (current.input as Values | null) ?? {};
+                const prevConv = conversationOf(current);
+                const nextConv: RunConversationState = {
+                  channel: runCoordinator.originChannel ?? prevConv?.channel ?? 'coordinator',
+                  threadId: runCoordinator.sessionId,
+                  recipientUserId,
+                  lastQuestion: bodyText,
+                  askedAt,
+                  verifiedReplies: prevConv?.verifiedReplies ?? 0,
+                };
+                await runs(tx).updateOne(run.id, {
+                  input: {
+                    ...curInput,
+                    ...(curInput.threadId ? {} : { threadId: runCoordinator.sessionId }),
+                    _conversation: nextConv,
+                  },
+                });
+              }
+              await emitCoordinatorEvent(
+                tx,
+                run,
+                waiting
+                  ? {
+                      kind: 'needs_input',
+                      question: bodyText,
+                      replyThreadId: runCoordinator.sessionId,
+                      ...(followUpAfterSeconds ? { followUpAfterSeconds } : {}),
+                    }
+                  : {
+                      kind: 'progress',
+                      message: bodyText,
+                    }
+              );
+            });
+            await record('message_user', { deliveredTo: 'coordinator', sessionId: runCoordinator.sessionId, ...(attachedActionId ? { actionId: attachedActionId } : {}), expectReply: Boolean(args.expectReply) }, 'sent', { messagesSent: 1 });
+            return {
+              result: {
+                deliveredTo: 'coordinator',
+                sessionId: runCoordinator.sessionId,
+                waiting,
+                ...(attachedActionId ? { actionId: attachedActionId, url: attachedActionUrl, waitForAction: true } : {}),
+                ...(!attachedActionId && args.expectReply === true
+                  ? { awaitReply: true, waitingFor: 'reply' as const, replyThreadId: runCoordinator.sessionId, ...(followUpAfterSeconds ? { followUpAfterSeconds } : {}) }
+                  : {}),
+              },
+            };
           }
 
           const latestRun = (await runs().findOne({ id: { eq: run.id } })) ?? run;
@@ -2790,10 +4018,6 @@ export function createAgents(options: AgentsOptions): Agents {
             });
           });
           await record('message_user', { channel: delivered.channel, threadId: threadKey, ...(attachedActionId ? { actionId: attachedActionId } : {}), expectReply: Boolean(args.expectReply) }, 'sent', { messagesSent: 1 }, delivered.providerMessageId);
-          const followUpAfterSeconds =
-            typeof args.followUpAfterSeconds === 'number' && args.followUpAfterSeconds >= 30
-              ? Math.floor(args.followUpAfterSeconds)
-              : undefined;
           return {
             result: {
               sent: true,
@@ -2928,6 +4152,20 @@ export function createAgents(options: AgentsOptions): Agents {
           };
           await actionStore.create(action);
           const url = `${actionBaseUrl}/a/${id}`;
+          if (runCoordinator && options.onCoordinatorEvent) {
+            await orm.transaction(async (tx: any) => {
+              await emitCoordinatorEvent(tx, run, {
+                kind: 'needs_action',
+                actionId: id,
+                url,
+                reason: spec.context.reason,
+                ...(spec.context.title ? { title: spec.context.title } : {}),
+                ...(spec.context.summary ? { summary: spec.context.summary } : {}),
+                expiresAt: action.expiresAt,
+                blockKinds: spec.blocks.map(b => b.type),
+              });
+            });
+          }
           await record('request_action', { actionId: id, url, blocks: spec.blocks.map(b => b.type) }, 'done', { writes: 1 }, id);
           if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'request_action', actionId: id }));
           return {
@@ -2937,6 +4175,118 @@ export function createAgents(options: AgentsOptions): Agents {
               state: 'open',
               expiresAt: action.expiresAt,
               ...(args.waitForSubmission ? { waitForAction: true } : {}),
+            },
+          };
+        },
+      });
+    }
+
+    if (allowed(definition, 'propose_approval')) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'propose_approval',
+          description:
+            'Proposes a structured money-movement/checkout approval pinned to an HTTPS origin, amount in minor units, currency, and refundability. Policy confirmation tiers decide whether the approval may be confirmed conversationally or requires an ephemeral /a/<id> link.',
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              checkout: {
+                type: 'object',
+                required: ['merchant', 'allowedOrigin', 'amountCents', 'currency', 'refundable', 'description'],
+                properties: {
+                  merchant: { type: 'string', minLength: 1 },
+                  allowedOrigin: { type: 'string', minLength: 8 },
+                  amountCents: { type: 'integer', minimum: 0 },
+                  currency: { type: 'string', pattern: '^[A-Z]{3}$' },
+                  refundable: { type: 'boolean' },
+                  refundableDetail: { type: 'string' },
+                  description: { type: 'string', minLength: 1 },
+                  paymentCardRef: { type: 'string' },
+                  itemSummary: { type: 'object' },
+                },
+              },
+              merchant: { type: 'string' },
+              allowedOrigin: { type: 'string' },
+              amountCents: { type: 'integer', minimum: 0 },
+              currency: { type: 'string' },
+              refundable: { type: 'boolean' },
+              refundableDetail: { type: 'string' },
+              description: { type: 'string' },
+              paymentCardRef: { type: 'string' },
+              itemSummary: { type: 'object' },
+              summary: { type: 'string' },
+            },
+          },
+        },
+        call: async args => {
+          const rawCheckout = args.checkout ?? args;
+          let checkout: ApprovalCheckoutSpec;
+          try {
+            checkout = validateCheckoutSpec(rawCheckout);
+          } catch (err) {
+            const detail = err instanceof AgentsError ? err.message : String(err);
+            await record('propose_approval', args, 'invalid_checkout', {});
+            return problem(400, 'invalid_checkout', detail);
+          }
+          const policy = await policyMode(String(run.agent), 'propose_approval', 'moneyMovement');
+          const trust = await runTrustOf(run);
+          const confirmationMode: 'conversational' | 'ephemeral_link' =
+            trust === 'entered' ? 'ephemeral_link' : computeConfirmationMode(policy.confirmation, checkout);
+          const summary =
+            typeof args.summary === 'string' && args.summary.trim()
+              ? args.summary.trim()
+              : `${checkout.merchant}: ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} — ${checkout.description}`;
+          const canonicalParams = { checkout, confirmationMode };
+          const hash = paramsHash('propose_approval', canonicalParams);
+          const permission = policy.permission ?? AGENT_PERMISSIONS.approve;
+          const approval = await askApproval(run, 'propose_approval', 'moneyMovement', canonicalParams, permission, summary, {
+            confirmationMode,
+            checkout,
+            hashOverride: hash,
+            skipEmit: true,
+          });
+          const approvalId = String(approval.id);
+          let actionId: string | undefined;
+          let actionUrl: string | undefined;
+          if (confirmationMode === 'ephemeral_link') {
+            const link = await ensureEphemeralActionForApproval(run, approval, checkout);
+            actionId = link.actionId;
+            actionUrl = link.actionUrl;
+          }
+          const expiresAtIso = approval.expiresAt ? new Date(approval.expiresAt).toISOString() : new Date(now().getTime() + approvalTtl * 1000).toISOString();
+          await orm.transaction(async (tx: any) => {
+            const emitted = await emitCoordinatorEvent(tx, run, {
+              kind: 'needs_approval',
+              approvalId,
+              operation: 'propose_approval',
+              operationClass: 'moneyMovement',
+              summary: redactText(summary),
+              confirmationMode,
+              checkout,
+              ...(actionId ? { actionId } : {}),
+              ...(actionUrl ? { actionUrl } : {}),
+              expiresAt: expiresAtIso,
+            });
+            if (!emitted) {
+              const approvalsDef = repo(self(tx), parts.approvals).def as { name: string };
+              await raise(tx, approvalsDef.name, approvalId, 'approval.requested', { operation: 'propose_approval', summary: redactText(summary), confirmationMode, ...(actionUrl ? { actionUrl } : {}) }, 'urgent');
+            }
+          });
+          const latestRun = (await runs().findOne({ id: { eq: run.id } })) ?? run;
+          if (String(latestRun.status) === 'running') {
+            await moveRun(orm, String(run.id), 'waiting');
+          }
+          await record('propose_approval', { checkout, confirmationMode, ...(actionId ? { actionId } : {}) }, 'approval_required', {}, approvalId);
+          return {
+            result: {
+              waiting: true,
+              waitingFor: 'approval' as const,
+              approvalId,
+              confirmationMode,
+              ...(actionId ? { actionId, actionUrl, waitForAction: true } : {}),
+              expiresAt: expiresAtIso,
             },
           };
         },
@@ -4692,13 +6042,10 @@ export function createAgents(options: AgentsOptions): Agents {
           message: JSON.stringify({ actionId: action.id, state: 'cancelled', cancelledBy: who.subject }),
           channel: 'action',
         });
-        const cp = checkpointOf(latestRun);
-        if (String(latestRun.status) === 'waiting' && cp?.suspended && (!cp.actionId || cp.actionId === action.id)) {
-          await runs().updateOne(latestRun.id, {
-            input: { ...((latestRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
-          });
-          await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: action.runId }));
-        }
+        await orm.transaction(async (tx: any) => {
+          const current = await runs(tx).findOne({ id: { eq: action.runId } });
+          if (current) await wakeWaitingRun(tx, current, { actionId: action.id });
+        });
       }
       return json(200, { id: action.id, state: 'cancelled', cancelledAt });
     }
@@ -4859,19 +6206,14 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(Array.isArray(curInput._authorizedCredentials) ? (curInput._authorizedCredentials as Values[]) : []),
         ...authorizedCreds,
       ];
-      const cp = checkpointOf(latestRun);
-      const shouldResume =
-        String(latestRun.status) === 'waiting' &&
-        Boolean(cp?.suspended) &&
-        (!cp?.actionId || cp.actionId === action.id || (Boolean(cp?.approvalId) && Object.prototype.hasOwnProperty.call(approvalDecisions, cp!.approvalId)));
-
-      await runs().updateOne(latestRun.id, {
-        input: {
-          ...curInput,
-          ...(authorizedCreds.length > 0 ? { _authorizedCredentials: nextAuthorized } : {}),
-          ...(shouldResume && cp ? { _checkpoint: { ...cp, suspended: false } } : {}),
-        },
-      });
+      if (authorizedCreds.length > 0) {
+        await runs().updateOne(latestRun.id, {
+          input: {
+            ...curInput,
+            _authorizedCredentials: nextAuthorized,
+          },
+        });
+      }
       const directivePayload = {
         actionId: action.id,
         state: 'submitted',
@@ -4897,9 +6239,18 @@ export function createAgents(options: AgentsOptions): Agents {
         message: `Action ${action.id} submitted: ${JSON.stringify(directivePayload)}`,
         channel: 'action',
       });
-      if (shouldResume) {
-        await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: action.runId }));
-      }
+      await orm.transaction(async (tx: any) => {
+        const current = await runs(tx).findOne({ id: { eq: action.runId } });
+        if (!current) return;
+        const cp = checkpointOf(current);
+        const matchesActionOrApproval =
+          !cp?.actionId ||
+          cp.actionId === action.id ||
+          (Boolean(cp?.approvalId) && Object.prototype.hasOwnProperty.call(approvalDecisions, cp!.approvalId));
+        if (matchesActionOrApproval) {
+          await wakeWaitingRun(tx, current);
+        }
+      });
     }
 
     return json(200, {
@@ -5078,7 +6429,7 @@ export function createAgents(options: AgentsOptions): Agents {
       return json(200, { recorded: true });
     }
     // finish: the outcome the instance reports, kept for the watch that ends the run.
-    const outcome = ['done', 'failed'].includes(String(body.outcome)) ? String(body.outcome) : 'done';
+    const outcome = ['done', 'failed', 'blocked'].includes(String(body.outcome)) ? String(body.outcome) : 'done';
     const summaryText = body.summary ? String(body.summary) : '';
     const keepPriorModelError =
       outcome === 'failed' &&
@@ -5126,10 +6477,43 @@ export function createAgents(options: AgentsOptions): Agents {
     need(principal, AGENT_PERMISSIONS.autonomy);
     if (!['auto', 'tell', 'ask'].includes(policy.mode)) throw new AgentsError(400, 'invalid_mode', `mode ${policy.mode} is none of auto, tell and ask`);
     if (!policy.operation === !policy.operationClass) throw new AgentsError(400, 'invalid_policy', 'a policy names an operation or a class, one of them');
-    const cls = policy.operationClass ?? (policy.operation ? tools[policy.operation]?.class : undefined);
+    const cls =
+      policy.operationClass ??
+      (policy.operation === 'propose_approval' ? 'moneyMovement' : policy.operation ? tools[policy.operation]?.class : undefined);
     if (cls === 'moneyMovement' && policy.mode !== 'ask') throw new AgentsError(400, 'money_asks', 'an operation that moves money is ask and nothing else: an agent may only ask to move money (D158)');
+    let normalizedConfirmation: ApprovalConfirmationPolicy | null | undefined;
+    if (policy.confirmation !== undefined) {
+      if (policy.confirmation === null) {
+        normalizedConfirmation = null;
+      } else {
+        const c = policy.confirmation;
+        if (c.confirmationMode !== undefined && c.confirmationMode !== 'conversational' && c.confirmationMode !== 'ephemeral_link') {
+          throw new AgentsError(400, 'invalid_policy', `confirmationMode ${String(c.confirmationMode)} must be conversational or ephemeral_link`);
+        }
+        if (
+          c.maxConversationalAmountCents !== undefined &&
+          (typeof c.maxConversationalAmountCents !== 'number' || !Number.isInteger(c.maxConversationalAmountCents) || c.maxConversationalAmountCents < 0)
+        ) {
+          throw new AgentsError(400, 'invalid_policy', 'maxConversationalAmountCents must be a non-negative integer');
+        }
+        if (c.requireRefundable !== undefined && typeof c.requireRefundable !== 'boolean') {
+          throw new AgentsError(400, 'invalid_policy', 'requireRefundable must be a boolean');
+        }
+        if (c.minChannelTrust !== undefined && c.minChannelTrust !== 'standard' && c.minChannelTrust !== 'high') {
+          throw new AgentsError(400, 'invalid_policy', 'minChannelTrust must be standard or high');
+        }
+        normalizedConfirmation = normalizeConfirmationPolicy(c) ?? null;
+      }
+    }
     const agentId = policy.agent ? String((await findDefinition(policy.agent))?.id ?? policy.agent) : null;
-    return repo(self(orm), parts.policies).createOne({ agent: agentId, operation: policy.operation ?? null, operationClass: policy.operationClass ?? null, mode: policy.mode, permission: policy.permission ?? null });
+    return repo(self(orm), parts.policies).createOne({
+      agent: agentId,
+      operation: policy.operation ?? null,
+      operationClass: policy.operationClass ?? null,
+      mode: policy.mode,
+      permission: policy.permission ?? null,
+      ...(normalizedConfirmation !== undefined ? { confirmation: normalizedConfirmation } : {}),
+    });
   };
 
   const setBudget: Agents['setBudget'] = async (principal, agent, budget) => {
@@ -5211,13 +6595,10 @@ export function createAgents(options: AgentsOptions): Agents {
           message: JSON.stringify({ actionId: act.id, state: 'expired' }),
           channel: 'action',
         }).catch(() => undefined);
-        const cp = checkpointOf(latestRun);
-        if (String(latestRun.status) === 'waiting' && cp?.suspended && (!cp.actionId || cp.actionId === act.id)) {
-          await runs().updateOne(latestRun.id, {
-            input: { ...((latestRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
-          });
-          await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: act.runId }));
-        }
+        await orm.transaction(async (tx: any) => {
+          const current = await runs(tx).findOne({ id: { eq: act.runId } });
+          if (current) await wakeWaitingRun(tx, current, { actionId: act.id });
+        });
       }
     }
     await ephemeralSecrets.sweepExpired(now());
@@ -5279,6 +6660,9 @@ export function createAgents(options: AgentsOptions): Agents {
     userMcpTools,
     attachMcp,
     steer,
+    respondToRun,
+    confirmApproval,
+    recordApprovalPromptMessage,
     steerFromInbound,
     resumeFromInbound: steerFromInbound,
     findActiveRunByThread,

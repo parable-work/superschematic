@@ -41,7 +41,7 @@ func TestAgentsFixtureLoads(t *testing.T) {
 		ir.AgentDefinitions: {"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "command", "limits", "inbound"},
 		ir.AgentRuns:        {"id", "status", "agent", "definitionVersion", "trigger", "triggerTable", "triggerKey", "trust", "targets", "grants", "instance", "outcome", "reads", "writes", "messagesSent", "approvals", "untrusted", "cost", "credentialUses", "transcriptObject"},
 		ir.AgentRequests:    {"step", "agent", "trigger", "subjectTable", "subjectKey", "party", "message", "grant", "run", "ask"},
-		ir.AgentPolicies:    {"agent", "operation", "operationClass", "mode", "permission"},
+		ir.AgentPolicies:    {"agent", "operation", "operationClass", "mode", "permission", "confirmation"},
 		ir.AgentApprovals:   {"agent", "run", "operation", "params", "paramsHash", "summary", "permission", "state", "decidedBy", "decidedVia"},
 		ir.AgentControls:    {"id", "budgetLimit", "total", "agent", "paused", "pausedReason", "warnAt"},
 	}
