@@ -1089,6 +1089,12 @@ func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
 		if field == nil {
 			continue
 		}
+		if field.Computed != "" {
+			// A value a behavior computes at a read (#812), which the
+			// TypeScript and Rust servers read through the use's view.
+			use, _, _ := strings.Cut(field.Computed, ".")
+			return "", unserved("its view %s holds %s, @computed(%q), a value a behavior of %s computes at a read, and the Go server writes handlers for a view of columns so far: read it with the repository's %s().View", view.def.Name, field.Name, field.Computed, view.model.Type, codegen.ToPascalCase(use))
+		}
 		column := view.column(field.Name)
 		if column == nil || field.Virtual {
 			return "", fmt.Errorf("apigen: operation %s: its result %s holds %s, which no column of %s holds; the loader holds a @tableOperation's view to its table (D106)", owner, view.def.Name, field.Name, view.model.Type)

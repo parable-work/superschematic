@@ -5329,8 +5329,8 @@ pub mod postgres {
         }
 
         /// Reads the live row whose key is `key` through the behaviors'
-        /// core as the repositories' caller (the core's read, #713), and
-        /// answers `comments`'s fields each reader reads its own of
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `comments` computes at the read
         /// (`unread`), by name. It writes nothing.
         pub async fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
             self.0.view("comments", key).await
@@ -6097,8 +6097,8 @@ pub mod sqlite {
         }
 
         /// Reads the live row whose key is `key` through the behaviors'
-        /// core as the repositories' caller (the core's read, #713), and
-        /// answers `comments`'s fields each reader reads its own of
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `comments` computes at the read
         /// (`unread`), by name. It writes nothing.
         pub fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
             self.0.view("comments", key)

@@ -268,6 +268,28 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 			return nil
 		},
 	})
+	// @computed("<use>.<field>"): a field of a @source view that holds a
+	// value a behavior of its table computes at a read (#812), which the
+	// loader holds to the table's uses (verify.checkSourceProjections).
+	specs = append(specs, DecoratorSpec{
+		Name: "computed", Packages: []string{pkgAPI}, Target: TargetField,
+		Apply: func(n Node, args []any, _ Site) error {
+			const usage = "@computed takes one argument, the use and its field a behavior computes at a read, as \"rollups.values\" or \"comments.unread\""
+			if len(args) != 1 {
+				return ArgErrorf(0, "%s", usage)
+			}
+			path, ok := args[0].(string)
+			if !ok {
+				return ArgErrorf(0, "%s", usage)
+			}
+			use, field, ok := strings.Cut(path, ".")
+			if !ok || use == "" || field == "" || strings.Contains(field, ".") {
+				return ArgErrorf(0, "@computed(%q) names no use and field: %s", path, usage)
+			}
+			n.Field.Computed = path
+			return nil
+		},
+	})
 	fieldFlag("sourceMustProject", []string{pkgDB}, func(f *ir.FieldDef) { f.SourceMustProject = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "conflictUnit", Packages: []string{pkgDB}, Target: TargetField,

@@ -23,7 +23,10 @@
           "behavior": "Rollups",
           "member": "rollups",
           "fields": [],
-          "operations": []
+          "operations": [],
+          "view": [
+            "values"
+          ]
         },
         {
           "id": "status",
@@ -221,6 +224,9 @@
                 }
               ]
             }
+          ],
+          "view": [
+            "blocked"
           ]
         },
         {

@@ -264,6 +264,11 @@ type TableRoute struct {
 	// permission sees (D156), by member, each its permission, in the
 	// view's order.
 	Reveal [][2]string
+	// Computed are the view's @computed members (#812), each the use and
+	// field a behavior computes at a read ("rollups.values"), in the
+	// view's order: the handler fills each from the use's view, read
+	// through the behaviors' core as the caller.
+	Computed [][2]string
 	// Body are the members of a create's and an update's body.
 	Body []string
 	// Search is a list's SearchQuery argument, by its query parameter.
@@ -331,6 +336,13 @@ func (r *TableRoute) Literal() string {
 			entries[i] = reveal[0] + ": " + tsString(reveal[1])
 		}
 		fields = append(fields, "reveal: { "+strings.Join(entries, ", ")+" }")
+	}
+	if len(r.Computed) > 0 {
+		entries := make([]string, len(r.Computed))
+		for i, computed := range r.Computed {
+			entries[i] = computed[0] + ": " + tsString(computed[1])
+		}
+		fields = append(fields, "computed: { "+strings.Join(entries, ", ")+" }")
 	}
 	if r.Kind == ir.TableOperationCreate || r.Kind == ir.TableOperationUpdate {
 		fields = append(fields, "body: "+tsStringList(r.Body))
@@ -1831,6 +1843,12 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 			return refuse("whose result %s has a @virtual field, %s, which no implementation fills", view.Name, field.Name)
 		}
 		route.View = append(route.View, field.Name)
+		if field.Computed != "" {
+			if op.Projection {
+				return refuse("whose result %s has a @computed field, %s, over a projection, whose repository runs no behavior", view.Name, field.Name)
+			}
+			route.Computed = append(route.Computed, [2]string{field.Name, field.Computed})
+		}
 		if field.Decrypted {
 			route.Decrypted = append(route.Decrypted, field.Name)
 			if field.RevealPermission != "" {

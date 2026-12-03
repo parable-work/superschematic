@@ -105,6 +105,14 @@ export interface TableOperation {
    * is recorded in the access log.
    */
   readonly reveal?: Readonly<Record<string, string>>;
+  /**
+   * The view's @computed members (#812), by member: each the use and field
+   * a behavior of the table computes at a read ('rollups.values'), which
+   * the handler fills from the use's view (orm.ts's UseView), read through
+   * the behaviors' core as the caller, once per row, so a count leaves out
+   * the rows the caller may not read. A value the read leaves out is null.
+   */
+  readonly computed?: Readonly<Record<string, string>>;
   /** The members of a create's and an update's body, each the row's member it sets. */
   readonly body?: readonly string[];
   /** A list's SearchQuery argument (D62), by its query parameter. */
@@ -637,19 +645,56 @@ function viewOf(operation: TableOperation, row: Row, ctx?: RequestContext, opene
   return Object.fromEntries(view);
 }
 
+/** A use's view on a repository, under the use's member (orm.ts's UseView): what a @computed member reads. */
+type ViewShape = (key: unknown) => Promise<Readonly<Record<string, unknown>> | null | undefined>;
+
+/**
+ * The @computed members of a row's view (#812), each the value its use's
+ * view answers for the row: the repository reads the row through the
+ * behaviors' core as the transaction's behavior caller, the route's, once
+ * per use, so a count leaves out the rows the caller may not read. A value
+ * the read leaves out (a min of no row) is null. A use the repository
+ * holds no view for is the generator's error.
+ */
+async function computedOf(operation: TableOperation, repository: RepositoryShape, row: Row): Promise<Values> {
+  const out: Values = {};
+  const computed = Object.entries(operation.computed ?? {});
+  if (computed.length === 0) return out;
+  const key = repository.def?.key;
+  if (key === undefined) throw new Error(`table operation: ${operation.type}'s repository names no key, which its view's @computed members read the row by`);
+  const read = new Map<string, Readonly<Record<string, unknown>>>();
+  for (const [member, path] of computed) {
+    const dot = path.indexOf('.');
+    const use = path.slice(0, dot);
+    const field = path.slice(dot + 1);
+    let fields = read.get(use);
+    if (fields === undefined) {
+      const view = ((repository as unknown as Record<string, { readonly view?: ViewShape } | undefined>)[use])?.view;
+      if (typeof view !== 'function') {
+        throw new Error(`table operation: ${operation.type}'s view computes ${member} from ${path}, and its repository holds no view under ${use}; rebuild the database's types`);
+      }
+      fields = (await view(row[key])) ?? {};
+      read.set(use, fields);
+    }
+    out[member] = fields[field] ?? null;
+  }
+  return out;
+}
+
 /**
  * The views of rows, each member opened under a reveal permission recorded
  * in the database's access log (D156), in the operation's transaction, as
  * the system actor, so the caller's own audience never hides the record.
  * A reveal with no access log to record it in is refused: a value is never
- * opened unrecorded.
+ * opened unrecorded. A @computed member (#812) is its use's view of the
+ * row, read through the behaviors' core as the caller.
  */
-async function viewsOf(operation: TableOperation, rows: readonly Row[], ctx: RequestContext, tx: TxShape): Promise<Values[]> {
+async function viewsOf(operation: TableOperation, repository: RepositoryShape, rows: readonly Row[], ctx: RequestContext, tx: TxShape): Promise<Values[]> {
   const views: Values[] = [];
   const records: Values[] = [];
   for (const row of rows) {
     const opened: string[] = [];
-    views.push(viewOf(operation, row, ctx, opened));
+    views.push({ ...viewOf(operation, row, ctx, opened), ...(await computedOf(operation, repository, row)) });
     for (const field of opened) {
       const principal = ctx.principal;
       records.push({
@@ -715,7 +760,7 @@ function bodyOf(operation: TableOperation, request: TableRequest): Row {
  * soft-deleted row's and a row's under another parent among them.
  */
 export function tableRead(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => (await viewsOf(operation, [await liveRow(repository, operation, ctx, request)], ctx, tx))[0]);
+  return inTransaction(orm, operation, ctx, async (repository, tx) => (await viewsOf(operation, repository, [await liveRow(repository, operation, ctx, request)], ctx, tx))[0]);
 }
 
 /** The text a contains matches, as the repository's ilike reads it between its two %: with \, % and _ escaped by \, so each matches itself. */
@@ -858,7 +903,7 @@ export function tableList(
       ...(after !== undefined ? { after } : {}),
     });
     return {
-      items: await viewsOf(operation, found.rows, ctx, tx),
+      items: await viewsOf(operation, repository, found.rows, ctx, tx),
       next: found.next === null || found.next === undefined ? null : encodeCursor(found.next),
     };
   });
@@ -983,10 +1028,10 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       await use.transition(created[key], { to });
       moved = true;
     }
-    if (!moved) return (await viewsOf(operation, [created], ctx, tx))[0];
+    if (!moved) return (await viewsOf(operation, repository, [created], ctx, tx))[0];
     const key = columns.find(column => column.key)!.name;
     const row = await repository.findOne({ [key]: { eq: created[key] } });
-    return (await viewsOf(operation, [row ?? created], ctx, tx))[0];
+    return (await viewsOf(operation, repository, [row ?? created], ctx, tx))[0];
   });
 }
 
@@ -1011,7 +1056,7 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
       }
       update[member] = body[member];
     }
-    if (Object.keys(update).length === 0) return (await viewsOf(operation, [row], ctx, tx))[0];
+    if (Object.keys(update).length === 0) return (await viewsOf(operation, repository, [row], ctx, tx))[0];
     if (operation.transitions) {
       for (const [member, canTransition] of Object.entries(operation.transitions)) {
         if (!Object.hasOwn(update, member)) continue;
@@ -1029,7 +1074,7 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
       await probeForeignKeys(operation, columns, tx, update, error);
       throw error;
     }
-    return (await viewsOf(operation, [updated], ctx, tx))[0];
+    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
   });
 }
 
@@ -1053,7 +1098,7 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
     await repository.mergeInto({ from: from[key], into: into[key] });
     const stays = await repository.findOne({ [key]: { eq: into[key] } });
     if (stays === null) throw notFound(`${operation.type} not found`);
-    return (await viewsOf(operation, [stays], ctx, tx))[0];
+    return (await viewsOf(operation, repository, [stays], ctx, tx))[0];
   });
 }
 
@@ -1066,7 +1111,10 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
 export function tableDelete(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, async (repository, tx) => {
     const row = await liveRow(repository, operation, ctx, request);
+    // The view is the row's as it was: a @computed member is read before
+    // the delete, while the row is there to read (#812).
+    const [view] = await viewsOf(operation, repository, [row], ctx, tx);
     await repository.deleteOne(row[operation.key!]);
-    return (await viewsOf(operation, [row], ctx, tx))[0];
+    return view;
   });
 }

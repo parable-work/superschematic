@@ -28,7 +28,7 @@ func TestLayoutOfBlueprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"id":"Blueprint","behavior":"Blueprint","member":"blueprint","fields":[],"operations":[]}`; string(blueprint) != want {
+	if want := `{"id":"Blueprint","behavior":"Blueprint","member":"blueprint","fields":[],"operations":[],"view":["children"]}`; string(blueprint) != want {
 		t.Errorf("Batch's Blueprint use = %s, want %s", blueprint, want)
 	}
 	fields, err := json.Marshal(job.Spec.Fields)

@@ -90,8 +90,11 @@ type tableOperation struct {
 	View    []string `json:"view"`
 	// Decrypted are the view's @decrypted members, and Reveal the ones
 	// only a holder of a permission sees, by member (D156).
-	Decrypted          []string                         `json:"decrypted,omitempty"`
-	Reveal             map[string]string                `json:"reveal,omitempty"`
+	Decrypted []string          `json:"decrypted,omitempty"`
+	Reveal    map[string]string `json:"reveal,omitempty"`
+	// Computed are the view's @computed members (#812), each the use and
+	// field a behavior computes at a read, by member.
+	Computed           map[string]string                `json:"computed,omitempty"`
 	Body               []string                         `json:"body,omitempty"`
 	Search             string                           `json:"search,omitempty"`
 	Paths              map[string]string                `json:"paths,omitempty"`
@@ -198,6 +201,17 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		// permission is opened only for a holder of it, and each value
 		// opened is recorded in the access log (D156).
 		data.View = append(data.View, field.Name)
+		if field.Computed != "" {
+			// A value a behavior computes at a read (#812), which the
+			// handler reads through the use's view as the caller.
+			if op.Projection {
+				return refuse("whose result %s has a @computed field, %s, over a projection, whose repository runs no behavior", view.Name, field.Name)
+			}
+			if data.Computed == nil {
+				data.Computed = map[string]string{}
+			}
+			data.Computed[field.Name] = field.Computed
+		}
 		if field.Decrypted {
 			data.Decrypted = append(data.Decrypted, field.Name)
 			if field.RevealPermission != "" {

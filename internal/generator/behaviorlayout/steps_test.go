@@ -13,7 +13,8 @@ const stepsFixture = "../../loader/tsreader/testdata/services/fixture-steps-db"
 
 // The layout document of Rollups and Dependencies on tables (D104's step
 // 4): Batch's Rollups use has no owned field, no operation and no
-// sub-table, since its values are computed at a read and its gate reads
+// sub-table, and its view reads values (#812), since its values are
+// computed at a read and its gate reads
 // the steps through their relation's column, which Step's spec names as
 // batchId, a relation to Batch; Step's Dependencies use has its blockers
 // sub-table, keyed by number, and its addBlocker, removeBlocker and
@@ -29,12 +30,17 @@ func TestLayoutOfRollupsAndDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"id":"Rollups","behavior":"Rollups","member":"rollups","fields":[],"operations":[]}`; string(rollups) != want {
+	if want := `{"id":"Rollups","behavior":"Rollups","member":"rollups","fields":[],"operations":[],"view":["values"]}`; string(rollups) != want {
 		t.Errorf("Batch's Rollups use = %s, want %s", rollups, want)
 	}
 	deps := step.Uses[0]
 	if deps.ID != "Dependencies" || len(deps.Fields) != 0 || len(deps.Tables) != 1 || deps.Tables[0].Name != "blockers" {
 		t.Fatalf("Step's Dependencies use = %+v", deps)
+	}
+	// Each use's view reads the fields the core's read computes as the
+	// caller (#812): Rollups' values and Dependencies' blocked.
+	if len(deps.View) != 1 || deps.View[0] != "blocked" {
+		t.Errorf("Step's Dependencies view = %v, want [blocked]", deps.View)
 	}
 	var operations []string
 	for _, op := range deps.Operations {

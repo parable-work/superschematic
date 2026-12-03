@@ -5066,6 +5066,10 @@
           "default": "",
           "type": "string"
         },
+        "computed": {
+          "default": "",
+          "type": "string"
+        },
         "conflictUnit": {
           "default": "",
           "enum": [

@@ -740,6 +740,17 @@ type FieldDef struct {
 	// caller the route admits sees it, as before.
 	RevealPermission string `json:"revealPermission,omitempty" yaml:"revealPermission,omitempty"`
 
+	// Computed, on a field of a @source view, names a field of one of its
+	// table's behavior uses that the behaviors' core computes at a read
+	// (@computed("<use>.<field>"), #812): the use's member, its anchor
+	// field or the behavior's storage key for a use the table implements,
+	// and the behavior's field, as "rollups.values" or "comments.unread".
+	// No column holds it: a generated read and list fill it from the
+	// use's view, read through the core as the caller, so a count leaves
+	// out the rows the caller may not read. It takes no filter and no
+	// sort. Empty for every other field.
+	Computed string `json:"computed,omitempty" yaml:"computed,omitempty"`
+
 	// SQLName is the column a DB table field is stored in, from
 	// @column("name") (D85): a to-one relation's foreign key column itself.
 	// Empty means the field's name in snake case (with _id for a relation).

@@ -182,7 +182,11 @@ path for when the store is unavailable.
   same route and types, when it needs a `@virtual` field, or when the
   build warns that a server leaves it to you (a projection or a path on
   Go and Rust; on Go also a member that holds text, or a view that holds
-  a list or JSON).
+  a list, JSON or a `@computed` field). A count, a progress or a reader's
+  unread is a behavior's, not SQL: `implements Rollups<...>` on the
+  table and `@computed("rollups.values") progress: Generic.JSON` on the
+  view, which a generated read and list fill through the core as the
+  caller (#812).
   `superschematic catalog decorators` has its rules.
 - **A list's page, sort, search and filters are declared.** `@paginated`
   on a `GET` that returns a list, with a `SortBy<Item, [...]>`, a

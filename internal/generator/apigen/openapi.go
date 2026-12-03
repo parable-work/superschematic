@@ -815,6 +815,11 @@ func openAPITypeSchema(typeDef *ir.TypeDef, schemas map[string]interface{}, sche
 		if doc := codegen.DocText(field.Description, field.Comment); doc != "" {
 			fieldSchema["description"] = doc
 		}
+		// A value a behavior computes at a read (#812): a response holds
+		// it, and no request sets it.
+		if field.Computed != "" {
+			fieldSchema["readOnly"] = true
+		}
 
 		properties[field.Name] = fieldSchema
 

@@ -133,9 +133,10 @@ type ORMUse struct {
 	Doc    string
 
 	Operations []ORMOperation
-	// View is a use with fields each reader reads its own of (Comments'
-	// unread), which its `view` reads through the core as the caller
-	// (#713), and ViewFields those fields, as its doc names them.
+	// View is a use with fields the core's read computes (Comments'
+	// unread, Rollups' values), which its `view` reads through the core as
+	// the caller (#713, #812), and ViewFields those fields, as its doc
+	// names them.
 	View       bool
 	ViewFields string
 }

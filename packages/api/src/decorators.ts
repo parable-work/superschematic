@@ -1040,6 +1040,26 @@ export function decrypted(options: { readonly permission: string }): PropertyDec
 export function decrypted(_target: object, _propertyKey?: string | symbol): void | PropertyDecorator {
   if (_propertyKey === undefined) return noopPropertyDecorator;
 }
+/**
+ * A field of a `@source` view that holds a value a behavior of its table
+ * computes at a read (#812): `"<use>.<field>"`, the use's member (its
+ * field, or the behavior's storage key for a behavior the table
+ * implements) and the behavior's field. No column holds it: a generated
+ * read and list fill it from the use's view, read through the behaviors'
+ * core as the caller, so a count leaves out the rows the caller may not
+ * read. It takes no filter and no sort.
+ *
+ * ```ts
+ * @source(Project)
+ * export abstract class ProjectView {
+ *   id: Identity.UUID;
+ *   @computed("rollups.values") progress: Generic.JSON;
+ * }
+ * ```
+ */
+export function computed(_path: string): PropertyDecorator {
+  return noopPropertyDecorator;
+}
 /** A UI schema renderer hides the field. */
 export const uiHidden: PropertyDecorator = noopPropertyDecorator;
 /**

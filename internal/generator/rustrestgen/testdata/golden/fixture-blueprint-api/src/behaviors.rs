@@ -61,7 +61,10 @@ pub const RULES_LAYOUT: &str = r#"{
           "behavior": "Blueprint",
           "member": "blueprint",
           "fields": [],
-          "operations": []
+          "operations": [],
+          "view": [
+            "children"
+          ]
         },
         {
           "id": "status",
@@ -282,6 +285,9 @@ pub const RULES_LAYOUT: &str = r#"{
                 }
               ]
             }
+          ],
+          "view": [
+            "blocked"
           ]
         },
         {

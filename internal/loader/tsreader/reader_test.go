@@ -59,6 +59,7 @@ func TestLoadServiceGolden(t *testing.T) {
 		"fixture-pool-api",
 		"fixture-steps-db",
 		"fixture-steps-api",
+		"fixture-steps-view-api",
 		"fixture-tracker-db",
 		"fixture-tracker-api",
 		"fixture-state-machine-db",

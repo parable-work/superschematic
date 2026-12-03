@@ -96,9 +96,10 @@ type RepositoryUse struct {
 	// Operations are the use's operations on a row and on the table as a
 	// whole (D104), in the declaration's order.
 	Operations []RepositoryOperation
-	// View are the fields each reader reads its own of (Comments' unread),
-	// which the interface's View reads through the core as the caller
-	// (the core's read, #713); none for a use whose behavior declares none.
+	// View are the fields the core's read computes (Comments' unread, each
+	// reader's own; Rollups' values; Dependencies' blocked), which the
+	// interface's View reads through the core as the caller (the core's
+	// read, #713, #812); none for a use whose behavior declares none.
 	View []string
 	// Precondition is the struct the use's entry of a command's
 	// preconditions is (<Type><Member>Precondition, D104), one of Structs,
@@ -143,7 +144,7 @@ type RepositoryOperation struct {
 // operation when the declaration gives none.
 // ViewDoc is the doc comment of the use's View.
 func (u RepositoryUse) ViewDoc() string {
-	return fmt.Sprintf("View reads the row id names through the behaviors' core as the caller WithBehaviorCaller names (the core's read, #713), in a transaction, and returns %s's fields each reader reads its own of, by name (%s), each as its JSON. It writes nothing, and returns ErrNotFound when no live row holds id, or the row is one the caller does not see (D156), as GetOne's is.", u.Member, strings.Join(u.View, ", "))
+	return fmt.Sprintf("View reads the row id names through the behaviors' core as the caller WithBehaviorCaller names (the core's read, #713, #812), in a transaction, and returns the fields %s computes at the read, by name (%s), each as its JSON: a count leaves out the rows the caller does not see. It writes nothing, and returns ErrNotFound when no live row holds id, or the row is one the caller does not see (D156), as GetOne's is.", u.Member, strings.Join(u.View, ", "))
 }
 
 func (o RepositoryOperation) MethodDoc() string {
@@ -804,10 +805,11 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			})
 		}
 
-		// A use with no operations (Reactions) puts no member on the
-		// repository, as TypeScript's repositories put none (D103): its rules
-		// run from the table's change queue, and it has nothing to call.
-		if len(use.Operations) == 0 {
+		// A use with no operations and no view (Reactions) puts no member
+		// on the repository, as TypeScript's repositories put none (D103):
+		// its rules run from the table's change queue, and it has nothing
+		// to call. One with a view alone (Rollups, #812) has its View.
+		if len(use.Operations) == 0 && len(use.View) == 0 {
 			continue
 		}
 		if slices.Contains(repositoryMethods, goName) || strings.HasPrefix(goName, "ListAsOfBy") {

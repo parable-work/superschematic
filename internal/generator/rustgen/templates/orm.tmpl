@@ -838,8 +838,8 @@ pub mod postgres {
 {{- if .View}}
 
         /// Reads the live row whose key is `key` through the behaviors'
-        /// core as the repositories' caller (the core's read, #713), and
-        /// answers `{{$member}}`'s fields each reader reads its own of
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `{{$member}}` computes at the read
         /// ({{.ViewFields}}), by name. It writes nothing.
         pub async fn view(&self, key: &{{$table.KeyType}}) -> Result<orm::Values, orm::Error> {
             self.0.view("{{$member}}", key).await
@@ -1351,8 +1351,8 @@ pub mod sqlite {
 {{- if .View}}
 
         /// Reads the live row whose key is `key` through the behaviors'
-        /// core as the repositories' caller (the core's read, #713), and
-        /// answers `{{$member}}`'s fields each reader reads its own of
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `{{$member}}` computes at the read
         /// ({{.ViewFields}}), by name. It writes nothing.
         pub fn view(&self, key: &{{$table.KeyType}}) -> Result<orm::Values, orm::Error> {
             self.0.view("{{$member}}", key)

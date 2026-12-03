@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -26,6 +27,9 @@ import (
 //     then refers to nothing (checkRelationKey). A @virtual field <r>Id
 //     that does not hold one value of the type of U's id is no key, and is
 //     a @virtual field like any other (isRelationKey).
+//     A field marked @computed("<use>.<field>") is neither: it holds a
+//     value a behavior use of S computes at a read (#812), and
+//     checkComputed holds it to S's uses.
 //  4. Removal is silent: V omitting a field of S is the intended pattern.
 //     The exception is opt-in: omitting a field S marks @sourceMustProject
 //     draws a warning.
@@ -71,6 +75,12 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 		for _, f := range td.Fields {
 			viewNames[f.Name] = true
 			sf, onSource := sourceByName[f.Name]
+			if f.Computed != "" {
+				// A value a behavior of the table computes at a read
+				// (#812): no column holds it.
+				checkComputed(schema, in, td, src, f, onSource, r)
+				continue
+			}
 			checkDecrypted(td, f, sf, onSource && !f.Virtual, r)
 			if !onSource {
 				if behaviorops.IsExpandedCreateBehaviorsField(f, behaviorops.CreateBehaviorsType(src.Name)) {
@@ -118,6 +128,81 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 		td.Source.Virtual = virtual
 		td.Source.OmittedFromSource = omitted
 	}
+}
+
+// checkComputed holds a @computed field of a @source view to its source,
+// src (#812): it names a use of src's behaviors by its member (its field,
+// or the behavior's storage key for a use src implements) and a field of
+// the use's behavior the core's read computes (registry.ComputedAtRead:
+// Rollups' values, Dependencies' blocked, Comments' unread), which no
+// column holds, so the field is no field of src, and neither @virtual nor
+// @decrypted. A view of a type of another service reads the type's uses
+// from the loaded dependency, or the API's database, when it has one.
+func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.FieldDef, onSource bool, r *Result) {
+	owner := view.Name + "." + f.Name
+	use, field, _ := strings.Cut(f.Computed, ".")
+	switch {
+	case f.Virtual:
+		r.errorf(view.Owner, "%s is @computed and @virtual: a behavior of %s fills a computed field, and the implementation a virtual one; mark it one of them", owner, view.Source.Target)
+		return
+	case f.Decrypted:
+		r.errorf(view.Owner, "%s is @computed and @decrypted: a computed field reads no Encrypted<T> column", owner)
+		return
+	case onSource:
+		r.errorf(view.Owner, "%s is @computed(%q), and %s has a field %s: a computed field holds a value no column holds; name it otherwise", owner, f.Computed, view.Source.Target, f.Name)
+		return
+	}
+	table := behaviorsOf(schema, in, view.Source.Target, src)
+	var members []string
+	for _, ref := range table.TableBehaviors() {
+		member := registry.BehaviorUseMember(ref)
+		members = append(members, member)
+		if member != use {
+			continue
+		}
+		declaration, ok := in.registry().Behavior(ref.Name)
+		if !ok {
+			// verify.checkBehaviors names a behavior the registry lacks.
+			return
+		}
+		var computed []string
+		for _, declared := range declaration.Fields {
+			if registry.ComputedAtRead(ref.Name, declared) {
+				computed = append(computed, declared.Name)
+				if declared.Name == field {
+					return
+				}
+			}
+		}
+		if len(computed) == 0 {
+			r.errorf(view.Owner, "%s is @computed(%q), and %s computes no field at a read: a computed field holds one the behaviors' core computes as the caller, as Rollups' values, Dependencies' blocked or Comments' unread", owner, f.Computed, ref.Name)
+			return
+		}
+		r.errorf(view.Owner, "%s is @computed(%q), and %s's %s, %s, computes no field %s at a read; it computes %s", owner, f.Computed, view.Source.Target, use, ref.Name, field, strings.Join(computed, ", "))
+		return
+	}
+	if len(members) == 0 {
+		r.errorf(view.Owner, "%s is @computed(%q), and %s composes no behavior: a computed field holds a value a behavior of its table computes at a read", owner, f.Computed, view.Source.Target)
+		return
+	}
+	r.errorf(view.Owner, "%s is @computed(%q), and %s has no behavior use %s; its uses are %s", owner, f.Computed, view.Source.Target, use, strings.Join(members, ", "))
+}
+
+// behaviorsOf is the type whose behavior uses a view of target reads: the
+// type as its loaded dependency or the API's database declares it, which
+// holds its behaviors, or src, the type the view's @source resolved to.
+func behaviorsOf(schema *ir.Schema, in Input, target string, src *ir.TypeDef) *ir.TypeDef {
+	service, name := splitTarget(target)
+	if service == "" || service == schema.Name {
+		return src
+	}
+	if dep := in.DependencySchemas[service]; dep != nil && dep.Types[name] != nil {
+		return dep.Types[name]
+	}
+	if in.Database != nil && in.Database.Name == service && in.Database.Types[name] != nil {
+		return in.Database.Types[name]
+	}
+	return src
 }
 
 // checkDecrypted holds a view's field to its source's Encrypted<T> field

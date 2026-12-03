@@ -4358,8 +4358,10 @@ class TableRepository implements PlainRepository<Values> {
   /**
    * Reads the row of key through the core as options.caller (the core's
    * read, D104's step 4, #713) and resolves to the fields of the use useId
-   * it computes through its reads: a reader's own (Comments' unread). The
-   * caller must reach the row as a read does, and the read writes nothing.
+   * it computes through its reads (#812): a reader's own (Comments'
+   * unread), a count of the rows that point at it the caller reads
+   * (Rollups' values). The caller must reach the row as a read does, and
+   * the read writes nothing.
    */
   private async operateView(useId: string, key: unknown, options: RulesTableCallOptions = {}): Promise<Readonly<Record<string, unknown>>> {
     try {
@@ -4474,7 +4476,7 @@ class TableRepository implements PlainRepository<Values> {
    */
   bindUses(): void {
     for (const use of this.behaviors?.uses ?? []) {
-      if (use.operations.length === 0) continue;
+      if (use.operations.length === 0 && !use.view?.length) continue;
       const member = use.member ?? use.id;
       if (member in this) throw new Error(`orm: ${this.def.name}'s behavior ${use.behavior} on ${member} would be the repository's own member ${member}`);
       const operations: Record<string, ((key: unknown, params: unknown, options?: RulesCallOptions) => Promise<unknown>) | ((params: unknown, options?: RulesTableCallOptions) => Promise<unknown>)> = {};
@@ -4483,7 +4485,8 @@ class TableRepository implements PlainRepository<Values> {
           ? (params: unknown, options?: RulesTableCallOptions) => this.operateTable(use.id, operation.name, params, options)
           : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.writes, key, params, options);
       }
-      // A reader's own fields, read through the core as the caller (#713).
+      // The fields the core's read computes, read through the core as the
+      // caller (#713, #812): a reader's own unread, a rollup's values.
       if (use.view?.length) operations.view = (key: unknown, options?: RulesTableCallOptions) => this.operateView(use.id, key, options);
       Object.defineProperty(this, member, { value: Object.freeze(operations), enumerable: true });
     }

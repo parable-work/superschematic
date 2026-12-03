@@ -82,7 +82,9 @@ var repositoryMembers = []string{
 // the anchor field, or timers for implements Timers); Behavior, its
 // registered name; its operations on a row, which take the row's key; its
 // operations on the table as a whole (D104), which take none; and the
-// fields its view reads through the core as the caller (#713).
+// fields the core's read computes, which its view reads through the core
+// as the caller (#713, #812), and ViewType their TypeScript type, as the
+// use's config narrows each: { readonly unread?: number }.
 type ORMUse struct {
 	ID              string
 	Member          string
@@ -90,12 +92,19 @@ type ORMUse struct {
 	Operations      []ORMOperation
 	TableOperations []ORMOperation
 	View            []string
+	ViewType        string
 }
 
-// HasOperations reports whether the use has an operation of either kind,
-// so the repository holds a member for it.
+// HasOperations reports whether the use has an operation of either kind.
 func (u ORMUse) HasOperations() bool {
 	return len(u.Operations) > 0 || len(u.TableOperations) > 0
+}
+
+// HasMember reports whether the repository holds a member for the use: it
+// has an operation of either kind, or a view (Rollups', which has no
+// operation, #812).
+func (u ORMUse) HasMember() bool {
+	return u.HasOperations() || len(u.View) > 0
 }
 
 // ViewFields is the use's view's fields as the type argument of UseView
@@ -179,7 +188,7 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 			}
 			// A use with no operations (Reactions) puts no member on the
 			// repository (D103).
-			if len(use.Operations) > 0 && slices.Contains(repositoryMembers, member) {
+			if (len(use.Operations) > 0 || len(use.View) > 0) && slices.Contains(repositoryMembers, member) {
 				if use.Anchor == "" {
 					return nil, fmt.Errorf("tsgen: table %s: implements %s would put its operations under the repository's member %s, which the repository holds itself", name, use.Behavior, member)
 				}
@@ -231,6 +240,19 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 				out.createBehaviors[name] = append(out.createBehaviors[name], ORMCreateBehavior{ID: use.ID, Member: member, Behavior: use.Behavior, Type: renderNarrowed(narrowed.CreateParams, aliases, schema.Scalars, "  ")})
 			}
 			ormUse := ORMUse{ID: use.ID, Member: member, Behavior: use.Behavior, View: use.View}
+			if len(use.View) > 0 {
+				// The view's fields as the config narrows them (#812):
+				// Rollups' values by each rollup's function.
+				members := make([]string, len(use.View))
+				for i, field := range use.View {
+					rendered := "unknown"
+					if shape, ok := narrowed.Fields[field]; ok {
+						rendered = renderNarrowed(shape.Schema, aliases, schema.Scalars, "    ")
+					}
+					members[i] = "    readonly " + field + "?: " + rendered + ";"
+				}
+				ormUse.ViewType = "{\n" + strings.Join(members, "\n") + "\n  }"
+			}
 			for _, op := range use.Operations {
 				var doc string
 				for _, declared := range declaration.Operations {
@@ -251,7 +273,7 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 				}
 				ormUse.Operations = append(ormUse.Operations, operation)
 			}
-			if ormUse.HasOperations() {
+			if ormUse.HasMember() {
 				out.uses[name] = append(out.uses[name], ormUse)
 			}
 		}

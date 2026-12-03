@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 
 	types "example.com/schemas/types/go/fixture-steps-db"
 	"github.com/jackc/pgx/v5"
@@ -39,6 +40,7 @@ type BatchRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *BatchFilter) (int, error)
+	Rollups() BatchRollupsOperations
 	Status() BatchStatusOperations
 }
 
@@ -318,6 +320,19 @@ func (r *NoOpBatchRepository) DeleteMany(_ context.Context, _ *BatchFilter) (int
 	return 0, nil
 }
 
+// Rollups returns operations of Batch's rollups that find no row.
+func (r *NoOpBatchRepository) Rollups() BatchRollupsOperations {
+	return noOpBatchRollupsOperations{}
+}
+
+// noOpBatchRollupsOperations answers each operation of BatchRollupsOperations
+// with ErrNotFound.
+type noOpBatchRollupsOperations struct{}
+
+func (noOpBatchRollupsOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 // Status returns operations of Batch's status that find no row.
 func (r *NoOpBatchRepository) Status() BatchStatusOperations {
 	return noOpBatchStatusOperations{}
@@ -433,6 +448,10 @@ func (noOpStepDependenciesOperations) RemoveBlocker(_ context.Context, _ types.I
 func (noOpStepDependenciesOperations) ListBlockers(_ context.Context, _ types.IdentityUUID, _ StepDependenciesListBlockersParams) (*StepDependenciesListBlockersResult, error) {
 	var none *StepDependenciesListBlockersResult
 	return none, ErrNotFound
+}
+
+func (noOpStepDependenciesOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 // Status returns operations of Step's status that find no row.

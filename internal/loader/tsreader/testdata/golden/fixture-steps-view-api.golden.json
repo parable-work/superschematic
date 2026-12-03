@@ -1,0 +1,326 @@
+{
+  "name": "fixture-steps-view-api",
+  "kind": "API",
+  "dependencies": [
+    {
+      "name": "fixture-steps-db",
+      "kind": "DB"
+    }
+  ],
+  "scalars": {
+    "Generic.Int64": {
+      "name": "Generic.Int64",
+      "languagePrimitive": "number",
+      "typeMappings": {
+        "sql": "BIGINT"
+      }
+    },
+    "Generic.JSON": {
+      "name": "Generic.JSON",
+      "languagePrimitive": "object",
+      "typeMappings": {
+        "json_schema": "any",
+        "sql": "JSONB"
+      }
+    },
+    "Identity.UUID": {
+      "name": "Identity.UUID",
+      "languagePrimitive": "string",
+      "typeMappings": {
+        "sql": "UUID"
+      }
+    }
+  },
+  "types": {
+    "BatchView": {
+      "name": "BatchView",
+      "owner": "src/steps.schema.ts",
+      "comment": "A batch as the API shows it, with its progress: its Rollups' values,\nwhich the behaviors' core counts at each read from the steps that point\nat the batch and the caller reads (#812). No column holds it.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-steps-db.Batch",
+        "omittedFromSource": [
+          "steps"
+        ]
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "status",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "progress",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "computed": "rollups.values"
+        }
+      ]
+    },
+    "CreateBatchInput": {
+      "name": "CreateBatchInput",
+      "owner": "src/steps.schema.ts",
+      "comment": "What a caller sets to start a batch.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-steps-db.Batch",
+        "omittedFromSource": [
+          "id",
+          "steps"
+        ]
+      },
+      "fields": [
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        }
+      ]
+    },
+    "CreateStepInput": {
+      "name": "CreateStepInput",
+      "owner": "src/steps.schema.ts",
+      "comment": "What a caller sets to add a step to the batch the path names.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-steps-db.Step",
+        "omittedFromSource": [
+          "id",
+          "batch"
+        ]
+      },
+      "fields": [
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "estimate",
+          "typeRef": {
+            "name": "Generic.Int64"
+          }
+        }
+      ]
+    },
+    "StepView": {
+      "name": "StepView",
+      "owner": "src/steps.schema.ts",
+      "comment": "A step as the API shows it, with whether a blocker holds it up: its\nDependencies' blocked, computed at each read.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-steps-db.Step",
+        "omittedFromSource": [
+          "batch"
+        ]
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "batchId",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "estimate",
+          "typeRef": {
+            "name": "Generic.Int64"
+          }
+        },
+        {
+          "name": "status",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "blocked",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "required": true,
+          "computed": "dependencies.blocked"
+        }
+      ]
+    }
+  },
+  "operationSets": [
+    {
+      "name": "Batches",
+      "operations": [
+        {
+          "name": "listBatches",
+          "comment": "The batches, a page at a time, each with its progress: the list reads\neach row's through the behaviors' core.",
+          "typeRef": {
+            "name": "BatchView",
+            "isArray": true
+          },
+          "required": true,
+          "auth": true,
+          "page": {
+            "defaultLimit": 20,
+            "maxLimit": 100
+          },
+          "tableOperation": {},
+          "httpMethod": "GET",
+          "restPath": "batches"
+        },
+        {
+          "name": "getBatch",
+          "comment": "One batch, with its progress.",
+          "typeRef": {
+            "name": "BatchView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "GET",
+          "restPath": "batches/{id}"
+        },
+        {
+          "name": "createBatch",
+          "comment": "A new batch, which no step points at yet.",
+          "typeRef": {
+            "name": "BatchView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateBatchInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "POST",
+          "restPath": "batches"
+        },
+        {
+          "name": "deleteBatch",
+          "comment": "Deletes a batch and answers it as it was, its progress among it.",
+          "typeRef": {
+            "name": "BatchView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "DELETE",
+          "restPath": "batches/{id}"
+        }
+      ]
+    },
+    {
+      "name": "Steps",
+      "operations": [
+        {
+          "name": "createStep",
+          "comment": "A new step of the batch the path names.",
+          "typeRef": {
+            "name": "StepView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "batchId",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateStepInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "POST",
+          "restPath": "batches/{batchId}/steps"
+        },
+        {
+          "name": "getStep",
+          "comment": "One step, with whether it is blocked.",
+          "typeRef": {
+            "name": "StepView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "GET",
+          "restPath": "steps/{id}"
+        }
+      ]
+    }
+  ]
+}

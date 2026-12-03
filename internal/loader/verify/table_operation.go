@@ -30,7 +30,9 @@ import (
 //     to-one relations, which hold the row to its parents; every other
 //     argument is the body, a list's SortBy or its SearchQuery;
 //   - nothing is served that a view does not list: a view with a @virtual
-//     field has no implementation to fill it;
+//     field has no implementation to fill it; a @computed field (#812) is
+//     read through the behaviors' core as the caller, once per row, and a
+//     list whose page may hold more than 100 rows draws a warning;
 //   - a create's body sets only columns a caller may set and every column
 //     the table requires; an update's members are all optional;
 //   - a list is @paginated, sorts by columns the repositories sort by, and
@@ -510,7 +512,8 @@ func relationKeys(model *sqlutil.TableModel) string {
 }
 
 // checkResultView holds a result's view to what a handler can fill: every
-// field reads a column, and any variant field is accompanied by its
+// field reads a column, or is @computed, a value a behavior of the table
+// computes at a read (#812), and any variant field is accompanied by its
 // discriminator sibling (D149).
 func checkResultView(owner string, result *tableView, variantUnion func(string) *ir.UnionDef, r *Result) {
 	hasField := make(map[string]bool, len(result.view.Fields))
@@ -519,6 +522,12 @@ func checkResultView(owner string, result *tableView, variantUnion func(string) 
 	}
 	for _, f := range result.view.Fields {
 		switch {
+		case f.Computed != "" && result.projection:
+			r.errorf("", "%s: its result %s has the @computed field %s, and %s is a projection, whose repository runs no behavior; read the table it projects", owner, result.view.Name, f.Name, result.source.Name)
+		case f.Computed != "":
+			// A value a behavior of the table computes at a read (#812),
+			// which the handler fills from the use's view as the caller;
+			// checkSourceProjections holds it to the table's uses.
 		case f.Virtual:
 			r.errorf("", "%s: its result %s has the @virtual field %s, which no column of %s holds and no implementation of a @tableOperation fills; leave the field out of the view, or write the operation by hand", owner, result.view.Name, f.Name, result.source.Name)
 		case result.column(f.Name) == nil:
@@ -778,6 +787,10 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			r.errorf("", "%s: its body %s has the @virtual field %s, which no column of %s holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
 			continue
 		}
+		if f.Computed != "" {
+			r.errorf("", "%s: its body %s has the @computed field %s, which a behavior of %s computes at a read and no column holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
+			continue
+		}
 		if kind == ir.TableOperationCreate && behaviorops.IsExpandedCreateBehaviorsField(f, behaviorsType) {
 			hasBehaviors = true
 			continue
@@ -908,6 +921,18 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 	}
 	if search != nil && !result.model.Search {
 		r.errorf("", "%s: argument %s is a SearchQuery, and %s has no @searchField for it to search", owner, search.Name, result.source.Name)
+	}
+	if op.Page != nil {
+		maxLimit := op.Page.MaxLimit
+		if maxLimit == 0 {
+			maxLimit = ir.DefaultPageMaxLimit
+		}
+		for _, f := range result.view.Fields {
+			if f.Computed != "" && maxLimit > ir.DefaultPageMaxLimit {
+				r.warnf("", "%s: its result %s has the @computed field %s, which the list reads through the behaviors' core once for each row, and a page may hold %d rows; a maxLimit of %d or less keeps a page's reads bounded (#812)", owner, result.view.Name, f.Name, maxLimit, ir.DefaultPageMaxLimit)
+				break
+			}
+		}
 	}
 	if op.Filter != nil {
 		for _, field := range op.Filter.Fields {

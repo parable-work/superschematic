@@ -485,11 +485,11 @@ type TicketCommentsOperations interface {
 	// composing one cannot take one.
 	ListPinned(ctx context.Context, id types.IdentityUUID, params TicketCommentsListPinnedParams) (*TicketCommentsListPinnedResult, error)
 	// View reads the row id names through the behaviors' core as the caller
-	// WithBehaviorCaller names (the core's read, #713), in a transaction, and
-	// returns comments's fields each reader reads its own of, by name (unread),
-	// each as its JSON. It writes nothing, and returns ErrNotFound when no live
-	// row holds id, or the row is one the caller does not see (D156), as
-	// GetOne's is.
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields comments computes at the read, by name (unread),
+	// each as its JSON: a count leaves out the rows the caller does not see. It
+	// writes nothing, and returns ErrNotFound when no live row holds id, or the
+	// row is one the caller does not see (D156), as GetOne's is.
 	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
@@ -898,11 +898,11 @@ func (o ticketCommentsOperations) ListPinned(ctx context.Context, id types.Ident
 }
 
 // View reads the row id names through the behaviors' core as the caller
-// WithBehaviorCaller names (the core's read, #713), in a transaction, and
-// returns comments's fields each reader reads its own of, by name (unread),
-// each as its JSON. It writes nothing, and returns ErrNotFound when no live
-// row holds id, or the row is one the caller does not see (D156), as GetOne's
-// is.
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields comments computes at the read, by name (unread),
+// each as its JSON: a count leaves out the rows the caller does not see. It
+// writes nothing, and returns ErrNotFound when no live row holds id, or the
+// row is one the caller does not see (D156), as GetOne's is.
 func (o ticketCommentsOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
 	if err := o.r.requireReach(ctx, id.ToUUID(), false); err != nil {
 		return nil, behaviorOutOfReach(err, "Ticket", id.String(), id)

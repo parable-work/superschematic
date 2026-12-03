@@ -22,9 +22,10 @@ const stepsFixture = "fixture-steps-db"
 // stepsCheck is the file tsc checks the fixture's repositories against:
 // Dependencies' operations under dependencies, each taking the row's key,
 // a blocker's schema the table's own name, and listDependents left out;
-// Rollups, which declares no operation, adds no member; a behavior's
-// sub-table has no repository; and a table whose behaviors keep a sub-table
-// has no upserts.
+// Rollups, which declares no operation, adds its view alone, typed by each
+// rollup's function, and Dependencies its view of blocked (#812); a
+// behavior's sub-table has no repository; and a table whose behaviors keep
+// a sub-table has no upserts.
 const stepsCheck = `import type { FixtureStepsDbOrm, StepRow } from './orm';
 
 export async function block(orm: FixtureStepsDbOrm, id: StepRow['id'], by: StepRow['id']): Promise<boolean> {
@@ -40,8 +41,17 @@ export async function block(orm: FixtureStepsDbOrm, id: StepRow['id'], by: StepR
 export const dependents = (orm: FixtureStepsDbOrm, id: StepRow['id']) => orm.step.dependencies.listDependents(id, {});
 // @ts-expect-error a blocker names a table the config lists: Step alone.
 export const stray = (orm: FixtureStepsDbOrm, id: StepRow['id']) => orm.step.dependencies.addBlocker(id, { id, schema: 'Batch' });
-// @ts-expect-error Rollups declares no operation, so it has no member.
-export const rollups = (orm: FixtureStepsDbOrm) => orm.batch.rollups;
+// Rollups declares no operation: its member holds its view alone, each
+// value typed by its rollup's function (#812).
+export async function progress(orm: FixtureStepsDbOrm, id: StepRow['id']): Promise<number | undefined> {
+  const { values } = await orm.batch.rollups.view(id);
+  const blocked: boolean | undefined = (await orm.step.dependencies.view(id)).blocked;
+  void blocked;
+  const steps = values?.steps;
+  return typeof steps === 'number' ? steps : undefined;
+}
+// @ts-expect-error Rollups declares no operation, so its member holds no transition.
+export const rollupsOperation = (orm: FixtureStepsDbOrm) => orm.batch.rollups.transition;
 // @ts-expect-error A table whose behaviors keep a sub-table has no upserts.
 export const upsert = (orm: FixtureStepsDbOrm) => orm.step.upsertOne;
 `

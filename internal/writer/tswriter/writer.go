@@ -193,7 +193,7 @@ var symbolPackages = map[string]string{
 	"rateLimit": "@superschematic/api", "requireOwnership": "@superschematic/api",
 	"requirePermission": "@superschematic/api", "rest": "@superschematic/api",
 	"requireService": "@superschematic/api", "allowService": "@superschematic/api",
-	"timeout": "@superschematic/api", "uiHidden": "@superschematic/api",
+	"timeout": "@superschematic/api", "uiHidden": "@superschematic/api", "computed": "@superschematic/api",
 	"HttpMethod": "@superschematic/api", "EncryptedField": "@superschematic/api", "QueryParam": "@superschematic/api",
 	"RefersTo": "@superschematic/api", "SearchQuery": "@superschematic/api", "SortBy": "@superschematic/api", "FilterBy": "@superschematic/api",
 	"FileUpload": "@superschematic/api", "FileDownload": "@superschematic/api",

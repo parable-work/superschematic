@@ -2960,6 +2960,8 @@ pub struct IssueFilter {
     pub all_of: Vec<IssueFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<IssueFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<IssueFilter>>,
 }
 
 impl Serialize for IssueFilter {
@@ -3008,6 +3010,9 @@ impl Serialize for IssueFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("IssueFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -3047,6 +3052,9 @@ impl Serialize for IssueFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }

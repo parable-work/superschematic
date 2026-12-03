@@ -2890,14 +2890,17 @@ export type UseOperations<Ops extends Record<string, { readonly params: unknown;
 };
 
 /**
- * The view a use whose behavior declares fields each reader reads its own of
- * (Comments' unread) adds under the use's member, beside its operations
- * (#713): view(key, options) reads the row through the core's read as the
- * caller and resolves to those fields, as the generated orm.ts names them,
- * UseView<'unread', string>. It writes nothing.
+ * The view a use whose behavior declares fields the core's read computes
+ * (Comments' unread, each reader's own; Rollups' values; Dependencies'
+ * blocked) adds under the use's member, beside its operations (#713,
+ * #812): view(key, options) reads the row through the core's read as the
+ * caller, so a count leaves out the rows the caller may not read, and
+ * resolves to those fields, as the generated orm.ts names and types them,
+ * UseView<'unread', string, { readonly unread?: number }>. It writes
+ * nothing.
  */
-export type UseView<Fields extends string, Key = string> = {
-  readonly view: (key: Key, options?: RulesTableCallOptions) => Promise<{ readonly [Name in Fields]?: unknown }>;
+export type UseView<Fields extends string, Key = string, Values extends { readonly [Name in Fields]?: unknown } = { readonly [Name in Fields]?: unknown }> = {
+  readonly view: (key: Key, options?: RulesTableCallOptions) => Promise<Values>;
 };
 
 /** What a behavior's operation of the table as a whole on a repository takes beside its parameters (D104): no preconditions, which only a row's command presents. */

@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 
 	types "example.com/schemas/types/go/fixture-blueprint-db"
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,7 @@ type BatchRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *BatchFilter) (int, error)
+	Blueprint() BatchBlueprintOperations
 	Status() BatchStatusOperations
 }
 
@@ -299,6 +301,19 @@ func (r *NoOpBatchRepository) DeleteMany(_ context.Context, _ *BatchFilter) (int
 	return 0, nil
 }
 
+// Blueprint returns operations of Batch's blueprint that find no row.
+func (r *NoOpBatchRepository) Blueprint() BatchBlueprintOperations {
+	return noOpBatchBlueprintOperations{}
+}
+
+// noOpBatchBlueprintOperations answers each operation of
+// BatchBlueprintOperations with ErrNotFound.
+type noOpBatchBlueprintOperations struct{}
+
+func (noOpBatchBlueprintOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 // Status returns operations of Batch's status that find no row.
 func (r *NoOpBatchRepository) Status() BatchStatusOperations {
 	return noOpBatchStatusOperations{}
@@ -414,6 +429,10 @@ func (noOpJobDependenciesOperations) RemoveBlocker(_ context.Context, _ types.Id
 func (noOpJobDependenciesOperations) ListBlockers(_ context.Context, _ types.IdentityUUID, _ JobDependenciesListBlockersParams) (*JobDependenciesListBlockersResult, error) {
 	var none *JobDependenciesListBlockersResult
 	return none, ErrNotFound
+}
+
+func (noOpJobDependenciesOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 // Status returns operations of Job's status that find no row.

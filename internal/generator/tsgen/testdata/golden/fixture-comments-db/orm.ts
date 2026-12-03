@@ -228,7 +228,9 @@ export interface ReviewUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
-  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID, {
+    readonly unread?: number;
+  }>;
 }
 
 /** The repository of Review, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
@@ -446,7 +448,9 @@ export interface TicketUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
-  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID, {
+    readonly unread?: number;
+  }>;
 }
 
 /** The repository of Ticket, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */

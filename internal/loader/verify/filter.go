@@ -19,7 +19,7 @@ import (
 //     a dependency's item works (D66);
 //   - each field holds one value a filter can compare (FilterFieldKind):
 //     not a list or a map, not Secret, not @decrypted, and on an item
-//     sourced from a table not @virtual and neither deletedAt nor
+//     sourced from a table not @virtual, not @computed (#812), and neither deletedAt nor
 //     deletedBy, which no row a list holds has a value in, so a list
 //     filters by nothing its view does not show. createdBy and updatedBy
 //     filter as any id does, and createdAt and updatedAt as any time
@@ -169,6 +169,8 @@ func FilterFieldKind(schema, itemSchema *ir.Schema, in Input, item *ir.TypeDef, 
 		return "", "which is Secret; a filter would show it"
 	case field.Decrypted:
 		return "", "which is @decrypted: its column holds ciphertext, which no filter compares"
+	case field.Computed != "":
+		return "", "which is @computed: a behavior computes it at each row's read, and no column holds it, so the table cannot filter by it; a filter of one page in memory would answer wrong across pages"
 	case item.Source != nil && field.Virtual:
 		return "", "which is @virtual: no column of " + item.Source.Target + " holds it, so the table cannot filter by it"
 	case item.Source != nil && (field.Name == sqlutil.AuditDeletedAt || field.Name == sqlutil.AuditDeletedBy):

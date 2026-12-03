@@ -28,6 +28,8 @@ import (
 //     has a sort argument, and is one or more comma-separated terms of its
 //     fields (each optionally prefixed with -) with no duplicate fields.
 //
+// A @computed field (#812) is refused: a behavior computes it at each
+// row's read, so neither the table nor one page in memory orders by it.
 // A field that is @virtual on an item sourced from a table is a warning:
 // no column holds it, so the table cannot order by it, though an
 // implementation that sorts in memory can. On a @paginated operation, a
@@ -173,6 +175,8 @@ func checkSortFields(schema *ir.Schema, owner string, sort *ir.ArgumentDef, item
 			r.errorf("", "%s: sort argument %s names %s.%s, which holds %s; a page is sorted by one text, number or time", owner, sort.Name, item.Name, field.Name, typeLabel(field.TypeRef))
 		case field.Secret:
 			r.errorf("", "%s: sort argument %s names %s.%s, which is Secret; a page's order would show it", owner, sort.Name, item.Name, field.Name)
+		case field.Computed != "":
+			r.errorf("", "%s: sort argument %s names %s.%s, which is @computed: a behavior computes it at each row's read, and no column holds it, so the table cannot order by it, and an order of one page in memory would answer wrong across pages", owner, sort.Name, item.Name, field.Name)
 		case paged && unboundedText(schema, itemSchema, field):
 			r.warnf("", "%s: sort argument %s names %s.%s, text without a maxLength: a page key that holds its value, as an implementation's own may, can pass the cursor's limit of 1024 characters with a long one", owner, sort.Name, item.Name, field.Name)
 		}

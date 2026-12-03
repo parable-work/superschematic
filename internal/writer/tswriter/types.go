@@ -833,6 +833,9 @@ func (e *emitter) fieldDecorators(fd *ir.FieldDef, owner string) []string {
 			out = append(out, e.use("decrypted"))
 		}
 	}
+	if fd.Computed != "" {
+		out = append(out, e.use("computed")+fmt.Sprintf("(%s)", quote(fd.Computed)))
+	}
 	if fd.SQLName != "" {
 		out = append(out, e.use("column")+fmt.Sprintf("(%s)", quote(fd.SQLName)))
 	}
@@ -907,6 +910,7 @@ func (e *emitter) checkStructField(fd *ir.FieldDef, owner string) {
 	if fd.Decrypted {
 		rest.RevealPermission = ""
 	}
+	rest.Computed = ""
 	rest.UIControl = ""
 	rest.SourceMustProject = false
 	rest.TemporalFormat = ""

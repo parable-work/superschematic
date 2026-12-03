@@ -406,12 +406,14 @@ type Use struct {
 	// absent when it declares none.
 	Shared []SharedTable `json:"shared,omitempty"`
 
-	// View are the behavior's fields each reader reads its own of
-	// (registry.BehaviorField.PerReader: Comments' unread), in the
-	// declaration's order, which the use's view reads through the core as
-	// the caller (the core's read, #713): a method of the generated
-	// repository under the use's member (orm.ticket.comments.view); absent
-	// when it declares none.
+	// View are the behavior's fields the core's read of a row computes
+	// (registry.ComputedAtRead: Comments' unread, each reader's own;
+	// Rollups' values; Dependencies' blocked), in the declaration's order,
+	// which the use's view reads through the core as the caller (the core's
+	// read, #713, #812): a method of the generated repository under the
+	// use's member (orm.ticket.comments.view, orm.project.rollups.view),
+	// which a @computed field of a @source view reads; absent when it
+	// declares none.
 	View []string `json:"view,omitempty"`
 }
 
@@ -1007,7 +1009,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			})
 		}
 		for _, declared := range behavior.Fields {
-			if declared.PerReader {
+			if registry.ComputedAtRead(ref.Name, declared) {
 				use.View = append(use.View, declared.Name)
 			}
 		}

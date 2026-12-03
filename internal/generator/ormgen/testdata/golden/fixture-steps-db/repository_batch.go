@@ -43,6 +43,42 @@ func (input *BatchCreate) row() *types.Batch {
 	return row
 }
 
+// BatchRollupsOperations are the operations of Batch's rollups, a Rollups
+// (D103), each run through the behaviors' core on the row whose key it takes,
+// in a transaction.
+type BatchRollupsOperations interface {
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields rollups computes at the read, by name (values),
+	// each as its JSON: a count leaves out the rows the caller does not see. It
+	// writes nothing, and returns ErrNotFound when no live row holds id, or the
+	// row is one the caller does not see (D156), as GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
+}
+
+// Rollups returns the operations of Batch's rollups.
+func (r *BatchRepository) Rollups() BatchRollupsOperations { return batchRollupsOperations{r: r} }
+
+// batchRollupsOperations runs BatchRollupsOperations through the behaviors'
+// core on the repository's connection.
+type batchRollupsOperations struct{ r *BatchRepository }
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields rollups computes at the read, by name (values), each
+// as its JSON: a count leaves out the rows the caller does not see. It writes
+// nothing, and returns ErrNotFound when no live row holds id, or the row is
+// one the caller does not see (D156), as GetOne's is.
+func (o batchRollupsOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Batch", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Batch", id)
+		}
+		return viewOf(read, "Batch", "Rollups")
+	})
+}
+
 // BatchStatusTransitionParams are the parameters of status's transition.
 type BatchStatusTransitionParams struct {
 	// From is the state the caller read the instance in. An instance in another

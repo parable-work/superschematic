@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -124,6 +124,10 @@ export interface BatchRelations {
 
 /** The behaviors of Batch (D103): each use's operations, under its member, each run through the behaviors' core on the row whose key it takes. */
 export interface BatchUses {
+  /** The operations of Blueprint, which Batch implements. */
+  readonly blueprint: UseView<"children", T.IdentityUUID, {
+    readonly children?: Array<{ id: string; key: string }>;
+  }>;
   /** The operations of status, a Workflow. */
   readonly status: UseOperations<{
     /** Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. */
@@ -314,7 +318,9 @@ export interface JobUses {
         next: string | null;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"blocked", T.IdentityUUID, {
+    readonly blocked?: boolean;
+  }>;
   /** The operations of status, a Workflow. */
   readonly status: UseOperations<{
     /** Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. */
@@ -454,7 +460,10 @@ export const fixtureBlueprintDbRules: RulesLayout = {
           "behavior": "Blueprint",
           "member": "blueprint",
           "fields": [],
-          "operations": []
+          "operations": [],
+          "view": [
+            "children"
+          ]
         },
         {
           "id": "status",
@@ -675,6 +684,9 @@ export const fixtureBlueprintDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "blocked"
           ]
         },
         {

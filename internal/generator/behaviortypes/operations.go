@@ -43,9 +43,9 @@ type UseOperations struct {
 	// Anchored is a use on a field, which a doc names by its field.
 	Anchored   bool
 	Operations []Operation
-	// View are the fields each reader reads its own of (Comments'
-	// unread), which the use's view reads through the core as the caller
-	// (behaviorlayout.Use.View, #713); none for most uses.
+	// View are the fields the core's read computes (Comments' unread,
+	// Rollups' values), which the use's view reads through the core as the
+	// caller (behaviorlayout.Use.View, #713, #812); none for most uses.
 	View []string
 }
 
@@ -62,8 +62,9 @@ type Operation struct {
 
 // Operations models the operations of each table of the schema that
 // composes behaviors (D103), in the order of the types' names; nil when
-// none does. A use with no operations (Reactions) is left out, and so is
-// a table with no use that has one. reg declares the behaviors.
+// none does. A use with no operations and no view (Reactions) is left out,
+// and so is a table with no use that has either. reg declares the
+// behaviors.
 func Operations(schema *ir.Schema, reg *registry.Registry) ([]TableOperations, error) {
 	layout, err := behaviorlayout.Of(schema, reg)
 	if err != nil || layout == nil {
@@ -80,7 +81,9 @@ func Operations(schema *ir.Schema, reg *registry.Registry) ([]TableOperations, e
 		b := typeBuilder{t: &t, aliases: map[string]Alias{}, scalars: schema.Scalars, operations: true}
 		ops := TableOperations{Type: name}
 		for _, use := range table.Uses {
-			if len(use.Operations) == 0 {
+			// A use with a view alone (Rollups, #812) opens a struct of
+			// its view.
+			if len(use.Operations) == 0 && len(use.View) == 0 {
 				continue
 			}
 			member := use.Member

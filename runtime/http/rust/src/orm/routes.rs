@@ -143,6 +143,14 @@ pub struct TableOperation {
     /// opened is recorded in the access log.
     #[serde(default)]
     pub reveal: BTreeMap<String, String>,
+    /// The view's `@computed` members (#812), by member: each the use and
+    /// field a behavior of the table computes at a read (`rollups.values`),
+    /// which the handler fills from the use's view, read through the
+    /// behaviors' core as the caller, once per row, so a count leaves out
+    /// the rows the caller may not read. A value the read leaves out is
+    /// null.
+    #[serde(default)]
+    pub computed: BTreeMap<String, String>,
     /// The members of a create's and an update's body, each the row's
     /// member it sets.
     #[serde(default)]
@@ -896,18 +904,60 @@ impl<C: Client> Routes<'_, C> {
         Ok(views.pop().unwrap_or(Value::Null))
     }
 
+    /// The `@computed` members of a row's view (#812), each the value its
+    /// use's view answers for the row: the repositories read the row
+    /// through the behaviors' core as the operation's caller, once per use,
+    /// so a count leaves out the rows the caller may not read. A value the
+    /// read leaves out (a min of no row) is null.
+    async fn computed(&self, row: &Values, view: &mut Value) -> Result<(), ApiError> {
+        let computed = &self.operation.computed;
+        if computed.is_empty() {
+            return Ok(());
+        }
+        let key = row
+            .get(&self.runner.table.key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut read: BTreeMap<&str, Values> = BTreeMap::new();
+        for (member, path) in computed {
+            let (use_member, field) = path.split_once('.').ok_or_else(|| {
+                ApiError::internal(format!(
+                    "table operation: {}'s view computes {member} from {path}, which names no use and field",
+                    self.operation.table
+                ))
+            })?;
+            if !read.contains_key(use_member) {
+                let fields = self.runner.view(use_member, &key).await?;
+                read.insert(use_member, fields);
+            }
+            let value = read
+                .get(use_member)
+                .and_then(|fields| fields.get(field))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if let Value::Object(members) = view {
+                members.insert(member.clone(), value);
+            }
+        }
+        Ok(())
+    }
+
     /// The views of rows, each member opened under a reveal permission
     /// recorded in the database's access log (D156), in the operation's
     /// transaction, as the system actor, so the caller's own access never
     /// hides the record. A reveal with no access log to record it in is
-    /// refused: a value is never opened unrecorded.
+    /// refused: a value is never opened unrecorded. A `@computed` member
+    /// (#812) is its use's view of the row, read through the behaviors'
+    /// core as the caller.
     async fn views(&self, rows: &[Values]) -> Result<Vec<Value>, ApiError> {
         let operation = self.operation;
         let mut views = Vec::with_capacity(rows.len());
         let mut records = Vec::new();
         for row in rows {
             let mut opened = Vec::new();
-            views.push(view_of(operation, row, self.principal, &mut opened));
+            let mut view = view_of(operation, row, self.principal, &mut opened);
+            self.computed(row, &mut view).await?;
+            views.push(view);
             for field in opened {
                 records.push(self.reveal_entry(row, field));
             }
@@ -1350,11 +1400,14 @@ impl<C: Client> Routes<'_, C> {
             .get(&self.runner.table.key)
             .cloned()
             .unwrap_or(Value::Null);
+        // The view is the row's as it was: a `@computed` member is read
+        // before the delete, while the row is there to read (#812).
+        let view = self.view(&row).await?;
         self.runner
             .delete_one(&key, &WriteOptions::default())
             .await
             .map_err(|err| self.refused(err))?;
-        self.view(&row).await
+        Ok(view)
     }
 }
 

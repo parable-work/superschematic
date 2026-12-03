@@ -1250,3 +1250,81 @@ describe('agent principal row-rule ownership resolution', () => {
     expect(calls[0]![1]).toEqual({ allOf: [{ anyOf: [{ ownerId: { eq: 'user-alice-uuid' } }] }] });
   });
 });
+
+describe('a view member a behavior computes at a read (#812)', () => {
+  const batchView = ['id', 'title', 'progress'] as const;
+  const computed = { progress: 'rollups.values' };
+  const readBatch: TableOperation = { kind: 'read', type: 'Batch', repository: 'batch', key: 'id', view: batchView, computed };
+  const listBatches: TableOperation = { kind: 'list', type: 'Batch', repository: 'batch', view: batchView, computed };
+  const removeBatch: TableOperation = { kind: 'delete', type: 'Batch', repository: 'batch', key: 'id', view: batchView, computed };
+  const rows = [
+    { id: 'b1', title: 'One', _version: 1 },
+    { id: 'b2', title: 'Two', _version: 1 },
+  ];
+
+  /** A fake of the repositories whose batch repository holds Rollups' view under rollups, answering each batch's steps. */
+  function batches(steps: Record<string, number>) {
+    const calls: Call[] = [];
+    const repository = {
+      def: { key: 'id', columns: [{ name: 'id', column: 'id', required: true, key: true }, { name: 'title', column: 'title', required: true }] },
+      findOne: async (filter: unknown) => {
+        calls.push(['findOne', filter]);
+        return rows[0];
+      },
+      findPage: async (filter: unknown, options: unknown) => {
+        calls.push(['findPage', filter, options]);
+        return { rows, next: null };
+      },
+      deleteOne: async (key: unknown) => {
+        calls.push(['deleteOne', key]);
+        return true;
+      },
+      rollups: {
+        view: async (key: string) => {
+          calls.push(['view', key]);
+          return { values: steps[key] === undefined ? undefined : { steps: steps[key] } };
+        },
+      },
+    };
+    const orm = {
+      as: () => orm,
+      withBehaviorCaller: () => orm,
+      transaction: <T>(fn: (tx: Record<string, unknown>) => Promise<T>) => fn({ batch: repository }),
+    };
+    return { orm, calls };
+  }
+
+  test("a read fills the member from the use's view of the row, in the view's order", async () => {
+    const { orm, calls } = batches({ b1: 2 });
+    const answer = await tableRead(orm, readBatch, ctx, request({ id: 'b1' }));
+    expect(answer).toEqual({ id: 'b1', title: 'One', progress: { steps: 2 } });
+    expect(Object.keys(answer as object)).toEqual(['id', 'title', 'progress']);
+    expect(calls.map(call => call[0])).toEqual(['findOne', 'view']);
+  });
+
+  test('a list reads each row once, and a value the read leaves out is null', async () => {
+    const { orm, calls } = batches({ b1: 2 });
+    const page = await tableList(orm, listBatches, ctx, request(), { limit: 20 });
+    expect(page.items).toEqual([
+      { id: 'b1', title: 'One', progress: { steps: 2 } },
+      { id: 'b2', title: 'Two', progress: null },
+    ]);
+    expect(calls.filter(call => call[0] === 'view')).toEqual([
+      ['view', 'b1'],
+      ['view', 'b2'],
+    ]);
+  });
+
+  test('a delete reads the member before it deletes the row', async () => {
+    const { orm, calls } = batches({ b1: 0 });
+    expect(await tableDelete(orm, removeBatch, ctx, request({ id: 'b1' }))).toEqual({ id: 'b1', title: 'One', progress: { steps: 0 } });
+    expect(calls.map(call => call[0])).toEqual(['findOne', 'view', 'deleteOne']);
+  });
+
+  test("a repository that holds no view under the use is the generator's error", async () => {
+    const { orm } = batches({});
+    await expect(tableRead(orm, { ...readBatch, computed: { progress: 'tally.values' } }, ctx, request({ id: 'b1' }))).rejects.toThrow(
+      "table operation: Batch's view computes progress from tally.values, and its repository holds no view under tally; rebuild the database's types"
+    );
+  });
+});

@@ -34,7 +34,10 @@
           "behavior": "Blueprint",
           "member": "blueprint",
           "fields": [],
-          "operations": []
+          "operations": [],
+          "view": [
+            "children"
+          ]
         },
         {
           "id": "status",
@@ -255,6 +258,9 @@
                 }
               ]
             }
+          ],
+          "view": [
+            "blocked"
           ]
         },
         {

@@ -148,6 +148,13 @@ type JobDependenciesOperations interface {
 	// ListBlockers lists the instance's blockers in the order they were added,
 	// one page at a time, with each one's status and whether it blocks.
 	ListBlockers(ctx context.Context, id types.IdentityUUID, params JobDependenciesListBlockersParams) (*JobDependenciesListBlockersResult, error)
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields dependencies computes at the read, by name
+	// (blocked), each as its JSON: a count leaves out the rows the caller does
+	// not see. It writes nothing, and returns ErrNotFound when no live row holds
+	// id, or the row is one the caller does not see (D156), as GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
 // Dependencies returns the operations of Job's dependencies.
@@ -213,6 +220,22 @@ func (o jobDependenciesOperations) ListBlockers(ctx context.Context, id types.Id
 			return nil, fmt.Errorf("orm: the result of Job's dependencies listBlockers, %s: %w", raw, err)
 		}
 		return out, nil
+	})
+}
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields dependencies computes at the read, by name
+// (blocked), each as its JSON: a count leaves out the rows the caller does
+// not see. It writes nothing, and returns ErrNotFound when no live row holds
+// id, or the row is one the caller does not see (D156), as GetOne's is.
+func (o jobDependenciesOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Job", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Job", id)
+		}
+		return viewOf(read, "Job", "Dependencies")
 	})
 }
 

@@ -8,6 +8,7 @@ export {
   behaviorOperations,
   behaviorWorker,
   bodyLimit,
+  computed,
   decrypted,
   deriver,
   docs,
