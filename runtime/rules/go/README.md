@@ -389,8 +389,8 @@ writing one's rows fenced), on SQLite and on Postgres. `transcript_test.go`
 replays the 26 transcripts in `runtime/engine/testdata/rules` on SQLite
 and on Postgres, as the TypeScript adapter does:
 `core-workflow.transcript.json`, 96 steps (34 commands, 61 checks, one raw
-write); `core-timers.transcript.json`, 139 steps (85 commands, 12 of them
-deadlines and 29 changes, and 54 checks);
+write); `core-timers.transcript.json`, 138 steps (85 commands, 12 of them
+deadlines and 29 changes, and 53 checks);
 `core-reactions.transcript.json`, 618 steps (504 commands, 266 of them
 changes, and 114 checks); `core-reactions-changes.transcript.json`, 62
 steps (48 commands, 24 of them changes, and 14 checks);

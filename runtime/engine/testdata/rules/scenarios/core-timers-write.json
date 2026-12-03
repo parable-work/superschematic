@@ -1,0 +1,1421 @@
+{
+  "name": "core-timers-write",
+  "description": "Timers' write start (#813): a deadline due afterMs after the last command that wrote the row, the create, an update or another behavior's operation, at the command's time, or a write past the core heard from the table's change queue, at the write's; a row idle for afterMs moves, and neither the deadline's fire nor its move heard starts it again, while the next write does; the use's own snooze and reset keep it; and a message in the row's conversation, a write beside the row, starts nothing. Cases written by hand in the recorded format, since the engine had no write start. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words; what only the engine's store answers (sequence numbers, versions, timestamps, the document a define echoes) is left out.",
+  "source": "written by hand (#813): runtime/engine/testdata/rules/scenarios/core-timers-write.json",
+  "shared": {},
+  "scenarios": [
+    {
+      "name": "Timers > a write start is due afterMs after the last write: the create, an update and a transition each start it again; a row idle for afterMs moves, its fire and the move heard start it nothing again, and the next write does",
+      "behaviors": [
+        "Workflow",
+        "Timers"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        },
+        "lee": {
+          "subject": "lee",
+          "permissions": [
+            "tickets.timers"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ],
+          "now": 1791536400000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Ticket",
+              "types": {
+                "Ticket": {
+                  "name": "Ticket",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "body",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "open",
+                          "waiting",
+                          "closed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "open",
+                            "to": "waiting"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "open"
+                          },
+                          {
+                            "from": "open",
+                            "to": "closed"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "closed"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Timers",
+                      "config": {
+                        "deadlines": {
+                          "stale": {
+                            "start": {
+                              "write": true
+                            },
+                            "afterMs": 3600000,
+                            "then": {
+                              "transition": "closed",
+                              "from": [
+                                "open",
+                                "waiting"
+                              ]
+                            }
+                          }
+                        },
+                        "permission": "tickets.timers"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": null,
+            "instanceType": "Ticket"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Ticket"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            {
+              "title": "t1"
+            },
+            {
+              "id": "t1"
+            }
+          ],
+          "now": 1791536400000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791536460000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.update",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1",
+            {
+              "body": "more"
+            },
+            {}
+          ],
+          "now": 1791537000000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540600000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1",
+            "transition",
+            {
+              "to": "waiting"
+            }
+          ],
+          "now": 1791537600000,
+          "expect": {
+            "from": "open",
+            "to": "waiting"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "waiting",
+                "enteredAt": 1791537600000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541200000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791541199999,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "waiting",
+                "enteredAt": 1791537600000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541200000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791541200000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541200000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541200000,
+                    "fired": true,
+                    "firedAt": 1791541200000,
+                    "outcome": "moved"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791548400000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541200000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541200000,
+                    "fired": true,
+                    "firedAt": 1791541200000,
+                    "outcome": "moved"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.update",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1",
+            {
+              "title": "t1 again"
+            },
+            {}
+          ],
+          "now": 1791552000000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1 again",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541200000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791555600000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791555600000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1 again",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541200000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791555600000,
+                    "fired": true,
+                    "firedAt": 1791555600000,
+                    "outcome": "skipped"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791562800000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1 again",
+              "body": "more"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541200000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791555600000,
+                    "fired": true,
+                    "firedAt": 1791555600000,
+                    "outcome": "skipped"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Timers > a raw write of the row, heard from its change queue behind the creates, starts its write deadline again from the write's time; a snooze and a reset, the use's own operations, keep theirs",
+      "behaviors": [
+        "Workflow",
+        "Timers"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        },
+        "lee": {
+          "subject": "lee",
+          "permissions": [
+            "tickets.timers"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ],
+          "now": 1791536400000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Ticket",
+              "types": {
+                "Ticket": {
+                  "name": "Ticket",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "body",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "open",
+                          "waiting",
+                          "closed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "open",
+                            "to": "waiting"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "open"
+                          },
+                          {
+                            "from": "open",
+                            "to": "closed"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "closed"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Timers",
+                      "config": {
+                        "deadlines": {
+                          "stale": {
+                            "start": {
+                              "write": true
+                            },
+                            "afterMs": 3600000,
+                            "then": {
+                              "transition": "closed",
+                              "from": [
+                                "open",
+                                "waiting"
+                              ]
+                            }
+                          }
+                        },
+                        "permission": "tickets.timers"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": null,
+            "instanceType": "Ticket"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Ticket"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            {
+              "title": "t1"
+            },
+            {
+              "id": "t1"
+            }
+          ],
+          "now": 1791536400000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            {
+              "title": "t2"
+            },
+            {
+              "id": "t2"
+            }
+          ],
+          "now": 1791536400000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "storage.run",
+          "args": [
+            "UPDATE engine_instances SET bhv_workflow__status = 'waiting' WHERE schema = 'Ticket' AND id = 't1'"
+          ],
+          "dialect": "sqlite",
+          "now": 1791538200000,
+          "expect": {
+            "changes": 1
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791538260000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "waiting",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541800000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "lee",
+          "args": [
+            "Ticket",
+            "t2",
+            "snoozeTimer",
+            {
+              "deadline": "stale",
+              "dueAt": 1791554400000
+            }
+          ],
+          "now": 1791538800000,
+          "expect": {
+            "dueAt": 1791554400000
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791554400000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791538860000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791554400000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "lee",
+          "args": [
+            "Ticket",
+            "t2",
+            "resetTimer",
+            {
+              "deadline": "stale"
+            }
+          ],
+          "now": 1791539400000,
+          "expect": {
+            "dueAt": 1791540000000
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791540000000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "waiting",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541800000,
+                    "fired": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t2",
+            "data": {
+              "title": "t2"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791540000000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": true,
+                    "firedAt": 1791540000000,
+                    "outcome": "moved"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791541800000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791541800000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791541800000,
+                    "fired": true,
+                    "firedAt": 1791541800000,
+                    "outcome": "moved"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1",
+            "resetTimer",
+            {
+              "deadline": "stale"
+            }
+          ],
+          "now": 1791545400000,
+          "error": {
+            "class": "EngineError",
+            "code": "forbidden",
+            "message": "alice may not reset deadline stale of Ticket t1: it needs permission tickets.timers"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Timers > a message in the row's conversation is a write beside the row: it starts the write deadline nothing again",
+      "behaviors": [
+        "Workflow",
+        "Timers",
+        "Comments"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        },
+        "lee": {
+          "subject": "lee",
+          "permissions": [
+            "tickets.timers"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ],
+          "now": 1791536400000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Ticket",
+              "types": {
+                "Ticket": {
+                  "name": "Ticket",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "body",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "open",
+                          "waiting",
+                          "closed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "open",
+                            "to": "waiting"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "open"
+                          },
+                          {
+                            "from": "open",
+                            "to": "closed"
+                          },
+                          {
+                            "from": "waiting",
+                            "to": "closed"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Timers",
+                      "config": {
+                        "deadlines": {
+                          "stale": {
+                            "start": {
+                              "write": true
+                            },
+                            "afterMs": 3600000,
+                            "then": {
+                              "transition": "closed",
+                              "from": [
+                                "open",
+                                "waiting"
+                              ]
+                            }
+                          }
+                        },
+                        "permission": "tickets.timers"
+                      }
+                    },
+                    {
+                      "name": "Comments",
+                      "config": {}
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": null,
+            "instanceType": "Ticket"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Ticket"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Ticket",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            {
+              "title": "t1"
+            },
+            {
+              "id": "t1"
+            }
+          ],
+          "now": 1791536400000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              },
+              "Comments": {
+                "messages": 0,
+                "threads": {
+                  "open": 0,
+                  "resolved": 0
+                },
+                "composing": [],
+                "unread": 0
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1",
+            "post",
+            {
+              "body": "Still on it?"
+            }
+          ],
+          "now": 1791537000000,
+          "expect": {
+            "id": 1,
+            "author": "alice",
+            "state": "posted",
+            "body": "Still on it?",
+            "blocks": [],
+            "mentions": [],
+            "reactions": {},
+            "createdAt": 1791537000000,
+            "postedAt": 1791537000000,
+            "stand": 1,
+            "edits": 0,
+            "pinned": false,
+            "replies": 0,
+            "participants": [
+              "alice"
+            ]
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791537060000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "open",
+                "enteredAt": 1791536400000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": false
+                  }
+                }
+              },
+              "Comments": {
+                "messages": 1,
+                "lastMessageAt": 1791537000000,
+                "threads": {
+                  "open": 1,
+                  "resolved": 0
+                },
+                "composing": [],
+                "unread": 0
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1791540000000,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Ticket",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Ticket",
+            "id": "t1",
+            "data": {
+              "title": "t1"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "closed",
+                "enteredAt": 1791540000000
+              },
+              "Timers": {
+                "deadlines": {
+                  "stale": {
+                    "dueAt": 1791540000000,
+                    "fired": true,
+                    "firedAt": 1791540000000,
+                    "outcome": "moved"
+                  }
+                }
+              },
+              "Comments": {
+                "messages": 1,
+                "lastMessageAt": 1791537000000,
+                "threads": {
+                  "open": 1,
+                  "resolved": 0
+                },
+                "composing": [],
+                "unread": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

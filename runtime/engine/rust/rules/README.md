@@ -1046,7 +1046,7 @@ them against tables of their own on SQLite and on Postgres. The testkit's
 writes (`UPDATE_TRANSCRIPTS=1` rewrites them), and holds each to a floor:
 `core-workflow` to 96 steps, 61 define and publish checks, 34 commands and
 one raw write, in the 14 scenarios a core with no test fixtures runs;
-`core-timers` to 139 steps, 54 checks and 85 commands, 12 of them deadlines
+`core-timers` to 138 steps, 53 checks and 85 commands, 12 of them deadlines
 and 29 changes a runner ran, in 13 scenarios, the one whose fire a
 StateRules guard vetoes among them; `core-reactions` to 618
 steps, 114 checks and 504 commands, 266 of them changes, in 27 scenarios;

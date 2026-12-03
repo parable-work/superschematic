@@ -193,6 +193,19 @@ func TestTimersChecks(t *testing.T) {
 			`type Ticket: behavior Timers config: deadlines.sla.until.enters names "open", the state the deadline starts in, which would cancel it as it starts`},
 		{"an until.enters of no state", oneDeadline(map[string]any{"start": map[string]any{"field": "visitAt"}, "until": map[string]any{"enters": []any{"gone"}}}),
 			`type Ticket: behavior Timers config: deadlines.sla.until.enters "gone" is not a state of the type's Workflow (open, waiting, closed)`},
+		// A write start (#813) is in no state of its own, as a field start
+		// is: its then names its from, it leaves no state, and it is not
+		// due before the write.
+		{"a write start whose then names no from", oneDeadline(map[string]any{"start": map[string]any{"write": true}, "afterMs": 15552000000, "then": map[string]any{"transition": "closed"}}),
+			"type Ticket: behavior Timers config: deadlines.sla.then names no from: a deadline that starts at each write of the row is in no state of its own, so then.from names the states its move leaves"},
+		{"a write start that leaves a state", oneDeadline(map[string]any{"start": map[string]any{"write": true}, "until": map[string]any{"leaves": "open"}}),
+			"type Ticket: behavior Timers config: deadlines.sla.until.leaves: a deadline that starts at each write of the row is in no state of its own to leave; until.enters names the states that cancel it"},
+		{"a negative afterMs on a write", oneDeadline(map[string]any{"start": map[string]any{"write": true}, "afterMs": -1}),
+			"type Ticket: behavior Timers config: deadlines.sla.afterMs is negative, which only a field start takes: a deadline that starts at a write is not due before it"},
+		{"a write start whose then no transition leads to", oneDeadline(map[string]any{"start": map[string]any{"write": true}, "then": map[string]any{"transition": "closed", "from": []any{"waiting"}}}),
+			`type Ticket: behavior Timers config: deadlines.sla.then: no transition of the type's Workflow leads from "waiting" to "closed"`},
+		{"a write start that is not true", oneDeadline(map[string]any{"start": map[string]any{"write": false}}),
+			"deadlines/sla/start/write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loadTickets(t, tc.edit)
@@ -252,13 +265,15 @@ func oneDeadline(deadline map[string]any) func(doc, ticket map[string]any) {
 
 // TestTimersConfigTheCoreTakes: the deadlines the core's define check
 // takes load, a field start with its then's from and a negative afterMs
-// among them, and so does a Workflow whose config Workflow itself refuses,
+// among them, a write start with its then's from (#813), and so does a Workflow whose config Workflow itself refuses,
 // whose deadlines' states the build leaves to the core.
 func TestTimersConfigTheCoreTakes(t *testing.T) {
 	for name, deadline := range map[string]map[string]any{
 		"a field start with from":     {"start": map[string]any{"field": "visitAt"}, "afterMs": -3600000, "then": map[string]any{"transition": "closed", "from": []any{"open"}}, "until": map[string]any{"enters": []any{"closed"}}},
 		"an entry that leaves itself": {"start": map[string]any{"enters": "open"}, "then": map[string]any{"transition": "waiting"}, "until": map[string]any{"leaves": "open"}},
 		"a create start":              {"start": map[string]any{"create": true}, "afterMs": 1500, "then": map[string]any{"transition": "closed"}, "until": map[string]any{"enters": []any{"waiting"}}},
+		"a write start with from":     {"start": map[string]any{"write": true}, "afterMs": 15552000000, "then": map[string]any{"transition": "closed", "from": []any{"open"}}, "until": map[string]any{"enters": []any{"closed"}}},
+		"a write start alone":         {"start": map[string]any{"write": true}, "afterMs": 3600000},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := loadTickets(t, oneDeadline(deadline)); err != nil {

@@ -136,7 +136,11 @@ export interface TimersOn<T> {
 
 /** One deadline of TimersOn<T>: a field start names a field of T. */
 export interface TimersDeadlineOn<T> extends Omit<TimersDeadline, "start"> {
-  readonly start: { readonly create: true } | { readonly enters: string } | { readonly field: Extract<keyof T, string> };
+  readonly start:
+    | { readonly create: true }
+    | { readonly enters: string }
+    | { readonly field: Extract<keyof T, string> }
+    | { readonly write: true };
 }
 
 /**

@@ -438,7 +438,7 @@ export interface TimersConfig {
  * A deadline that names a state needs Workflow on the type.
  */
 export interface TimersDeadline {
-  /** What it starts from: the create, each entry of the status into a state of the type's Workflow, or the time an own date-time field holds. */
+  /** What it starts from: the create, each entry of the status into a state of the type's Workflow, the time an own date-time field holds, or each write of the row. */
   readonly start: TimersStart;
   /** How long after its start it is due, in milliseconds; 0 when absent. Negative, before it, for a field start alone. */
   readonly afterMs?: number;
@@ -448,18 +448,27 @@ export interface TimersDeadline {
   readonly until?: TimersUntil;
 }
 
-/** What a Timers deadline starts from: a field start moves with its field, and its field cleared cancels it. */
-export type TimersStart = { readonly create: true } | { readonly enters: string } | { readonly field: string };
+/**
+ * What a Timers deadline starts from: a field start moves with its field, and
+ * its field cleared cancels it; a write start (#813) starts again at each
+ * write of the row, a create, an update or another behavior's operation, but
+ * not at the deadline's own fire.
+ */
+export type TimersStart =
+  | { readonly create: true }
+  | { readonly enters: string }
+  | { readonly field: string }
+  | { readonly write: true };
 
 /** The move a Timers deadline makes when it fires. */
 export interface TimersThen {
   /** The state to move to. */
   readonly transition: string;
-  /** The states it moves from; when absent, the state the deadline starts in, its enters state or the Workflow's initial one. A field start names them. */
+  /** The states it moves from; when absent, the state the deadline starts in, its enters state or the Workflow's initial one. A field start and a write start name them. */
   readonly from?: readonly string[];
 }
 
-/** What cancels a pending Timers deadline: leaves names the state it starts in, which a field start has none of. */
+/** What cancels a pending Timers deadline: leaves names the state it starts in, which a field start and a write start have none of. */
 export type TimersUntil = { readonly leaves: string } | { readonly enters: readonly string[] };
 
 /** Lease's config. */

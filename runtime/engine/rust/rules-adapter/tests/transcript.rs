@@ -93,7 +93,7 @@ use common::{camel, column_types, p, snake, storage_key, Param};
 /// The transcripts every dialect replays, each with the steps it holds,
 /// the testkit's floor (`tests/transcript.rs`): each dialect replays every
 /// one, so a regression cannot pass by skipping.
-const TRANSCRIPTS: [(&str, usize); 40] = [
+const TRANSCRIPTS: [(&str, usize); 41] = [
     ("core-workflow", 96),
     ("core-timers", TIMERS_FLOOR),
     ("core-reactions", REACTIONS_FLOOR),
@@ -132,15 +132,16 @@ const TRANSCRIPTS: [(&str, usize); 40] = [
     ("core-blueprint", BLUEPRINT_FLOOR),
     ("core-aliased", ALIASED_FLOOR),
     ("core-bundles", BUNDLES_FLOOR),
+    ("core-timers-write", TIMERS_WRITE_FLOOR),
     ("core-declarative", DECLARATIVE_FLOOR),
     ("acme-rating", ACME_RATING_FLOOR),
 ];
 
-/// core-timers' floor, as the core's milestone states it: 139 steps, 85
-/// commands (12 of them deadlines and 29 changes the runner ran) and 54
+/// core-timers' floor, as the core's milestone states it: 138 steps, 85
+/// commands (12 of them deadlines and 29 changes the runner ran) and 53
 /// checks (D103), the scenario whose fire StateRules vetoes among them
 /// since StateRules runs on the core (D104).
-const TIMERS_FLOOR: usize = 139;
+const TIMERS_FLOOR: usize = 138;
 
 /// core-reactions' floor, as the core's milestone states it: 618 steps,
 /// 504 commands (266 of them changes the runner ran) and 114 checks, the
@@ -384,6 +385,12 @@ const ALIASED_FLOOR: usize = 46;
 /// and its deadline, a message's lease and its expiry back to the queue,
 /// and one seat.
 const BUNDLES_FLOOR: usize = 90;
+/// core-timers-write's floor (#813): 35 steps of the scenarios written by
+/// hand, 28 commands, a raw write and 6 checks: a write start armed again
+/// at each write, its fire and the fire's change starting it nothing
+/// again, a raw write's change starting it from the write's time, and a
+/// post beside the row starting nothing, each command's version held.
+const TIMERS_WRITE_FLOOR: usize = 35;
 /// core-declarative's floor (D103's step 5): the steps of the scenarios
 /// written by hand over test.Votes, a behavior whose declaration states its
 /// rules, which the transcript holds whole and the core is handed before

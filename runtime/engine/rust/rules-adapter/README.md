@@ -385,8 +385,8 @@ refused before the row is read
 replays the transcripts in `runtime/engine/testdata/rules` on rusqlite and
 on Postgres, each command over a layout of every type of its database:
 `core-workflow.transcript.json`, 96 steps (34 commands, 61 checks, 1 raw
-write); `core-timers.transcript.json`, 139 steps (85 commands, 12 of them
-deadlines and 29 changes, and 54 checks), the scenario whose fire StateRules
+write); `core-timers.transcript.json`, 138 steps (85 commands, 12 of them
+deadlines and 29 changes, and 53 checks), the scenario whose fire StateRules
 vetoes among them; `core-reactions.transcript.json`, 618 steps (504
 commands, 266 of them changes, and 114 checks);
 `core-reactions-changes.transcript.json`, 62 steps (48 commands, 24 of them

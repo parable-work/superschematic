@@ -1614,7 +1614,7 @@ jobs:
       - name: Binding, adapter and stores (build / vet / test -race on SQLite and Postgres, the transcripts replayed on both)
         # The binding's tests call the core from many goroutines at once,
         # under the race detector; the replays fail on any mismatch and
-        # below their floors, 96 steps for core-workflow, 139 for
+        # below their floors, 96 steps for core-workflow, 138 for
         # core-timers, 586 for core-reactions, 60 for
         # core-reactions-changes, 39 for core-constants, 76 for
         # core-staterules, 122 for core-approvals, 449 for core-lease

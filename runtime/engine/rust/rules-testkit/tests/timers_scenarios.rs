@@ -6,10 +6,12 @@
 
 use superschematic_rules_testkit::{ported, replay_path, scenario_path};
 
-/// The steps of `core-timers.json` the replayer maps and compares: 346 of
+/// The steps of `core-timers.json` the replayer maps and compares: 345 of
 /// its 420, the 22 steps of the scenario that composes StateRules among
 /// them, since the core runs StateRules (D104, step 2): a fire whose move a
-/// guard vetoes is recorded vetoed. The 74 it skips: 13 of the one that
+/// guard vetoes is recorded vetoed. The 75 it skips: the define refused for
+/// a start of two forms, whose refusal the fourth form, `{ write: true }`
+/// (#813), adds its own issues to; 13 of the one that
 /// composes Reactions, from its define, whose changes rule names the field
 /// Timers computes at a read (`Timers.deadlines.nudge.fired`), which no
 /// column holds and a table's rule waits for a later step to hear; 7 of the
@@ -27,7 +29,7 @@ use superschematic_rules_testkit::{ported, replay_path, scenario_path};
 /// changes and deadlines it ran answered, the engine's counters being its
 /// store's. The two scenarios that compose a test behavior run on the
 /// fixtures this kit ports (test.Bounce, test.Hold).
-const FLOOR: usize = 346;
+const FLOOR: usize = 345;
 
 #[test]
 fn timers_scenarios_replay_on_the_core() {

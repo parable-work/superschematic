@@ -1,8 +1,10 @@
 //! Timers on the pure core (D103), through the core's public API over a
 //! source in memory that keeps rows, their deadlines' sub-table rows and
 //! the deadlines the core arms, as a table's adapter keeps them: each
-//! start (the create, an entry, a field as epoch milliseconds and as text),
-//! then's four outcomes, until both ways, reset and snooze and their
+//! start (the create, an entry, a field as epoch milliseconds and as text,
+//! and each write of the row, #813: a write that starts it again, its own
+//! fire and operations that do not, a raw write heard that does), then's
+//! four outcomes, until both ways, reset and snooze and their
 //! permission, the Workflow a config reads (implied, named, several, none),
 //! a config change that reconciles at the next write, the computed
 //! deadlines a read shows, a write heard from the table's change queue (the
@@ -22,7 +24,7 @@ use superschematic_rules::{
     Refusal, Row, RowChange, RowImage, RowWrite, Source, SubRow, SubRowChange, TableDecl, TypeSpec,
     UseSpec, Veto, View, WriteKind,
 };
-use superschematic_rules_behaviors::{core, Timers, TimersConfig};
+use superschematic_rules_behaviors::{core, Timers, TimersConfig, TimersStart};
 
 const START: i64 = 1_791_536_400_000;
 const HOUR: i64 = 3_600_000;
@@ -520,7 +522,8 @@ fn the_declaration_is_the_files() {
 /// out, is exactly the one they implement, so a keyword the file gains
 /// fails this test until the checks take it. The shape refusals the
 /// recorded config scenario holds (`core-timers.json`, its steps 19 to 22)
-/// come out in its words.
+/// come out in its words, but for a start the write start's branch (#813)
+/// refuses too.
 #[test]
 fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(superschematic_rules_behaviors::timers::DECLARATION)
@@ -541,7 +544,8 @@ fn the_config_checks_are_the_config_schema() {
                             "start": {"oneOf": [
                                 closed("create", json!({"const": true})),
                                 closed("enters", text.clone()),
-                                closed("field", text.clone())
+                                closed("field", text.clone()),
+                                closed("write", json!({"const": true}))
                             ]},
                             "then": {
                                 "additionalProperties": false,
@@ -596,15 +600,34 @@ fn the_config_checks_are_the_config_schema() {
         shape(json!({"deadlines": {}})),
         ["/config/deadlines: must NOT have fewer than 1 properties"]
     );
+    // A start of two forms: each form's branch refuses it, the write
+    // start's (#813) among them, which the recording's three forms lacked,
+    // so its refusal holds one more of each (step 20 is not replayed).
     assert_eq!(
         shape(config(json!({"start": {"create": true, "enters": "open"}}))),
         [
             "/config/deadlines/sla/start: unknown key \"create\"",
             "/config/deadlines/sla/start: unknown key \"create\"",
+            "/config/deadlines/sla/start: unknown key \"create\"",
+            "/config/deadlines/sla/start: unknown key \"enters\"",
             "/config/deadlines/sla/start: unknown key \"enters\"",
             "/config/deadlines/sla/start: unknown key \"enters\"",
             "/config/deadlines/sla/start: must match exactly one schema in oneOf",
-            "/config/deadlines/sla/start: must have required property 'field'"
+            "/config/deadlines/sla/start: must have required property 'field'",
+            "/config/deadlines/sla/start: must have required property 'write'"
+        ]
+    );
+    assert_eq!(
+        shape(config(json!({"start": {"write": false}}))),
+        [
+            "/config/deadlines/sla/start: unknown key \"write\"",
+            "/config/deadlines/sla/start: unknown key \"write\"",
+            "/config/deadlines/sla/start: unknown key \"write\"",
+            "/config/deadlines/sla/start: must match exactly one schema in oneOf",
+            "/config/deadlines/sla/start: must have required property 'create'",
+            "/config/deadlines/sla/start: must have required property 'enters'",
+            "/config/deadlines/sla/start: must have required property 'field'",
+            "/config/deadlines/sla/start/write: must be equal to constant"
         ]
     );
     assert_eq!(
@@ -623,9 +646,11 @@ fn the_config_checks_are_the_config_schema() {
             "/config/deadlines: property name must be valid",
             "/config/deadlines/2nd/start: unknown key \"create\"",
             "/config/deadlines/2nd/start: unknown key \"create\"",
+            "/config/deadlines/2nd/start: unknown key \"create\"",
             "/config/deadlines/2nd/start: must match exactly one schema in oneOf",
             "/config/deadlines/2nd/start: must have required property 'enters'",
             "/config/deadlines/2nd/start: must have required property 'field'",
+            "/config/deadlines/2nd/start: must have required property 'write'",
             "/config/deadlines/2nd/start/create: must be equal to constant",
             "/config/deadlines/2nd/then: unknown key \"x\"",
             "/config/deadlines/2nd/then: must have required property 'transition'",
@@ -1198,4 +1223,307 @@ fn a_deadline_reconciles_its_row_before_it_fires() {
         host.deadlines(),
         json!({"remind": {"dueAt": START + 4 * HOUR, "fired": false}})
     );
+}
+
+// ---- a write start (#813) ----
+
+// stale is a write start: due an hour after the last write, which moves a
+// ticket still open or waiting to closed.
+fn stale() -> Value {
+    json!({"deadlines": {
+        "stale": {"start": {"write": true}, "afterMs": HOUR, "then": {"transition": "closed", "from": ["open", "waiting"]}}
+    }, "permission": "tickets.timers"})
+}
+
+impl Host {
+    // stale_row is t1's stale sub-table row.
+    fn stale_row(&self) -> Map<String, Value> {
+        self.memory
+            .sub_rows
+            .get(&(
+                "t1".to_owned(),
+                "Timers".to_owned(),
+                "deadlines".to_owned(),
+                "stale".to_owned(),
+            ))
+            .cloned()
+            .expect("t1's stale row")
+    }
+
+    // raw_title writes t1's title past the core, as raw SQL does: its
+    // version moves on, as the table's trigger moves it.
+    fn raw_title(&mut self, title: &str) -> (RowImage, RowImage) {
+        let before = self.image();
+        let row = self.memory.rows.get_mut("t1").expect("t1");
+        row.own.insert("title".into(), json!(title));
+        row.version += 1;
+        (before, self.image())
+    }
+}
+
+/// A write start is due afterMs after the last command that wrote the row:
+/// the create, an update and another use's operation each start it again
+/// from the command's time, its fact the version the write leaves.
+#[test]
+fn a_write_start_starts_again_at_each_write() {
+    let mut host = Host::new(stale());
+    let created = host.create("t1", json!({"title": "t1"}), START);
+    assert_eq!(
+        created.sub_rows[0].change,
+        SubRowChange::Insert {
+            values: object(
+                json!({"baseAt": START, "armedFrom": "1", "dueAt": START + HOUR, "fired": false})
+            )
+        }
+    );
+    assert_eq!(host.armed(), [("stale".to_owned(), START + HOUR)]);
+    host.update("t1", json!({"title": "renamed"}), START + 10);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 10 + HOUR)]);
+    assert_eq!(host.stale_row()["armedFrom"], json!("2"));
+    changed(host.transition("waiting", START + 20));
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 20 + HOUR)]);
+    assert_eq!(
+        host.stale_row(),
+        object(
+            json!({"baseAt": START + 20, "armedFrom": "3", "dueAt": START + 20 + HOUR, "fired": false})
+        )
+    );
+    assert_eq!(
+        host.deadlines(),
+        json!({"stale": {"dueAt": START + 20 + HOUR, "fired": false}})
+    );
+}
+
+/// A row idle for afterMs moves: its write deadline fires through the
+/// worker. The fire, and the reconcile before it, start it nothing again,
+/// nor does the fire's move heard from the change queue, nor any write
+/// the core made; the next write starts it again, fired cleared.
+#[test]
+fn a_write_starts_its_fire_does_not() {
+    let mut host = Host::new(stale());
+    host.create("t1", json!({"title": "t1"}), START);
+    let inserted = host.image();
+    let quiet = |changes: ChangeSet| {
+        assert!(
+            changes.rows.is_empty() && changes.sub_rows.is_empty() && changes.deadlines.is_empty(),
+            "{changes:?}"
+        );
+    };
+    quiet(host.hear(WriteKind::Insert, None, Some(inserted.clone()), START + 1));
+    let ran = host.fall_due(START + HOUR, &runner());
+    assert_eq!(ran.len(), 1);
+    changed(ran.into_iter().next().expect("a run").1);
+    assert_eq!(host.status(), json!("closed"));
+    assert!(host.armed().is_empty());
+    assert_eq!(
+        host.deadlines(),
+        json!({"stale": {"dueAt": START + HOUR, "fired": true, "firedAt": START + HOUR, "outcome": "moved"}})
+    );
+    // The fire left the row at version 2, which its row keeps.
+    assert_eq!(host.memory.rows["t1"].version, 2);
+    assert_eq!(host.stale_row()["armedFrom"], json!("2"));
+    assert_eq!(host.stale_row()["baseAt"], json!(START));
+    let closed = host.image();
+    quiet(host.hear(
+        WriteKind::Update,
+        Some(inserted),
+        Some(closed),
+        START + HOUR + 5,
+    ));
+    assert!(host.armed().is_empty());
+    // The next write starts it again: it is due an hour on, not fired.
+    host.update("t1", json!({"title": "reopened"}), START + 2 * HOUR);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 3 * HOUR)]);
+    assert_eq!(
+        host.deadlines(),
+        json!({"stale": {"dueAt": START + 3 * HOUR, "fired": false}})
+    );
+    // It falls due on a row then no longer moves: skipped, and fired once.
+    let ran = host.fall_due(START + 3 * HOUR, &runner());
+    changed(ran.into_iter().next().expect("a run").1);
+    assert_eq!(
+        host.deadlines(),
+        json!({"stale": {"dueAt": START + 3 * HOUR, "fired": true, "firedAt": START + 3 * HOUR, "outcome": "skipped"}})
+    );
+    assert!(host.armed().is_empty());
+}
+
+/// A write past the core, heard from the table's change queue, starts a
+/// write deadline again from the write's time, held to the version the row
+/// is at. Writes queued behind an earlier one, which the row holds when
+/// that one is heard, each start it again from their own time, the last
+/// winning, and the core's own write heard after them starts nothing. A
+/// raw insert arms one from the insert's time.
+#[test]
+fn a_raw_write_heard_starts_a_write_start_again() {
+    let mut host = Host::new(stale());
+    host.create("t1", json!({"title": "t1"}), START);
+    let created = host.image();
+    let (before, after) = host.raw_title("raw");
+    let heard = host.hear(
+        WriteKind::Update,
+        Some(before.clone()),
+        Some(after.clone()),
+        START + 50,
+    );
+    assert!(matches!(
+        heard.rows.as_slice(),
+        [RowWrite::Update {
+            expected_version: 2,
+            ..
+        }]
+    ));
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 50 + HOUR)]);
+    // It keeps the version the row was at when heard.
+    assert_eq!(host.stale_row()["armedFrom"], json!("2"));
+
+    // Two raw writes queued behind the create's own: heard in turn, the
+    // create's starts it from its own time, then each raw write from its.
+    let mut host = Host::new(stale());
+    host.create("t1", json!({"title": "t1"}), START);
+    let (_, first) = host.raw_title("first");
+    let (_, second) = host.raw_title("second");
+    host.hear(WriteKind::Insert, None, Some(created), START);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + HOUR)]);
+    host.hear(WriteKind::Update, None, Some(first.clone()), START + 50);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 50 + HOUR)]);
+    host.hear(WriteKind::Update, Some(first), Some(second), START + 70);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 70 + HOUR)]);
+    // A write through the core after them, heard, starts nothing again.
+    let renamed = host.update("t1", json!({"title": "renamed"}), START + 90);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 90 + HOUR)]);
+    assert!(!renamed.sub_rows.is_empty());
+    let image = host.image();
+    let quiet = host.hear(WriteKind::Update, None, Some(image), START + 91);
+    assert!(quiet.rows.is_empty() && quiet.sub_rows.is_empty() && quiet.deadlines.is_empty());
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 90 + HOUR)]);
+
+    let mut host = Host::new(stale());
+    host.memory.rows.insert(
+        "t1".to_owned(),
+        Row {
+            own: object(json!({"title": "t1"})),
+            owned: [(
+                "status".to_owned(),
+                object(json!({"status": "open", "enteredAt": START})),
+            )]
+            .into_iter()
+            .collect(),
+            version: 1,
+        },
+    );
+    let inserted = host.image();
+    host.hear(WriteKind::Insert, None, Some(inserted), START + 7);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 7 + HOUR)]);
+}
+
+/// The use's own operations write its own state alone: a snooze outlasts
+/// the command that made it, a reset starts the deadline again from the
+/// last write, and a caller's fire starts nothing. A row not written
+/// through the core since Timers kept its deadlines has no write to reset
+/// from, until its next write.
+#[test]
+fn a_write_starts_own_operations_keep_it() {
+    let mut host = Host::new(stale());
+    host.create("t1", json!({"title": "t1"}), START);
+    let lee = caller("lee", &["tickets.timers"]);
+    let snoozed = changed(host.invoke(
+        &lee,
+        "Timers",
+        "snoozeTimer",
+        json!({"deadline": "stale", "dueAt": START + 5 * HOUR}),
+        START + 10,
+    ));
+    assert_eq!(snoozed.result, json!({"dueAt": START + 5 * HOUR}));
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 5 * HOUR)]);
+    assert_eq!(host.stale_row()["armedFrom"], json!("2"));
+    let reset = changed(host.invoke(
+        &lee,
+        "Timers",
+        "resetTimer",
+        json!({"deadline": "stale"}),
+        START + 20,
+    ));
+    assert_eq!(reset.result, json!({"dueAt": START + HOUR}));
+    assert_eq!(host.armed(), [("stale".to_owned(), START + HOUR)]);
+    // A reset that changes nothing writes nothing.
+    let again = changed(host.invoke(
+        &lee,
+        "Timers",
+        "resetTimer",
+        json!({"deadline": "stale"}),
+        START + 30,
+    ));
+    assert!(again.rows.is_empty() && again.sub_rows.is_empty());
+    // A caller's fire of the due deadline moves the row and starts nothing.
+    let fired = changed(host.invoke(
+        &alice(),
+        "Timers",
+        "fireTimer",
+        json!({"deadline": "stale"}),
+        START + HOUR,
+    ));
+    assert_eq!(fired.result, json!({"fired": true, "outcome": "moved"}));
+    assert!(host.armed().is_empty());
+    assert_eq!(host.status(), json!("closed"));
+
+    // A row created before Timers joined its table.
+    let mut host =
+        Host::of(TypeSpec::new("Ticket").with(UseSpec::on_field("status", "Workflow", flow())));
+    host.create("t1", json!({"title": "t1"}), START);
+    host.spec = ticket(stale());
+    assert_eq!(
+        refused(host.invoke(&lee, "Timers", "resetTimer", json!({"deadline": "stale"}), START))["details"]["reason"],
+        json!("deadline stale starts at each write of the row, and Ticket t1 has not been written since Timers kept its deadlines, so it has no write to start from")
+    );
+    host.update("t1", json!({"title": "renamed"}), START + 1);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + 1 + HOUR)]);
+}
+
+/// until cancels a write deadline as it does any: a write while the status
+/// is a state it names starts it and cancels it at once.
+#[test]
+fn until_cancels_a_write_start() {
+    let mut host = Host::new(json!({"deadlines": {
+        "stale": {"start": {"write": true}, "afterMs": HOUR, "until": {"enters": ["closed"]}}
+    }}));
+    host.create("t1", json!({"title": "t1"}), START);
+    assert_eq!(host.armed(), [("stale".to_owned(), START + HOUR)]);
+    changed(host.transition("closed", START + 10));
+    assert!(host.armed().is_empty());
+    assert_eq!(host.deadlines(), json!({}));
+    host.update("t1", json!({"title": "renamed"}), START + 20);
+    assert!(host.armed().is_empty());
+    assert_eq!(host.deadlines(), json!({}));
+}
+
+/// A write start is in no state of its own: its then names its from, it
+/// leaves no state, and it is not due before the write.
+#[test]
+fn a_write_start_is_held_to_its_config() {
+    let starts = |deadline: Value| ticket(json!({"deadlines": {"stale": deadline}}));
+    assert_eq!(
+        rule(&starts(json!({"start": {"write": true}, "then": {"transition": "closed"}}))),
+        "deadlines.stale.then names no from: a deadline that starts at each write of the row is in no state of its own, so then.from names the states its move leaves"
+    );
+    assert_eq!(
+        rule(&starts(json!({"start": {"write": true}, "until": {"leaves": "open"}}))),
+        "deadlines.stale.until.leaves: a deadline that starts at each write of the row is in no state of its own to leave; until.enters names the states that cancel it"
+    );
+    assert_eq!(
+        rule(&starts(json!({"start": {"write": true}, "afterMs": -1}))),
+        "deadlines.stale.afterMs is negative, which only a field start takes: a deadline that starts at a write is not due before it"
+    );
+    assert_eq!(
+        config_of(&ticket(stale()))
+            .deadline("stale")
+            .map(|deadline| deadline.start.clone()),
+        Some(TimersStart::Write)
+    );
+    // A write start that moves nothing needs no Workflow.
+    assert!(define(&TypeSpec::new("Ticket").with(UseSpec::on_type(
+        "Timers",
+        json!({"deadlines": {"stale": {"start": {"write": true}, "afterMs": HOUR}}})
+    )))
+    .is_ok());
 }

@@ -15,8 +15,9 @@ interface TimersConfig {
     /**
      * What the deadline starts from: the instance's create ({ create: true
      * }), each entry of the status into a state of the type's Workflow ({
-     * enters }), or the time an own date-time field holds ({ field }), which
-     * moves the deadline when it changes and cancels it when it is cleared.
+     * enters }), the time an own date-time field holds ({ field }), which
+     * moves the deadline when it changes and cancels it when it is cleared,
+     * or each write of the instance ({ write: true }).
      */
     start: {
       /** Starts at the instance's create. */
@@ -32,6 +33,14 @@ interface TimersConfig {
        * An own field of the type, by JSON key, whose values are date-times.
        */
       field: Names<Named, { field: "Temporal.DateTime"; reason: "a deadline starts from the time a value holds" }>;
+    } | {
+      /**
+       * Starts again at each write of the instance: a create, an update or
+       * an operation of another behavior, at its time, or a write heard from
+       * the table's change queue, at the write's. The deadline's own fire, and
+       * the use's own operations, start it nothing again.
+       */
+      write: true;
     };
     /**
      * How long after its start the deadline is due, in milliseconds; 0 when
@@ -48,7 +57,8 @@ interface TimersConfig {
       /**
        * The states the status moves from; in any other it stays. When absent,
        * the state the deadline starts in: its enters state, or the Workflow's
-       * initial state for a create start. A field start names them.
+       * initial state for a create start. A field start and a write start
+       * name them.
        */
       from?: JsonSchema<Named[], { minItems: 1; uniqueItems: true }>;
     };
@@ -133,7 +143,8 @@ enum TimersVeto {
   /**
    * resetTimer of a deadline with nothing to start from now (an enters
    * deadline while the status is in another state, a field deadline whose
-   * field holds no date-time), or snoozeTimer of one not started or
+   * field holds no date-time, a write deadline of an instance not written
+   * since Timers kept its deadlines), or snoozeTimer of one not started or
    * cancelled; either of a deadline whose until holds.
    */
   not_armed,
@@ -141,9 +152,9 @@ enum TimersVeto {
 
 /**
  * Named deadlines on the instance, each due a time after it starts: at the
- * create, each time the status of the type's Workflow enters a state, or at
+ * create, each time the status of the type's Workflow enters a state, at
  * the time a date-time field of the instance holds, before it with a negative
- * offset. A due deadline fires once: it is marked fired and can move the
+ * offset, or at each write of the instance. A due deadline fires once: it is marked fired and can move the
  * status, from the state it starts in unless the config names others,
  * whatever the move meets. A change of the status can cancel a pending
  * deadline, and a field deadline moves with its field. The engine's runner
@@ -177,10 +188,10 @@ export abstract class Timers<C extends TimersConfig> {
 
   /**
    * Starts a deadline again from what it starts from now, the create, the
-   * status's entry into its state or its field's value, so it is due afterMs
-   * after it and not fired: a snooze or a fire is undone. Needs the config's
-   * permission; refused for a deadline with nothing to start from now, or
-   * whose until holds.
+   * status's entry into its state, its field's value or the last write, so it
+   * is due afterMs after it and not fired: a snooze or a fire is undone. Needs
+   * the config's permission; refused for a deadline with nothing to start
+   * from now, or whose until holds.
    * @writes
    * @checks permission
    */
@@ -208,12 +219,13 @@ export abstract class Timers<C extends TimersConfig> {
     name: string;
     /**
      * The time the deadline starts from, in epoch milliseconds: the create's,
-     * the status's entry's, or the field's.
+     * the status's entry's, the field's or the last write's.
      */
     baseAt: Temporal.DateTime;
     /**
-     * The fact it started from, as text: the create's or the entry's time, or
-     * the field's value. A write that leaves it as it is arms nothing.
+     * The fact it started from, as text: the create's or the entry's time,
+     * the field's value, or for a write start the version the last write left
+     * the row at. A write that leaves it as it is arms nothing.
      */
     armedFrom: string;
     /**

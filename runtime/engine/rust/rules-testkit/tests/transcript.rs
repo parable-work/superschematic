@@ -46,7 +46,7 @@ use superschematic_rules_testkit::{load, ScenarioFile};
 const WORKFLOW_FLOOR: usize = 96;
 
 /// The steps `core-timers.transcript.json` holds, of `core-timers.json`'s
-/// 420: 54 define and publish checks and 85 commands, 44 creates, updates,
+/// 420: 53 define and publish checks and 85 commands, 44 creates, updates,
 /// invokes and a delete, the 12 deadlines the runner's sweeps ran and the
 /// 29 changes they ran, each a write of a row of a type Timers hears, each
 /// under the step number of the `runner.runDue` that ran it, in the 13
@@ -61,12 +61,12 @@ const WORKFLOW_FLOOR: usize = 96;
 /// fixture; one's Reactions rule names a field Timers computes at a read,
 /// which a table's rule waits for a later step to hear; one's access policy
 /// is the test's own; and one names namespaces, which the reference host
-/// does not keep. The rest of the 307 left out are opens, reads of rows, of
+/// does not keep. The rest of the 308 left out are opens, reads of rows, of
 /// the change log and of the runner's status, the sweeps that ran nothing,
 /// the describes, and the steps from a publish whose Timers change the
 /// engine rewrote rows for. An adapter's replay holds its own count to this
 /// one.
-const TIMERS_FLOOR: usize = 139;
+const TIMERS_FLOOR: usize = 138;
 
 /// The steps `core-reactions.transcript.json` holds, of
 /// `core-reactions.json`'s 601: 114 define and publish checks and 504
@@ -458,6 +458,18 @@ const ALIASED_FLOOR: usize = 46;
 /// opens, the reads of rows and a runDue that ran nothing. An adapter's
 /// replay holds its own count to this one.
 const BUNDLES_FLOOR: usize = 90;
+/// The steps `core-timers-write.transcript.json` holds, of the hand-written
+/// `core-timers-write.json`'s 49 (#813): 6 define and publish checks, the
+/// raw write of a status, and 28 commands, each holding its row's version
+/// after the step and its write deadline as its sub-row and armed
+/// deadline: the creates, updates, a transition, a post beside the row,
+/// Timers' own snooze and resets, one of them refused, and the 5 deadlines
+/// and 12 changes the runner's runDues ran, the changes of the core's own
+/// writes among them, which start nothing again, in its 3 scenarios; none
+/// is a repeat. The 22 left out are the opens, the reads of
+/// rows and the runDues as steps of their own. An adapter's replay holds
+/// its own count to this one.
+const TIMERS_WRITE_FLOOR: usize = 35;
 
 #[test]
 fn the_checked_in_transcripts_are_what_the_writer_writes() {
@@ -556,6 +568,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-payments", PAYMENTS_FLOOR, false),
         ("core-aliased", ALIASED_FLOOR, true),
         ("core-bundles", BUNDLES_FLOOR, false),
+        ("core-timers-write", TIMERS_WRITE_FLOOR, false),
     ] {
         let written = written(name, &hand_written_path(name), &hand_written_transcript);
         let mut repeats = 0;

@@ -22,9 +22,9 @@ const timersBehavior = "Timers"
 // held to that Workflow as the core's parse_deadline holds them: a then's
 // transition and its from states and an until's states are states of it,
 // a transition leads from each from state to the then's, a deadline that
-// starts at a field names its then's from and takes no until.leaves,
-// having no state of its own, and only a field start takes a negative
-// afterMs. A config that breaks one of these would otherwise pass the
+// starts at a field or at each write of the row (#813) names its then's
+// from and takes no until.leaves, having no state of its own, and only a
+// field start takes a negative afterMs. A config that breaks one of these would otherwise pass the
 // build and fail every command on the table, the create among them, at the
 // core's define check. Workflow's own rules stay the core's. Each problem
 // is the core's define issue (superschematic_rules_behaviors::timers),
@@ -91,6 +91,7 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 			Start struct {
 				Enters *string `json:"enters"`
 				Field  *string `json:"field"`
+				Write  *bool   `json:"write"`
 			} `json:"start"`
 			AfterMs *float64        `json:"afterMs"`
 			Then    json.RawMessage `json:"then"`
@@ -100,24 +101,30 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 			continue
 		}
 		// The state the deadline starts in: its enters state, or the
-		// Workflow's initial state for a create start. A field start has
-		// none.
+		// Workflow's initial state for a create start. A field start and a
+		// write start have none: stateless says how they start.
 		startState := ""
-		fieldStart := false
+		stateless := ""
 		// The references held the start: an enters state is a state of
 		// the Workflow, and a field start's field holds date-times.
 		switch {
 		case deadline.Start.Enters != nil:
 			startState = *deadline.Start.Enters
 		case deadline.Start.Field != nil:
-			fieldStart = true
+			stateless = "starts at a field"
+		case deadline.Start.Write != nil:
+			stateless = "starts at each write of the row"
 		default:
 			if timed != nil {
 				startState = timed.initial
 			}
 		}
-		if deadline.AfterMs != nil && *deadline.AfterMs < 0 && !fieldStart {
-			fail("%s.afterMs is negative, which only a field start takes: a deadline that starts at the create or at an entry is not due before it", at)
+		if deadline.AfterMs != nil && *deadline.AfterMs < 0 && deadline.Start.Field == nil {
+			starts := "at the create or at an entry"
+			if deadline.Start.Write != nil {
+				starts = "at a write"
+			}
+			fail("%s.afterMs is negative, which only a field start takes: a deadline that starts %s is not due before it", at, starts)
 			return
 		}
 		for _, place := range []struct {
@@ -132,11 +139,11 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 				return
 			}
 		}
-		if why := timersThenProblem(timed, at, deadline.Then, fieldStart, startState); why != "" {
+		if why := timersThenProblem(timed, at, deadline.Then, stateless, startState); why != "" {
 			fail("%s", why)
 			return
 		}
-		if why := timersUntilProblem(isState, at, deadline.Until, fieldStart, startState); why != "" {
+		if why := timersUntilProblem(isState, at, deadline.Until, stateless, startState); why != "" {
 			fail("%s", why)
 			return
 		}
@@ -189,12 +196,13 @@ func timersFlowOf(td *ir.TypeDef, named *string) *timersFlow {
 
 // timersThenProblem holds a deadline's then to the Workflow, in the words
 // of the core's parse_deadline and its check_move: a then of a deadline
-// that starts at a field names its from, since the deadline is in no state
-// of its own; any other's from is the state it starts in unless it names
+// that starts at a field or at each write names its from, since the
+// deadline is in no state of its own (stateless says how it starts); any
+// other's from is the state it starts in unless it names
 // one; and the transition and each from state are states of the Workflow,
 // with a transition from each to it. It returns "" for a then the core
 // takes, and for a Workflow whose config Workflow refuses.
-func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, fieldStart bool, startState string) string {
+func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, stateless, startState string) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -209,8 +217,8 @@ func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, fieldStart
 	switch {
 	case then.From != nil:
 		from = *then.From
-	case fieldStart:
-		return at + ".then names no from: a deadline that starts at a field is in no state of its own, so then.from names the states its move leaves"
+	case stateless != "":
+		return at + ".then names no from: a deadline that " + stateless + " is in no state of its own, so then.from names the states its move leaves"
 	case startState != "":
 		from = []string{startState}
 	}
@@ -236,9 +244,9 @@ func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, fieldStart
 
 // timersUntilProblem holds a deadline's until to the Workflow, in the
 // words of the core's parse_deadline: until.leaves names the state the
-// deadline starts in, which a deadline that starts at a field has none of,
-// and until.enters names states other than it.
-func timersUntilProblem(isState func(at, state string) string, at string, raw json.RawMessage, fieldStart bool, startState string) string {
+// deadline starts in, which a deadline that starts at a field or at each
+// write has none of, and until.enters names states other than it.
+func timersUntilProblem(isState func(at, state string) string, at string, raw json.RawMessage, stateless, startState string) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -251,8 +259,8 @@ func timersUntilProblem(isState func(at, state string) string, at string, raw js
 	}
 	if until.Leaves != nil {
 		leaves := *until.Leaves
-		if fieldStart {
-			return at + ".until.leaves: a deadline that starts at a field is in no state of its own to leave; until.enters names the states that cancel it"
+		if stateless != "" {
+			return at + ".until.leaves: a deadline that " + stateless + " is in no state of its own to leave; until.enters names the states that cancel it"
 		}
 		if why := isState(at+".until.leaves", leaves); why != "" {
 			return why

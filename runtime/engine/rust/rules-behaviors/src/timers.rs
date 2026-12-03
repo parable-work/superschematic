@@ -1,13 +1,14 @@
 //! Timers, named deadlines on a row (D56), ported onto the pure core (D103)
 //! from the engine's, which is gone (D103, #587): a ticket answered
 //! within four hours of entering open, an order paid within thirty minutes
-//! of its create, a reminder a day before an appointment. A deadline starts
-//! from a fact of the row: its create (`{ create: true }`), each entry of
-//! its Workflow status into a state (`{ enters }`), or the time an own field
-//! holds (`{ field }`), one whose type's values are instants
-//! ([`ConfigTarget::fields`], the spec's `dateTime`). It is due `afterMs`
-//! after the start, or before it with a negative `afterMs`, which only a
-//! field start takes, and when it comes due it fires, once.
+//! of its create, a reminder a day before an appointment, an issue nobody
+//! touched for 180 days. A deadline starts from a fact of the row: its
+//! create (`{ create: true }`), each entry of its Workflow status into a
+//! state (`{ enters }`), the time an own field holds (`{ field }`), one
+//! whose type's values are instants ([`ConfigTarget::fields`], the spec's
+//! `dateTime`), or each write of the row (`{ write: true }`, #813). It is
+//! due `afterMs` after the start, or before it with a negative `afterMs`,
+//! which only a field start takes, and when it comes due it fires, once.
 //!
 //! Timers is a behavior by D103's test. It has state of its own: its
 //! `deadlines` sub-table, a row per started deadline, and the deadlines it
@@ -21,7 +22,8 @@
 //! through Workflow's transition while the status is one of then's `from`:
 //! the state the deadline starts in unless the config names others (the
 //! enters state, or the Workflow's initial state for a create start; a
-//! field start names them), so an item resolved in time is never moved.
+//! field start and a write start name them), so an item resolved in time is
+//! never moved.
 //! Whatever the move meets, a guard's veto or a transition's permission the
 //! caller lacks (forbidden), the deadline is fired, and its outcome records
 //! which: moved, skipped (the status was not one of from), vetoed or
@@ -86,6 +88,25 @@
 //! both are refused a deadline with no due time to give (`not_armed`).
 //! Deleting the row deletes its sub-table rows and its deadlines, which the
 //! host's delete does.
+//!
+//! A write start (#813) is due `afterMs` after the last command that wrote
+//! the row: a create, an update, an operation of another use or another
+//! use's deadline, at the command's time (`Cx::now`); or a write heard
+//! from the change queue that the core did not make, at the change's `at`.
+//! Its fact is a version of the row, which every write through the core
+//! moves on by one and the table's trigger moves on for every other: a
+//! command keeps the version it leaves the row at, so a write heard while
+//! the row is at that version is the core's own, which starts nothing
+//! again. Any other write heard keeps the version the row was at when
+//! heard, so each write still queued behind it starts the deadline again
+//! from its own time, the last one's winning. The use's own deadlines, the
+//! reconcile before a fire among them, and its own operations write its
+//! own state alone: they keep the start's time and take the version, so a
+//! fire's move, heard later, does not start the deadline again, nor does a
+//! snooze or a reset. A write beside the row (Comments' messages, D77's
+//! primitive 1) moves no version and runs no after-change hook, so it
+//! counts as no write; a write another use makes as it hears a change is
+//! heard in its turn.
 //!
 //! A create start's fact is the sub-table row's `baseAt` once it has one,
 //! and before that the create's time, which the after-change hook of a
@@ -180,12 +201,13 @@ const AFTER_MS_LIMIT: i64 = 3_153_600_000_000;
 const SWEEP_MS_MINIMUM: i64 = 1000;
 
 /// What a deadline starts from: the create, each entry of the status into
-/// a state, or an own date-time field.
+/// a state, an own date-time field, or each write of the row (#813).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimersStart {
     Create,
     Enters(String),
     Field(String),
+    Write,
 }
 
 /// The move a fire makes: to `transition`, while the status is one of
@@ -409,7 +431,7 @@ impl Behavior for Timers {
     // it; one the config no longer names deletes its row and changes
     // nothing else.
     fn deadline(&self, cx: &Cx<'_, TimersConfig>, name: &str, _payload: &Value) -> Hook<()> {
-        reconcile(cx, None)?;
+        reconcile(cx, None, Written::Not)?;
         if cx.config().deadline(name).is_none() {
             if row_named(&cx.sub_rows(DEADLINES)?, name).is_some() {
                 cx.delete_row(DEADLINES, name)?;
@@ -421,23 +443,43 @@ impl Behavior for Timers {
     }
 
     // after_change reconciles the row as the change left it; a create's
-    // time is a create start's fact. A delete takes the row's sub-table rows
-    // and deadlines with it.
+    // time is a create start's fact, and the command's time a write
+    // start's, but for the use's own deadlines and operations, which write
+    // its own state, and a hearing hook's write, whose own change is heard
+    // in its turn (#813). A delete takes the row's sub-table rows and
+    // deadlines with it.
     fn after_change(&self, cx: &Cx<'_, TimersConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
-            return Ok(());
-        }
-        reconcile(cx, matches!(change, Change::Create).then(|| cx.now()))
+        let written = match change {
+            Change::Delete => return Ok(()),
+            Change::Deadline { use_id, .. } | Change::Operation { use_id, .. }
+                if *use_id == cx.use_id() =>
+            {
+                Written::Not
+            }
+            Change::Heard => Written::Skip,
+            _ => Written::At(cx.now()),
+        };
+        reconcile(
+            cx,
+            matches!(change, Change::Create).then(|| cx.now()),
+            written,
+        )
     }
 
     // A write of the row, heard from its table's change queue, reconciles
-    // the row as it is now; an insert's time is a create start's fact. A
-    // write of another type's row is not Timers' to hear.
+    // the row as it is now; an insert's time is a create start's fact, and
+    // the write's time a write start's unless the core made the write and
+    // reconciled it already (#813). A write of another type's row is not
+    // Timers' to hear.
     fn heard(&self, cx: &Cx<'_, TimersConfig>, heard: &Heard<'_>) -> Hook<()> {
         let Heard::Own { change } = heard else {
             return Ok(());
         };
-        reconcile(cx, (change.write == WriteKind::Insert).then_some(change.at))
+        reconcile(
+            cx,
+            (change.write == WriteKind::Insert).then_some(change.at),
+            Written::Heard(change.at),
+        )
     }
 
     // A read of the row shows its started deadlines, as the engine's
@@ -455,19 +497,49 @@ impl Behavior for Timers {
     }
 }
 
+/// What a reconcile's command did to the row, a write start's fact (#813).
+#[derive(Clone, Copy, Debug)]
+enum Written {
+    /// A command that wrote the row at its time: a create, an update, an
+    /// operation of another use, or another use's deadline. A write start
+    /// starts again from it.
+    At(i64),
+    /// A write heard from the table's change queue at its time: one the
+    /// core made, which left the row at the version a write start keeps,
+    /// starts nothing again; any other starts it from the write's time.
+    Heard(i64),
+    /// A command that writes the use's own state alone: its deadlines,
+    /// the reconcile before a fire among them, and its operations. A write
+    /// start keeps its time and takes the version the command leaves.
+    Not,
+    /// The row's after-change hooks after a hearing hook wrote it: the
+    /// write heard reconciled a write start already, and a write another
+    /// use made as it heard is heard in its turn.
+    Skip,
+}
+
 // reconcile arms each deadline whose fact has changed, then cancels each
 // pending one whose until holds, from the row as the run has it, and
 // deletes the rows of deadlines the config no longer names. `created_at`
 // is the time of the row's create, a create start's fact while its row has
-// none: a create's after-change hook's, or a heard insert's.
-fn reconcile(cx: &Cx<'_, TimersConfig>, created_at: Option<i64>) -> Hook<()> {
+// none: a create's after-change hook's, or a heard insert's. `written` is
+// what the command did to the row, a write start's fact.
+fn reconcile(cx: &Cx<'_, TimersConfig>, created_at: Option<i64>, written: Written) -> Hook<()> {
     let config = cx.config();
     let facts = facts_of(cx);
     let rows = cx.sub_rows(DEADLINES)?;
     let own = cx.own();
     for (name, deadline) in &config.deadlines {
         let row = row_named(&rows, name);
-        let start = start_of(deadline, &own, &facts, row, created_at);
+        if deadline.start == TimersStart::Write {
+            if rearm_write(cx, name, deadline, row, written)?
+                && cancelled(deadline, facts.status.as_deref())
+            {
+                cancel(cx, name)?;
+            }
+            continue;
+        }
+        let start = start_of(deadline, &own, &facts, row, created_at, None);
         if matches!(deadline.start, TimersStart::Field(_)) && start.is_none() {
             // The field cleared, or never set: no deadline.
             if row.is_some() {
@@ -495,6 +567,60 @@ fn reconcile(cx: &Cx<'_, TimersConfig>, created_at: Option<i64>) -> Hook<()> {
         }
     }
     Ok(())
+}
+
+// rearm_write reconciles a write start (#813). Its fact is a version of
+// the row: every write through the core moves it on by one, as the
+// table's trigger moves it on for every other. A command that wrote the
+// row arms it from the command's time, and one that writes the use's own
+// state alone keeps its time; each keeps the version it leaves the row at,
+// so a write heard while the row is at that version is the core's own,
+// reconciled already, and starts nothing. Any other write heard arms it
+// from the write's time and keeps the version the row was at when heard,
+// not the one the hearing leaves: each write still queued behind it, which
+// the row holds already, then arms it again from its own time, so the last
+// write's time is the one it keeps. Returns whether it armed, for until to
+// cancel.
+fn rearm_write(
+    cx: &Cx<'_, TimersConfig>,
+    name: &str,
+    deadline: &TimersDeadline,
+    row: Option<&SubRow>,
+    written: Written,
+) -> Hook<bool> {
+    let armed_from = row
+        .and_then(|row| row.value("armedFrom"))
+        .and_then(Value::as_str);
+    let (at, fact) = match written {
+        Written::At(at) => (Some(at), next_version(cx)),
+        Written::Heard(at) => (Some(at), cx.version().unwrap_or_default()),
+        Written::Not => (None, next_version(cx)),
+        Written::Skip => return Ok(false),
+    };
+    let fact = fact.to_string();
+    if armed_from == Some(fact.as_str()) {
+        return Ok(false);
+    }
+    match (at, row) {
+        (Some(at), _) => {
+            arm(cx, name, deadline, &Start { fact, at }, row.is_some())?;
+            Ok(true)
+        }
+        (None, Some(_)) => {
+            let mut values = Map::new();
+            values.insert("armedFrom".into(), Value::from(fact));
+            cx.update_row(DEADLINES, name, values)?;
+            Ok(false)
+        }
+        // Not written through the core since Timers kept its deadlines.
+        (None, None) => Ok(false),
+    }
+}
+
+// next_version is the version a write of the row leaves it at: one more
+// than the version the run read it at, and 1 for a create.
+fn next_version(view: &View<'_, TimersConfig>) -> i64 {
+    view.version().map_or(1, |version| version + 1)
 }
 
 fn fire_timer(cx: &Cx<'_, TimersConfig>, params: &Value) -> Hook<Value> {
@@ -542,7 +668,8 @@ fn reset_timer(cx: &Cx<'_, TimersConfig>, params: &Value) -> Hook<Value> {
     let facts = facts_of(cx);
     let rows = cx.sub_rows(DEADLINES)?;
     let row = row_named(&rows, name);
-    let Some(start) = start_of(deadline, &cx.own(), &facts, row, None) else {
+    let version = (deadline.start == TimersStart::Write).then(|| next_version(cx));
+    let Some(start) = start_of(deadline, &cx.own(), &facts, row, None, version) else {
         let reason = match &deadline.start {
             TimersStart::Enters(state) => format!(
                 "deadline {name} starts when the status enters {state}, and {} {}; it starts at the next entry",
@@ -561,6 +688,10 @@ fn reset_timer(cx: &Cx<'_, TimersConfig>, params: &Value) -> Hook<Value> {
                 "deadline {name} starts from {field}, which holds no date-time on {}",
                 target(cx)
             ),
+            TimersStart::Write => format!(
+                "deadline {name} starts at each write of the row, and {} has not been written since Timers kept its deadlines, so it has no write to start from",
+                target(cx)
+            ),
         };
         return Err(not_armed(cx, reason));
     };
@@ -576,10 +707,13 @@ fn reset_timer(cx: &Cx<'_, TimersConfig>, params: &Value) -> Hook<Value> {
     }
     let due_at = start.at + deadline.after_ms;
     if let Some(row) = row {
+        // A write start's fact is the version a write leaves the row at,
+        // and a reset that changes nothing writes nothing.
         if !fired(row)
             && millis(row.value("dueAt")) == Some(due_at)
             && millis(row.value("baseAt")) == Some(start.at)
-            && row.value("armedFrom").and_then(Value::as_str) == Some(start.fact.as_str())
+            && (deadline.start == TimersStart::Write
+                || row.value("armedFrom").and_then(Value::as_str) == Some(start.fact.as_str()))
         {
             cx.unchanged()?;
             return Ok(json!({ "dueAt": due_at }));
@@ -674,19 +808,28 @@ fn facts_of(view: &View<'_, TimersConfig>) -> Facts {
 // start_of is what a deadline starts from now; `None` when there is
 // nothing: a create start on a row created before Timers kept its
 // deadlines, an enters deadline while the status is in another state, or
-// was entered before Workflow kept when, and a field that holds no
-// date-time. A create start reads its row's baseAt once it has one, and
-// before that `created_at`, the create's time in the create's after-change
-// hook or a heard insert's, so an insert the core made and armed already
-// arms nothing again when it is heard.
+// was entered before Workflow kept when, a field that holds no date-time,
+// and a write start on a row not written through the core since Timers
+// kept its deadlines. A create start reads its row's baseAt once it has
+// one, and before that `created_at`, the create's time in the create's
+// after-change hook or a heard insert's, so an insert the core made and
+// armed already arms nothing again when it is heard. A write start reads
+// its row's baseAt, the time of the last write, with `version`, the
+// version the command leaves the row at, as its fact; reconcile arms it
+// itself ([`rearm_write`]).
 fn start_of(
     deadline: &TimersDeadline,
     own: &Map<String, Value>,
     facts: &Facts,
     row: Option<&SubRow>,
     created_at: Option<i64>,
+    version: Option<i64>,
 ) -> Option<Start> {
     match &deadline.start {
+        TimersStart::Write => Some(Start {
+            fact: version?.to_string(),
+            at: millis(row?.value("baseAt"))?,
+        }),
         TimersStart::Create => match row.and_then(|row| millis(row.value("baseAt"))) {
             Some(at) => {
                 let fact = row
@@ -1057,6 +1200,8 @@ fn parse_deadline(
     } else if let Some(field) = text_of("field") {
         check_field(target, &at, field)?;
         (TimersStart::Field(field.to_owned()), None)
+    } else if raw_start.and_then(|start| start.get("write")).is_some() {
+        (TimersStart::Write, None)
     } else {
         (
             TimersStart::Create,
@@ -1064,10 +1209,21 @@ fn parse_deadline(
         )
     };
     let field_start = matches!(start, TimersStart::Field(_));
+    // A field start and a write start are in no state of their own (#813).
+    let stateless = match &start {
+        TimersStart::Field(_) => Some("starts at a field"),
+        TimersStart::Write => Some("starts at each write of the row"),
+        _ => None,
+    };
     let after_ms = millis(raw.get("afterMs")).unwrap_or_default();
     if after_ms < 0 && !field_start {
+        let starts = if start == TimersStart::Write {
+            "at a write"
+        } else {
+            "at the create or at an entry"
+        };
         return Err(format!(
-            "{at}.afterMs is negative, which only a field start takes: a deadline that starts at the create or at an entry is not due before it"
+            "{at}.afterMs is negative, which only a field start takes: a deadline that starts {starts} is not due before it"
         )
         .into());
     }
@@ -1082,13 +1238,15 @@ fn parse_deadline(
                 .to_owned();
             let from = match then.get("from") {
                 Some(from) => strings(Some(from)),
-                None if field_start => {
-                    return Err(format!(
-                        "{at}.then names no from: a deadline that starts at a field is in no state of its own, so then.from names the states its move leaves"
-                    )
-                    .into())
-                }
-                None => start_state.iter().cloned().collect(),
+                None => match stateless {
+                    Some(starts) => {
+                        return Err(format!(
+                            "{at}.then names no from: a deadline that {starts} is in no state of its own, so then.from names the states its move leaves"
+                        )
+                        .into())
+                    }
+                    None => start_state.iter().cloned().collect(),
+                },
             };
             if let Some(flow) = flow {
                 check_move(flow, &format!("{at}.then"), &transition, &from)?;
@@ -1101,9 +1259,9 @@ fn parse_deadline(
         Some(until) => {
             needs_flow("until")?;
             if let Some(leaves) = until.get("leaves").and_then(Value::as_str) {
-                if field_start {
+                if let Some(starts) = stateless {
                     return Err(format!(
-                        "{at}.until.leaves: a deadline that starts at a field is in no state of its own to leave; until.enters names the states that cancel it"
+                        "{at}.until.leaves: a deadline that {starts} is in no state of its own to leave; until.enters names the states that cancel it"
                     )
                     .into());
                 }
@@ -1211,7 +1369,7 @@ fn deadline_issues(at: &str, deadline: &Value, issues: &mut Issues) {
         one_of(
             &schema::member(at, "start"),
             start,
-            &[start_create, start_enters, start_field],
+            &[start_create, start_enters, start_field, start_write],
             issues,
         );
     }
@@ -1240,6 +1398,10 @@ fn start_enters(at: &str, value: &Value, issues: &mut Issues) {
 
 fn start_field(at: &str, value: &Value, issues: &mut Issues) {
     closed(at, value, "field", schema::text_issues, issues);
+}
+
+fn start_write(at: &str, value: &Value, issues: &mut Issues) {
+    closed(at, value, "write", is_true, issues);
 }
 
 fn until_leaves(at: &str, value: &Value, issues: &mut Issues) {

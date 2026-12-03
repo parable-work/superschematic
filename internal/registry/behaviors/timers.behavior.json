@@ -1,6 +1,6 @@
 {
   "name": "Timers",
-  "description": "Named deadlines on the instance, each due a time after it starts: at the create, each time the status of the type's Workflow enters a state, or at the time a date-time field of the instance holds, before it with a negative offset. A due deadline fires once: it is marked fired and can move the status, from the state it starts in unless the config names others, whatever the move meets. A change of the status can cancel a pending deadline, and a field deadline moves with its field. The engine's runner fires the due deadlines every sweepMs; a caller with the config's permission resets or snoozes one. A deadline that names a state needs Workflow on the type.",
+  "description": "Named deadlines on the instance, each due a time after it starts: at the create, each time the status of the type's Workflow enters a state, at the time a date-time field of the instance holds, before it with a negative offset, or at each write of the instance. A due deadline fires once: it is marked fired and can move the status, from the state it starts in unless the config names others, whatever the move meets. A change of the status can cancel a pending deadline, and a field deadline moves with its field. The engine's runner fires the due deadlines every sweepMs; a caller with the config's permission resets or snoozes one. A deadline that names a state needs Workflow on the type.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -15,7 +15,7 @@
               "type": "integer"
             },
             "start": {
-              "description": "What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), or the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared.",
+              "description": "What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared, or each write of the instance ({ write: true }).",
               "oneOf": [
                 {
                   "additionalProperties": false,
@@ -57,6 +57,19 @@
                     "field"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "write": {
+                      "const": true,
+                      "description": "Starts again at each write of the instance: a create, an update or an operation of another behavior, at its time, or a write heard from the table's change queue, at the write's. The deadline's own fire, and the use's own operations, start it nothing again."
+                    }
+                  },
+                  "required": [
+                    "write"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -65,7 +78,7 @@
               "description": "Moves the status of the type's Workflow, through its transition, when the deadline fires while the status is one of from.",
               "properties": {
                 "from": {
-                  "description": "The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start names them.",
+                  "description": "The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start and a write start name them.",
                   "items": {
                     "minLength": 1,
                     "type": "string"
@@ -193,12 +206,12 @@
         },
         {
           "name": "baseAt",
-          "description": "The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, or the field's.",
+          "description": "The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, the field's or the last write's.",
           "type": "Temporal.DateTime"
         },
         {
           "name": "armedFrom",
-          "description": "The fact it started from, as text: the create's or the entry's time, or the field's value. A write that leaves it as it is arms nothing.",
+          "description": "The fact it started from, as text: the create's or the entry's time, the field's value, or for a write start the version the last write left the row at. A write that leaves it as it is arms nothing.",
           "type": "string"
         },
         {
@@ -270,7 +283,7 @@
     },
     {
       "name": "resetTimer",
-      "description": "Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.",
+      "description": "Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -352,7 +365,7 @@
     },
     {
       "code": "not_armed",
-      "description": "resetTimer of a deadline with nothing to start from now (an enters deadline while the status is in another state, a field deadline whose field holds no date-time), or snoozeTimer of one not started or cancelled; either of a deadline whose until holds."
+      "description": "resetTimer of a deadline with nothing to start from now (an enters deadline while the status is in another state, a field deadline whose field holds no date-time, a write deadline of an instance not written since Timers kept its deadlines), or snoozeTimer of one not started or cancelled; either of a deadline whose until holds."
     }
   ]
 }

@@ -83,7 +83,7 @@ type transcriptFile struct {
 
 var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-workflow.transcript.json", 96},
-	{"../../engine/testdata/rules/core-timers.transcript.json", 139},
+	{"../../engine/testdata/rules/core-timers.transcript.json", 138},
 	{"../../engine/testdata/rules/core-reactions.transcript.json", 618},
 	{"../../engine/testdata/rules/core-reactions-changes.transcript.json", 62},
 	{"../../engine/testdata/rules/core-workflow-principals.transcript.json", 101},
@@ -133,6 +133,10 @@ var transcriptFiles = []transcriptFile{
 	// and Assignment, each a table whose uses are the parts the loader
 	// expands the bundle into.
 	{"../../engine/testdata/rules/core-bundles.transcript.json", 90},
+	// Timers' write start (#813): armed again at each write, its fire and
+	// the fire's change starting it nothing again, a raw write's change
+	// starting it from the write's time.
+	{"../../engine/testdata/rules/core-timers-write.transcript.json", 35},
 	// The declarative vocabulary (D103's step 5): test.Votes, whose
 	// declaration states its rules, which the transcript holds whole and
 	// the core is handed (Declare) before the replay.

@@ -705,7 +705,7 @@ export type TimersConfigSchema = {
   readonly deadlines: { readonly [key: string]: {
     /** How long after its start the deadline is due, in milliseconds; 0 when absent. Negative, before its start, for a field start alone. */
     readonly afterMs?: number;
-    /** What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), or the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared. */
+    /** What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared, or each write of the instance ({ write: true }). */
     readonly start: {
       /** Starts at the instance's create. */
       readonly create: true;
@@ -715,10 +715,13 @@ export type TimersConfigSchema = {
     } | {
       /** An own field of the type, by JSON key, whose values are date-times. */
       readonly field: string;
+    } | {
+      /** Starts again at each write of the instance: a create, an update or an operation of another behavior, at its time, or a write heard from the table's change queue, at the write's. The deadline's own fire, and the use's own operations, start it nothing again. */
+      readonly write: true;
     };
     /** Moves the status of the type's Workflow, through its transition, when the deadline fires while the status is one of from. */
     readonly then?: {
-      /** The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start names them. */
+      /** The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start and a write start name them. */
       readonly from?: readonly string[];
       /** The state to move to. */
       readonly transition: string;

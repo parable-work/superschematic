@@ -349,6 +349,25 @@ fn removes_blueprint(error: &Value) -> bool {
             })
 }
 
+/// Why a define the engine refused for a Timers start that matches none of
+/// its forms is not compared.
+const TIMERS_START_FORMS: &str = "a Timers start takes a fourth form, { write: true } (#813), whose branch of the configSchema's oneOf adds its own issues to the refusal of a start that matches none, which the engine's three forms did not";
+
+// refuses_timers_start reports whether the engine refused a define for a
+// Timers deadline's start that matched none of its forms: an issue of the
+// start's oneOf.
+fn refuses_timers_start(error: &Value) -> bool {
+    error.get("class").and_then(Value::as_str) == Some(SCHEMA_DOCUMENT_ERROR)
+        && issues_of(error).iter().any(|issue| {
+            issue
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| path.contains("/config/deadlines/") && path.ends_with("/start"))
+                && issue.get("message").and_then(Value::as_str)
+                    == Some("must match exactly one schema in oneOf")
+        })
+}
+
 // vetoed_by_links reports whether a recorded refusal is a veto of the
 // engine's Links, a required link's target delete among them, which a
 // relation's foreign key holds on a table.
@@ -1778,6 +1797,9 @@ impl<'r> Run<'r> {
             }
             if removes_blueprint(error) {
                 return Done::Skipped(BLUEPRINT_REMOVED.to_owned());
+            }
+            if refuses_timers_start(error) {
+                return Done::Skipped(TIMERS_START_FORMS.to_owned());
             }
             if self.recording
                 && (message.contains("releaseLeases: schema ")

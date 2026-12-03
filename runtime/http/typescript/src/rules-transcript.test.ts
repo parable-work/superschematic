@@ -123,7 +123,7 @@ import { bumpVersion, columnTypes, core, packageCore, postgresDatabase, rulesDsn
  */
 const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] = [
   { file: 'core-workflow', floor: 96 },
-  { file: 'core-timers', floor: 139 },
+  { file: 'core-timers', floor: 138 },
   { file: 'core-reactions', floor: 618 },
   { file: 'core-reactions-changes', floor: 62 },
   { file: 'core-workflow-principals', floor: 101 },
@@ -173,6 +173,10 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   // Assignment, each a table whose uses are the parts the loader expands
   // the bundle into.
   { file: 'core-bundles', floor: 90 },
+  // Timers' write start (#813): armed again at each write, its fire and the
+  // fire's change starting it nothing again, a raw write's change starting
+  // it from the write's time.
+  { file: 'core-timers-write', floor: 35 },
   // The declarative vocabulary (D103's step 5): test.Votes, whose
   // declaration states its rules, which the transcript holds whole and the
   // core is handed (declare) before the replay.
