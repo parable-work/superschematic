@@ -61,6 +61,8 @@ export interface AccountFilter {
   allOf?: readonly AccountFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly AccountFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: AccountFilter;
 }
 
 /** The members findOne and findMany order rows of Account by. */
@@ -196,6 +198,8 @@ export interface CategoryFilter {
   allOf?: readonly CategoryFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CategoryFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CategoryFilter;
 }
 
 /** The members findOne and findMany order rows of Category by. */
@@ -348,6 +352,8 @@ export interface LineItemFilter {
   allOf?: readonly LineItemFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LineItemFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LineItemFilter;
 }
 
 /** The members findOne and findMany order rows of LineItem by. */
@@ -473,6 +479,8 @@ export interface TransferGroupFilter {
   allOf?: readonly TransferGroupFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly TransferGroupFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: TransferGroupFilter;
 }
 
 /** The members findOne and findMany order rows of TransferGroup by. */

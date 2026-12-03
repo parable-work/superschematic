@@ -617,6 +617,74 @@ describe('the table operations of fixture-tracker-api', () => {
     }
   });
 
+  test("a list filters by a related row's field, through its path (#811)", async () => {
+    const kept = async (query: string) => titles((await walk(`/api/teams/${core.id}/issues?limit=5&${query}`)).items).sort();
+    const where = (keep: (issue: any) => boolean) => titles(issues.filter(keep)).sort();
+    // Comments of the cases' own, beside the ones other cases made: one
+    // issue has two.
+    await ok('POST', `/api/issues/${issues[1].id}/comments`, { body: 'path: seen on mac' });
+    await ok('POST', `/api/issues/${issues[1].id}/comments`, { body: 'path: seen on linux' });
+    await ok('POST', `/api/issues/${issues[4].id}/comments`, { body: 'path: trivial' });
+    const bodies = new Map<string, string[]>();
+    for (const issue of issues) bodies.set(issue.id, (await walk(`/api/issues/${issue.id}/comments`)).items.map(comment => comment.body));
+    const commented = (keep: (bodies: string[]) => boolean) => where(issue => keep(bodies.get(issue.id)!));
+    const names = new Map<string, string>([
+      [ada.id, 'Ada'],
+      [bob.id, 'Bob'],
+    ]);
+    const assignee = (issue: any): string | null => (issue.assigneeId === null ? null : names.get(issue.assigneeId)!);
+
+    // Through a required to-one relation.
+    expect(await kept('filter[teamKey]=core')).toEqual(where(() => true));
+    expect(await kept('filter[teamKey]=other')).toEqual([]);
+    expect(await kept('filter[teamKey][in]=other,core')).toEqual(where(() => true));
+    expect(await kept('filter[teamKey][ne]=core')).toEqual([]);
+    expect(await kept('filter[teamKey][notIn]=other')).toEqual(where(() => true));
+    expect(await kept('filter[teamKey][contains]=OR')).toEqual(where(() => true));
+    // Through a to-one relation that may be null: ne, notIn and isNull
+    // true keep the issues no assignee matches, the unassigned among them.
+    expect(await kept('filter[assigneeName]=Ada')).toEqual(where(issue => assignee(issue) === 'Ada'));
+    expect(await kept('filter[assigneeName][in]=Ada,Bob')).toEqual(where(issue => assignee(issue) !== null));
+    expect(await kept('filter[assigneeName][contains]=O')).toEqual(where(issue => assignee(issue) === 'Bob'));
+    expect(await kept('filter[assigneeName][ne]=Ada')).toEqual(where(issue => assignee(issue) !== 'Ada'));
+    expect(await kept('filter[assigneeName][notIn]=Ada,Bob')).toEqual(where(issue => assignee(issue) === null));
+    expect(await kept('filter[assigneeName][isNull]=true')).toEqual(where(issue => assignee(issue) === null));
+    expect(await kept('filter[assigneeName][isNull]=false')).toEqual(where(issue => assignee(issue) !== null));
+    // Through a one-to-many relation: an item matches when some comment
+    // does, once however many do.
+    expect(await kept('filter[commentBody]=path:+trivial')).toEqual([issues[4].title]);
+    expect(await kept('filter[commentBody][contains]=PATH:+SEEN')).toEqual([issues[1].title]);
+    expect(await kept('filter[commentBody][in]=path:+trivial,path:+seen+on+mac')).toEqual([issues[1].title, issues[4].title].sort());
+    expect(await kept('filter[commentBody][ne]=path:+seen+on+mac')).toEqual(commented(texts => !texts.includes('path: seen on mac')));
+    expect(await kept('filter[commentBody][notIn]=path:+seen+on+mac,path:+trivial')).toEqual(
+      commented(texts => !texts.includes('path: seen on mac') && !texts.includes('path: trivial'))
+    );
+    expect(await kept('filter[commentBody][isNull]=true')).toEqual(commented(texts => texts.length === 0));
+    expect(await kept('filter[commentBody][isNull]=false')).toEqual(commented(texts => texts.length > 0));
+    // eq and contains hold on one comment together.
+    expect(await kept('filter[commentBody]=path:+seen+on+mac&filter[commentBody][contains]=linux')).toEqual([]);
+    expect(await kept('filter[commentBody]=path:+seen+on+mac&filter[commentBody][contains]=mac')).toEqual([issues[1].title]);
+    // Each pair divides the list in two: no issue in both, none in neither.
+    for (const [eq, ne] of [
+      ['filter[assigneeName]=Bob', 'filter[assigneeName][ne]=Bob'],
+      ['filter[commentBody][in]=path:+trivial', 'filter[commentBody][notIn]=path:+trivial'],
+      ['filter[commentBody][isNull]=false', 'filter[commentBody][isNull]=true'],
+    ] as const) {
+      expect([...(await kept(eq)), ...(await kept(ne))].sort()).toEqual(where(() => true));
+    }
+    // Paths hold beside the item's own fields, a search and a sort.
+    expect(await kept('filter[commentBody][contains]=path&filter[priority][gte]=5')).toEqual([issues[4].title]);
+    expect(titles((await walk(`/api/teams/${core.id}/issues?sort=-priority&limit=1&filter[commentBody][isNull]=false&q=snake`)).items)).toEqual(['snake_case names']);
+    // A path takes its field's operators and values, and no other.
+    for (const [query, parameter] of [
+      ['filter[teamKey][gt]=core', 'filter[teamKey]'],
+      ['filter[teamKey][isNull]=true', 'filter[teamKey]'],
+      ['filter[commentBody][gt]=x', 'filter[commentBody]'],
+    ] as const) {
+      expect(await refused('GET', `/api/teams/${core.id}/issues?${query}`)).toMatchObject({ status: 400, code: 'bad_request', details: { location: 'query', parameter } });
+    }
+  });
+
   test("a list's contains matches % and _ as themselves", async () => {
     const kept = async (text: string) =>
       titles((await walk(`/api/teams/${core.id}/issues?limit=5&filter[title][contains]=${encodeURIComponent(text)}`)).items).sort();

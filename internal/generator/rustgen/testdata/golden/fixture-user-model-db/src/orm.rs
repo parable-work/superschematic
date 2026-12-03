@@ -433,6 +433,8 @@ pub struct OAuthClientFilter {
     pub all_of: Vec<OAuthClientFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OAuthClientFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OAuthClientFilter>>,
 }
 
 impl Serialize for OAuthClientFilter {
@@ -484,6 +486,9 @@ impl Serialize for OAuthClientFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OAuthClientFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -526,6 +531,9 @@ impl Serialize for OAuthClientFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -1036,6 +1044,8 @@ pub struct OAuthCodeFilter {
     pub all_of: Vec<OAuthCodeFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OAuthCodeFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OAuthCodeFilter>>,
 }
 
 impl Serialize for OAuthCodeFilter {
@@ -1102,6 +1112,9 @@ impl Serialize for OAuthCodeFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OAuthCodeFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -1159,6 +1172,9 @@ impl Serialize for OAuthCodeFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -1527,6 +1543,8 @@ pub struct OAuthGrantFilter {
     pub all_of: Vec<OAuthGrantFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OAuthGrantFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OAuthGrantFilter>>,
 }
 
 impl Serialize for OAuthGrantFilter {
@@ -1581,6 +1599,9 @@ impl Serialize for OAuthGrantFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OAuthGrantFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -1626,6 +1647,9 @@ impl Serialize for OAuthGrantFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -1960,6 +1984,8 @@ pub struct OAuthTokenFilter {
     pub all_of: Vec<OAuthTokenFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OAuthTokenFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OAuthTokenFilter>>,
 }
 
 impl Serialize for OAuthTokenFilter {
@@ -2002,6 +2028,9 @@ impl Serialize for OAuthTokenFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OAuthTokenFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -2035,6 +2064,9 @@ impl Serialize for OAuthTokenFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -2238,6 +2270,8 @@ pub struct RoleFilter {
     pub all_of: Vec<RoleFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<RoleFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<RoleFilter>>,
 }
 
 impl Serialize for RoleFilter {
@@ -2265,6 +2299,9 @@ impl Serialize for RoleFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("RoleFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -2283,6 +2320,9 @@ impl Serialize for RoleFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -2591,6 +2631,8 @@ pub struct SessionFilter {
     pub all_of: Vec<SessionFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<SessionFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<SessionFilter>>,
 }
 
 impl Serialize for SessionFilter {
@@ -2630,6 +2672,9 @@ impl Serialize for SessionFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("SessionFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -2660,6 +2705,9 @@ impl Serialize for SessionFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -2887,6 +2935,8 @@ pub struct UserFilter {
     pub all_of: Vec<UserFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<UserFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<UserFilter>>,
 }
 
 impl Serialize for UserFilter {
@@ -2932,6 +2982,9 @@ impl Serialize for UserFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("UserFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -2968,6 +3021,9 @@ impl Serialize for UserFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -3426,6 +3482,8 @@ pub struct UserApiKeyFilter {
     pub all_of: Vec<UserApiKeyFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<UserApiKeyFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<UserApiKeyFilter>>,
 }
 
 impl Serialize for UserApiKeyFilter {
@@ -3480,6 +3538,9 @@ impl Serialize for UserApiKeyFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("UserApiKeyFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -3525,6 +3586,9 @@ impl Serialize for UserApiKeyFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -3816,6 +3880,8 @@ pub struct UserCredentialFilter {
     pub all_of: Vec<UserCredentialFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<UserCredentialFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<UserCredentialFilter>>,
 }
 
 impl Serialize for UserCredentialFilter {
@@ -3852,6 +3918,9 @@ impl Serialize for UserCredentialFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("UserCredentialFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -3879,6 +3948,9 @@ impl Serialize for UserCredentialFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -4107,6 +4179,8 @@ pub struct UserRoleGrantFilter {
     pub all_of: Vec<UserRoleGrantFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<UserRoleGrantFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<UserRoleGrantFilter>>,
 }
 
 impl Serialize for UserRoleGrantFilter {
@@ -4140,6 +4214,9 @@ impl Serialize for UserRoleGrantFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("UserRoleGrantFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -4164,6 +4241,9 @@ impl Serialize for UserRoleGrantFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }

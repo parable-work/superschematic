@@ -220,6 +220,20 @@ describe('the access of fixture-access-api', () => {
     expect((await orm.document.getOne(secret.id)).title).toBe('Secret plan');
   });
 
+  test("a filter's path reaches only the related rows the caller sees", async () => {
+    // Another sees a document of the private folder, and no folder of it,
+    // so no filter by the folder's name tells them it is there (#811).
+    const open = await ok('POST', '/api/documents', OWNER, { folderId: mine.id, title: 'Open in Mine', audience: 'everyone' });
+    expect(titles(await items('/api/documents?filter[folderName]=Mine', OWNER))).toEqual(['Open in Mine', 'Secret plan']);
+    expect(titles(await items('/api/documents', OTHER))).toContain('Open in Mine');
+    expect(titles(await items('/api/documents?filter[folderName]=Mine', OTHER))).toEqual([]);
+    expect(titles(await items('/api/documents?filter[folderName][contains]=MIN', OTHER))).toEqual([]);
+    expect(titles(await items('/api/documents?filter[folderName][isNull]=false', OTHER))).toEqual([]);
+    expect(titles(await items('/api/documents?filter[folderName][ne]=Mine', OTHER))).toContain('Open in Mine');
+    expect(titles(await items('/api/documents?filter[folderName][isNull]=true', OTHER))).toContain('Open in Mine');
+    await orm.document.deleteOne(open.id);
+  });
+
   test('a named row is visible to its owner and to the principals it names', async () => {
     const shared = await ok('POST', '/api/documents', OWNER, { title: 'Shared notes', audience: 'named', audienceNamed: [NAMED_ID] });
     expect(await status('GET', `/api/documents/${shared.id}`, OWNER)).toBe(200);

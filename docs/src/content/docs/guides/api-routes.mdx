@@ -350,7 +350,8 @@ the filter. On the wire the parameter is `filter` whatever the argument is
 called, so no other argument of the operation is named `filter`, and a
 paged operation's filter is not named `cursor`, `limit` or `page`. The
 JSON and YAML forms write `filter: { argument, fields: [{ name }] }` on
-the operation.
+the operation, and `{ name, path }` for a
+[path to a related row](#filters-through-relations).
 
 Each of `Fields` names a field of the item, once, that holds one value a
 filter can compare. The loader refuses:
@@ -529,6 +530,73 @@ per field, each an object of the field's operators, `in` and `notIn` an
 array of 1 to 100 items. Its description gives the query string's form and the limit
 of 50 filters. An MCP tool takes the filter as an object
 ([MCP tools](/superschematic/reference/mcp-tools/#toolsschemajson)).
+
+#### Filters through relations
+
+A list of a `@source` view can also filter by a field of a related row
+(#811). `FilterBy` takes a third argument, an object type that maps a name
+to a path:
+
+```ts
+listIssues(
+  teamId: Identity.UUID,
+  filter: FilterBy<
+    IssueView,
+    ["status", "assigneeId"],
+    { teamKey: "team.key"; assigneeName: "assignee.name"; commentBody: "comments.body" }
+  >
+): IssueView[]
+```
+
+```
+GET /api/teams/<team>/issues?filter[assigneeName]=Lin&filter[commentBody][contains]=crash
+```
+
+The name is the field on the wire, in the implementation's and the SDKs'
+typed filter and in the tool's schema, as an item's own field is. It is an
+identifier, and no name is written twice across `Fields` and the paths.
+
+The path is a row rule's ([Row rules](#row-rules)): its steps are the
+to-one relations of the view's table, by their fields, and its
+one-to-many relations, a `@hasMany` field or another table's relation
+that points back, by their names, each from the table the step before
+reached; its last step is a field of the table it reaches, or a to-one
+relation's key (`assigneeId`). That field holds one value a filter can
+compare, as an item's field does, and the loader refuses a `Secret`, an
+`Encrypted` or an internal field, a list, `deletedAt` and `deletedBy`. The
+path's kind, its operators and the type of its values are the field's.
+It takes `isNull` when an item may reach no value through it: through a
+one-to-many relation, a to-one relation that may be null or whose table
+keeps deleted rows, or to a field that may be null. Only a `@source`
+view's list takes a path, since the path is its table's; the item's
+table, and every table a step reaches, is a table of the API's database.
+
+An item matches when some related row matches:
+
+- `eq`, `in`, `gt`, `gte`, `lt`, `lte` and `contains` hold on one related
+  row together, so `filter[commentBody]=a&filter[commentBody][contains]=b`
+  keeps the issues with one comment that is `a` and holds `b`.
+- `ne` and `notIn` keep the items `eq` and `in` leave out, as they do of a
+  field (D112): the items no related row matches. An issue with no
+  comment, or no assignee, is among them, and an issue labelled both
+  `bug` and `feature` is not "not `bug`".
+- `isNull=false` keeps the items some related row holds a value on, and
+  `isNull=true` the others, an item with no related row among them.
+
+A related row counts only when the caller may read it: the subquery keeps
+to the rows the repositories hold the caller to (D156), an `@audience`
+table's rows the caller is in the audience of, and for a party or an
+agent run the rows its grants reach. A document whose folder the caller
+cannot see matches no filter by the folder's name, and is among those of
+no folder, so no filter tells a caller a hidden row is there.
+
+A list the build serves (`@tableOperation`) reads each path through the
+table's relations, the repositories' filter of the related table under
+each step, and `ne`, `notIn` and `isNull=true` through the repository
+filter's `not`
+([Relations](/superschematic/guides/database-tables/#relations)). A list you
+implement takes the member typed, as it takes any field's, and reads it
+or not.
 
 `FilterBy` is the only way to declare a list's filters. Earlier IR held a
 `Filterable` flag on an operation, which the Go routes and the SDKs read,
@@ -1517,7 +1585,9 @@ parents:
 - a `FilterBy`, which the handler turns into the repository's filter
   member for member, `ne` and `notIn` among them, `contains` as its
   case-insensitive `LIKE` of the text with `\`, `%` and `_` escaped
-  ([Filters](#filters)).
+  ([Filters](#filters)), and a path through the table's relations,
+  the repository's filter of the related rows the caller sees
+  ([Filters through relations](#filters-through-relations)).
 
 A `QueryParam` on a generated list fails the load, since nothing says
 what it compares: filter by the field with `FilterBy`, or write the list

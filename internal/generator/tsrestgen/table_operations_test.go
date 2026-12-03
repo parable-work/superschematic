@@ -122,16 +122,18 @@ func TestGenerateTableOperations(t *testing.T) {
 	noteView := []string{"id", "issueId", "owner", "sharedWith", "text", "createdAt", "createdBy"}
 	watchedView := []string{"id", "teamId", "title"}
 	want := map[string]*TableRoute{
-		"listTeams":        {Operation: "Teams.listTeams", Kind: "list", Type: "Team", Repository: "team", View: teamView},
-		"getTeam":          {Operation: "Teams.getTeam", Kind: "read", Type: "Team", Repository: "team", Key: "id", View: teamView},
-		"createTeam":       {Operation: "Teams.createTeam", Kind: "create", Type: "Team", Repository: "team", View: teamView, Body: []string{"key", "name"}},
-		"summarizeTeam":    nil,
-		"listMembers":      {Operation: "Members.listMembers", Kind: "list", Type: "Member", Repository: "member", View: []string{"id", "name"}},
-		"createMember":     {Operation: "Members.createMember", Kind: "create", Type: "Member", Repository: "member", View: []string{"id", "name"}, Body: []string{"name"}},
-		"getLabel":         {Operation: "Labels.getLabel", Kind: "read", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
-		"createLabel":      {Operation: "Labels.createLabel", Kind: "create", Type: "Label", Repository: "label", View: []string{"id", "name"}, Body: []string{"name"}},
-		"mergeLabel":       {Operation: "Labels.mergeLabel", Kind: "merge", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
-		"listIssues":       {Operation: "Issues.listIssues", Kind: "list", Type: "Issue", Repository: "issue", Parents: []string{"teamId"}, View: issueView, Search: "q"},
+		"listTeams":     {Operation: "Teams.listTeams", Kind: "list", Type: "Team", Repository: "team", View: teamView},
+		"getTeam":       {Operation: "Teams.getTeam", Kind: "read", Type: "Team", Repository: "team", Key: "id", View: teamView},
+		"createTeam":    {Operation: "Teams.createTeam", Kind: "create", Type: "Team", Repository: "team", View: teamView, Body: []string{"key", "name"}},
+		"summarizeTeam": nil,
+		"listMembers":   {Operation: "Members.listMembers", Kind: "list", Type: "Member", Repository: "member", View: []string{"id", "name"}},
+		"createMember":  {Operation: "Members.createMember", Kind: "create", Type: "Member", Repository: "member", View: []string{"id", "name"}, Body: []string{"name"}},
+		"getLabel":      {Operation: "Labels.getLabel", Kind: "read", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
+		"createLabel":   {Operation: "Labels.createLabel", Kind: "create", Type: "Label", Repository: "label", View: []string{"id", "name"}, Body: []string{"name"}},
+		"mergeLabel":    {Operation: "Labels.mergeLabel", Kind: "merge", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
+		"listIssues": {Operation: "Issues.listIssues", Kind: "list", Type: "Issue", Repository: "issue", Parents: []string{"teamId"}, View: issueView, Search: "q",
+			// The filter's paths (#811), in the filter's order.
+			Paths: [][2]string{{"teamKey", "team.key"}, {"assigneeName", "assignee.name"}, {"commentBody", "comments.body"}}},
 		"getIssue":         {Operation: "Issues.getIssue", Kind: "read", Type: "Issue", Repository: "issue", Key: "id", View: issueView},
 		"getIssueForGuest": {Operation: "Issues.getIssueForGuest", Kind: "read", Type: "Issue", Repository: "issue", Key: "id", View: []string{"id", "title", "status"}},
 		"createIssue":      {Operation: "Issues.createIssue", Kind: "create", Type: "Issue", Repository: "issue", Parents: []string{"teamId"}, View: issueView, Body: []string{"title", "body", "priority", "estimate", "dueOn", "assigneeId"}},
@@ -177,7 +179,7 @@ func TestGenerateTableOperations(t *testing.T) {
 	for name, literal := range map[string]string{
 		"getTeam":       "{ kind: 'read', type: 'Team', repository: 'team', key: 'id', view: ['id', 'key', 'name'] }",
 		"createTeam":    "{ kind: 'create', type: 'Team', repository: 'team', view: ['id', 'key', 'name'], body: ['key', 'name'] }",
-		"listIssues":    "{ kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q' }",
+		"listIssues":    "{ kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q', paths: { teamKey: 'team.key', assigneeName: 'assignee.name', commentBody: 'comments.body' } }",
 		"deleteComment": "{ kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] }",
 		"mergeLabel":    "{ kind: 'merge', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] }",
 	} {
@@ -454,6 +456,7 @@ var tableCases = []string{
 	"a list sorts by a field that may be null, its nulls last either way, and pages through them",
 	"a list searches by its text",
 	"a list filters by each kind of field",
+	"a list filters by a related row's field, through its path (#811)",
 	"a list's contains matches % and _ as themselves",
 	"a list's filters, search, sort and cursor hold together",
 	"the routes' guards hold: no caller, no permission, a public route",

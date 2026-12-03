@@ -1017,6 +1017,7 @@ impl<'a> Plan<'a> {
         }
         // A row rule's seat of the table's Seats behavior (D104, D108).
         conditions.extend(self.seat_condition(table, filter, args)?);
+        conditions.extend(self.not_condition(table, filter, args, access)?);
         // allOf's filters' conditions are the filter's own, ANDed (D99).
         if let Some(Value::Array(all)) = filter.get("allOf") {
             for each in all {
@@ -1050,6 +1051,31 @@ impl<'a> Plan<'a> {
         Ok(conditions)
     }
 
+    /// The condition of a filter's `not` (#811), none without one: the
+    /// rows `not` does not find, each row its conditions do not all hold
+    /// on, one on which they compare a null among them. A filter of no
+    /// condition finds every row, so its `not` keeps none.
+    fn not_condition(
+        &self,
+        table: &Table,
+        filter: &Values,
+        args: &mut Vec<Bound>,
+        access: bool,
+    ) -> Result<Option<String>, Error> {
+        let Some(Value::Object(not)) = filter.get("not") else {
+            return Ok(None);
+        };
+        let inner = self.filter_conditions(table, Some(not), args, access)?;
+        if inner.is_empty() {
+            return Ok(Some("FALSE".to_owned()));
+        }
+        let c = &self.definition.clauses;
+        Ok(Some(format!(
+            "NOT COALESCE({}, FALSE)",
+            fill(&c.group, &[&inner.join(&c.and)])?
+        )))
+    }
+
     /// Refuses a member of `filter` the table's filter has none of: a
     /// condition dropped in silence would read rows the caller left out.
     fn known(&self, table: &Table, filter: &Values) -> Result<(), Error> {
@@ -1058,6 +1084,7 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let known = matches!(member.as_str(), "allOf" | "anyOf")
+                || (member == "not" && value.is_object())
                 || (member == ROW_RULE_SEAT && table.seats.is_some())
                 || (member == "searchText" && table.search.is_some())
                 || table
@@ -3912,6 +3939,36 @@ mod tests {
         let bad_point = serde_json::json!({ "stops": { "contains": [] } });
         assert!(plan
             .filter_conditions(table, bad_point.as_object(), &mut Vec::new(), false)
+            .is_err());
+
+        // not keeps the rows its filter does not find (#811), one whose
+        // conditions compare a null among them; a not of no condition
+        // keeps no row.
+        let not = serde_json::json!({
+            "tags": { "isNull": false },
+            "not": { "tags": { "contains": ["a"] }, "stops": { "isNull": true } }
+        });
+        let mut args = Vec::new();
+        let conditions = plan
+            .filter_conditions(table, not.as_object(), &mut args, false)
+            .expect("conditions");
+        assert_eq!(
+            conditions,
+            vec![
+                "item.tags IS NOT NULL",
+                "NOT COALESCE((item.tags @> $1 AND item.stops IS NULL), FALSE)",
+            ]
+        );
+        assert_eq!(args.len(), 1);
+        let empty = serde_json::json!({ "not": {} });
+        assert_eq!(
+            plan.filter_conditions(table, empty.as_object(), &mut Vec::new(), false)
+                .expect("conditions"),
+            vec!["FALSE"]
+        );
+        let not_a_filter = serde_json::json!({ "not": [] });
+        assert!(plan
+            .filter_conditions(table, not_a_filter.as_object(), &mut Vec::new(), false)
             .is_err());
     }
 

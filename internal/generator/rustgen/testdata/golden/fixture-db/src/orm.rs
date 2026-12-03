@@ -414,6 +414,8 @@ pub struct TenantFilter {
     pub all_of: Vec<TenantFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<TenantFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<TenantFilter>>,
 }
 
 impl Serialize for TenantFilter {
@@ -468,6 +470,9 @@ impl Serialize for TenantFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("TenantFilter", len)?;
         if let Some(ref value) = self.created_at {
             state.serialize_field("createdAt", value)?;
@@ -513,6 +518,9 @@ impl Serialize for TenantFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -790,6 +798,8 @@ pub struct TenantUserFilter {
     pub all_of: Vec<TenantUserFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<TenantUserFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<TenantUserFilter>>,
 }
 
 impl Serialize for TenantUserFilter {
@@ -826,6 +836,9 @@ impl Serialize for TenantUserFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("TenantUserFilter", len)?;
         if let Some(ref value) = self.created_at {
             state.serialize_field("createdAt", value)?;
@@ -853,6 +866,9 @@ impl Serialize for TenantUserFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }

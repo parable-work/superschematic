@@ -841,6 +841,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		typed.Filter = append(typed.Filter,
 			ORMMember{Name: "all_of", Rename: "allOf", Type: "Vec<" + t.Type + "Filter>", Doc: "The rows every one of the filters finds, beside the other members (D99).", EmptyList: true},
 			ORMMember{Name: "any_of", Rename: "anyOf", Type: "Vec<" + t.Type + "Filter>", Doc: "The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.", EmptyList: true},
+			ORMMember{Name: "not", Type: "Box<" + t.Type + "Filter>", Doc: "The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.", Optional: true},
 		)
 		// The key's members, for an update that names who made it.
 		if c := t.AuditColumn(sqlutil.AuditUpdatedBy); c != nil && !typed.ReadOnly {

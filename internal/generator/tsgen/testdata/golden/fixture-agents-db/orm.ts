@@ -108,6 +108,8 @@ export interface AccountFilter {
   allOf?: readonly AccountFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly AccountFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: AccountFilter;
 }
 
 /** The members findOne and findMany order rows of Account by. */
@@ -395,6 +397,8 @@ export interface JobFilter {
   allOf?: readonly JobFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly JobFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: JobFilter;
 }
 
 /** The members findOne and findMany order rows of Job by. */
@@ -639,6 +643,8 @@ export interface SessionFilter {
   allOf?: readonly SessionFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly SessionFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: SessionFilter;
 }
 
 /** The members findOne and findMany order rows of Session by. */
@@ -793,6 +799,8 @@ export interface WorkspaceFilter {
   allOf?: readonly WorkspaceFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly WorkspaceFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: WorkspaceFilter;
 }
 
 /** The members findOne and findMany order rows of Workspace by. */

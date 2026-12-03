@@ -110,6 +110,13 @@ export interface TableOperation {
   /** A list's SearchQuery argument (D62), by its query parameter. */
   readonly search?: string;
   /**
+   * A list's filter's paths (#811), by the name the request filters by:
+   * each a related row's field, dotted, through the table's to-one and
+   * one-to-many relations (teamKey: 'team.key'). An item matches when
+   * some related row the caller sees matches.
+   */
+  readonly paths?: Readonly<Record<string, string>>;
+  /**
    * The row rule (D108): the row's members that name who may reach it,
    * each a member that holds a subject, a UUID, a list of UUIDs (#735), a
    * to-one relation's key, text or createdBy, or a path to one through the
@@ -721,11 +728,12 @@ function likeText(text: string): string {
  * field's member the row's member of the same name, eq, ne, in, notIn, gt,
  * gte, lt, lte and isNull as they are, and contains the repository's
  * ilike, the text it holds in any case, with what a pattern reads
- * otherwise escaped.
+ * otherwise escaped. A field paths names (#811) is left to pathFilters.
  */
-export function tableFilter(filter: RequestFilter): Record<string, Record<string, unknown>> {
+export function tableFilter(filter: RequestFilter, paths: Readonly<Record<string, string>> = {}): Record<string, Record<string, unknown>> {
   const out: [string, Record<string, unknown>][] = [];
   for (const [field, member] of Object.entries(filter)) {
+    if (Object.hasOwn(paths, field)) continue;
     const { contains, ...compared }: FieldFilter = member;
     out.push([field, contains === undefined ? compared : { ...compared, ilike: likeText(contains) }]);
   }
@@ -733,9 +741,74 @@ export function tableFilter(filter: RequestFilter): Record<string, Record<string
 }
 
 /**
+ * The repository's filters of a request's filter's paths (#811), each one
+ * condition an allOf holds: the rows some related row matches, a row of
+ * the ones the repository lets the caller see, as a filter through a
+ * relation finds them. eq, in, gt, gte, lt, lte and contains hold on one
+ * related row together. ne and notIn keep the rows no related row matches
+ * eq and in on, through the repository's not, so a row with no related
+ * row is among them. isNull false keeps the rows some related row holds a
+ * value on, and true the others. A step or a field the repositories do not
+ * know is the generator's error, thrown before anything is read.
+ */
+export function pathFilters(operation: TableOperation, repository: RepositoryShape, filter: RequestFilter): Values[] {
+  const out: Values[] = [];
+  for (const [name, path] of Object.entries(operation.paths ?? {})) {
+    const member = filter[name];
+    if (member === undefined) continue;
+    const { steps, column } = pathTo(operation, repository, name, path);
+    const through = (last: Values): Values => {
+      let nested = last;
+      for (const step of [...steps].reverse()) nested = { [step]: nested };
+      return nested;
+    };
+    const held = through(column.required === true ? {} : { [column.name]: { isNull: false } });
+    const { eq, ne, in: inValues, notIn, gt, gte, lt, lte, contains, isNull } = member;
+    const some: Values = {};
+    for (const [op, value] of Object.entries({ eq, gt, gte, lt, lte })) {
+      if (value !== undefined && value !== null) some[op] = value;
+    }
+    if (inValues !== undefined && inValues.length > 0) some.in = inValues;
+    if (contains !== undefined) some.ilike = likeText(contains);
+    if (Object.keys(some).length > 0) out.push(through({ [column.name]: some }));
+    if (ne !== undefined && ne !== null) out.push({ not: through({ [column.name]: { eq: ne } }) });
+    if (notIn !== undefined && notIn.length > 0) out.push({ not: through({ [column.name]: { in: notIn } }) });
+    if (isNull === false) out.push(held);
+    if (isNull === true) out.push({ not: held });
+  }
+  return out;
+}
+
+/**
+ * A filter's path (#811): the relations it steps through, each a to-one or
+ * a one-to-many relation of the table the step before reached, and the
+ * column at its end. A step or a column the repositories do not know, or
+ * one its repository keeps no filter on, is the generator's error.
+ */
+function pathTo(operation: TableOperation, repository: RepositoryShape, name: string, path: string): { steps: string[]; column: ColumnShape } {
+  const steps = path.split('.');
+  const last = steps.pop()!;
+  let at = repository;
+  for (const step of steps) {
+    const target = at.def?.relations?.find(rel => rel.field === step)?.target ?? at.def?.many?.find(rel => rel.name === step)?.target;
+    const next = target === undefined ? undefined : at.peers?.[target];
+    if (next === undefined) {
+      throw new Error(`table operation: the filter ${name} of ${operation.type} names ${path}, whose step ${step} is no relation its repositories reach; rebuild the database's types`);
+    }
+    at = next;
+  }
+  const column = columnsOf(at).find(candidate => candidate.name === last);
+  if (!column?.filter?.includes('eq')) {
+    throw new Error(`table operation: the filter ${name} of ${operation.type} names ${path}, which its repository keeps no filter on; rebuild the database's types`);
+  }
+  return { steps, column };
+}
+
+/**
  * A list (D106): a page of the live rows' views through the repository's
  * findPage. The rows are the ones under the path's parents that the
- * request's filter keeps (tableFilter) and, with a search argument that
+ * request's filter keeps (tableFilter, and pathFilters for a field of a
+ * related row, #811) and, with a search argument that
  * holds text, whose search fields hold each of its words (D62); the page
  * holds the request's limit of them in its sort's order, the repository's
  * own, by key, without one, after the request's cursor. A cursor is the
@@ -757,10 +830,15 @@ export function tableList(
     const reach = reachOf(operation, repository, ctx);
     // A caller the row rule names in no row lists none.
     if (reach === NO_ROW) return { items: [], next: null };
-    // The parents and the row rule hold beside the filter, whatever it says of them.
-    const held = [...(Object.keys(parents).length > 0 ? [parents] : []), ...(reach === undefined ? [] : [reach])];
+    // The parents and the row rule hold beside the filter, whatever it says
+    // of them, and so does each of its paths (#811).
+    const held = [
+      ...pathFilters(operation, repository, filter),
+      ...(Object.keys(parents).length > 0 ? [parents] : []),
+      ...(reach === undefined ? [] : [reach]),
+    ];
     const rows: Values = {
-      ...tableFilter(filter),
+      ...tableFilter(filter, operation.paths),
       ...(typeof search === 'string' && search !== '' ? { searchText: search } : {}),
       ...(held.length > 0 ? { allOf: held } : {}),
     };

@@ -93,7 +93,8 @@ it in turn. A relation's rows load in one statement for all of a read's
 rows, the target's find with no count, and leave a soft-deleted target
 out. A filter reaches through a to-one relation, its member the target's
 filter, anyOf ORs filters of the same table, and allOf ANDs them (D99), so
-two OR groups are two filters of an allOf.
+two OR groups are two filters of an allOf. not keeps the rows its filter
+does not find (#811), a row on which it compares a null among them.
 
 A projection (D90) is read through a repository of its own, which a
 table's reads run over the view: getOne, findOne, findMany and findPage.
@@ -2400,6 +2401,16 @@ class TableRepository implements PlainRepository<Values> {
         }
         conditions.push(branches.length === 1 ? branches[0]! : fill(this.group, branches.join(c.or ?? ' OR ')));
       }
+    }
+    // not keeps the rows its filter does not find (#811): each row its
+    // conditions do not all hold on, one on which they compare a null among
+    // them. A filter of no condition finds every row, so its not keeps none.
+    const not = filter.not as Values | null | undefined;
+    if (not !== undefined && not !== null) {
+      const before = args.length;
+      const inner = this.filterConditions(not, args, n, access);
+      n += args.length - before;
+      conditions.push(inner.length === 0 ? 'FALSE' : `NOT COALESCE(${fill(this.group, inner.join(c.and))}, FALSE)`);
     }
     // allOf's filters' conditions are the filter's own, ANDed (D99), each
     // one's placeholders numbered after the last.

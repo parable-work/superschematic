@@ -918,7 +918,7 @@ func FilterProperty(filter *apigen.FilterInfo, scalars map[string]apigen.ScalarJ
 			operators.Properties[op] = operand
 		}
 		property.Properties[field.Name] = JSONSchemaProperty{
-			Description: "Filters by " + field.Name + ": a value it equals, or its operators (" + strings.Join(field.Operators, ", ") + ").",
+			Description: "Filters by " + field.Described() + ": a value it equals, or its operators (" + strings.Join(field.Operators, ", ") + ").",
 			OneOf:       []JSONSchemaProperty{value, operators},
 		}
 	}

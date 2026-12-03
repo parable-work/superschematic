@@ -458,6 +458,7 @@ export interface FilterField {
   kind?: string;
   name: string;
   operators?: string[];
+  path?: string;
   typeRef?: TypeRef;
 }
 

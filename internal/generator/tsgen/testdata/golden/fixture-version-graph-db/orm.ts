@@ -88,6 +88,8 @@ export interface CoverFilter {
   allOf?: readonly CoverFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CoverFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CoverFilter;
 }
 
 /** The members findOne and findMany order rows of Cover by. */
@@ -239,6 +241,8 @@ export interface IngredientFilter {
   allOf?: readonly IngredientFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly IngredientFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: IngredientFilter;
 }
 
 /** The members findOne and findMany order rows of Ingredient by. */
@@ -388,6 +392,8 @@ export interface NoteFilter {
   allOf?: readonly NoteFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly NoteFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: NoteFilter;
 }
 
 /** The members findOne and findMany order rows of Note by. */
@@ -543,6 +549,8 @@ export interface PartFilter {
   allOf?: readonly PartFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly PartFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: PartFilter;
 }
 
 /** The members findOne and findMany order rows of Part by. */
@@ -671,6 +679,8 @@ export interface PartReleasedFilter {
   allOf?: readonly PartReleasedFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly PartReleasedFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: PartReleasedFilter;
 }
 
 /** The members findOne and findMany order rows of PartReleased by. */
@@ -807,6 +817,8 @@ export interface RecipeFilter {
   allOf?: readonly RecipeFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipeFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipeFilter;
 }
 
 /** The members findOne and findMany order rows of Recipe by. */
@@ -1003,6 +1015,8 @@ export interface RecipeCommitFilter {
   allOf?: readonly RecipeCommitFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipeCommitFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipeCommitFilter;
 }
 
 /** The members findOne and findMany order rows of RecipeCommit by. */
@@ -1176,6 +1190,8 @@ export interface RecipePatchFilter {
   allOf?: readonly RecipePatchFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipePatchFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipePatchFilter;
 }
 
 /** The members findOne and findMany order rows of RecipePatch by. */
@@ -1355,6 +1371,8 @@ export interface RecipeRefFilter {
   allOf?: readonly RecipeRefFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipeRefFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipeRefFilter;
 }
 
 /** The members findOne and findMany order rows of RecipeRef by. */
@@ -1540,6 +1558,8 @@ export interface RecipeReleaseFilter {
   allOf?: readonly RecipeReleaseFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipeReleaseFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipeReleaseFilter;
 }
 
 /** The members findOne and findMany order rows of RecipeRelease by. */
@@ -1681,6 +1701,8 @@ export interface RecipeSnapshotEntryFilter {
   allOf?: readonly RecipeSnapshotEntryFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RecipeSnapshotEntryFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RecipeSnapshotEntryFilter;
 }
 
 /** The members findOne and findMany order rows of RecipeSnapshotEntry by. */
@@ -1843,6 +1865,8 @@ export interface StepFilter {
   allOf?: readonly StepFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly StepFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: StepFilter;
 }
 
 /** The members findOne and findMany order rows of Step by. */
@@ -2042,6 +2066,8 @@ export interface TastingFilter {
   allOf?: readonly TastingFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly TastingFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: TastingFilter;
 }
 
 /** The members findOne and findMany order rows of Tasting by. */
@@ -2198,6 +2224,8 @@ export interface UtensilFilter {
   allOf?: readonly UtensilFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UtensilFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UtensilFilter;
 }
 
 /** The members findOne and findMany order rows of Utensil by. */

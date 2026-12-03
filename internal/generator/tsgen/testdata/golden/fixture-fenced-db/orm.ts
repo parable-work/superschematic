@@ -61,6 +61,8 @@ export interface CourierFilter {
   allOf?: readonly CourierFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CourierFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CourierFilter;
 }
 
 /** The members findOne and findMany order rows of Courier by. */
@@ -215,6 +217,8 @@ export interface DeliveryFilter {
   allOf?: readonly DeliveryFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly DeliveryFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: DeliveryFilter;
 }
 
 /** The members findOne and findMany order rows of Delivery by. */
@@ -359,6 +363,8 @@ export interface DepotFilter {
   allOf?: readonly DepotFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly DepotFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: DepotFilter;
 }
 
 /** The members findOne and findMany order rows of Depot by. */
@@ -498,6 +504,8 @@ export interface ParcelFilter {
   allOf?: readonly ParcelFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ParcelFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ParcelFilter;
 }
 
 /** The members findOne and findMany order rows of Parcel by. */

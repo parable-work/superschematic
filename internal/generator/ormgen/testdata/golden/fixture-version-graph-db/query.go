@@ -4138,6 +4138,11 @@ type CoverFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []CoverFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *CoverFilter
 }
 
 // CoverUpdate provides fields that can be updated
@@ -4531,6 +4536,19 @@ func (f *CoverFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		conditions = append(conditions, fmt.Sprintf(`cover.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -4598,6 +4616,11 @@ type IngredientFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []IngredientFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *IngredientFilter
 }
 
 // IngredientUpdate provides fields that can be updated
@@ -5080,6 +5103,19 @@ func (f *IngredientFilter) conditions(args *[]interface{}, paramOffset int) []st
 		conditions = append(conditions, fmt.Sprintf(`ingredient.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -5146,6 +5182,11 @@ type NoteFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []NoteFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *NoteFilter
 }
 
 // NoteUpdate provides fields that can be updated
@@ -5588,6 +5629,19 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		conditions = append(conditions, fmt.Sprintf(`note.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -5655,6 +5709,11 @@ type PartFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []PartFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *PartFilter
 }
 
 // PartUpdate provides fields that can be updated
@@ -6144,6 +6203,19 @@ func (f *PartFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		conditions = append(conditions, fmt.Sprintf(`part.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -6210,6 +6282,11 @@ type PartReleasedFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []PartReleasedFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *PartReleasedFilter
 }
 
 // PartReleasedFilterConditions are the filter's conditions for a query of
@@ -6594,6 +6671,19 @@ func (f *PartReleasedFilter) conditions(args *[]interface{}, paramOffset int) []
 		conditions = append(conditions, fmt.Sprintf(`part_released.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -6723,6 +6813,11 @@ type RecipeFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipeFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipeFilter
 }
 
 // RecipeUpdate provides fields that can be updated
@@ -7166,6 +7261,19 @@ func (f *RecipeFilter) conditions(args *[]interface{}, paramOffset int) []string
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -7288,6 +7396,11 @@ type RecipeCommitFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipeCommitFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipeCommitFilter
 }
 
 // RecipeCommitUpdate provides fields that can be updated
@@ -8029,6 +8142,19 @@ func (f *RecipeCommitFilter) conditions(args *[]interface{}, paramOffset int) []
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -8089,6 +8215,11 @@ type RecipePatchFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipePatchFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipePatchFilter
 }
 
 // RecipePatchUpdate provides fields that can be updated
@@ -8481,6 +8612,19 @@ func (f *RecipePatchFilter) conditions(args *[]interface{}, paramOffset int) []s
 		conditions = append(conditions, fmt.Sprintf(`recipe_patch.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -8624,6 +8768,11 @@ type RecipeRefFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipeRefFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipeRefFilter
 }
 
 // RecipeRefUpdate provides fields that can be updated
@@ -9508,6 +9657,19 @@ func (f *RecipeRefFilter) conditions(args *[]interface{}, paramOffset int) []str
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -9574,6 +9736,11 @@ type RecipeReleaseFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipeReleaseFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipeReleaseFilter
 }
 
 // RecipeReleaseUpdate provides fields that can be updated
@@ -10042,6 +10209,19 @@ func (f *RecipeReleaseFilter) conditions(args *[]interface{}, paramOffset int) [
 		conditions = append(conditions, fmt.Sprintf(`recipe_release.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -10101,6 +10281,11 @@ type RecipeSnapshotEntryFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []RecipeSnapshotEntryFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *RecipeSnapshotEntryFilter
 }
 
 // RecipeSnapshotEntryUpdate provides fields that can be updated
@@ -10446,6 +10631,19 @@ func (f *RecipeSnapshotEntryFilter) conditions(args *[]interface{}, paramOffset 
 		conditions = append(conditions, fmt.Sprintf(`recipe_snapshot_entry.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -10518,6 +10716,11 @@ type StepFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []StepFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *StepFilter
 }
 
 // StepUpdate provides fields that can be updated
@@ -11291,6 +11494,19 @@ func (f *StepFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		conditions = append(conditions, fmt.Sprintf(`step.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -11367,6 +11583,11 @@ type TastingFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []TastingFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *TastingFilter
 	// holdsHelpers keeps the rows whose helpers, a list of ids, holds it:
 	// a row rule's condition (#735), which TastingHoldingHelpers sets.
 	holdsHelpers *types.IdentityUUID
@@ -12348,6 +12569,19 @@ func (f *TastingFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		conditions = append(conditions, fmt.Sprintf(`tasting.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -12413,6 +12647,11 @@ type UtensilFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []UtensilFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *UtensilFilter
 }
 
 // UtensilUpdate provides fields that can be updated
@@ -12804,6 +13043,19 @@ func (f *UtensilFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			where = " WHERE " + strings.Join(through, " AND ")
 		}
 		conditions = append(conditions, fmt.Sprintf(`utensil.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)`, where))
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
 	}
 
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each

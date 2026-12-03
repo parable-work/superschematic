@@ -80,6 +80,9 @@ type typeInfo struct {
 	// list.
 	filterBy   []string
 	filterItem string
+	// filterPaths are FilterBy's third argument (#811), each a name and
+	// the path it filters a related row's field by, in their order.
+	filterPaths []ir.FilterField
 
 	// fileUpload is set by FileUpload<C> and fileDownload by
 	// FileDownload<C> (D81): the constraints of a field that is a file, and
@@ -668,14 +671,19 @@ func (w *walker) sortByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo, 
 }
 
 // filterByUsage is how FilterBy is written, for its errors.
-const filterByUsage = `FilterBy<Item, Fields> needs the item type and a tuple of its field names: FilterBy<IssueView, ["assigneeId", "priority"]>`
+const filterByUsage = `FilterBy<Item, Fields> needs the item type and a tuple of its field names: FilterBy<IssueView, ["assigneeId", "priority"]>, and optionally an object type of paths to related rows' fields: FilterBy<IssueView, ["status"], { teamKey: "team.key" }>`
 
-// filterByFromTypeArgs reads FilterBy<Item, Fields> (D106): Item names an
-// object type, the operation's item, and Fields is a tuple of string
-// literals, the item's fields by their JSON names. The loader holds the
-// fields to the item and fills each one's kind and operators.
+// filterPathsUsage is how FilterBy's paths are written, for its errors.
+const filterPathsUsage = `FilterBy's third argument is an object type of string literals, each a name a caller filters by and the path to a related row's field: { teamKey: "team.key"; commentBody: "comments.body" }`
+
+// filterByFromTypeArgs reads FilterBy<Item, Fields, Paths> (D106, #811):
+// Item names an object type, the operation's item, Fields is a tuple of
+// string literals, the item's fields by their JSON names, and Paths, when
+// written, an object type whose members each name a path to a related
+// row's field by a string literal. The loader holds the fields and the
+// paths to the item and fills each one's kind and operators.
 func (w *walker) filterByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo, *SchemaError) {
-	if len(args) != 2 {
+	if len(args) != 2 && len(args) != 3 {
 		return nil, errorAtNode(node, "%s", filterByUsage)
 	}
 	item, serr := w.resolveTypeNode(args[0])
@@ -705,9 +713,27 @@ func (w *walker) filterByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo
 		}
 		fields = append(fields, name)
 	}
+	var paths []ir.FilterField
+	if len(args) == 3 {
+		literal := args[2]
+		for literal.Kind == kindParenthesizedType {
+			literal = literal.AsParenthesizedTypeNode().Type
+		}
+		members, serr := w.fileConfigMembers(literal, filterPathsUsage)
+		if serr != nil {
+			return nil, serr
+		}
+		for _, member := range members {
+			path, ok := stringLiteralType(member.value)
+			if !ok || path == "" {
+				return nil, errorAtNode(member.node, "%s", filterPathsUsage)
+			}
+			paths = append(paths, ir.FilterField{Name: member.key, Path: path})
+		}
+	}
 	return &typeInfo{
 		ref: ir.TypeRef{Name: "string"}, isPrimitive: true, queryParam: true, nullable: true,
-		filterBy: fields, filterItem: item.ref.Name,
+		filterBy: fields, filterItem: item.ref.Name, filterPaths: paths,
 	}, nil
 }
 

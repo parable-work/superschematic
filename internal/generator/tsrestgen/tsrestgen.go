@@ -268,6 +268,10 @@ type TableRoute struct {
 	Body []string
 	// Search is a list's SearchQuery argument, by its query parameter.
 	Search string
+	// Paths are a list's filter's paths (#811), each the name the request
+	// filters by and the related row's field it names, in the filter's
+	// order.
+	Paths [][2]string
 	// By is the row rule (D108): the row's members that name who may
 	// reach it, and Override the permission whose holder reaches every
 	// row.
@@ -333,6 +337,13 @@ func (r *TableRoute) Literal() string {
 	}
 	if r.Search != "" {
 		fields = append(fields, "search: "+tsString(r.Search))
+	}
+	if len(r.Paths) > 0 {
+		entries := make([]string, len(r.Paths))
+		for i, path := range r.Paths {
+			entries[i] = path[0] + ": " + tsString(path[1])
+		}
+		fields = append(fields, "paths: { "+strings.Join(entries, ", ")+" }")
 	}
 	if len(r.Starts) > 0 {
 		fields = append(fields, "starts: "+tsStringList(r.Starts))
@@ -1747,6 +1758,13 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		Override:   op.OverridePermission,
 		Starts:     op.Starts,
 		Behaviors:  len(op.Behaviors) > 0,
+	}
+	if filter := ep.Operation.Filter; filter != nil {
+		for _, field := range filter.Fields {
+			if field != nil && field.Path != "" {
+				route.Paths = append(route.Paths, [2]string{field.Name, field.Path})
+			}
+		}
 	}
 	if len(op.Starts) > 0 && op.Kind != ir.TableOperationCreate {
 		return refuse("whose %s names the state a row starts in", op.Kind)

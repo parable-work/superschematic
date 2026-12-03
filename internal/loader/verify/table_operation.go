@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"sort"
@@ -666,50 +667,12 @@ func walkSubjectPath(file, owner, label string, db *tableDatabase, startModel *s
 	}
 	steps := strings.Split(path, ".")
 	last := steps[len(steps)-1]
-	at := startModel
-	source := startSource
-	for _, step := range steps[:len(steps)-1] {
-		next := ""
-		for _, rel := range at.ToOne {
-			if rel.Field == step {
-				next = rel.Target
-			}
-		}
-		if mode.allowToMany {
-			for _, rel := range at.ToMany {
-				if next == "" && rel.Name == step {
-					next = rel.Source
-				}
-			}
-		}
-		var known []string
-		for _, rel := range at.ToOne {
-			known = append(known, rel.Field)
-		}
-		if mode.allowToMany {
-			for _, rel := range at.ToMany {
-				known = append(known, rel.Name)
-			}
-		}
-		listed := "it has none"
-		if len(known) > 0 {
-			listed = strings.Join(known, ", ")
-		}
-		if next == "" {
-			if mode.allowToMany {
-				r.errorf(file, "%s: %s names the path %s, whose step %s is no relation of %s; a path steps through the to-one and one-to-many relations each table declares (%s)", owner, label, path, step, at.Type, listed)
-			} else {
-				r.errorf(file, "%s: %s names the path %s, whose step %s is no to-one relation of %s; a path steps through the to-one relations each table declares (%s)", owner, label, path, step, at.Type, listed)
-			}
-			return
-		}
-		model := db.tables[next]
-		if model == nil {
-			r.errorf(file, "%s: %s names the path %s, whose step %s reaches %s, which is no table of %s", owner, label, path, step, next, db.name)
-			return
-		}
-		at, source = model, db.schema.Types[next]
+	end, problem := stepRelations(db, startModel, startSource, steps[:len(steps)-1], mode.allowToMany)
+	if problem != "" {
+		r.errorf(file, "%s: %s names the path %s, %s", owner, label, path, problem)
+		return
 	}
+	at, source := end.model, end.source
 	view := &tableView{source: source, model: at}
 	c := view.subjectColumn(last, mode.allowRelationField)
 	switch {
@@ -720,6 +683,66 @@ func walkSubjectPath(file, owner, label string, db *tableDatabase, startModel *s
 	case source == nil || !subjectMember(source, c):
 		r.errorf(file, "%s: %s names the path %s, which ends at %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy", owner, label, path, last)
 	}
+}
+
+// relationPathEnd is where a path's steps through relations lead (D156,
+// #811): the table the last step reaches, its type, and whether a row may
+// reach none of its rows, through a one-to-many relation or a to-one one
+// that may find no row.
+type relationPathEnd struct {
+	model    *sqlutil.TableModel
+	source   *ir.TypeDef
+	optional bool
+}
+
+// stepRelations walks steps, each a relation of the table the step before
+// reached, from start: a to-one relation by its field, and with
+// allowToMany a one-to-many one by its name. The problem, worded to follow
+// "names the path p, ", is the first step that is no relation or reaches
+// no table.
+func stepRelations(db *tableDatabase, start *sqlutil.TableModel, startSource *ir.TypeDef, steps []string, allowToMany bool) (relationPathEnd, string) {
+	end := relationPathEnd{model: start, source: startSource}
+	for _, step := range steps {
+		at := end.model
+		next, optional := "", false
+		for _, rel := range at.ToOne {
+			if rel.Field == step {
+				next, optional = rel.Target, rel.Optional
+			}
+		}
+		if allowToMany {
+			for _, rel := range at.ToMany {
+				if next == "" && rel.Name == step {
+					next, optional = rel.Source, true
+				}
+			}
+		}
+		if next == "" {
+			var known []string
+			for _, rel := range at.ToOne {
+				known = append(known, rel.Field)
+			}
+			if allowToMany {
+				for _, rel := range at.ToMany {
+					known = append(known, rel.Name)
+				}
+			}
+			listed := "it has none"
+			if len(known) > 0 {
+				listed = strings.Join(known, ", ")
+			}
+			if allowToMany {
+				return end, fmt.Sprintf("whose step %s is no relation of %s; a path steps through the to-one and one-to-many relations each table declares (%s)", step, at.Type, listed)
+			}
+			return end, fmt.Sprintf("whose step %s is no to-one relation of %s; a path steps through the to-one relations each table declares (%s)", step, at.Type, listed)
+		}
+		model := db.tables[next]
+		if model == nil {
+			return end, fmt.Sprintf("whose step %s reaches %s, which is no table of %s", step, next, db.name)
+		}
+		end = relationPathEnd{model: model, source: db.schema.Types[next], optional: end.optional || optional}
+	}
+	return end, ""
 }
 
 // viewMember is the name a view holds a column under: its field, or a

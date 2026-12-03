@@ -570,14 +570,24 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 	}
 
 	if op.Filter != nil {
-		// FilterBy names the item the operation lists and the fields a
-		// caller may filter by (D106); the loader fills the rest.
-		fields := make([]string, len(op.Filter.Fields))
-		for i, field := range op.Filter.Fields {
-			fields[i] = quote(field.Name)
+		// FilterBy names the item the operation lists, the fields a
+		// caller may filter by (D106) and the paths to related rows'
+		// fields, by name (#811); the loader fills the rest.
+		fields := []string{}
+		var paths []string
+		for _, field := range op.Filter.Fields {
+			if field.Path != "" {
+				paths = append(paths, e.ident(field.Name, "filter path")+": "+quote(field.Path))
+				continue
+			}
+			fields = append(fields, quote(field.Name))
 		}
 		item := e.renderTypeName(op.TypeRef.Name, owner)
-		params = append(params, fmt.Sprintf("%s: %s<%s, [%s]>", e.ident(op.Filter.Argument, "argument"), e.use("FilterBy"), item, strings.Join(fields, ", ")))
+		typeArgs := fmt.Sprintf("%s, [%s]", item, strings.Join(fields, ", "))
+		if len(paths) > 0 {
+			typeArgs += ", { " + strings.Join(paths, "; ") + " }"
+		}
+		params = append(params, fmt.Sprintf("%s: %s<%s>", e.ident(op.Filter.Argument, "argument"), e.use("FilterBy"), typeArgs))
 	}
 
 	returnExpr := e.operationReturnExpr(op, owner)

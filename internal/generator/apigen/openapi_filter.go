@@ -63,8 +63,8 @@ func filterOpenAPIParameter(filter *FilterInfo, scalarExamples, scalarDescriptio
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties":           operators,
-			"description": fmt.Sprintf("Filters by %[2]s: `%[1]s[%[2]s]=value` is equality, and `%[1]s[%[2]s][operator]=value` names one of %[3]s.",
-				ir.FilterParam, field.Name, strings.Join(field.Operators, ", ")),
+			"description": fmt.Sprintf("Filters by %[4]s: `%[1]s[%[2]s]=value` is equality, and `%[1]s[%[2]s][operator]=value` names one of %[3]s.",
+				ir.FilterParam, field.Name, strings.Join(field.Operators, ", "), field.Described()),
 		}
 	}
 	return map[string]interface{}{

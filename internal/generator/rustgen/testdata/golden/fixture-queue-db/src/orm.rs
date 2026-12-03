@@ -218,6 +218,8 @@ pub struct OrderFilter {
     pub all_of: Vec<OrderFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OrderFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OrderFilter>>,
 }
 
 impl Serialize for OrderFilter {
@@ -242,6 +244,9 @@ impl Serialize for OrderFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OrderFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -257,6 +262,9 @@ impl Serialize for OrderFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -522,6 +530,8 @@ pub struct OrderLineFilter {
     pub all_of: Vec<OrderLineFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<OrderLineFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<OrderLineFilter>>,
 }
 
 impl Serialize for OrderLineFilter {
@@ -558,6 +568,9 @@ impl Serialize for OrderLineFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("OrderLineFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -585,6 +598,9 @@ impl Serialize for OrderLineFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }
@@ -765,6 +781,8 @@ pub struct ProductFilter {
     pub all_of: Vec<ProductFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
     pub any_of: Vec<ProductFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<ProductFilter>>,
 }
 
 impl Serialize for ProductFilter {
@@ -789,6 +807,9 @@ impl Serialize for ProductFilter {
         if !self.any_of.is_empty() {
             len += 1;
         }
+        if self.not.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("ProductFilter", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -804,6 +825,9 @@ impl Serialize for ProductFilter {
         }
         if !self.any_of.is_empty() {
             state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
         }
         state.end()
     }

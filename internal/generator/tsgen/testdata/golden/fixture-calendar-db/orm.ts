@@ -111,6 +111,8 @@ export interface BookingFilter {
   allOf?: readonly BookingFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly BookingFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: BookingFilter;
 }
 
 /** The members findOne and findMany order rows of Booking by. */
@@ -287,6 +289,8 @@ export interface DeskFilter {
   allOf?: readonly DeskFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly DeskFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: DeskFilter;
 }
 
 /** The members findOne and findMany order rows of Desk by. */

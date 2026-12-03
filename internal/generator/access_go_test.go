@@ -484,6 +484,29 @@ func TestAccess(t *testing.T) {
 		}
 	})
 
+	t.Run("a filter's path reaches only the related rows the caller sees", func(t *testing.T) {
+		// Another sees a document of the private folder, and no folder of
+		// it, so no filter by the folder's name tells them it is there
+		// (#811).
+		open := as(owner).ok(http.MethodPost, "/documents", map[string]any{"folderId": mine["id"], "title": "Open in Mine", "audience": "everyone"})
+		equal(t, "the owner's documents of Mine", texts(as(owner).items("/documents?filter[folderName]=Mine"), "title"), []string{"Open in Mine", "Secret plan"})
+		if !slices.Contains(texts(as(other).items("/documents"), "title"), "Open in Mine") {
+			t.Error("another user does not list the open document of the private folder")
+		}
+		equal(t, "another's documents of Mine", texts(as(other).items("/documents?filter[folderName]=Mine"), "title"), []string{})
+		equal(t, "another's documents of a folder like Mine", texts(as(other).items("/documents?filter[folderName][contains]=MIN"), "title"), []string{})
+		equal(t, "another's documents of a folder", texts(as(other).items("/documents?filter[folderName][isNull]=false"), "title"), []string{})
+		if !slices.Contains(texts(as(other).items("/documents?filter[folderName][ne]=Mine"), "title"), "Open in Mine") {
+			t.Error("another user's documents of no folder named Mine leave out the one whose folder they do not see")
+		}
+		if !slices.Contains(texts(as(other).items("/documents?filter[folderName][isNull]=true"), "title"), "Open in Mine") {
+			t.Error("another user's documents of no folder leave out the one whose folder they do not see")
+		}
+		if err := db.GetDocumentRepository().DeleteOne(ctx, id(t, open["id"].(string))); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("the reads, counts and writes of the repositories keep to the caller", func(t *testing.T) {
 		documents := db.GetDocumentRepository()
 		secretID := id(t, secret["id"].(string))

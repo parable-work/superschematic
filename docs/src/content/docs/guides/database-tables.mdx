@@ -276,6 +276,23 @@ takes a filter takes both, in Go (`AllOf []LineItemFilter`) and in
 TypeScript: a find, a page, `updateMany`, `deleteMany` and `nearest`'s
 filter, and a projection's reads ([Read a projection](/superschematic/reference/projections/#read-a-projection)).
 
+`Not` (`not`) keeps the rows its filter does not find, beside the filter's
+other members (#811): each row the filter's conditions do not all hold
+on, one on which they compare a null among them. Through a relation it is
+"no related row matches", the complement of the relation's filter, so a
+row whose relation is null, or that has no related rows, is among them:
+
+```ts
+// The issues no comment of which mentions a crash, those with no comment among them.
+const filter = { not: { comments: { body: { ilike: 'crash' } } } };
+```
+
+A `not` of a filter with no member keeps no row. A table's filter takes
+it in Go (`Not *IssueFilter`), TypeScript and Rust (`not: Option<Box<IssueFilter>>`),
+on Postgres and SQLite; it is how a list the build serves answers `ne`,
+`notIn` and `isNull=true` of a
+[filter through a relation](/superschematic/guides/api-routes/#filters-through-relations).
+
 ## One-to-many
 
 `HasMany<T>` on the parent is the other side of a `Relation` on the child.

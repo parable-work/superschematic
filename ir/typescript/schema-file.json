@@ -5397,6 +5397,10 @@
           },
           "type": "array"
         },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
         "typeRef": {
           "$ref": "#/$defs/TypeRef"
         }

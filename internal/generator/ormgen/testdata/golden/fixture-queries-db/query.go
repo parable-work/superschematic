@@ -1302,6 +1302,11 @@ type AccountFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []AccountFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *AccountFilter
 }
 
 // AccountUpdate provides fields that can be updated
@@ -1459,6 +1464,19 @@ func (f *AccountFilter) conditions(args *[]interface{}, paramOffset int) []strin
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1531,6 +1549,11 @@ type CategoryFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []CategoryFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *CategoryFilter
 }
 
 // CategoryUpdate provides fields that can be updated
@@ -1918,6 +1941,19 @@ func (f *CategoryFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1988,6 +2024,11 @@ type LineItemFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []LineItemFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *LineItemFilter
 }
 
 // LineItemUpdate provides fields that can be updated
@@ -2435,6 +2476,19 @@ func (f *LineItemFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		conditions = append(conditions, fmt.Sprintf(`line_item.transfer_group_id IN (SELECT transfer_group.id FROM transfer_group%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -2492,6 +2546,11 @@ type TransferGroupFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []TransferGroupFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *TransferGroupFilter
 }
 
 // TransferGroupUpdate provides fields that can be updated
@@ -2655,6 +2714,19 @@ func (f *TransferGroupFilter) conditions(args *[]interface{}, paramOffset int) [
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (%s)`, probe))
 		} else {
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (%s)`, probe))
+		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
 		}
 	}
 

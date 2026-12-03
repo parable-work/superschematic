@@ -1027,6 +1027,11 @@ type OrderFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []OrderFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *OrderFilter
 }
 
 // OrderUpdate provides fields that can be updated
@@ -1207,6 +1212,19 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		}
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1270,6 +1288,11 @@ type OrderLineFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []OrderLineFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *OrderLineFilter
 }
 
 // OrderLineUpdate provides fields that can be updated
@@ -1598,6 +1621,19 @@ func (f *OrderLineFilter) conditions(args *[]interface{}, paramOffset int) []str
 		conditions = append(conditions, fmt.Sprintf(`order_line.product_id IN (SELECT product.id FROM product%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1655,6 +1691,11 @@ type ProductFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []ProductFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *ProductFilter
 }
 
 // ProductUpdate provides fields that can be updated
@@ -1809,6 +1850,19 @@ func (f *ProductFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (%s)`, probe))
 		} else {
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (%s)`, probe))
+		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
 		}
 	}
 

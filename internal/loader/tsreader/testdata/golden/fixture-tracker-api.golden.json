@@ -1053,7 +1053,7 @@
       "operations": [
         {
           "name": "listIssues",
-          "comment": "A team's issues, newest first unless the caller sorts them, searched\nby their text and filtered by their fields. An issue with no due date\nor no estimate comes last in a sort by either, in either direction.",
+          "comment": "A team's issues, newest first unless the caller sorts them, searched\nby their text and filtered by their fields and by their related rows'\n(#811): their team's key, their assignee's name and their comments'\nbodies. An issue with no due date or no estimate comes last in a sort\nby either, in either direction.",
           "typeRef": {
             "name": "IssueView",
             "isArray": true
@@ -1118,6 +1118,18 @@
               },
               {
                 "name": "createdBy"
+              },
+              {
+                "name": "teamKey",
+                "path": "team.key"
+              },
+              {
+                "name": "assigneeName",
+                "path": "assignee.name"
+              },
+              {
+                "name": "commentBody",
+                "path": "comments.body"
               }
             ]
           },

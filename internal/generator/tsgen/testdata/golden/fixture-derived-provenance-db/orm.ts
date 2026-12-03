@@ -99,6 +99,8 @@ export interface ArticleFilter {
   allOf?: readonly ArticleFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ArticleFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ArticleFilter;
 }
 
 /** The members findOne and findMany order rows of Article by. */
@@ -301,6 +303,8 @@ export interface TicketFilter {
   allOf?: readonly TicketFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly TicketFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: TicketFilter;
 }
 
 /** The members findOne and findMany order rows of Ticket by. */

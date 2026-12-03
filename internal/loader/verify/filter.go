@@ -23,27 +23,35 @@ import (
 //     deletedBy, which no row a list holds has a value in, so a list
 //     filters by nothing its view does not show. createdBy and updatedBy
 //     filter as any id does, and createdAt and updatedAt as any time
-//     (D110).
+//     (D110);
+//   - a path (#811), FilterBy's third argument, is a name a member can
+//     have and a row rule's path from the table of the item, a @source
+//     view of a table of the API's database, to a field of a related row
+//     that holds one value a filter can compare (filterPathField). Its
+//     kind and its type are that field's, and it takes isNull when a row
+//     may reach no value through it.
 //
 // Each field's Kind, Operators and TypeRef are then the item's field's
 // (ir.FilterOperators); a data form that writes another kind, other
 // operators or another type is refused. An item the loader did not read cannot be held to,
 // and is an error: a filter's kinds are what every generator reads.
 func checkFilters(schema *ir.Schema, in Input, r *Result) {
+	paths := &filterPaths{}
 	for _, set := range schema.OperationSets {
 		if set == nil {
 			continue
 		}
 		for _, op := range set.Operations {
 			if op != nil && op.Filter != nil {
-				checkFilter(schema, in, set.Name+"."+op.Name, op, r)
+				checkFilter(schema, in, paths, set.Name+"."+op.Name, op, r)
 			}
 		}
 	}
 }
 
-// checkFilter is checkFilters for one operation; owner is Set.operation.
-func checkFilter(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *Result) {
+// checkFilter is checkFilters for one operation; owner is Set.operation,
+// and paths the API's database its filter's paths step through (#811).
+func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, op *ir.FieldDef, r *Result) {
 	filter := op.Filter
 	name := filter.Argument
 	if name == "" {
@@ -99,6 +107,15 @@ func checkFilter(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *
 			continue
 		}
 		seen[field.Name] = true
+		if field.Path != "" {
+			kind, operators, ref, problem := filterPathField(schema, in, paths, item, field)
+			if problem != "" {
+				r.errorf("", "%s: filter argument %s names %s, %s", owner, name, field.Name, problem)
+				continue
+			}
+			fillFilterField(r, owner, name, field, kind, operators, ref, "the path "+field.Path)
+			continue
+		}
 		declared := ownField(item, field.Name)
 		if declared == nil {
 			r.errorf("", "%s: filter argument %s names %s, which %s does not declare", owner, name, field.Name, item.Name)
@@ -109,23 +126,30 @@ func checkFilter(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *
 			r.errorf("", "%s: filter argument %s names %s.%s, %s", owner, name, item.Name, declared.Name, problem)
 			continue
 		}
-		operators := ir.FilterOperators(kind, !declared.Required)
-		if field.Kind != "" && field.Kind != kind {
-			r.errorf("", "%s: filter argument %s gives %s the kind %s, and %s.%s is %s; leave the kind out, the loader fills it", owner, name, field.Name, field.Kind, item.Name, declared.Name, kind)
-			continue
-		}
-		if field.Operators != nil && !slices.Equal(field.Operators, operators) {
-			r.errorf("", "%s: filter argument %s gives %s the operators %s, and a field of kind %s takes %s; leave them out, the loader fills them", owner, name, field.Name, strings.Join(field.Operators, ", "), kind, strings.Join(operators, ", "))
-			continue
-		}
-		if field.TypeRef != nil && *field.TypeRef != (ir.TypeRef{Name: declared.TypeRef.Name}) {
-			r.errorf("", "%s: filter argument %s gives %s the type %s, and %s.%s holds %s; leave the type out, the loader fills it", owner, name, field.Name, typeLabel(*field.TypeRef), item.Name, declared.Name, declared.TypeRef.Name)
-			continue
-		}
-		field.Kind = kind
-		field.Operators = operators
-		field.TypeRef = &ir.TypeRef{Name: declared.TypeRef.Name}
+		fillFilterField(r, owner, name, field, kind, ir.FilterOperators(kind, !declared.Required), ir.TypeRef{Name: declared.TypeRef.Name}, item.Name+"."+declared.Name)
 	}
+}
+
+// fillFilterField fills a filter's field with the kind, the operators and
+// the type the loader found for it, of the field from names, Item.field or
+// a path; a data form that wrote others is refused.
+func fillFilterField(r *Result, owner, name string, field *ir.FilterField, kind string, operators []string, ref ir.TypeRef, from string) bool {
+	if field.Kind != "" && field.Kind != kind {
+		r.errorf("", "%s: filter argument %s gives %s the kind %s, and %s is %s; leave the kind out, the loader fills it", owner, name, field.Name, field.Kind, from, kind)
+		return false
+	}
+	if field.Operators != nil && !slices.Equal(field.Operators, operators) {
+		r.errorf("", "%s: filter argument %s gives %s the operators %s, and a field of kind %s takes %s; leave them out, the loader fills them", owner, name, field.Name, strings.Join(field.Operators, ", "), kind, strings.Join(operators, ", "))
+		return false
+	}
+	if field.TypeRef != nil && *field.TypeRef != ref {
+		r.errorf("", "%s: filter argument %s gives %s the type %s, and %s holds %s; leave the type out, the loader fills it", owner, name, field.Name, typeLabel(*field.TypeRef), from, ref.Name)
+		return false
+	}
+	field.Kind = kind
+	field.Operators = operators
+	field.TypeRef = &ref
+	return true
 }
 
 // FilterFieldKind is the kind of filter a field of item takes (D106), one

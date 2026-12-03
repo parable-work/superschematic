@@ -1371,8 +1371,11 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 // filter into the repository's: each operator the request sent as the
 // repository's of the same name, ne and notIn among them (D112), contains
 // as its ilike of the value with its \, % and _ escaped. A member the path's parent holds too, parent,
-// is ANDed with it.
+// is ANDed with it. A member of a path (#811) is pathMember's.
 func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterFieldInfo, parent bool) ([]string, error) {
+	if field.Path != "" {
+		return b.pathMember(owner, view, field)
+	}
 	column := view.column(field.Name)
 	if column == nil {
 		return nil, fmt.Errorf("apigen: operation %s: its filter names %s, which no column of %s holds (D106)", owner, field.Name, view.model.Type)
@@ -1381,6 +1384,143 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 	if column.Relation != "" {
 		target += "ID"
 	}
+	filterType, convert, err := b.filterOf(owner, view, field, column)
+	if err != nil {
+		return nil, err
+	}
+	members, err := b.filterOperators(owner, view, field, column, field.Operators, convert)
+	if err != nil {
+		return nil, err
+	}
+	condition := "&orm." + filterType + "{" + strings.Join(members, ", ") + "}"
+	set := "where." + target + " = " + condition
+	if parent {
+		// The path's parent holds the member already: the request's
+		// filter on it holds beside it, not in its place.
+		set = "where.AllOf = append(where.AllOf, orm." + view.model.Type + "Filter{" + target + ": " + condition + "})"
+	}
+	return []string{"if filter := filters." + field.GoName + "; filter != nil {", set, "}"}, nil
+}
+
+// pathMember are the statements of one member of the request's filter
+// that names a path (#811), each a condition of where's AllOf through the
+// relations the path steps through, which the repository holds to the
+// related rows the caller sees: eq, in, gt, gte, lt, lte and contains on
+// one related row together; ne and notIn as the Not of eq and in, so an
+// item no related row matches, one with none among them, is kept; isNull
+// false the items some related row holds a value on, and true the Not of
+// those.
+func (b *tableBuilder) pathMember(owner string, view *tableView, field FilterFieldInfo) ([]string, error) {
+	steps := strings.Split(field.Path, ".")
+	last := steps[len(steps)-1]
+	steps = steps[:len(steps)-1]
+	suffix := b.output.Naming.Go.ORMRelationFilterSuffix
+	at := b.tables[view.model.Type]
+	var opens []string
+	for _, step := range steps {
+		if at == nil {
+			return nil, fmt.Errorf("apigen: operation %s: its filter %s names the path %s, which steps through a table with no repository; the loader checks every step (#811)", owner, field.Name, field.Path)
+		}
+		next := ""
+		for _, rel := range at.ToOne {
+			if rel.Field == step {
+				next = rel.Target
+			}
+		}
+		if next == "" {
+			for _, rel := range at.ToMany {
+				if rel.Name == step {
+					next = rel.Source
+				}
+			}
+		}
+		if next == "" || b.tables[next] == nil {
+			return nil, fmt.Errorf("apigen: operation %s: its filter %s names the path %s, whose step %s is no relation of %s; the loader checks every step (#811)", owner, field.Name, field.Path, step, at.Type)
+		}
+		opens = append(opens, codegen.ToPascalCase(step)+suffix+": &orm."+next+"Filter{")
+		at = b.tables[next]
+	}
+	end := &tableView{model: at}
+	column := end.column(last)
+	if column == nil || len(opens) == 0 {
+		return nil, fmt.Errorf("apigen: operation %s: its filter %s names the path %s, which ends at %s, no column of %s; the loader checks every step (#811)", owner, field.Name, field.Path, last, at.Type)
+	}
+	target := codegen.ToPascalCase(column.Field)
+	if column.Relation != "" {
+		target += "ID"
+	}
+	filterType, convert, err := b.filterOf(owner, end, field, column)
+	if err != nil {
+		return nil, err
+	}
+	through := func(condition string) string {
+		return "orm." + view.model.Type + "Filter{" + strings.Join(opens, "") + condition + strings.Repeat("}", len(opens)) + "}"
+	}
+	lines := []string{"if filter := filters." + field.GoName + "; filter != nil {"}
+	var some, present []string
+	for _, op := range field.Operators {
+		switch op {
+		case ir.FilterOpEq, ir.FilterOpGt, ir.FilterOpGte, ir.FilterOpLt, ir.FilterOpLte, ir.FilterOpContains:
+			some = append(some, op)
+			name := codegen.ToPascalCase(op)
+			present = append(present, "filter."+name+" != nil")
+		case ir.FilterOpIn:
+			some = append(some, op)
+			present = append(present, "len(filter.In) > 0")
+		}
+	}
+	if len(some) > 0 {
+		members, err := b.filterOperators(owner, end, field, column, some, convert)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines,
+			"if "+strings.Join(present, " || ")+" {",
+			"where.AllOf = append(where.AllOf, "+through(target+": &orm."+filterType+"{"+strings.Join(members, ", ")+"}")+")",
+			"}")
+	}
+	for _, negated := range [][2]string{{ir.FilterOpNe, ir.FilterOpEq}, {ir.FilterOpNotIn, ir.FilterOpIn}} {
+		if !field.Takes(negated[0]) {
+			continue
+		}
+		members, err := b.filterOperators(owner, end, field, column, []string{negated[1]}, convert)
+		if err != nil {
+			return nil, err
+		}
+		member := strings.Replace(members[0], "filter."+codegen.ToPascalCase(negated[1]), "filter."+codegen.ToPascalCase(negated[0]), 1)
+		check := "filter." + codegen.ToPascalCase(negated[0]) + " != nil"
+		if negated[0] == ir.FilterOpNotIn {
+			check = "len(filter.NotIn) > 0"
+		}
+		lines = append(lines,
+			"if "+check+" {",
+			"where.AllOf = append(where.AllOf, orm."+view.model.Type+"Filter{Not: &"+through(target+": &orm."+filterType+"{"+member+"}")+"})",
+			"}")
+	}
+	if field.Takes(ir.FilterOpIsNull) {
+		lines = append(lines, "if filter.IsNull != nil {")
+		if column.Required {
+			lines = append(lines, "held := "+through(""))
+		} else {
+			if _, err := b.filterOperators(owner, end, field, column, []string{ir.FilterOpIsNull}, convert); err != nil {
+				return nil, err
+			}
+			lines = append(lines, "present := false", "held := "+through(target+": &orm."+filterType+"{IsNull: &present}"))
+		}
+		lines = append(lines,
+			"if *filter.IsNull {",
+			"where.AllOf = append(where.AllOf, orm."+view.model.Type+"Filter{Not: &held})",
+			"} else {",
+			"where.AllOf = append(where.AllOf, held)",
+			"}",
+			"}")
+	}
+	return append(lines, "}"), nil
+}
+
+// filterOf is the Go repositories' filter type of a column a filter's
+// field compares, and how a value of the field converts to the type's.
+func (b *tableBuilder) filterOf(owner string, view *tableView, field FilterFieldInfo, column *sqlutil.ColumnModel) (string, func(string, bool) string, error) {
 	goType := field.Value.GoType
 	text := func(expr string, list bool) string {
 		b.info.UsesTexts = true
@@ -1396,12 +1536,12 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 	case sqlutil.FilterUUID:
 		filterType = "UUIDFilter"
 		if !field.Value.IsUUID {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 	case sqlutil.FilterString:
 		filterType, convert = "StringFilter", text
 		if field.Value.IsInt || field.Value.IsFloat || field.Value.IsBool || field.Value.IsUUID || field.Value.IsDateTime {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 	case sqlutil.FilterDate:
 		filterType, convert = "DateFilter", text
@@ -1410,22 +1550,22 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 	case sqlutil.FilterInt:
 		filterType = "Int64Filter"
 		if goType != "int64" {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 	case sqlutil.FilterFloat:
 		filterType = "FloatFilter"
 		if goType != "float64" {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 	case sqlutil.FilterBool:
 		filterType = "BoolFilter"
 		if goType != "bool" {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 	case sqlutil.FilterDateTime:
 		filterType = "DateTimeFilter"
 		if goType != "types.TemporalDateTime" {
-			return nil, b.unfiltered(owner, view, field, column)
+			return "", nil, b.unfiltered(owner, view, field, column)
 		}
 		b.info.UsesTime = true
 		convert = func(expr string, list bool) string {
@@ -1435,14 +1575,20 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 			return "tableTime(" + expr + ")"
 		}
 	default:
-		return nil, b.unfiltered(owner, view, field, column)
+		return "", nil, b.unfiltered(owner, view, field, column)
 	}
+	return filterType, convert, nil
+}
+
+// filterOperators are the members of the repository's filter that carry
+// operators of the request's filter, each its operator of the same name.
+func (b *tableBuilder) filterOperators(owner string, view *tableView, field FilterFieldInfo, column *sqlutil.ColumnModel, operators []string, convert func(string, bool) string) ([]string, error) {
 	held := map[string]bool{}
 	for _, op := range sqlutil.FilterOps(column.Filter) {
 		held[op] = true
 	}
 	var members []string
-	for _, op := range field.Operators {
+	for _, op := range operators {
 		switch op {
 		case ir.FilterOpEq, ir.FilterOpNe, ir.FilterOpGt, ir.FilterOpGte, ir.FilterOpLt, ir.FilterOpLte:
 			if !held[op] {
@@ -1457,7 +1603,7 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 			name := codegen.ToPascalCase(op)
 			members = append(members, name+": "+convert("filter."+name, true))
 		case ir.FilterOpContains:
-			if !held[sqlutil.FilterILike] || goType != "string" {
+			if !held[sqlutil.FilterILike] || column.Filter != sqlutil.FilterString {
 				return nil, b.unfiltered(owner, view, field, column)
 			}
 			b.info.UsesContains = true
@@ -1471,14 +1617,7 @@ func (b *tableBuilder) filterMember(owner string, view *tableView, field FilterF
 			return nil, b.unfiltered(owner, view, field, column)
 		}
 	}
-	condition := "&orm." + filterType + "{" + strings.Join(members, ", ") + "}"
-	set := "where." + target + " = " + condition
-	if parent {
-		// The path's parent holds the member already: the request's
-		// filter on it holds beside it, not in its place.
-		set = "where.AllOf = append(where.AllOf, orm." + view.model.Type + "Filter{" + target + ": " + condition + "})"
-	}
-	return []string{"if filter := filters." + field.GoName + "; filter != nil {", set, "}"}, nil
+	return members, nil
 }
 
 // unfiltered is the error of a filter's field the Go repositories keep no

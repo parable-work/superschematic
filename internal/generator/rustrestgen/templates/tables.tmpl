@@ -16,7 +16,7 @@ use crate::database_types;
 {{ .TablesInterfacesUse }}
 use crate::runtime::orm::routes::{ {{- if .TablesReadInput }}input_of, {{ end }}TableOperation, TableRequest};
 {{- if .TablesFilter }}
-use crate::runtime::orm::{Equals, Ordered, Text};
+use crate::runtime::orm::{{ if eq (len .TableFilterShapes) 1 }}{{ index .TableFilterShapes 0 }}{{ else }}{ {{- join .TableFilterShapes ", " -}} }{{ end }};
 {{- end }}
 {{- if .TablesListPages }}
 use crate::runtime::page::Page;

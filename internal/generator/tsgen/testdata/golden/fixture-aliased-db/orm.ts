@@ -98,6 +98,8 @@ export interface CompanyFilter {
   allOf?: readonly CompanyFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CompanyFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CompanyFilter;
 }
 
 /** The members findOne and findMany order rows of Company by. */
@@ -274,6 +276,8 @@ export interface ContactFilter {
   allOf?: readonly ContactFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ContactFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ContactFilter;
 }
 
 /** The members findOne and findMany order rows of Contact by. */
@@ -390,6 +394,8 @@ export interface TagFilter {
   allOf?: readonly TagFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly TagFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: TagFilter;
 }
 
 /** The members findOne and findMany order rows of Tag by. */

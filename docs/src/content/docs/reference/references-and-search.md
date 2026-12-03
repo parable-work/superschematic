@@ -283,7 +283,9 @@ control for each order line's product is a search picker
 
 A list narrows by its items' fields with a `FilterBy` argument, beside
 its search or without one
-([Filters](/superschematic/guides/api-routes/#filters)).
+([Filters](/superschematic/guides/api-routes/#filters)), and a list of
+a `@source` view by its related rows' fields too
+([Filters through relations](/superschematic/guides/api-routes/#filters-through-relations)).
 
 A search keeps the items whose searchable text contains each of its words,
 case-insensitively, and does not rank them; a ranked search across tables

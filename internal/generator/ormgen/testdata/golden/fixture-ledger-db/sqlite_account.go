@@ -414,6 +414,16 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 			conditions = append(conditions, fmt.Sprintf(`account.search_text LIKE ?%d ESCAPE '\'`, len(*args)))
 		}
 	}
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		inner := f.Not.sqliteConditions(args)
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
 		conditions = append(conditions, f.AllOf[i].sqliteConditions(args)...)

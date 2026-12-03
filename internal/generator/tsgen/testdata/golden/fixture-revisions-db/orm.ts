@@ -83,6 +83,8 @@ export interface NoteFilter {
   allOf?: readonly NoteFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly NoteFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: NoteFilter;
 }
 
 /** The members findOne and findMany order rows of Note by. */
@@ -316,6 +318,8 @@ export interface PolicyFilter {
   allOf?: readonly PolicyFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly PolicyFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: PolicyFilter;
 }
 
 /** The members findOne and findMany order rows of Policy by. */

@@ -866,6 +866,11 @@ type NoteFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []NoteFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *NoteFilter
 	// holdsAudienceNamed keeps the rows whose audienceNamed, a list of ids, holds it:
 	// a row rule's condition (#735), which NoteHoldingAudienceNamed sets.
 	holdsAudienceNamed *types.IdentityUUID
@@ -1358,6 +1363,20 @@ func (f *NoteFilter) conditions(args *[]interface{}, paramOffset int) []string {
 		*args = append(*args, f.holdsEffectiveAudience.ToUUID())
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		f.Not.scope = f.scope
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1411,6 +1430,11 @@ type TicketFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []TicketFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *TicketFilter
 	// scope holds each table a condition through a relation reads to the
 	// caller of the operation that reads it (D156, D180); nil outside one.
 	scope accessScope
@@ -1615,6 +1639,20 @@ func (f *TicketFilter) conditions(args *[]interface{}, paramOffset int) []string
 			} else {
 				conditions = append(conditions, `ticket._version IS NOT NULL`)
 			}
+		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		f.Not.scope = f.scope
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
 		}
 	}
 

@@ -1,6 +1,9 @@
 package ir
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // A list's filters (D106). An operation takes them as one argument,
 // FilterBy<Item, Fields> from @superschematic/api:
@@ -16,6 +19,18 @@ import "slices"
 // an operator, whatever the argument is called; members are ANDed. ne and
 // notIn negate eq and in (D112): each keeps the items the other leaves
 // out, an item whose field is null among them.
+//
+// A third argument names fields of related rows (#811), each under a name
+// of its own, by a path through the table's relations:
+//
+//	listIssues(filter: FilterBy<IssueView, ["status"], { teamKey: "team.key" }>): IssueView[]
+//
+// Only a list of a @source view takes one, since the path is its table's.
+// The path is a row rule's (D156): to-one and one-to-many relations, then
+// a field a filter compares, whose kind and operators the name takes. An
+// item matches when some related row matches; ne and notIn keep the items
+// no related row matches eq and in on, and isNull asks whether a related
+// row holds a value at all.
 
 // FilterParam is the query parameter every filter travels under:
 // filter[field] and filter[field][op].
@@ -111,20 +126,30 @@ type OperationFilter struct {
 
 // FilterField is one field of an [OperationFilter].
 type FilterField struct {
-	// Name is the item's field, by its JSON name.
+	// Name is the item's field, by its JSON name, or with Path the name a
+	// caller filters a related row's field by.
 	Name string `json:"name" yaml:"name"`
 
+	// Path, when set, is the related row's field the name filters by
+	// (#811): dot-separated steps through the to-one and one-to-many
+	// relations of the item's table, then a field of the table the last
+	// step reaches (team.key, comments.body). Empty for the item's own
+	// field.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+
 	// Kind is the field's kind, one of [FilterKinds]. The loader fills it
-	// from the item's field; a data form may leave it out, and one that
-	// writes another is refused.
+	// from the item's field, or the path's last; a data form may leave it
+	// out, and one that writes another is refused.
 	Kind string `json:"kind,omitempty" yaml:"kind,omitempty"`
 
 	// Operators are the operators the field takes ([FilterOperators]), in
-	// [FilterOperatorOrder]. The loader fills them as it fills Kind.
+	// [FilterOperatorOrder]. The loader fills them as it fills Kind; a
+	// path takes isNull when it may reach no value: through a one-to-many
+	// relation or one that may be null, or to a field that may be.
 	Operators []string `json:"operators,omitempty" yaml:"operators,omitempty"`
 
-	// TypeRef is the type of one value of the field, the item's field's,
-	// which the loader fills as it fills Kind.
+	// TypeRef is the type of one value of the field, the item's field's
+	// or the path's last, which the loader fills as it fills Kind.
 	TypeRef *TypeRef `json:"typeRef,omitempty" yaml:"typeRef,omitempty"`
 }
 
@@ -136,6 +161,16 @@ func (f *FilterField) Takes(op string) bool {
 // Nullable reports whether the field may be null: it takes isNull.
 func (f *FilterField) Nullable() bool {
 	return f.Takes(FilterOpIsNull)
+}
+
+// PathSteps splits the field's path into the relations it steps through
+// and the field it ends at; nil and "" for an item's own field.
+func (f *FilterField) PathSteps() (steps []string, last string) {
+	if f == nil || f.Path == "" {
+		return nil, ""
+	}
+	parts := strings.Split(f.Path, ".")
+	return parts[:len(parts)-1], parts[len(parts)-1]
 }
 
 // Field finds a filter's field by its name, or nil.

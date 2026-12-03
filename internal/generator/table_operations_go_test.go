@@ -965,6 +965,65 @@ func TestTableOperations(t *testing.T) {
 		}
 	})
 
+	t.Run("a list filters by a related row's field, through its path", func(t *testing.T) {
+		// Comments on two issues, one of them with two (#811).
+		typoComments := "/issues/" + fmt.Sprint(issues["Fix typo"]["id"]) + "/comments"
+		polishComments := "/issues/" + fmt.Sprint(issues["Slowxquery at 50%"]["id"]) + "/comments"
+		for path, body := range map[string][]string{typoComments: {"seen on mac", "seen on linux"}, polishComments: {"trivial"}} {
+			for _, text := range body {
+				ada.post(path, map[string]any{"body": text}).data(t)
+			}
+		}
+		for _, tc := range []struct {
+			name, query string
+			want        []string
+		}{
+			// Through a required to-one relation.
+			{"team key", "filter[teamKey]=core", created},
+			{"team key of another team", "filter[teamKey]=ops", nil},
+			{"team key in", "filter[teamKey][in]=ops,core", created},
+			{"team key ne", "filter[teamKey][ne]=core", nil},
+			{"team key contains", "filter[teamKey][contains]=COR", created},
+			// Through a to-one relation that may be null: ne, notIn and
+			// isNull true keep the issues no assignee matches, the
+			// unassigned among them.
+			{"assignee name", "filter[assigneeName]=Lin", []string{"Crash on save"}},
+			{"assignee name in", "filter[assigneeName][in]=Lin,Max", []string{"Crash on save", "Slow_query in list"}},
+			{"assignee name contains", "filter[assigneeName][contains]=A", []string{"Slow_query in list"}},
+			{"assignee name ne keeps the unassigned", "filter[assigneeName][ne]=Lin", []string{"Fix typo", "Slow_query in list", "Slowxquery at 50%"}},
+			{"assignee name notIn keeps the unassigned", "filter[assigneeName][notIn]=Lin,Max", []string{"Fix typo", "Slowxquery at 50%"}},
+			{"assignee name is null", "filter[assigneeName][isNull]=true", []string{"Fix typo", "Slowxquery at 50%"}},
+			{"assignee name is not null", "filter[assigneeName][isNull]=false", []string{"Crash on save", "Slow_query in list"}},
+			// Through a one-to-many relation: an item matches when some
+			// comment does, once however many do.
+			{"comment body", "filter[commentBody]=trivial", []string{"Slowxquery at 50%"}},
+			{"comment body contains, of two comments", "filter[commentBody][contains]=SEEN", []string{"Fix typo"}},
+			{"comment body in", "filter[commentBody][in]=trivial,seen+on+mac", []string{"Fix typo", "Slowxquery at 50%"}},
+			{"comment body ne: no comment is it", "filter[commentBody][ne]=seen+on+mac", []string{"Crash on save", "Slow_query in list", "Slowxquery at 50%"}},
+			{"comment body notIn", "filter[commentBody][notIn]=seen+on+mac,trivial", []string{"Crash on save", "Slow_query in list"}},
+			{"comment body is null: no comment", "filter[commentBody][isNull]=true", []string{"Crash on save", "Slow_query in list"}},
+			{"comment body is not null: some comment", "filter[commentBody][isNull]=false", []string{"Fix typo", "Slowxquery at 50%"}},
+			// eq and contains hold on one comment together.
+			{"comment body eq and contains of one comment", "filter[commentBody]=seen+on+mac&filter[commentBody][contains]=linux", nil},
+			{"comment body eq and contains", "filter[commentBody]=seen+on+mac&filter[commentBody][contains]=mac", []string{"Fix typo"}},
+			// Paths hold beside the item's own fields and a search.
+			{"paths and fields", "filter[commentBody][contains]=seen&filter[assigneeName][isNull]=true&filter[priority]=0", []string{"Fix typo"}},
+			{"a path and a search", "filter[commentBody][isNull]=false&q=slow", []string{"Slowxquery at 50%"}},
+		} {
+			got := all(t, reader, coreIssues, tc.query+"&sort=createdAt", "title")
+			if len(got) == 0 && len(tc.want) == 0 {
+				continue
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s (%s): %v, want %v", tc.name, tc.query, got, tc.want)
+			}
+		}
+		// A path takes its field's operators, and no other.
+		if got := reader.get(coreIssues + "?filter[teamKey][gt]=core"); got.status != 400 {
+			t.Errorf("a path's operator its field does not take: %d %s, want 400", got.status, got.raw)
+		}
+	})
+
 	t.Run("a cursor that names no row is refused", func(t *testing.T) {
 		gone, err := types.ParseIdentityUUID(missing)
 		if err != nil {

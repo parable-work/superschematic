@@ -1,5 +1,5 @@
 import { Contract, Document, Folder, Request, TeamMember, Unit } from "@schemas/fixture-access-go-db";
-import { Authenticated, HttpMethod, SearchQuery, accessGrantsOperations, docs as apiDocs, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
+import { Authenticated, FilterBy, HttpMethod, SearchQuery, accessGrantsOperations, docs as apiDocs, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
 import { Nullable, Validate, decrypted, source } from "@superschematic/schema";
 import { Identity } from "superscalar";
 
@@ -165,13 +165,15 @@ export class Folders extends Authenticated {
 }
 
 export class Documents extends Authenticated {
-  // The documents the caller may see, searched by their titles.
-  @apiDocs({ title: "List documents", description: "The documents the caller may see, searched by their titles.", capability: "documents.list-documents", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  // The documents the caller may see, searched by their titles, and
+  // filtered by their folder's name (#811), of a folder the caller may
+  // see.
+  @apiDocs({ title: "List documents", description: "The documents the caller may see, searched by their titles, and filtered by their folder's name (#811), of a folder the caller may see.", capability: "documents.list-documents", lifecycle: "active", visibility: "public", replayMode: "read_only" })
   @mcp({ handle: "list_documents", invocationPolicy: "auto" })
   @rest(HttpMethod.GET, "documents")
   @tableOperation()
   @paginated({ defaultLimit: 20, maxLimit: 100 })
-  listDocuments(q: SearchQuery<string>): DocumentView[] {
+  listDocuments(q: SearchQuery<string>, filter: FilterBy<DocumentView, [], { folderName: "folder.name" }>): DocumentView[] {
     throw new Error("schema declaration only");
   }
 

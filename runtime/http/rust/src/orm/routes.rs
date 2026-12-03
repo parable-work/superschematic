@@ -150,6 +150,12 @@ pub struct TableOperation {
     /// A list's search argument (D62), by its query parameter.
     #[serde(default)]
     pub search: Option<String>,
+    /// A list's filter's paths (#811), by the name the request filters
+    /// by: each a related row's field, dotted, through the table's to-one
+    /// and one-to-many relations (`teamKey`: `team.key`). An item matches
+    /// when some related row the caller sees matches.
+    #[serde(default)]
+    pub paths: BTreeMap<String, String>,
     /// The row rule (D108): the row's members that name who may reach it,
     /// a list of ids among them (#735), or a path to one through the
     /// table's relations (D156), dotted.
@@ -570,6 +576,124 @@ fn path_of<'d>(
     Ok((steps, column))
 }
 
+/// The repository's filters of a request's filter's paths (#811), each
+/// one condition an `allOf` holds: the rows some related row matches, a
+/// row of the ones the repository lets the caller see, as a filter through
+/// a relation finds them. `eq`, `in`, `gt`, `gte`, `lt`, `lte` and `ilike`
+/// hold on one related row together. `ne` and `notIn` keep the rows no
+/// related row matches `eq` and `in` on, through the repository's `not`,
+/// so a row with no related row is among them. `isNull` false keeps the
+/// rows some related row holds a value on, and true the others. A step or
+/// a field the repositories do not know is the generator's error, refused
+/// before anything is read.
+fn path_filters(
+    operation: &TableOperation,
+    definition: &Definition,
+    table: &Table,
+    filter: &Values,
+) -> Result<Vec<Value>, ApiError> {
+    let mut out = Vec::new();
+    for (name, path) in &operation.paths {
+        let Some(Value::Object(member)) = filter.get(name) else {
+            continue;
+        };
+        let (steps, column) = path_to(operation, definition, table, name, path)?;
+        let through = |last: Values| -> Value {
+            let mut nested = last;
+            for step in steps.iter().rev() {
+                let mut outer = Values::new();
+                outer.insert(step.clone(), Value::Object(nested));
+                nested = outer;
+            }
+            Value::Object(nested)
+        };
+        let not = |inner: Value| -> Value {
+            let mut negated = Values::new();
+            negated.insert("not".to_owned(), inner);
+            Value::Object(negated)
+        };
+        let held = || {
+            if column.required {
+                through(Values::new())
+            } else {
+                through(condition(&column.name, "isNull", Value::Bool(false)))
+            }
+        };
+        let mut some = Map::new();
+        for op in ["eq", "gt", "gte", "lt", "lte", "ilike"] {
+            if let Some(value) = member.get(op).filter(|value| !value.is_null()) {
+                some.insert(op.to_owned(), value.clone());
+            }
+        }
+        if let Some(Value::Array(values)) = member.get("in") {
+            if !values.is_empty() {
+                some.insert("in".to_owned(), Value::Array(values.clone()));
+            }
+        }
+        if !some.is_empty() {
+            let mut last = Values::new();
+            last.insert(column.name.clone(), Value::Object(some));
+            out.push(through(last));
+        }
+        if let Some(value) = member.get("ne").filter(|value| !value.is_null()) {
+            out.push(not(through(condition(&column.name, "eq", value.clone()))));
+        }
+        if let Some(Value::Array(values)) = member.get("notIn") {
+            if !values.is_empty() {
+                out.push(not(through(condition(
+                    &column.name,
+                    "in",
+                    Value::Array(values.clone()),
+                ))));
+            }
+        }
+        match member.get("isNull").and_then(Value::as_bool) {
+            Some(false) => out.push(held()),
+            Some(true) => out.push(not(held())),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+/// A filter's path (#811): the relations it steps through, each a to-one
+/// or a one-to-many relation of the table the step before reached, and
+/// the column at its end. A step or a column the repositories do not
+/// know, or one its repository keeps no filter on, is the generator's
+/// error.
+fn path_to<'d>(
+    operation: &TableOperation,
+    definition: &'d Definition,
+    table: &'d Table,
+    name: &str,
+    path: &str,
+) -> Result<(Vec<String>, &'d Column), ApiError> {
+    let mut steps: Vec<String> = path.split('.').map(str::to_owned).collect();
+    let last = steps.pop().unwrap_or_default();
+    let mut at = table;
+    for step in &steps {
+        at = at
+            .relation_target(step)
+            .and_then(|target| definition.table(target).ok())
+            .ok_or_else(|| {
+                ApiError::internal(format!(
+                    "table operation: the filter {name} of {} names {path}, whose step {step} is no relation its repositories reach; rebuild the database's types",
+                    operation.table
+                ))
+            })?;
+    }
+    let column = at
+        .column(&last)
+        .filter(|column| column.filter.iter().any(|op| op == "eq"))
+        .ok_or_else(|| {
+            ApiError::internal(format!(
+                "table operation: the filter {name} of {} names {path}, which its repository keeps no filter on; rebuild the database's types",
+                operation.table
+            ))
+        })?;
+    Ok((steps, column))
+}
+
 const SEAT_PREFIX: &str = "seat:";
 
 enum RowRuleMember<'d> {
@@ -969,8 +1093,13 @@ impl<C: Client> Routes<'_, C> {
         let operation = self.operation;
         let table = self.runner.table;
         // The parents and the row rule hold beside the filter, whatever it
-        // says of them.
-        let mut held = Vec::new();
+        // says of them, and so does each of its paths (#811).
+        let mut held = path_filters(
+            operation,
+            self.runner.plan.definition,
+            table,
+            &request.filter,
+        )?;
         let parents = parents_of(operation, request);
         if !parents.is_empty() {
             held.push(Value::Object(parents));
@@ -987,6 +1116,7 @@ impl<C: Client> Routes<'_, C> {
             Reach::Rows(reach) => held.push(Value::Object(reach)),
         }
         let mut rows = request.filter.clone();
+        rows.retain(|name, _| !operation.paths.contains_key(name));
         if let Some(search) = request.search.as_deref().filter(|text| !text.is_empty()) {
             rows.insert("searchText".to_owned(), Value::from(search));
         }

@@ -80,6 +80,8 @@ export interface AddressFilter {
   allOf?: readonly AddressFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly AddressFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: AddressFilter;
 }
 
 /** The members findOne and findMany order rows of Address by. */
@@ -189,6 +191,8 @@ export interface BoardFilter {
   allOf?: readonly BoardFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly BoardFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: BoardFilter;
 }
 
 /** The members findOne and findMany order rows of Board by. */
@@ -310,6 +314,8 @@ export interface CustomerFilter {
   allOf?: readonly CustomerFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CustomerFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CustomerFilter;
 }
 
 /** The members findOne and findMany order rows of Customer by. */
@@ -481,6 +487,8 @@ export interface CustomerProfileFilter {
   allOf?: readonly CustomerProfileFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CustomerProfileFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CustomerProfileFilter;
 }
 
 /** The members findOne and findMany order rows of CustomerProfile by. */
@@ -598,6 +606,8 @@ export interface DocumentFilter {
   allOf?: readonly DocumentFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly DocumentFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: DocumentFilter;
 }
 
 /** The members findOne and findMany order rows of Document by. */
@@ -723,6 +733,8 @@ export interface DocumentLabelFilter {
   allOf?: readonly DocumentLabelFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly DocumentLabelFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: DocumentLabelFilter;
 }
 
 /** The members findOne and findMany order rows of DocumentLabel by. */
@@ -866,6 +878,8 @@ export interface LabelFilter {
   allOf?: readonly LabelFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LabelFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LabelFilter;
 }
 
 /** The members findOne and findMany order rows of Label by. */
@@ -1100,6 +1114,8 @@ export interface LabelCodeFilter {
   allOf?: readonly LabelCodeFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LabelCodeFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LabelCodeFilter;
 }
 
 /** The members findOne and findMany order rows of LabelCode by. */
@@ -1233,6 +1249,8 @@ export interface LabelNoteFilter {
   allOf?: readonly LabelNoteFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LabelNoteFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LabelNoteFilter;
 }
 
 /** The members findOne and findMany order rows of LabelNote by. */
@@ -1370,6 +1388,8 @@ export interface LabelPairFilter {
   allOf?: readonly LabelPairFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LabelPairFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LabelPairFilter;
 }
 
 /** The members findOne and findMany order rows of LabelPair by. */
@@ -1498,6 +1518,8 @@ export interface LabelSlotFilter {
   allOf?: readonly LabelSlotFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly LabelSlotFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: LabelSlotFilter;
 }
 
 /** The members findOne and findMany order rows of LabelSlot by. */
@@ -1620,6 +1642,8 @@ export interface PurchaseFilter {
   allOf?: readonly PurchaseFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly PurchaseFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: PurchaseFilter;
 }
 
 /** The members findOne and findMany order rows of Purchase by. */
@@ -1744,6 +1768,8 @@ export interface SubscriptionFilter {
   allOf?: readonly SubscriptionFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly SubscriptionFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: SubscriptionFilter;
 }
 
 /** The members findOne and findMany order rows of Subscription by. */

@@ -189,8 +189,11 @@ path for when the store is unavailable.
   `SearchQuery` and a `FilterBy<Item, [...]>` argument. Don't add a
   `QueryParam` per filter or parse `filter[field][op]=value` yourself:
   the handler takes the filter typed, a member per field, and copies it
-  into the repository's filter. `superschematic catalog decorators` has
-  each one's rules.
+  into the repository's filter. To filter by a related row's field
+  (issues labelled bug), give `FilterBy` a third argument of paths,
+  `{ label: "labels.labelId" }`, on a list of a `@source` view; don't
+  list the join's rows. `superschematic catalog decorators` has each
+  one's rules.
 - **Permissions on the operation.** `extends Authenticated`, `@auth`,
   `@requirePermission([...])`, `@publicRoute`. For users and sign-in, turn
   on the user model (`implements User<{ login }>` on a DB table,

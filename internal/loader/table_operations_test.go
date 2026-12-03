@@ -120,9 +120,21 @@ func TestTableOperationsAreFilledFromTheirDeclarations(t *testing.T) {
 		"createdAt":  "datetime eq,ne,in,notIn,gt,gte,lt,lte",
 		// Who created a row filters as any id does (D110).
 		"createdBy": "uuid eq,ne,in,notIn",
+		// A path filters by its last field's kind (#811), and takes isNull
+		// where a row may reach no value: through a relation that may be
+		// null, or through a one-to-many one, but not through a required
+		// to-one relation to a required field.
+		"teamKey":      "string eq,ne,in,notIn,contains",
+		"assigneeName": "string eq,ne,in,notIn,contains,isNull",
+		"commentBody":  "string eq,ne,in,notIn,contains,isNull",
 	}
 	if !reflect.DeepEqual(kinds, wantKinds) {
 		t.Errorf("listIssues filter kinds = %v, want %v", kinds, wantKinds)
+	}
+	for _, field := range filter.Fields {
+		if field.Path != "" && (field.TypeRef == nil || field.TypeRef.Name == "") {
+			t.Errorf("listIssues filter %s: path %s has no type", field.Name, field.Path)
+		}
 	}
 }
 

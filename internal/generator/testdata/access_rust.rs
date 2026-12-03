@@ -386,6 +386,25 @@ async fn per_record_access() {
     assert_eq!(read["title"], "Secret plan");
     case("a private row never appears to another user in a list, a read, a search or a count");
 
+    // A filter's path reaches only the related rows the caller sees
+    // (#811): another sees a document of the private folder, and no folder
+    // of it, so no filter by the folder's name tells them it is there.
+    let open = app
+        .ok(Method::POST, "/api/documents", &people.owner(), Some(json!({"folderId": mine_id, "title": "Open in Mine", "audience": "everyone"})))
+        .await;
+    let open_id = open["id"].as_str().unwrap().to_owned();
+    let open_title = "Open in Mine".to_owned();
+    assert_eq!(app.titles("/api/documents?filter[folderName]=Mine", &people.owner()).await, ["Open in Mine", "Secret plan"]);
+    assert!(app.titles("/api/documents", &people.other()).await.contains(&open_title));
+    assert!(app.titles("/api/documents?filter[folderName]=Mine", &people.other()).await.is_empty());
+    assert!(app.titles("/api/documents?filter[folderName][contains]=MIN", &people.other()).await.is_empty());
+    assert!(app.titles("/api/documents?filter[folderName][isNull]=false", &people.other()).await.is_empty());
+    assert!(app.titles("/api/documents?filter[folderName][ne]=Mine", &people.other()).await.contains(&open_title));
+    assert!(app.titles("/api/documents?filter[folderName][isNull]=true", &people.other()).await.contains(&open_title));
+    app.system(async |db| db.table("Document").unwrap().delete_one(&Value::from(open_id.clone()), &Default::default()).await.unwrap())
+        .await;
+    case("a filter's path reaches only the related rows the caller sees");
+
     // A named row is visible to its owner and to the principals it names.
     let shared = app
         .ok(

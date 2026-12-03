@@ -934,6 +934,11 @@ type DocumentFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []DocumentFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *DocumentFilter
 	// holdsAudienceNamed keeps the rows whose audienceNamed, a list of ids, holds it:
 	// a row rule's condition (#735), which DocumentHoldingAudienceNamed sets.
 	holdsAudienceNamed *types.IdentityUUID
@@ -1481,6 +1486,20 @@ func (f *DocumentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		conditions = append(conditions, fmt.Sprintf(`document.folder_id IN (SELECT folder.id FROM folder%s)`, where))
 	}
 
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		f.Not.scope = f.scope
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
 	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
 	// one's placeholders numbered after the last.
 	for i := range f.AllOf {
@@ -1548,6 +1567,11 @@ type FolderFilter struct {
 	// conditions (D90). A filter of no condition keeps every row, and so
 	// does an empty AnyOf.
 	AnyOf []FolderFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *FolderFilter
 	// holdsAudienceNamed keeps the rows whose audienceNamed, a list of ids, holds it:
 	// a row rule's condition (#735), which FolderHoldingAudienceNamed sets.
 	holdsAudienceNamed *types.IdentityUUID
@@ -2094,6 +2118,20 @@ func (f *FolderFilter) conditions(args *[]interface{}, paramOffset int) []string
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (%s)`, probe))
 		} else {
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (%s)`, probe))
+		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		f.Not.scope = f.scope
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
 		}
 	}
 

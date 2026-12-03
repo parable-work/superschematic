@@ -255,8 +255,10 @@ export class Labels extends Authenticated {
 
 export class Issues extends Authenticated {
   // A team's issues, newest first unless the caller sorts them, searched
-  // by their text and filtered by their fields. An issue with no due date
-  // or no estimate comes last in a sort by either, in either direction.
+  // by their text and filtered by their fields and by their related rows'
+  // (#811): their team's key, their assignee's name and their comments'
+  // bodies. An issue with no due date or no estimate comes last in a sort
+  // by either, in either direction.
   @rest(HttpMethod.GET, "teams/{teamId}/issues")
   @requirePermission(["issues.read"])
   @paginated({ defaultLimit: 2, maxLimit: 5, defaultSort: "-createdAt" })
@@ -265,7 +267,11 @@ export class Issues extends Authenticated {
     teamId: Identity.UUID,
     q: SearchQuery<Validate<string, { maxLength: 100 }>>,
     sort: SortBy<IssueView, ["createdAt", "priority", "title", "dueOn", "estimate"]>,
-    filter: FilterBy<IssueView, ["status", "priority", "title", "estimate", "dueOn", "assigneeId", "createdAt", "createdBy"]>
+    filter: FilterBy<
+      IssueView,
+      ["status", "priority", "title", "estimate", "dueOn", "assigneeId", "createdAt", "createdBy"],
+      { teamKey: "team.key"; assigneeName: "assignee.name"; commentBody: "comments.body" }
+    >
   ): IssueView[] {
     throw new Error("schema declaration only");
   }

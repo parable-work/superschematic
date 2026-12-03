@@ -3,6 +3,7 @@ import { Nullable, Validate } from "@superschematic/schema";
 import {
   Authenticated,
   accessGrantsOperations,
+  FilterBy,
   HttpMethod,
   SearchQuery,
   decrypted,
@@ -149,11 +150,13 @@ export class Folders extends Authenticated {
 }
 
 export class Documents extends Authenticated {
-  // The documents the caller may see, searched by their titles.
+  // The documents the caller may see, searched by their titles, and
+  // filtered by their folder's name (#811), of a folder the caller may
+  // see.
   @rest(HttpMethod.GET, "documents")
   @paginated()
   @tableOperation()
-  listDocuments(q: SearchQuery<string>): DocumentView[] {
+  listDocuments(q: SearchQuery<string>, filter: FilterBy<DocumentView, [], { folderName: "folder.name" }>): DocumentView[] {
     throw new Error("schema declaration only");
   }
 

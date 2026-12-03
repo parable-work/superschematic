@@ -75,6 +75,8 @@ export interface ShelfFilter {
   allOf?: readonly ShelfFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ShelfFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ShelfFilter;
 }
 
 /** The members findOne and findMany order rows of Shelf by. */
@@ -211,6 +213,8 @@ export interface StockFilter {
   allOf?: readonly StockFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly StockFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: StockFilter;
 }
 
 /** The members findOne and findMany order rows of Stock by. */

@@ -228,6 +228,70 @@ describe('a list', () => {
     expect(decodeCursor<unknown>(page.next!)).toEqual({ id: 'i2' });
   });
 
+  test('a filter’s path is a filter through the relations it steps through, its negations through not (#811)', async () => {
+    const withPaths: TableOperation = { ...list, search: undefined, paths: { teamKey: 'team.key', assigneeName: 'assignee.name', commentBody: 'comments.body' } };
+    const memberColumns = [
+      { name: 'id', column: 'id', required: true, filter: ['eq'] },
+      { name: 'name', column: 'name', filter: ['eq', 'ne', 'in', 'notIn', 'ilike', 'isNull'] },
+    ];
+    const commentColumns = [
+      { name: 'id', column: 'id', required: true, filter: ['eq'] },
+      { name: 'body', column: 'body', required: true, filter: ['eq', 'ne', 'in', 'notIn', 'ilike'] },
+    ];
+    const { orm, calls } = fake(
+      'issue',
+      issueColumns,
+      { findPage: () => ({ rows: [], next: null }) },
+      {
+        relations: [
+          { field: 'team', target: 'Team' },
+          { field: 'assignee', target: 'Member' },
+        ],
+        many: [{ name: 'comments', target: 'Comment' }],
+      }
+    );
+    const peers = {
+      Team: { def: { columns: teamColumns.map(column => ({ ...column, filter: ['eq', 'ilike'] })) } },
+      Member: { def: { columns: memberColumns } },
+      Comment: { def: { columns: commentColumns } },
+    };
+    const transaction = orm.transaction.bind(orm);
+    orm.transaction = fn =>
+      transaction(tx => {
+        Object.assign(tx.issue as object, { peers });
+        return fn(tx);
+      });
+    await tableList(orm, withPaths, ctx, request({ teamId: 't1' }), { limit: 2 }, {
+      title: { eq: 'Crash' },
+      teamKey: { eq: 'core', contains: 'co_' },
+      assigneeName: { ne: 'Lin', notIn: ['Max'], isNull: true },
+      commentBody: { in: ['a', 'b'], isNull: false },
+    });
+    expect(calls).toEqual([
+      [
+        'findPage',
+        {
+          title: { eq: 'Crash' },
+          allOf: [
+            { team: { key: { eq: 'core', ilike: 'co\\_' } } },
+            { not: { assignee: { name: { eq: 'Lin' } } } },
+            { not: { assignee: { name: { in: ['Max'] } } } },
+            { not: { assignee: { name: { isNull: false } } } },
+            { comments: { body: { in: ['a', 'b'] } } },
+            { comments: {} },
+            { teamId: { eq: 't1' } },
+          ],
+        },
+        { limit: 2 },
+      ],
+    ]);
+    // A step the repositories do not reach is the generator's error.
+    const broken: TableOperation = { ...withPaths, paths: { teamKey: 'squad.key' } };
+    await expect(tableList(orm, broken, ctx, request({ teamId: 't1' }), { limit: 2 }, { teamKey: { eq: 'core' } })).rejects.toThrow(
+      'the filter teamKey of Issue names squad.key, whose step squad is no relation its repositories reach'
+    );
+  });
+
   test('passes multi-field sort terms through to findPage in order', async () => {
     const { orm, calls } = fake('issue', issueColumns, { findPage: () => ({ rows, next: null }) });
     await tableList(

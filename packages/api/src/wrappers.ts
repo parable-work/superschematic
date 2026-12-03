@@ -52,9 +52,27 @@ export type SortBy<Item, Fields extends readonly (keyof Item & string)[]> =
  * on a field that may be null. An
  * implementation takes the filter typed, a member per field. An operation
  * takes one.
+ *
+ * Paths, on a list of a `@source` view, name fields of related rows
+ * (#811), each under a name of its own: `FilterBy<IssueView, ["status"],
+ * { teamKey: "team.key"; commentBody: "comments.body" }>`. A path steps
+ * through the table's to-one and one-to-many relations to a field of the
+ * table it reaches, as a row rule's does, and takes that field's
+ * operators. An item matches when some related row matches, a related row
+ * the caller may read; `ne` and `notIn` keep the items no related row
+ * matches `eq` and `in` on, and `isNull` asks whether any related row
+ * holds a value.
  */
-export type FilterBy<Item, Fields extends readonly (keyof Item & string)[]> =
-  | ({ readonly [Field in Fields[number]]?: unknown } & { readonly __queryParam: true; readonly __filterBy: Fields })
+export type FilterBy<
+  Item,
+  Fields extends readonly (keyof Item & string)[],
+  Paths extends { readonly [Name: string]: string } = {}
+> =
+  | ({ readonly [Field in Fields[number] | (keyof Paths & string)]?: unknown } & {
+      readonly __queryParam: true;
+      readonly __filterBy: Fields;
+      readonly __filterPaths: Paths;
+    })
   | null;
 
 /** The constraints of a FileUpload field (D81); each one unsaid admits any. */

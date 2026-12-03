@@ -155,6 +155,17 @@ func (f *TicketFilter) sqliteConditions(args *[]any) []string {
 			}
 		}
 	}
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		f.Not.scope = f.scope
+		inner := f.Not.sqliteConditions(args)
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
 		f.AllOf[i].scope = f.scope

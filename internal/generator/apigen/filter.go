@@ -37,6 +37,9 @@ type FilterFieldInfo struct {
 	// name.
 	Name   string
 	GoName string
+	// Path is the related row's field the name filters by (#811), dotted
+	// through the table's relations, or empty for the item's own field.
+	Path string
 	// Kind is the field's kind, one of ir.FilterKinds, and Operators the
 	// operators it takes, in ir.FilterOperatorOrder.
 	Kind      string
@@ -196,6 +199,7 @@ func (m *typeMapper) filterInfo(set *ir.OperationSet, op *ir.FieldDef) (*FilterI
 		info.Fields = append(info.Fields, FilterFieldInfo{
 			Name:      field.Name,
 			GoName:    codegen.ToPascalCase(field.Name),
+			Path:      field.Path,
 			Kind:      field.Kind,
 			Operators: field.Operators,
 			Value:     value,
@@ -209,4 +213,13 @@ func (m *typeMapper) filterInfo(set *ir.OperationSet, op *ir.FieldDef) (*FilterI
 // named, and Filter.
 func (e EndpointInfo) GoFilterTypeName() string {
 	return codegen.ToPascalCase(e.Namespace) + e.Filter.TypeName
+}
+
+// Described is how a description names the field: its name, and for a
+// path (#811) the related row's field the name filters by.
+func (f FilterFieldInfo) Described() string {
+	if f.Path == "" {
+		return f.Name
+	}
+	return f.Name + " (" + f.Path + ", a field of a related row: an item matches when some related row does)"
 }

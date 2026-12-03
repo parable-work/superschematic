@@ -91,6 +91,8 @@ export interface OrderFilter {
   allOf?: readonly OrderFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OrderFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OrderFilter;
 }
 
 /** The members findOne and findMany order rows of Order by. */
@@ -234,6 +236,8 @@ export interface ShipmentFilter {
   allOf?: readonly ShipmentFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ShipmentFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ShipmentFilter;
 }
 
 /** The members findOne and findMany order rows of Shipment by. */

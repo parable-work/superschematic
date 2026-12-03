@@ -94,6 +94,7 @@ type tableOperation struct {
 	Reveal             map[string]string                `json:"reveal,omitempty"`
 	Body               []string                         `json:"body,omitempty"`
 	Search             string                           `json:"search,omitempty"`
+	Paths              map[string]string                `json:"paths,omitempty"`
 	Starts             []string                         `json:"starts,omitempty"`
 	Behaviors          bool                             `json:"behaviors,omitempty"`
 	Transitions        map[string]tableStateMachineRule `json:"transitions,omitempty"`
@@ -303,6 +304,18 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		if info.Filter != nil {
 			table.Filter, table.FilterField = info.Filter.Fields, info.Filter.Field
 		}
+		// A filter's paths (#811), which the handler reads through the
+		// table's relations.
+		if filter := endpoint.Operation.Filter; filter != nil {
+			for _, field := range filter.Fields {
+				if field != nil && field.Path != "" {
+					if data.Paths == nil {
+						data.Paths = map[string]string{}
+					}
+					data.Paths[field.Name] = field.Path
+				}
+			}
+		}
 	} else if info.Page != nil || info.Filter != nil || len(info.QueryArgs) > 0 {
 		return refuse("whose %s takes a page, a filter or a query parameter", op.Kind)
 	}
@@ -381,12 +394,24 @@ func (o *APIOutput) TablesReadInput() bool {
 
 // TablesFilter reports whether a table operation's list takes a filter.
 func (o *APIOutput) TablesFilter() bool {
+	return len(o.TableFilterShapes()) > 0
+}
+
+// TableFilterShapes are the repository filter shapes the table
+// operations' filters convert to (Equals, Ordered, Text), sorted, as
+// src/tables.rs imports them: only the ones a field uses, since a list
+// whose fields are all text, as one of paths may be (#811), uses no other.
+func (o *APIOutput) TableFilterShapes() []string {
+	var shapes []string
 	for _, endpoint := range o.TableEndpoints() {
-		if len(endpoint.Table.Filter) > 0 {
-			return true
+		for _, field := range endpoint.Table.Filter {
+			if !slices.Contains(shapes, field.Shape) {
+				shapes = append(shapes, field.Shape)
+			}
 		}
 	}
-	return false
+	slices.Sort(shapes)
+	return shapes
 }
 
 // TableArgs are the Args structs of the table operations, sorted, as

@@ -93,6 +93,8 @@ export interface OAuthClientFilter {
   allOf?: readonly OAuthClientFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthClientFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthClientFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthClient by. */
@@ -273,6 +275,8 @@ export interface OAuthCodeFilter {
   allOf?: readonly OAuthCodeFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthCodeFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthCodeFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthCode by. */
@@ -437,6 +441,8 @@ export interface OAuthGrantFilter {
   allOf?: readonly OAuthGrantFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthGrantFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthGrantFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthGrant by. */
@@ -593,6 +599,8 @@ export interface OAuthTokenFilter {
   allOf?: readonly OAuthTokenFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthTokenFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthTokenFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthToken by. */
@@ -719,6 +727,8 @@ export interface RoleFilter {
   allOf?: readonly RoleFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RoleFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RoleFilter;
 }
 
 /** The members findOne and findMany order rows of Role by. */
@@ -857,6 +867,8 @@ export interface SessionFilter {
   allOf?: readonly SessionFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly SessionFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: SessionFilter;
 }
 
 /** The members findOne and findMany order rows of Session by. */
@@ -994,6 +1006,8 @@ export interface UserFilter {
   allOf?: readonly UserFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserFilter;
 }
 
 /** The members findOne and findMany order rows of User by. */
@@ -1168,6 +1182,8 @@ export interface UserApiKeyFilter {
   allOf?: readonly UserApiKeyFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserApiKeyFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserApiKeyFilter;
 }
 
 /** The members findOne and findMany order rows of UserApiKey by. */
@@ -1310,6 +1326,8 @@ export interface UserCredentialFilter {
   allOf?: readonly UserCredentialFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserCredentialFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserCredentialFilter;
 }
 
 /** The members findOne and findMany order rows of UserCredential by. */
@@ -1440,6 +1458,8 @@ export interface UserRoleGrantFilter {
   allOf?: readonly UserRoleGrantFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserRoleGrantFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserRoleGrantFilter;
 }
 
 /** The members findOne and findMany order rows of UserRoleGrant by. */
