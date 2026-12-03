@@ -1,5 +1,5 @@
 /*
-The runtime extension points (D159): five interfaces a running app calls,
+The runtime extension points (D159): six interfaces a running app calls,
 each implemented by a provider package. The build reads the same contracts
 (ir.RuntimeContracts in Go) and checks each provider package's manifest
 against them; runtime/http/testdata/runtime_contracts.json holds them for
@@ -7,7 +7,7 @@ both, and a test on each side keeps them equal.
 */
 
 /** The runtime interfaces (D159). */
-export type RuntimeInterface = 'credentials' | 'channel' | 'sandbox' | 'model' | 'files';
+export type RuntimeInterface = 'credentials' | 'channel' | 'sandbox' | 'model' | 'files' | 'search';
 
 /** What a provider of one interface implements: the operations core calls. */
 export interface RuntimeContract {
@@ -20,13 +20,14 @@ export interface RuntimeContract {
   readonly optional?: readonly string[];
 }
 
-/** The five contracts, in the Go runtime's order. */
+/** The six contracts, in the Go runtime's order. */
 export const RUNTIME_CONTRACTS: readonly RuntimeContract[] = Object.freeze([
-  { interface: 'credentials', title: 'credential provider', required: ['list', 'resolve'] },
+  { interface: 'credentials', title: 'credential provider', required: ['list', 'resolve'], optional: ['write'] },
   { interface: 'channel', title: 'channel adapter', required: ['send', 'health'], optional: ['status', 'inbound'] },
   { interface: 'sandbox', title: 'sandbox provider', required: ['start', 'cancel', 'status', 'cost'] },
   { interface: 'model', title: 'model provider', required: ['complete'] },
   { interface: 'files', title: 'file processor', required: ['extractText', 'preview'] },
+  { interface: 'search', title: 'search provider', required: ['search'], optional: ['places'] },
 ]);
 
 /** The contract of an interface, or undefined for a name that is none. */

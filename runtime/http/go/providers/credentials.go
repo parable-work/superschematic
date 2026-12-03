@@ -18,6 +18,16 @@ import (
 // run record keeps: the reference, the provider, the target and the time
 // it was used.
 
+// CredentialKind is an optional category of an item held by a credential
+// provider (never holds secret values).
+type CredentialKind string
+
+const (
+	CredentialKindLogin  CredentialKind = "login"
+	CredentialKindCard   CredentialKind = "card"
+	CredentialKindSecret CredentialKind = "secret"
+)
+
 // CredentialListing is an item a credential provider holds, as List gives
 // it: never its value.
 type CredentialListing struct {
@@ -28,11 +38,23 @@ type CredentialListing struct {
 	Title string `json:"title"`
 	// Sites are the sites the item may be used on, by origin or host.
 	Sites []string `json:"sites"`
+	// Kind is the optional item category ('login' | 'card' | 'secret').
+	Kind CredentialKind `json:"kind,omitempty"`
+	// Non-secret payment card metadata when Kind == CredentialKindCard.
+	Brand    string `json:"brand,omitempty"`
+	Last4    string `json:"last4,omitempty"`
+	ExpMonth int    `json:"expMonth,omitempty"`
+	ExpYear  int    `json:"expYear,omitempty"`
+	Expired  bool   `json:"expired,omitempty"`
+	// Fields are the available injectable sub-field names (e.g. number, cvv, expMonth).
+	Fields []string `json:"fields,omitempty"`
 }
 
-// CredentialQuery is what List narrows to: the items usable on one site.
+// CredentialQuery is what List narrows to: the items usable on one site or
+// of one kind.
 type CredentialQuery struct {
-	Site string `json:"site,omitempty"`
+	Site string         `json:"site,omitempty"`
+	Kind CredentialKind `json:"kind,omitempty"`
 }
 
 // The kinds of injection target.
@@ -42,13 +64,16 @@ const (
 )
 
 // InjectionTarget is where an injection goes: a field a browser fills
-// (Kind fill, Selector), or a header a request carries (Kind header,
-// Name), on one site.
+// (Kind fill, Selector, optional FrameSelector and Field), or a header a
+// request carries (Kind header, Name), on one site.
 type InjectionTarget struct {
-	Kind     string `json:"kind"`
-	Site     string `json:"site"`
-	Selector string `json:"selector,omitempty"`
-	Name     string `json:"name,omitempty"`
+	Kind                   string `json:"kind"`
+	Site                   string `json:"site"`
+	Selector               string `json:"selector,omitempty"`
+	FrameSelector          string `json:"frameSelector,omitempty"`
+	Field                  string `json:"field,omitempty"`
+	AuthorizedSiteOverride bool   `json:"authorizedSiteOverride,omitempty"`
+	Name                   string `json:"name,omitempty"`
 }
 
 // FillTarget is the target of the field selector names on site.
@@ -61,11 +86,17 @@ func HeaderTarget(site, name string) InjectionTarget {
 	return InjectionTarget{Kind: TargetHeader, Site: site, Name: name}
 }
 
-// normal is the target with only the members of its kind.
+// normal is the target with only the destination members of its kind.
 func (t InjectionTarget) normal() InjectionTarget {
 	switch t.Kind {
 	case TargetFill:
-		return InjectionTarget{Kind: TargetFill, Site: t.Site, Selector: t.Selector}
+		return InjectionTarget{
+			Kind:          TargetFill,
+			Site:          t.Site,
+			Selector:      t.Selector,
+			FrameSelector: t.FrameSelector,
+			Field:         t.Field,
+		}
 	case TargetHeader:
 		return InjectionTarget{Kind: TargetHeader, Site: t.Site, Name: t.Name}
 	}
@@ -81,6 +112,12 @@ type InjectionRunner interface {
 	SetHeader(ctx context.Context, name, value string) error
 }
 
+// FrameInjectionRunner is an optional extension of InjectionRunner for
+// runners that can fill a selector inside a specific iframe.
+type FrameInjectionRunner interface {
+	FillInFrame(ctx context.Context, frameSelector, selector, value string) error
+}
+
 // CredentialUse is what a run record keeps of a credential's use (D159):
 // its reference, never its value.
 type CredentialUse struct {
@@ -89,6 +126,24 @@ type CredentialUse struct {
 	Provider string          `json:"provider"`
 	Target   InjectionTarget `json:"target"`
 	UsedAt   time.Time       `json:"usedAt"`
+}
+
+// CredentialWriteInput is what CredentialWriter.Write takes to create or
+// update an item in the credential vault from sealed fields. Never exposed
+// to agents; invoked only by human-authenticated server endpoints.
+type CredentialWriteInput struct {
+	Kind        CredentialKind         `json:"kind"`
+	Title       string                 `json:"title"`
+	ExistingRef string                 `json:"existingRef,omitempty"`
+	Sites       []string               `json:"sites,omitempty"`
+	Fields      map[string]SecretValue `json:"fields"`
+	Metadata    map[string]any         `json:"metadata,omitempty"`
+}
+
+// CredentialWriteResult is the non-secret result of CredentialWriter.Write.
+type CredentialWriteResult struct {
+	Ref     string            `json:"ref"`
+	Listing CredentialListing `json:"listing"`
 }
 
 // CredentialProvider is a credential provider: password managers and
@@ -103,13 +158,21 @@ type CredentialProvider interface {
 	Resolve(ctx context.Context, ref string, target InjectionTarget) (*Injection, error)
 }
 
+// CredentialWriter is the optional write operation of a credential provider:
+// a provider implements it alongside CredentialProvider when its manifest
+// lists "write".
+type CredentialWriter interface {
+	// Write creates or updates a vault item using sealed field values.
+	Write(ctx context.Context, input CredentialWriteInput) (CredentialWriteResult, error)
+}
+
 // Injection is a credential's value on its way to the runner, sealed: no
 // method of it returns the value, and only ApplyInjection, of this
-// package, opens it. A provider makes one with FillInjection or
-// HeaderInjection from a SecretValue, so the value is never a plain
-// string in its hands either. Its fields are unexported, so no other
-// package makes one that holds a value: an Injection{} of another package
-// is refused.
+// package, opens it. A provider makes one with FillInjection,
+// HeaderInjection or TargetInjection from a SecretValue, so the value is
+// never a plain string in its hands either. Its fields are unexported, so
+// no other package makes one that holds a value: an Injection{} of another
+// package is refused.
 type Injection struct {
 	ref    string
 	target InjectionTarget
@@ -126,6 +189,12 @@ func FillInjection(ref, site, selector string, value SecretValue) *Injection {
 // to site to value.
 func HeaderInjection(ref, site, name string, value SecretValue) *Injection {
 	return &Injection{ref: ref, target: HeaderTarget(site, name), value: &value}
+}
+
+// TargetInjection is an injection into target (preserving FrameSelector and
+// Field for fill targets) with value.
+func TargetInjection(ref string, target InjectionTarget, value SecretValue) *Injection {
+	return &Injection{ref: ref, target: target.normal(), value: &value}
 }
 
 // Ref is the reference the injection resolves.
@@ -166,6 +235,13 @@ func ApplyInjection(ctx context.Context, injection *Injection, runner InjectionR
 	}
 	switch injection.target.Kind {
 	case TargetFill:
+		if injection.target.FrameSelector != "" {
+			fr, ok := runner.(FrameInjectionRunner)
+			if !ok {
+				return &InjectionError{Message: "injection runner does not support frameSelector"}
+			}
+			return fr.FillInFrame(ctx, injection.target.FrameSelector, injection.target.Selector, injection.value.Reveal())
+		}
 		return runner.Fill(ctx, injection.target.Selector, injection.value.Reveal())
 	case TargetHeader:
 		return runner.SetHeader(ctx, injection.target.Name, injection.value.Reveal())
@@ -201,7 +277,7 @@ func UseCredential(ctx context.Context, use UseCredentialInput) (CredentialUse, 
 	if injection == nil || injection.value == nil || injection.value.IsZero() {
 		return CredentialUse{}, &InjectionError{Message: fmt.Sprintf("credential provider %s answered %s with no sealed injection", use.ProviderName, use.Ref)}
 	}
-	if injection.ref != use.Ref || injection.target != use.Target.normal() {
+	if injection.ref != use.Ref || injection.target.normal() != use.Target.normal() {
 		return CredentialUse{}, &InjectionError{Message: fmt.Sprintf("credential provider %s answered %s with an injection for %s into another target", use.ProviderName, use.Ref, injection.ref)}
 	}
 	if err := ApplyInjection(ctx, injection, use.Runner); err != nil {

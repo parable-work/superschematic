@@ -323,7 +323,8 @@ func (p *Providers) Get(ctx context.Context, slot string, iface Interface) (any,
 	return e.instance, e.err
 }
 
-// Credentials is the credential provider of slot.
+// Credentials is the credential provider of slot. It implements
+// CredentialWriter when the provider does.
 func (p *Providers) Credentials(ctx context.Context, slot string) (CredentialProvider, error) {
 	got, err := p.Get(ctx, slot, Credentials)
 	if err != nil {
@@ -370,6 +371,16 @@ func (p *Providers) Files(ctx context.Context, slot string) (FileProcessor, erro
 	return got.(FileProcessor), nil
 }
 
+// Search is the search provider of slot. It implements PlacesProvider when
+// the provider does.
+func (p *Providers) Search(ctx context.Context, slot string) (SearchProvider, error) {
+	got, err := p.Get(ctx, slot, Search)
+	if err != nil {
+		return nil, err
+	}
+	return got.(SearchProvider), nil
+}
+
 // IsNotConfigured reports whether err is a slot the environment leaves
 // unset.
 func IsNotConfigured(err error) bool {
@@ -382,7 +393,11 @@ func IsNotConfigured(err error) bool {
 func bound(iface Interface, made any, within func(context.Context) context.Context) any {
 	switch iface {
 	case Credentials:
-		return &credentialsAs{made.(CredentialProvider), within}
+		base := credentialsAs{made.(CredentialProvider), within}
+		if w, ok := made.(CredentialWriter); ok {
+			return &credentialsWithWrite{base, w}
+		}
+		return &base
 	case Channel:
 		base := channelAs{made.(ChannelAdapter), within}
 		status, hasStatus := made.(ChannelStatusReader)
@@ -406,6 +421,12 @@ func bound(iface Interface, made any, within func(context.Context) context.Conte
 		return &base
 	case Files:
 		return &filesAs{made.(FileProcessor), within}
+	case Search:
+		base := searchAs{made.(SearchProvider), within}
+		if pl, ok := made.(PlacesProvider); ok {
+			return &searchWithPlaces{base, pl}
+		}
+		return &base
 	}
 	return made
 }
@@ -421,6 +442,15 @@ func (c credentialsAs) List(ctx context.Context, query CredentialQuery) ([]Crede
 
 func (c credentialsAs) Resolve(ctx context.Context, ref string, target InjectionTarget) (*Injection, error) {
 	return c.inner.Resolve(c.within(ctx), ref, target)
+}
+
+type credentialsWithWrite struct {
+	credentialsAs
+	writer CredentialWriter
+}
+
+func (c credentialsWithWrite) Write(ctx context.Context, input CredentialWriteInput) (CredentialWriteResult, error) {
+	return c.writer.Write(c.within(ctx), input)
 }
 
 type channelAs struct {
@@ -517,4 +547,22 @@ func (f filesAs) ExtractText(ctx context.Context, file FileInput) (*ExtractedTex
 
 func (f filesAs) Preview(ctx context.Context, file FileInput, options PreviewOptions) (*Preview, error) {
 	return f.inner.Preview(f.within(ctx), file, options)
+}
+
+type searchAs struct {
+	inner  SearchProvider
+	within func(context.Context) context.Context
+}
+
+func (s searchAs) Search(ctx context.Context, query SearchQuery) ([]SearchResult, error) {
+	return s.inner.Search(s.within(ctx), query)
+}
+
+type searchWithPlaces struct {
+	searchAs
+	places PlacesProvider
+}
+
+func (s searchWithPlaces) Places(ctx context.Context, query PlacesQuery) ([]PlaceResult, error) {
+	return s.places.Places(s.within(ctx), query)
 }

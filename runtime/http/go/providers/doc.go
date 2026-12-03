@@ -1,8 +1,9 @@
 // Package providers is the runtime extension points in Go (D159, D184):
-// five interfaces a running app calls, each implemented by a provider
+// six interfaces a running app calls, each implemented by a provider
 // package. A credential provider (CredentialProvider), a channel adapter
 // (ChannelAdapter), a sandbox provider (SandboxProvider), a model provider
-// (ModelProvider) and a file processor (FileProcessor).
+// (ModelProvider), a file processor (FileProcessor) and a search provider
+// (SearchProvider).
 //
 // A Go provider is a Go module in the provider's directory, the one the
 // API's config lists (providers): its go.mod names the module, and the

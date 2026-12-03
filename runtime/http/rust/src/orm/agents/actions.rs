@@ -1179,6 +1179,9 @@ mod tests {
         let wrong_site = InjectionTarget::Fill {
             site: "https://evil.example".to_owned(),
             selector: "#cc".to_owned(),
+            frame_selector: None,
+            field: None,
+            authorized_site_override: None,
         };
         assert!(store
             .consume(&info.reference, "run-1", &wrong_site, now)
@@ -1194,6 +1197,9 @@ mod tests {
         let target = InjectionTarget::Fill {
             site: "https://tickets.example".to_owned(),
             selector: "#cc".to_owned(),
+            frame_selector: None,
+            field: None,
+            authorized_site_override: None,
         };
         let runner = MockRunner::default();
         let used = use_credential(UseCredential {

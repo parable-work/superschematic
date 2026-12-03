@@ -82,6 +82,28 @@ func TestARuntimeProviderIsCheckedAgainstItsContract(t *testing.T) {
 	if strings.Join(p.Operations, ",") != "send,health,inbound" || p.Config[0].Key != "TOKEN" {
 		t.Fatalf("Normalize sorts by the contract's order and the keys: %v %v", p.Operations, p.Config)
 	}
+	searchProvider := &RuntimeProvider{
+		Name: "brave-search", Implements: RuntimeSearch, Package: "@example/brave-search",
+		Operations: []string{"places", "search"},
+	}
+	if err := searchProvider.Check(); err != nil {
+		t.Fatalf("a search provider with search and optional places: %v", err)
+	}
+	searchProvider.Normalize()
+	if strings.Join(searchProvider.Operations, ",") != "search,places" {
+		t.Fatalf("search Normalize gave %v, want search,places", searchProvider.Operations)
+	}
+	credWriter := &RuntimeProvider{
+		Name: "onepassword", Implements: RuntimeCredentials, Package: "@example/onepassword",
+		Operations: []string{"write", "resolve", "list"},
+	}
+	if err := credWriter.Check(); err != nil {
+		t.Fatalf("a credential provider with optional write: %v", err)
+	}
+	credWriter.Normalize()
+	if strings.Join(credWriter.Operations, ",") != "list,resolve,write" {
+		t.Fatalf("credentials Normalize gave %v, want list,resolve,write", credWriter.Operations)
+	}
 
 	for name, tc := range map[string]struct {
 		edit func(*RuntimeProvider)

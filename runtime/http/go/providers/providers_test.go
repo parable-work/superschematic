@@ -44,11 +44,12 @@ func TestContractsAreTheOnesTheBuildChecks(t *testing.T) {
 		t.Fatalf("Contracts() = %+v, runtime_contracts.json %+v", Contracts(), file.Contracts)
 	}
 	interfaces := map[Interface][]reflect.Type{
-		Credentials: {reflect.TypeFor[CredentialProvider]()},
+		Credentials: {reflect.TypeFor[CredentialProvider](), reflect.TypeFor[CredentialWriter]()},
 		Channel:     {reflect.TypeFor[ChannelAdapter](), reflect.TypeFor[ChannelStatusReader](), reflect.TypeFor[ChannelInboundReader]()},
 		Sandbox:     {reflect.TypeFor[SandboxProvider]()},
 		Model:       {reflect.TypeFor[ModelProvider]()},
 		Files:       {reflect.TypeFor[FileProcessor]()},
+		Search:      {reflect.TypeFor[SearchProvider](), reflect.TypeFor[PlacesProvider]()},
 	}
 	for _, c := range file.Contracts {
 		methods := map[string]bool{}
@@ -532,5 +533,207 @@ func TestReadsMediaType(t *testing.T) {
 		if got := ReadsMediaType(c.types, c.kind); got != c.want {
 			t.Errorf("ReadsMediaType(%v, %s) = %t", c.types, c.kind, got)
 		}
+	}
+}
+
+type writableCardVault struct {
+	saved []CredentialListing
+}
+
+func (v *writableCardVault) List(_ context.Context, query CredentialQuery) ([]CredentialListing, error) {
+	if query.Kind != "" && query.Kind != CredentialKindCard {
+		return nil, nil
+	}
+	return append([]CredentialListing{{
+		Ref:      "vault/amex-gold",
+		Title:    "Amex Gold",
+		Kind:     CredentialKindCard,
+		Brand:    "amex",
+		Last4:    "1004",
+		ExpMonth: 8,
+		ExpYear:  2029,
+		Fields:   []string{"number", "expMonth", "expYear", "cvv"},
+	}}, v.saved...), nil
+}
+
+func (v *writableCardVault) Resolve(_ context.Context, ref string, into InjectionTarget) (*Injection, error) {
+	if into.Kind != TargetFill || !into.AuthorizedSiteOverride {
+		return nil, errors.New("unauthorized")
+	}
+	val := "378282246310005"
+	if into.Field == "cvv" {
+		val = "9876"
+	}
+	return TargetInjection(ref, into, NewSecret(val)), nil
+}
+
+func (v *writableCardVault) Write(_ context.Context, input CredentialWriteInput) (CredentialWriteResult, error) {
+	ref := input.ExistingRef
+	if ref == "" {
+		ref = "vault/new-card"
+	}
+	listing := CredentialListing{
+		Ref:      ref,
+		Title:    input.Title,
+		Sites:    input.Sites,
+		Kind:     input.Kind,
+		Brand:    fmt.Sprint(input.Metadata["brand"]),
+		Last4:    fmt.Sprint(input.Metadata["last4"]),
+		ExpMonth: 8,
+		ExpYear:  2029,
+	}
+	v.saved = append(v.saved, listing)
+	return CredentialWriteResult{Ref: ref, Listing: listing}, nil
+}
+
+type frameRunner struct {
+	frame, selector, value string
+}
+
+func (f *frameRunner) Fill(_ context.Context, selector, value string) error {
+	f.selector, f.value = selector, value
+	return nil
+}
+
+func (f *frameRunner) FillInFrame(_ context.Context, frameSelector, selector, value string) error {
+	f.frame, f.selector, f.value = frameSelector, selector, value
+	return nil
+}
+
+func (f *frameRunner) SetHeader(context.Context, string, string) error { return nil }
+
+func TestCredentialWriteAndFrameScopedFill(t *testing.T) {
+	ctx := context.Background()
+	cv := &writableCardVault{}
+	def := MustDefine(Definition{
+		Name:       "onepassword",
+		Implements: Credentials,
+		Create:     func(context.Context, Settings, Context) (any, error) { return cv, nil },
+	})
+	ps, err := From(Options{
+		Slots:       map[string]Interface{"VAULT": Credentials},
+		Config:      map[string]ConfigValue{"VAULT": Text("onepassword")},
+		Definitions: []Definition{def},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := ps.Credentials(ctx, "VAULT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckManifest(Manifest{Name: "onepassword", Implements: "credentials", Operations: []string{"list", "resolve", "write"}}, def, cred); err != nil {
+		t.Fatalf("CheckManifest with optional write: %v", err)
+	}
+	writer, ok := cred.(CredentialWriter)
+	if !ok {
+		t.Fatal("bound credential provider dropped CredentialWriter")
+	}
+	writeIn := CredentialWriteInput{
+		Kind:   CredentialKindCard,
+		Title:  "Visa •••• 4242",
+		Fields: map[string]SecretValue{"number": NewSecret("4111111111114242"), "cvv": NewSecret("123")},
+		Metadata: map[string]any{
+			"brand": "visa",
+			"last4": "4242",
+		},
+	}
+	encoded, err := json.Marshal(writeIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "4111111111114242") {
+		t.Fatalf("CredentialWriteInput JSON leaked secret: %s", encoded)
+	}
+	written, err := writer.Write(ctx, writeIn)
+	if err != nil || written.Ref != "vault/new-card" || written.Listing.Last4 != "4242" {
+		t.Fatalf("Write = %+v, %v", written, err)
+	}
+
+	runner := &frameRunner{}
+	target := InjectionTarget{
+		Kind:                   TargetFill,
+		Site:                   "https://www.amctheatres.com",
+		Selector:               `input[name="cvc"]`,
+		FrameSelector:          `iframe[name="__privateStripeFrame"]`,
+		Field:                  "cvv",
+		AuthorizedSiteOverride: true,
+	}
+	use, err := UseCredential(ctx, UseCredentialInput{
+		Provider:     cred,
+		ProviderName: "onepassword",
+		Ref:          "vault/amex-gold",
+		Target:       target,
+		Runner:       runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.frame != `iframe[name="__privateStripeFrame"]` || runner.selector != `input[name="cvc"]` || runner.value != "9876" {
+		t.Fatalf("frameRunner = %+v", runner)
+	}
+	if use.Target.Field != "cvv" || use.Target.FrameSelector != `iframe[name="__privateStripeFrame"]` {
+		t.Fatalf("use.Target = %+v", use.Target)
+	}
+}
+
+type fakeSearch struct {
+	caller access.Principal
+}
+
+func (s *fakeSearch) Search(ctx context.Context, q SearchQuery) ([]SearchResult, error) {
+	s.caller = session.GetCaller(ctx)
+	return []SearchResult{{Title: "Result: " + q.Query, URL: "https://example.test", Snippet: "ok"}}, nil
+}
+
+func (s *fakeSearch) Places(ctx context.Context, q PlacesQuery) ([]PlaceResult, error) {
+	s.caller = session.GetCaller(ctx)
+	rating := 4.8
+	return []PlaceResult{{Name: q.Query + " IMAX", Address: "123 Main St", Rating: &rating}}, nil
+}
+
+func TestSearchProviderWithOptionalPlaces(t *testing.T) {
+	ctx := context.Background()
+	fs := &fakeSearch{}
+	def := MustDefine(Definition{
+		Name:       "brave-search",
+		Implements: Search,
+		Config:     map[string]SettingSpec{"API_KEY": {Secret: true}},
+		Create:     func(context.Context, Settings, Context) (any, error) { return fs, nil },
+	})
+	ps, err := From(Options{
+		Slots:       map[string]Interface{"SEARCH": Search},
+		Config:      map[string]ConfigValue{"SEARCH": Text("brave-search"), "SEARCH_API_KEY": Secret("k-1")},
+		Definitions: []Definition{def},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := ps.Search(ctx, "SEARCH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckManifest(Manifest{
+		Name:       "brave-search",
+		Implements: "search",
+		Operations: []string{"search", "places"},
+		Config:     map[string]ManifestItem{"API_KEY": {Secret: true}},
+	}, def, sp); err != nil {
+		t.Fatalf("CheckManifest search: %v", err)
+	}
+	hits, err := sp.Search(ctx, SearchQuery{Query: "Odyssey IMAX"})
+	if err != nil || len(hits) != 1 || hits[0].Title != "Result: Odyssey IMAX" {
+		t.Fatalf("Search = %+v, %v", hits, err)
+	}
+	if fs.caller.Subject != "extension:brave-search" {
+		t.Fatalf("caller = %+v", fs.caller)
+	}
+	pl, ok := sp.(PlacesProvider)
+	if !ok {
+		t.Fatal("bound search provider dropped PlacesProvider")
+	}
+	places, err := pl.Places(ctx, PlacesQuery{Query: "AMC"})
+	if err != nil || len(places) != 1 || places[0].Name != "AMC IMAX" {
+		t.Fatalf("Places = %+v, %v", places, err)
 	}
 }

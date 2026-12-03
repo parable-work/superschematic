@@ -28,7 +28,7 @@ func providersDecorator() DecoratorSpec {
 		Name: "providers", Packages: []string{pkgSchemaConfig}, Target: TargetType,
 		Kinds: []string{string(ir.SchemaKindAPI)},
 		Apply: func(n Node, args []any, _ Site) error {
-			const shape = `@providers({ SLOT: "channel" | "credentials" | "sandbox" | "model" | "files", ... })`
+			const shape = `@providers({ SLOT: "channel" | "credentials" | "sandbox" | "model" | "files" | "search", ... })`
 			if n.Type.ProviderSlots != nil {
 				return fmt.Errorf("a class takes one @providers")
 			}

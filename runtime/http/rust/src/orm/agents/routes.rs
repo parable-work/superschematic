@@ -801,6 +801,9 @@ async fn serve_credential_fill(agents: &Agents, principal: &Principal, body: &Va
     let target = InjectionTarget::Fill {
         site: origin.clone(),
         selector: selector.to_owned(),
+        frame_selector: None,
+        field: None,
+        authorized_site_override: None,
     };
     let injection = match agents
         .action_secrets()

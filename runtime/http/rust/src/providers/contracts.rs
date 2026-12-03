@@ -15,20 +15,23 @@ pub enum RuntimeInterface {
     Model,
     /// A file processor ([`FileProcessor`](super::FileProcessor)).
     Files,
+    /// A search provider ([`SearchProvider`](super::SearchProvider)).
+    Search,
 }
 
 impl RuntimeInterface {
     /// The interfaces, in the contracts' order.
-    pub const ALL: [RuntimeInterface; 5] = [
+    pub const ALL: [RuntimeInterface; 6] = [
         RuntimeInterface::Credentials,
         RuntimeInterface::Channel,
         RuntimeInterface::Sandbox,
         RuntimeInterface::Model,
         RuntimeInterface::Files,
+        RuntimeInterface::Search,
     ];
 
-    /// The interface's name: `credentials`, `channel`, `sandbox`, `model`
-    /// or `files`.
+    /// The interface's name: `credentials`, `channel`, `sandbox`, `model`,
+    /// `files` or `search`.
     pub fn as_str(self) -> &'static str {
         match self {
             RuntimeInterface::Credentials => "credentials",
@@ -36,6 +39,7 @@ impl RuntimeInterface {
             RuntimeInterface::Sandbox => "sandbox",
             RuntimeInterface::Model => "model",
             RuntimeInterface::Files => "files",
+            RuntimeInterface::Search => "search",
         }
     }
 
@@ -75,13 +79,13 @@ pub struct RuntimeContract {
     pub optional: &'static [&'static str],
 }
 
-/// The five contracts, in the Go runtime's order.
-pub const RUNTIME_CONTRACTS: [RuntimeContract; 5] = [
+/// The six contracts, in the Go runtime's order.
+pub const RUNTIME_CONTRACTS: [RuntimeContract; 6] = [
     RuntimeContract {
         interface: RuntimeInterface::Credentials,
         title: "credential provider",
         required: &["list", "resolve"],
-        optional: &[],
+        optional: &["write"],
     },
     RuntimeContract {
         interface: RuntimeInterface::Channel,
@@ -106,6 +110,12 @@ pub const RUNTIME_CONTRACTS: [RuntimeContract; 5] = [
         title: "file processor",
         required: &["extractText", "preview"],
         optional: &[],
+    },
+    RuntimeContract {
+        interface: RuntimeInterface::Search,
+        title: "search provider",
+        required: &["search"],
+        optional: &["places"],
     },
 ];
 

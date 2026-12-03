@@ -21,10 +21,13 @@ import {
   RUNTIME_CONTRACTS,
   useCredential,
   type ChannelAdapter,
+  type CredentialListing,
   type CredentialProvider,
   type CredentialUse,
+  type CredentialWriteInput,
   type InjectionTarget,
   type OutboundMessage,
+  type SearchProvider,
 } from './index';
 
 const CONTRACTS = fileURLToPath(new URL('../../../testdata/runtime_contracts.json', import.meta.url));
@@ -187,6 +190,175 @@ describe('a credential provider', () => {
     await expect(useCredential({ provider: swapped, providerName: 'swapped', ref: 'ops/reports-api/token', target, runner })).rejects.toThrow('an injection for ops/other');
     const redirected: CredentialProvider = { ...vault, resolve: async ref => Injection.header(ref, { site: 'https://elsewhere.test', name: 'Authorization' }, new SecretValue(SECRET)) };
     await expect(useCredential({ provider: redirected, providerName: 'redirected', ref: 'ops/reports-api/token', target, runner })).rejects.toThrow('into another target');
+  });
+
+  test('supports field-scoped iframe fills, authorizedSiteOverride, card metadata, and optional write', async () => {
+    const fills: { selector: string; value: string; frameSelector?: string }[] = [];
+    const saved: CredentialListing[] = [];
+    const cardVault: CredentialProvider = {
+      async list(query) {
+        if (query?.kind && query.kind !== 'card') return [];
+        return [
+          {
+            ref: 'vault/amex-gold',
+            title: 'Amex Gold',
+            sites: [],
+            kind: 'card',
+            brand: 'amex',
+            last4: '1004',
+            expMonth: 8,
+            expYear: 2029,
+            expired: false,
+            fields: ['number', 'expMonth', 'expYear', 'cvv', 'cardholder', 'postalCode'],
+          },
+          ...saved,
+        ];
+      },
+      async resolve(ref, into) {
+        if (into.kind !== 'fill' || !into.authorizedSiteOverride) throw new Error('unauthorized');
+        return Injection.fill(
+          ref,
+          { site: into.site, selector: into.selector, frameSelector: into.frameSelector, field: into.field },
+          new SecretValue(into.field === 'cvv' ? '9876' : '378282246310005'),
+        );
+      },
+      async write(input: CredentialWriteInput) {
+        const listing: CredentialListing = {
+          ref: input.existingRef ?? 'vault/new-card',
+          title: input.title,
+          sites: input.sites ?? [],
+          kind: input.kind,
+          brand: String(input.metadata?.brand ?? 'visa'),
+          last4: String(input.metadata?.last4 ?? '4242'),
+          expMonth: Number(input.metadata?.expMonth ?? 8),
+          expYear: Number(input.metadata?.expYear ?? 2029),
+          expired: false,
+          fields: Object.keys(input.fields),
+        };
+        saved.push(listing);
+        return { ref: listing.ref, listing };
+      },
+    };
+
+    const fillTarget: InjectionTarget = {
+      kind: 'fill',
+      site: 'https://www.amctheatres.com',
+      selector: 'input[name="cvc"]',
+      frameSelector: 'iframe[name="__privateStripeFrame"]',
+      field: 'cvv',
+      authorizedSiteOverride: true,
+    };
+    const use = await useCredential({
+      provider: cardVault,
+      providerName: 'onepassword',
+      ref: 'vault/amex-gold',
+      target: fillTarget,
+      runner: {
+        fill: (selector, value, opts) => void fills.push({ selector, value, frameSelector: opts?.frameSelector }),
+        setHeader: () => {},
+      },
+    });
+    expect(fills).toEqual([{ selector: 'input[name="cvc"]', value: '9876', frameSelector: 'iframe[name="__privateStripeFrame"]' }]);
+    expect(use.target).toEqual({
+      kind: 'fill',
+      site: 'https://www.amctheatres.com',
+      selector: 'input[name="cvc"]',
+      frameSelector: 'iframe[name="__privateStripeFrame"]',
+      field: 'cvv',
+    });
+
+    // Reject if provider drops or changes frameSelector or field.
+    const wrongFrame: CredentialProvider = {
+      ...cardVault,
+      resolve: async (ref, into) => Injection.fill(ref, { site: into.site, selector: 'input[name="cvc"]', field: 'cvv' }, new SecretValue('9876')),
+    };
+    await expect(
+      useCredential({
+        provider: wrongFrame,
+        providerName: 'wrong-frame',
+        ref: 'vault/amex-gold',
+        target: fillTarget,
+        runner: { fill: () => { throw new Error('must not run'); }, setHeader: () => {} },
+      }),
+    ).rejects.toThrow('into another target');
+
+    // Verify optional write contract with checkProviderPackage + providersFrom.
+    const writeDef = defineProvider({
+      name: 'onepassword',
+      implements: 'credentials',
+      create: () => cardVault,
+    });
+    const providers = providersFrom({ slots: { VAULT: 'credentials' }, config: { VAULT: 'onepassword' }, definitions: [writeDef] });
+    const instance = await providers.credentials('VAULT');
+    checkProviderPackage(
+      { superschematic: { provider: { name: 'onepassword', implements: 'credentials', operations: ['list', 'resolve', 'write'] } } },
+      writeDef,
+      instance,
+    );
+    const writeInput: CredentialWriteInput = {
+      kind: 'card',
+      title: 'Visa •••• 4242',
+      fields: { number: new SecretValue('4111111111114242'), cvv: new SecretValue('123') },
+      metadata: { brand: 'visa', last4: '4242', expMonth: 8, expYear: 2029 },
+    };
+    expect(JSON.stringify(writeInput)).not.toContain('4111111111114242');
+    const written = await instance.write!(writeInput);
+    expect(written.ref).toBe('vault/new-card');
+    expect(written.listing.last4).toBe('4242');
+  });
+});
+
+describe('a search provider', () => {
+  test('resolves through providers.search(slot) with required search and optional places', async () => {
+    const webDef = defineProvider({
+      name: 'brave-search',
+      implements: 'search',
+      config: { API_KEY: { secret: true } },
+      create(settings) {
+        const key = settings.secret('API_KEY');
+        const provider: SearchProvider = {
+          async search(query) {
+            return [
+              {
+                title: `Result for ${query.query}`,
+                url: 'https://example.test/showtimes',
+                snippet: `keylen=${key.reveal().length}`,
+              },
+            ];
+          },
+          async places(query) {
+            return [{ name: `${query.query} IMAX`, address: '123 Main St', rating: 4.7 }];
+          },
+        };
+        return provider;
+      },
+    });
+    const providers = providersFrom({
+      slots: { SEARCH: 'search' },
+      config: { SEARCH: 'brave-search', SEARCH_API_KEY: new SecretValue('search-key-1') },
+      definitions: [webDef],
+    });
+    expect(providers.configured('search')).toEqual([{ slot: 'SEARCH', interface: 'search', provider: 'brave-search' }]);
+    const search = await providers.search('SEARCH');
+    const hits = await search.search({ query: 'Odyssey IMAX', limit: 3 });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.url).toBe('https://example.test/showtimes');
+    const places = await search.places!({ query: 'AMC', location: 'NYC' });
+    expect(places[0]!.name).toBe('AMC IMAX');
+    checkProviderPackage(
+      {
+        superschematic: {
+          provider: {
+            name: 'brave-search',
+            implements: 'search',
+            operations: ['search', 'places'],
+            config: { API_KEY: { secret: true } },
+          },
+        },
+      },
+      webDef,
+      search,
+    );
   });
 });
 

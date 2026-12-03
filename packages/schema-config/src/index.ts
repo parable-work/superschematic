@@ -494,11 +494,11 @@ export const envVars: ClassDecorator = () => {};
 
 /**
  * The runtime interfaces a provider slot takes (D159): a credential
- * provider, a channel adapter, a sandbox provider, a model provider and a
- * file processor. Their TypeScript types are in
+ * provider, a channel adapter, a sandbox provider, a model provider, a
+ * file processor and a search provider. Their TypeScript types are in
  * `@superschematic/http-runtime/providers`.
  */
-export type RuntimeInterface = "credentials" | "channel" | "sandbox" | "model" | "files";
+export type RuntimeInterface = "credentials" | "channel" | "sandbox" | "model" | "files" | "search";
 
 /**
  * On an API's @envVars class: its provider slots (D159). Each key is a

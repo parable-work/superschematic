@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use super::{
     contracts::RuntimeInterface, extension_subject, ChannelAdapter, CredentialProvider,
-    FileProcessor, ModelProvider, SandboxProvider, SecretValue, SECRET_MASK,
+    FileProcessor, ModelProvider, SandboxProvider, SearchProvider, SecretValue, SECRET_MASK,
 };
 use crate::auth::{bearer_token, Authenticator, Principal, PrincipalKind};
 use crate::{ApiError, BoxError};
@@ -83,6 +83,7 @@ pub enum ProviderInstance {
     Sandbox(Arc<dyn SandboxProvider>),
     Model(Arc<dyn ModelProvider>),
     Files(Arc<dyn FileProcessor>),
+    Search(Arc<dyn SearchProvider>),
 }
 
 impl ProviderInstance {
@@ -94,6 +95,7 @@ impl ProviderInstance {
             ProviderInstance::Sandbox(_) => RuntimeInterface::Sandbox,
             ProviderInstance::Model(_) => RuntimeInterface::Model,
             ProviderInstance::Files(_) => RuntimeInterface::Files,
+            ProviderInstance::Search(_) => RuntimeInterface::Search,
         }
     }
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // Interface is one of the runtime interfaces (D159): "credentials",
-// "channel", "sandbox", "model" or "files".
+// "channel", "sandbox", "model", "files" or "search".
 type Interface string
 
 // The runtime interfaces, ir's names.
@@ -17,13 +17,14 @@ const (
 	Sandbox     Interface = ir.RuntimeSandbox
 	Model       Interface = ir.RuntimeModel
 	Files       Interface = ir.RuntimeFiles
+	Search      Interface = ir.RuntimeSearch
 )
 
 // Contract is what a provider of one interface implements: the
 // operations core calls, each one it must and each one it may.
 type Contract = ir.RuntimeContract
 
-// Contracts are the five contracts, in ir's order, which
+// Contracts are the six contracts, in ir's order, which
 // runtime_contracts.json holds.
 func Contracts() []Contract {
 	out := make([]Contract, len(ir.RuntimeContracts))

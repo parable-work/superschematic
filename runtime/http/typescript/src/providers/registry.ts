@@ -16,6 +16,7 @@ import {
 import type { FileProcessor } from './files.js';
 import type { ModelProvider } from './model.js';
 import type { SandboxProvider } from './sandbox.js';
+import type { SearchProvider } from './search.js';
 
 /*
 How core obtains the provider an environment configures (D159). The API's
@@ -81,6 +82,7 @@ export interface Providers {
   sandbox(slot: string): Promise<SandboxProvider>;
   model(slot: string): Promise<ModelProvider>;
   files(slot: string): Promise<FileProcessor>;
+  search(slot: string): Promise<SearchProvider>;
   /** The principal of the provider slot names. */
   principalOf(slot: string): Principal;
 }
@@ -193,6 +195,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
     sandbox: slot => get(slot, 'sandbox'),
     model: slot => get(slot, 'model'),
     files: slot => get(slot, 'files'),
+    search: slot => get(slot, 'search'),
     principalOf: slot => entryOf(slot).principal,
   };
 }

@@ -13,10 +13,10 @@ import (
 func TestProvidersDecoratorReadsTheSlots(t *testing.T) {
 	spec := providersDecorator()
 	td := &ir.TypeDef{Name: "Config", EnvVars: true}
-	if err := spec.Apply(Node{Type: td}, []any{map[string]any{"SMS": "channel", "VAULT": "credentials"}}, Site{}); err != nil {
+	if err := spec.Apply(Node{Type: td}, []any{map[string]any{"SMS": "channel", "VAULT": "credentials", "WEB_SEARCH": "search"}}, Site{}); err != nil {
 		t.Fatal(err)
 	}
-	if td.ProviderSlots["SMS"] != ir.RuntimeChannel || td.ProviderSlots["VAULT"] != ir.RuntimeCredentials {
+	if td.ProviderSlots["SMS"] != ir.RuntimeChannel || td.ProviderSlots["VAULT"] != ir.RuntimeCredentials || td.ProviderSlots["WEB_SEARCH"] != ir.RuntimeSearch {
 		t.Fatalf("ProviderSlots = %v", td.ProviderSlots)
 	}
 	for name, tc := range map[string]struct {

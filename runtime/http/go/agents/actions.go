@@ -542,7 +542,7 @@ func (s *MemoryEphemeralSecretStore) Consume(_ context.Context, ref, runID strin
 	zeroBytes(plain)
 	switch target.Kind {
 	case providers.TargetFill:
-		return providers.FillInjection(ref, target.Site, target.Selector, secret), nil
+		return providers.TargetInjection(ref, target, secret), nil
 	case providers.TargetHeader:
 		return providers.HeaderInjection(ref, target.Site, target.Name, secret), nil
 	default:

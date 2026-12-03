@@ -801,7 +801,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     plainBytes.fill(0);
     const secret = new SecretValue(plainText);
     return target.kind === 'fill'
-      ? Injection.fill(ref, { site: target.site, selector: target.selector }, secret)
+      ? Injection.fill(ref, target, secret)
       : Injection.header(ref, { site: target.site, name: target.name }, secret);
   }
 
@@ -1190,7 +1190,7 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
         plainBytes.fill(0);
         const secret = new SecretValue(plainText);
         return target.kind === 'fill'
-          ? Injection.fill(ref, { site: target.site, selector: target.selector }, secret)
+          ? Injection.fill(ref, target, secret)
           : Injection.header(ref, { site: target.site, name: target.name }, secret);
       } finally {
         inFlight.delete(objKey);

@@ -16,15 +16,27 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::SystemTime;
 
 use super::SecretValue;
 use crate::BoxError;
 
+/// Optional category of an item held by a credential provider (never holds
+/// secret values).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CredentialKind {
+    Login,
+    Card,
+    Secret,
+}
+
 /// An item a credential provider holds, as `list` gives it: never its
 /// value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CredentialListing {
     /// The secret reference the item is named by, in the provider's own
     /// form, such as `vault/item/field`.
@@ -34,13 +46,32 @@ pub struct CredentialListing {
     pub title: String,
     /// The sites the item may be used on, by origin or host.
     pub sites: Vec<String>,
+    /// Optional item category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CredentialKind>,
+    /// Non-secret payment card metadata when `kind == Some(CredentialKind::Card)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exp_month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exp_year: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired: Option<bool>,
+    /// Available injectable sub-field names (e.g. `number`, `cvv`, `expMonth`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
-/// What `list` narrows to: the items usable on one site.
+/// What `list` narrows to: the items usable on one site or of one kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CredentialKind>,
 }
 
 /// Where an injection goes: a field a browser fills, or a header a request
@@ -48,8 +79,21 @@ pub struct CredentialQuery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum InjectionTarget {
-    Fill { site: String, selector: String },
-    Header { site: String, name: String },
+    #[serde(rename_all = "camelCase")]
+    Fill {
+        site: String,
+        selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_selector: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorized_site_override: Option<bool>,
+    },
+    Header {
+        site: String,
+        name: String,
+    },
 }
 
 impl InjectionTarget {
@@ -57,6 +101,35 @@ impl InjectionTarget {
     pub fn site(&self) -> &str {
         match self {
             InjectionTarget::Fill { site, .. } | InjectionTarget::Header { site, .. } => site,
+        }
+    }
+
+    /// Whether two targets name the same destination (site, selector/header,
+    /// optional frame selector and sub-field), ignoring request-side
+    /// authorization flags like `authorized_site_override`.
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                InjectionTarget::Fill {
+                    site: sa,
+                    selector: sela,
+                    frame_selector: fa,
+                    field: flda,
+                    ..
+                },
+                InjectionTarget::Fill {
+                    site: sb,
+                    selector: selb,
+                    frame_selector: fb,
+                    field: fldb,
+                    ..
+                },
+            ) => sa == sb && sela == selb && fa == fb && flda == fldb,
+            (
+                InjectionTarget::Header { site: sa, name: na },
+                InjectionTarget::Header { site: sb, name: nb },
+            ) => sa == sb && na == nb,
+            _ => false,
         }
     }
 
@@ -74,6 +147,18 @@ impl InjectionTarget {
 pub trait InjectionRunner: Send + Sync {
     /// Fills a browser field with the value.
     async fn fill(&self, selector: &str, value: &str) -> Result<(), BoxError>;
+    /// Fills a browser field inside a specific iframe with the value.
+    async fn fill_in_frame(
+        &self,
+        frame_selector: &str,
+        selector: &str,
+        value: &str,
+    ) -> Result<(), BoxError> {
+        let _ = (frame_selector, selector, value);
+        Err(Box::new(InjectionError(
+            "injection runner does not support frameSelector".to_owned(),
+        )))
+    }
     /// Sets a header of the request the runner sends.
     async fn set_header(&self, name: &str, value: &str) -> Result<(), BoxError>;
 }
@@ -92,13 +177,40 @@ pub struct CredentialUse {
     pub used_at: SystemTime,
 }
 
+/// Input to a credential provider's optional `write` operation. Never exposed
+/// to agents; invoked only by human-authenticated server endpoints.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialWriteInput {
+    pub kind: CredentialKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<String>,
+    pub fields: BTreeMap<String, SecretValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, serde_json::Value>,
+}
+
+/// Non-secret result returned by a credential provider's optional `write`
+/// operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialWriteResult {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub listing: CredentialListing,
+}
+
 /// A credential provider: password managers and secret brokers implement
-/// it. Neither operation gives core a value. A provider refuses a
+/// it. Neither `list` nor `resolve` gives core a value. A provider refuses a
 /// reference its scope does not hold, and one whose item is not for the
-/// target's site.
+/// target's site. `write` is optional: a provider that implements it says so
+/// in its definition's `operations` and its manifest's, and one that does
+/// not answers [`Unsupported`](super::Unsupported).
 #[async_trait]
 pub trait CredentialProvider: Send + Sync {
-    /// The items a run may use, narrowed to a site: titles and sites only.
+    /// The items a run may use, narrowed to a site/kind: titles and non-secret metadata only.
     async fn list(&self, query: &CredentialQuery) -> Result<Vec<CredentialListing>, BoxError>;
     /// The item `reference` names, sealed in an injection into `target`.
     async fn resolve(
@@ -106,6 +218,11 @@ pub trait CredentialProvider: Send + Sync {
         reference: &str,
         target: &InjectionTarget,
     ) -> Result<Injection, BoxError>;
+    /// Optional: create or update an item in the credential vault from sealed fields.
+    async fn write(&self, input: &CredentialWriteInput) -> Result<CredentialWriteResult, BoxError> {
+        let _ = input;
+        Err(super::unsupported("credential provider", "write"))
+    }
 }
 
 /// A credential's value on its way to the runner, sealed: no member
@@ -130,6 +247,9 @@ impl Injection {
             target: InjectionTarget::Fill {
                 site: site.into(),
                 selector: selector.into(),
+                frame_selector: None,
+                field: None,
+                authorized_site_override: None,
             },
             value,
         }
@@ -219,8 +339,18 @@ pub async fn apply_injection(
     runner: &dyn InjectionRunner,
 ) -> Result<(), BoxError> {
     match &injection.target {
-        InjectionTarget::Fill { selector, .. } => {
-            runner.fill(selector, injection.value.reveal()).await
+        InjectionTarget::Fill {
+            selector,
+            frame_selector,
+            ..
+        } => {
+            if let Some(frame) = frame_selector.as_deref() {
+                runner
+                    .fill_in_frame(frame, selector, injection.value.reveal())
+                    .await
+            } else {
+                runner.fill(selector, injection.value.reveal()).await
+            }
         }
         InjectionTarget::Header { name, .. } => {
             runner.set_header(name, injection.value.reveal()).await
@@ -250,7 +380,7 @@ pub struct UseCredential<'a> {
 /// is refused before the runner sees it.
 pub async fn use_credential(use_: UseCredential<'_>) -> Result<CredentialUse, BoxError> {
     let injection = use_.provider.resolve(use_.reference, use_.target).await?;
-    if injection.reference != use_.reference || &injection.target != use_.target {
+    if injection.reference != use_.reference || !injection.target.same_target(use_.target) {
         return Err(Box::new(InjectionError(format!(
             "credential provider {} answered {} with an injection for {} into another target",
             use_.provider_name, use_.reference, injection.reference
@@ -297,6 +427,7 @@ mod tests {
                 reference: "ops/reports-api/token".into(),
                 title: "Reports API".into(),
                 sites: vec!["https://reports.test".into()],
+                ..CredentialListing::default()
             }])
         }
 
@@ -418,5 +549,56 @@ mod tests {
             assert!(err.to_string().contains(said), "{err}");
         }
         assert!(runner.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_defaults_to_unsupported_and_frame_fill_round_trips() {
+        let vault = Vault {
+            reference: None,
+            site: None,
+        };
+        let input = CredentialWriteInput {
+            kind: CredentialKind::Card,
+            title: "Visa •••• 4242".into(),
+            existing_ref: None,
+            sites: vec![],
+            fields: BTreeMap::from([
+                ("number".into(), SecretValue::new("4111111111114242")),
+                ("cvv".into(), SecretValue::new("123")),
+            ]),
+            metadata: BTreeMap::from([("last4".into(), serde_json::json!("4242"))]),
+        };
+        let printed = format!("{input:?} {}", serde_json::to_string(&input).unwrap());
+        assert!(!printed.contains("4111111111114242"), "{printed}");
+        let err = vault.write(&input).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::providers::Unsupported>(),
+            Some(&crate::providers::Unsupported {
+                title: "credential provider",
+                operation: "write",
+            })
+        );
+
+        let target = InjectionTarget::Fill {
+            site: "https://www.amctheatres.com".into(),
+            selector: "input[name=\"cvc\"]".into(),
+            frame_selector: Some("iframe[name=\"stripe\"]".into()),
+            field: Some("cvv".into()),
+            authorized_site_override: Some(true),
+        };
+        let json = serde_json::to_value(&target).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "kind": "fill",
+                "site": "https://www.amctheatres.com",
+                "selector": "input[name=\"cvc\"]",
+                "frameSelector": "iframe[name=\"stripe\"]",
+                "field": "cvv",
+                "authorizedSiteOverride": true,
+            })
+        );
+        let decoded: InjectionTarget = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, target);
     }
 }

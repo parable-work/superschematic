@@ -8,11 +8,11 @@ import (
 	"strings"
 )
 
-// The runtime extension points (D159). Core defines five interfaces that a
+// The runtime extension points (D159). Core defines six interfaces that a
 // running app calls, and every provider-specific piece ships as a package
 // that implements one of them: a credential provider, a channel adapter, a
-// sandbox provider, a model provider or a file processor. A package
-// declares which interface it implements in its package.json, an API's
+// sandbox provider, a model provider, a file processor or a search provider. A
+// package declares which interface it implements in its package.json, an API's
 // config lists the packages it may use, and its @envVars class names a
 // slot per provider it uses, a config field whose value in each
 // environment names the provider (TypeDef.ProviderSlots). The TypeScript
@@ -21,9 +21,9 @@ import (
 // The runtime interfaces (D159).
 const (
 	// RuntimeCredentials is a credential provider: it lists the titles and
-	// sites of the items a run may use, and resolves one into an injection
-	// the runner applies, a browser fill or a request header. It never
-	// returns a value to its caller.
+	// sites of the items a run may use, resolves one into an injection
+	// the runner applies, a browser fill or a request header, and optionally
+	// writes items back to the vault. It never returns a value to its caller.
 	RuntimeCredentials = "credentials"
 	// RuntimeChannel is a channel adapter: it sends a message, reads the
 	// delivery status and the inbound messages its service posts to a
@@ -38,6 +38,9 @@ const (
 	// RuntimeFiles is a file processor: it extracts a file's text and
 	// makes its preview.
 	RuntimeFiles = "files"
+	// RuntimeSearch is a search provider: it answers web search queries and
+	// optionally searches places.
+	RuntimeSearch = "search"
 )
 
 // RuntimeContract is what a provider of one runtime interface implements:
@@ -57,13 +60,14 @@ type RuntimeContract struct {
 	Optional []string `json:"optional,omitempty"`
 }
 
-// RuntimeContracts are the five runtime interfaces, in a fixed order.
+// RuntimeContracts are the six runtime interfaces, in a fixed order.
 var RuntimeContracts = []RuntimeContract{
-	{Interface: RuntimeCredentials, Title: "credential provider", Required: []string{"list", "resolve"}},
+	{Interface: RuntimeCredentials, Title: "credential provider", Required: []string{"list", "resolve"}, Optional: []string{"write"}},
 	{Interface: RuntimeChannel, Title: "channel adapter", Required: []string{"send", "health"}, Optional: []string{"status", "inbound"}},
 	{Interface: RuntimeSandbox, Title: "sandbox provider", Required: []string{"start", "cancel", "status", "cost"}},
 	{Interface: RuntimeModel, Title: "model provider", Required: []string{"complete"}},
 	{Interface: RuntimeFiles, Title: "file processor", Required: []string{"extractText", "preview"}},
+	{Interface: RuntimeSearch, Title: "search provider", Required: []string{"search"}, Optional: []string{"places"}},
 }
 
 // RuntimeContractOf returns the contract of the interface named name.

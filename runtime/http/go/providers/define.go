@@ -147,8 +147,14 @@ func MustDefine(d Definition) Definition {
 func has(iface Interface, op string, instance any) bool {
 	switch iface {
 	case Credentials:
-		_, ok := instance.(CredentialProvider)
-		return ok && (op == "list" || op == "resolve")
+		switch op {
+		case "list", "resolve":
+			_, ok := instance.(CredentialProvider)
+			return ok
+		case "write":
+			_, ok := instance.(CredentialWriter)
+			return ok
+		}
 	case Channel:
 		switch op {
 		case "send", "health":
@@ -170,6 +176,15 @@ func has(iface Interface, op string, instance any) bool {
 	case Files:
 		_, ok := instance.(FileProcessor)
 		return ok && (op == "extractText" || op == "preview")
+	case Search:
+		switch op {
+		case "search":
+			_, ok := instance.(SearchProvider)
+			return ok
+		case "places":
+			_, ok := instance.(PlacesProvider)
+			return ok
+		}
 	}
 	return false
 }
@@ -187,6 +202,8 @@ func goInterfaceOf(iface Interface) string {
 		return "providers.ModelProvider"
 	case Files:
 		return "providers.FileProcessor"
+	case Search:
+		return "providers.SearchProvider"
 	}
 	return string(iface)
 }

@@ -22,7 +22,7 @@ use super::define::{check_provider_manifest, extension_principal, ConfigValue, E
 use super::{
     provider_config_field, ChannelAdapter, CredentialProvider, FileProcessor, ModelProvider,
     ProviderContext, ProviderContractError, ProviderDefinition, ProviderInstance, ProviderSettings,
-    RuntimeInterface, SandboxProvider, CALLER_KEY,
+    RuntimeInterface, SandboxProvider, SearchProvider, CALLER_KEY,
 };
 use crate::auth::Principal;
 use crate::BoxError;
@@ -336,6 +336,14 @@ impl Providers {
     pub fn files(&self, slot: &str) -> Result<Arc<dyn FileProcessor>, BoxError> {
         match self.get(slot, RuntimeInterface::Files)? {
             ProviderInstance::Files(provider) => Ok(provider),
+            _ => unreachable!("get holds the instance to its interface"),
+        }
+    }
+
+    /// The search provider of `slot`.
+    pub fn search(&self, slot: &str) -> Result<Arc<dyn SearchProvider>, BoxError> {
+        match self.get(slot, RuntimeInterface::Search)? {
+            ProviderInstance::Search(provider) => Ok(provider),
             _ => unreachable!("get holds the instance to its interface"),
         }
     }
@@ -672,5 +680,90 @@ mod tests {
         ) -> Result<crate::providers::ModelCompletion, BoxError> {
             Err("stub".into())
         }
+    }
+
+    struct FakeSearch;
+
+    #[async_trait]
+    impl SearchProvider for FakeSearch {
+        async fn search(
+            &self,
+            query: &crate::providers::SearchQuery,
+        ) -> Result<Vec<crate::providers::SearchResult>, BoxError> {
+            Ok(vec![crate::providers::SearchResult {
+                title: format!("Result: {}", query.query),
+                url: "https://example.test".into(),
+                snippet: "ok".into(),
+                published_at: None,
+            }])
+        }
+
+        async fn places(
+            &self,
+            query: &crate::providers::PlacesQuery,
+        ) -> Result<Vec<crate::providers::PlaceResult>, BoxError> {
+            Ok(vec![crate::providers::PlaceResult {
+                name: format!("{} IMAX", query.query),
+                ..crate::providers::PlaceResult::default()
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn search_slot_and_optional_operations_work() {
+        let search_def = crate::providers::define_provider(
+            ProviderDefinition::new("brave-search", RuntimeInterface::Search, |_, _| {
+                Ok(ProviderInstance::Search(Arc::new(FakeSearch)))
+            })
+            .with_operations(["places"]),
+        )
+        .unwrap();
+        let cred_def = crate::providers::define_provider(
+            ProviderDefinition::new("onepassword", RuntimeInterface::Credentials, |_, _| {
+                Err("unused".into())
+            })
+            .with_operations(["write"]),
+        )
+        .unwrap();
+        assert_eq!(cred_def.all_operations(), vec!["list", "resolve", "write"]);
+        let providers = providers_from(ProvidersOptions {
+            slots: BTreeMap::from([("SEARCH".into(), "search".into())]),
+            config: BTreeMap::from([("SEARCH".into(), text("brave-search"))]),
+            definitions: vec![search_def, cred_def],
+            manifests: BTreeMap::from([(
+                "brave-search".into(),
+                serde_json::json!({
+                    "name": "brave-search",
+                    "implements": "search",
+                    "operations": ["search", "places"]
+                }),
+            )]),
+        })
+        .unwrap();
+        assert_eq!(
+            providers.configured(Some(RuntimeInterface::Search)),
+            vec![ConfiguredProvider {
+                slot: "SEARCH".into(),
+                interface: RuntimeInterface::Search,
+                provider: "brave-search".into(),
+            }]
+        );
+        let search = providers.search("SEARCH").unwrap();
+        let hits = search
+            .search(&crate::providers::SearchQuery {
+                query: "Odyssey".into(),
+                ..crate::providers::SearchQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits[0].title, "Result: Odyssey");
+        let places = search
+            .places(&crate::providers::PlacesQuery {
+                query: "AMC".into(),
+                ..crate::providers::PlacesQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(places[0].name, "AMC IMAX");
     }
 }

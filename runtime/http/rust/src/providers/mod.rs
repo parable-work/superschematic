@@ -1,8 +1,9 @@
-//! The runtime extension points (D159, D185): five interfaces a running
+//! The runtime extension points (D159, D185): six interfaces a running
 //! app calls, each implemented by a provider crate. A credential provider
 //! ([`CredentialProvider`]), a channel adapter ([`ChannelAdapter`]), a
 //! sandbox provider ([`SandboxProvider`]), a model provider
-//! ([`ModelProvider`]) and a file processor ([`FileProcessor`]).
+//! ([`ModelProvider`]), a file processor ([`FileProcessor`]) and a search
+//! provider ([`SearchProvider`]).
 //!
 //! A provider crate exports `pub fn definition() -> ProviderDefinition`
 //! ([`define_provider`]) and declares the same in its Cargo.toml, under
@@ -34,6 +35,7 @@ mod files;
 mod model;
 mod registry;
 mod sandbox;
+mod search;
 mod secret;
 
 #[cfg(feature = "http-client")]
@@ -50,8 +52,9 @@ pub use contracts::{
     CALLER_KEY, RUNTIME_CONTRACTS,
 };
 pub use credentials::{
-    apply_injection, use_credential, CredentialListing, CredentialProvider, CredentialQuery,
-    CredentialUse, Injection, InjectionError, InjectionRunner, InjectionTarget, UseCredential,
+    apply_injection, use_credential, CredentialKind, CredentialListing, CredentialProvider,
+    CredentialQuery, CredentialUse, CredentialWriteInput, CredentialWriteResult, Injection,
+    InjectionError, InjectionRunner, InjectionTarget, UseCredential,
 };
 pub use define::{
     check_provider_manifest, define_provider, extension_principal, ConfigValue,
@@ -74,6 +77,7 @@ pub use sandbox::{
     default_internet_for_profile, profile_allows_bash, sandbox_size_preset, Amount, SandboxCost,
     SandboxInstance, SandboxLimits, SandboxProvider, SandboxSpec, SandboxState, SandboxStatus,
 };
+pub use search::{PlaceResult, PlacesQuery, SearchProvider, SearchQuery, SearchResult};
 pub use secret::{SecretValue, SECRET_MASK};
 
 /// An optional operation a provider does not implement: what the default

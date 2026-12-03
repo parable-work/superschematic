@@ -8,6 +8,7 @@ import type { CredentialProvider } from './credentials.js';
 import type { FileProcessor } from './files.js';
 import type { ModelProvider } from './model.js';
 import type { SandboxProvider } from './sandbox.js';
+import type { SearchProvider } from './search.js';
 
 /*
 A provider package (D159) exports the definition defineProvider checks: its
@@ -25,6 +26,7 @@ export interface ProviderInterfaces {
   sandbox: SandboxProvider;
   model: ModelProvider;
   files: FileProcessor;
+  search: SearchProvider;
 }
 
 /** One setting a provider reads, from the config field named after its slot and the key. */

@@ -1,10 +1,10 @@
 /*
 @superschematic/http-runtime/providers: the runtime extension points
-(D159). Five interfaces a running app calls, each implemented by a provider
+(D159). Six interfaces a running app calls, each implemented by a provider
 package: a credential provider, a channel adapter, a sandbox provider, a
-model provider and a file processor. A package exports a definition
-(defineProvider) and declares the same in its package.json; a server reads
-the providers its environment configures with providersFrom.
+model provider, a file processor and a search provider. A package exports a
+definition (defineProvider) and declares the same in its package.json; a
+server reads the providers its environment configures with providersFrom.
 */
 
 export { SECRET_MASK, SecretValue, type Revealable } from '../secret.js';
@@ -14,10 +14,13 @@ export {
   Injection,
   InjectionError,
   useCredential,
+  type CredentialKind,
   type CredentialListing,
   type CredentialProvider,
   type CredentialQuery,
   type CredentialUse,
+  type CredentialWriteInput,
+  type CredentialWriteResult,
   type InjectionRunner,
   type InjectionTarget,
   type UseCredential,
@@ -74,6 +77,7 @@ export {
   type ModelUsage,
 } from './model.js';
 export { readsMediaType, type ExtractedText, type FileInput, type FileProcessor, type Preview, type PreviewOptions } from './files.js';
+export type { PlaceResult, PlacesQuery, SearchProvider, SearchQuery, SearchResult } from './search.js';
 export {
   checkProviderInstance,
   checkProviderPackage,
