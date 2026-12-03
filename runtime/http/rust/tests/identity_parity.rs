@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use superschematic_http_runtime::has_any_permission;
 use superschematic_http_runtime::identity::{
     api_key_from_bytes, capabilities_of, check_cross_origin, check_password, effective_permissions,
-    extract_credential, hash_password_with_salt, hash_token, narrow_permissions, token_from_bytes,
-    uncovered, uncovered_user, valid_permission, verify_password, Argon2Params, Config,
-    CredentialOutcome, Route, TOKEN_BYTES,
+    extract_credential, hash_password_with_salt, hash_token, login_address, narrow_permissions,
+    token_from_bytes, uncovered, uncovered_user, valid_permission, verify_password, Argon2Params,
+    Config, CredentialOutcome, Route, TOKEN_BYTES,
 };
 
 const VECTORS: &str = "../testdata/identity_parity.json";
@@ -43,6 +43,17 @@ struct ParityFile {
     user_writes: Vec<UserWriteCase>,
     key_permissions: Vec<NarrowCase>,
     capabilities: CapabilitiesTable,
+    login_addresses: Vec<LoginAddressCase>,
+}
+
+/// `loginAddresses` (#815): the address of the email channel identity a
+/// store writes for `login`, or none.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginAddressCase {
+    name: String,
+    login: String,
+    address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -521,4 +532,13 @@ fn capabilities() {
         );
     }
     check.done();
+}
+
+#[test]
+fn login_addresses() {
+    let cases = vectors().login_addresses;
+    unique("loginAddresses", cases.iter().map(|c| c.name.as_str()));
+    for c in &cases {
+        assert_eq!(login_address(&c.login), c.address, "{}", c.name);
+    }
 }

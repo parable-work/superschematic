@@ -12,10 +12,14 @@
 package orm_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
@@ -836,6 +840,113 @@ func TestNotifications(t *testing.T) {
 		}
 		if got := must(w.notifier.ResolveSender(ctx, "email", "dana@example.test")); len(got) != 1 {
 			t.Fatalf("the reset address resolves to %+v", got)
+		}
+		if strings.Contains(fmt.Sprint(w.relays.mailSent()), relayToken) {
+			t.Fatal("the relay's token reached a mail")
+		}
+	})
+
+	t.Run("a person who registers is mailed once they confirm the address that is their login, with no handler of the app's", func(t *testing.T) {
+		// #815: register writes the login as the person's email identity,
+		// unverified, which the notifier does not mail; the identity
+		// runtime's own routes send a code through the email adapter and
+		// confirm it, and the next notice goes out by email.
+		w := newWorld(t, options{})
+		sqlDB := stdlib.OpenDBFromPool(w.pool)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		store := must(identity.NewSQLStore(sqlDB, identity.Postgres, []byte(types.IdentityDescriptor)))
+		if !store.HasLoginIdentities() {
+			t.Fatal("the descriptor names no channel identity table")
+		}
+		memory, iterations, lanes := uint32(64), uint32(1), uint32(1)
+		service := must(identity.New(store, identity.Config{Password: identity.PasswordConfig{Argon2: identity.Argon2Config{MemoryKiB: &memory, Iterations: &iterations, Parallelism: &lanes}}},
+			identity.WithEmailConfirmation(identity.EmailConfirmationCode, w.notifier)))
+		call := func(op, token string, body any) (int, map[string]any) {
+			t.Helper()
+			handler, ok := service.Handler(op)
+			if !ok {
+				t.Fatalf("the identity runtime has no %s", op)
+			}
+			var rd io.Reader = http.NoBody
+			if body != nil {
+				rd = bytes.NewReader(must(json.Marshal(body)))
+			}
+			req := httptest.NewRequest(http.MethodPost, "http://api.example.test/auth/"+op, rd)
+			req.Header.Set("Content-Type", "application/json")
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var out map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &out)
+			return rec.Code, out
+		}
+		const erinEmail = "erin@example.test"
+		status, registered := call("register", "", map[string]any{"login": "Erin@example.test", "password": "erin-password-1"})
+		if status != http.StatusOK {
+			t.Fatalf("register: %d %v", status, registered)
+		}
+		data := registered["data"].(map[string]any)
+		token, erin := data["token"].(string), data["user"].(map[string]any)["id"].(string)
+		listener := must(w.db.GetRoleRepository().CreateOne(system, &types.Role{Name: "listener", Permissions: []string{"news.read"}}))
+		w.grant(erin, *listener.Id)
+		w.route("News reaches its listeners", "news.posted", `[{"role":"listener"}]`, "")
+		mailTo := func() []string {
+			var out []string
+			for _, m := range w.relays.mailSent() {
+				if m.to == erinEmail {
+					out = append(out, m.subject)
+				}
+			}
+			return out
+		}
+
+		// Unconfirmed, the address is sent nothing: the notice waits in the
+		// inbox, and its email delivery fails.
+		must(w.raise(notify.RaiseInput{Kind: "news.posted", Payload: map[string]any{"n": 1}}))
+		w.drain()
+		if got := mailTo(); len(got) != 0 {
+			t.Fatalf("mail to an unconfirmed address: %v", got)
+		}
+		if got := w.notices(erin); len(got) != 1 {
+			t.Fatalf("erin's notices: %+v", got)
+		}
+		for _, d := range w.deliveriesOf(erin) {
+			if d.ChannelKind == "email" && d.State != "failed" {
+				t.Fatalf("an email delivery to an unconfirmed address is %s", d.State)
+			}
+		}
+		if got := must(w.notifier.ResolveSender(ctx, "email", erinEmail)); len(got) != 0 {
+			t.Fatalf("an unconfirmed address resolves to %+v", got)
+		}
+
+		// The person has a code sent and confirms it, through the identity
+		// runtime's routes alone.
+		if status, out := call("sendEmailConfirmation", token, nil); status != http.StatusOK || out["data"] != true {
+			t.Fatalf("sendEmailConfirmation: %d %v", status, out)
+		}
+		sent := w.relays.mailSent()
+		last := sent[len(sent)-1]
+		if last.to != erinEmail || !strings.Contains(last.subject, "verification code") {
+			t.Fatalf("the code's mail: %+v", last)
+		}
+		code := sixDigits.FindStringSubmatch(last.text)[1]
+		if status, out := call("confirmEmail", token, map[string]any{"code": "000000"}); status != http.StatusBadRequest {
+			t.Fatalf("a wrong code: %d %v", status, out)
+		}
+		if status, out := call("confirmEmail", token, map[string]any{"code": code}); status != http.StatusOK || out["data"] != true {
+			t.Fatalf("confirmEmail: %d %v", status, out)
+		}
+		if got := must(w.notifier.ResolveSender(ctx, "email", erinEmail)); len(got) != 1 || got[0].Trust != "verified" {
+			t.Fatalf("the confirmed address resolves to %+v", got)
+		}
+
+		// The next notice reaches the confirmed address by email.
+		must(w.raise(notify.RaiseInput{Kind: "news.posted", Payload: map[string]any{"n": 2}}))
+		w.drain()
+		if got := mailTo(); len(got) != 2 {
+			t.Fatalf("mail to erin: %v, want the code and the notice", got)
 		}
 		if strings.Contains(fmt.Sprint(w.relays.mailSent()), relayToken) {
 			t.Fatal("the relay's token reached a mail")

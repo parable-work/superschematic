@@ -1238,6 +1238,7 @@ export interface UserRoleTrait {
 export interface UserSessionsConfig {
   apiKeys?: boolean;
   defaultRoles?: string[];
+  emailConfirmation?: string;
   firstUser?: IdentityFirstUser;
   noLogin?: boolean;
   oauth?: IdentityOAuthConfig;

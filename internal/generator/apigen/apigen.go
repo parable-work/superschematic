@@ -498,6 +498,11 @@ type APIOutput struct {
 	// enabled on @userAdministration or inherited from the authDb's
 	// UserRole trait; nil otherwise.
 	RoleReview *ir.RoleReviewConfig
+	// EmailConfirmation is the API's @userSessions({ emailConfirmation })
+	// (#815): ir.IdentityEmailConfirmationCode, ir.IdentityEmailConfirmationTrusted,
+	// or empty for none. The identity wiring passes it to the runtime with
+	// the notifier as its verifier.
+	EmailConfirmation string
 
 	HasAuth                  bool
 	HasEncryptedEndpoints    bool
@@ -1084,6 +1089,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.Apps = appsOf(schema)
 	output.Registration = IdentityRegistration(schema)
 	output.RoleReview = IdentityRoleReview(schema)
+	output.EmailConfirmation = IdentityEmailConfirmation(schema)
 	output.IndirectModules = goutil.UniqueModules([]string{output.TypesModule}, []string{upstreamTypesModule})
 	output.UpstreamVersionGraph = declaresVersionGraph(opts.UpstreamIR)
 	if opts.IsPublic && opts.UpstreamSchema != "" {

@@ -48,6 +48,8 @@ import {
   type StoredRoleProposal,
   type StoredSession,
   type StoredUser,
+  type LoginIdentityTrust,
+  type StoredLoginIdentity,
 } from './store.js';
 import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
@@ -173,6 +175,22 @@ export interface CreateUserInput {
 
 export interface SetPasswordInput {
   readonly password: string;
+}
+
+/** The contract's ConfirmEmailInput (#815). */
+export interface ConfirmEmailInput {
+  readonly code: string;
+}
+
+/**
+ * What the email confirmation routes run over (#815): the notifier's
+ * verification functions, which createNotifier's notifier has. The code
+ * goes out through the environment's email channel and is held on the
+ * login's channel identity.
+ */
+export interface EmailVerifier {
+  startVerification(identity: string, purpose?: 'verify'): Promise<void>;
+  confirmIdentity(identity: string, code: string): Promise<boolean>;
 }
 
 export interface IdentityUser {
@@ -353,6 +371,16 @@ export interface IdentityServiceOptions {
   readonly accessLog?: AccessLog;
   /** Turns on reviewed role edits (#625): updateRole and grantRole open pending proposals, and proposal routes require roleReview.permission. */
   readonly roleReview?: RoleReviewOptions;
+  /**
+   * The API's @userSessions({ emailConfirmation }) (#815): 'code' (true) or
+   * 'trusted'. Either serves sendEmailConfirmation and confirmEmail over
+   * verifier. A login that is an email address is written as its user's
+   * email identity, when the store has the table, whether or not this is
+   * set: entered under 'trusted', unverified otherwise.
+   */
+  readonly emailConfirmation?: 'code' | 'trusted' | boolean;
+  /** The notifier the email confirmation routes send and check their code through (#815). */
+  readonly verifier?: EmailVerifier;
 }
 
 /** Go's RFC 3339 with the fraction's trailing zeros dropped, in UTC: how the Go runtime writes a time. */
@@ -541,6 +569,11 @@ export class IdentityService {
   readonly oauthAdministration: boolean;
   /** The reviewed role-edits policy (#625), when enabled. */
   readonly roleReview: RoleReviewOptions | undefined;
+  /** Whether the email confirmation routes are turned on (IdentityServiceOptions.emailConfirmation, #815). */
+  readonly emailConfirmation: boolean;
+  /** The trust a login's email identity is written with (#815). */
+  readonly identityTrust: LoginIdentityTrust;
+  private readonly verifier: EmailVerifier | undefined;
 
   /** Validates the config and starts hashing the dummy password an unknown login verifies against, at the config's cost. */
   constructor(options: IdentityServiceOptions) {
@@ -587,6 +620,10 @@ export class IdentityService {
         )
       : undefined;
     this.oauthAdministration = options.oauthAdministration === true;
+    const confirmation = options.emailConfirmation === true ? 'code' : options.emailConfirmation || undefined;
+    this.emailConfirmation = confirmation !== undefined;
+    this.identityTrust = confirmation === 'trusted' ? 'entered' : 'unverified';
+    this.verifier = options.verifier;
     this.params = this.config.password.argon2;
     this.dummy = dummyHash(this.params);
     // A failure surfaces on the first login that needs the hash.
@@ -660,7 +697,20 @@ export class IdentityService {
       const hash = await hashPassword(input.password, this.params);
       await this.store.rehashPassword(rec.user.id, rec.passwordHash, hash);
     }
+    // A user created before the channel identity table was, or whose login
+    // changed, has their login's email identity written now (#815).
+    await this.loginIdentity(rec.user.id);
     return this.issue(rec.user, transport);
+  }
+
+  /**
+   * The user's live email identity for their login, written with the
+   * service's trust when they have none (#815); null when the store keeps
+   * no channel identities or the login is no email address.
+   */
+  private async loginIdentity(userId: string): Promise<StoredLoginIdentity | null> {
+    if (!this.store.hasLoginIdentities?.() || !this.store.loginIdentity) return null;
+    return this.store.loginIdentity(userId, this.identityTrust, this.now());
   }
 
   /**
@@ -680,6 +730,7 @@ export class IdentityService {
       pending: approval === true,
       roles: defaultRoles ?? [],
       ...(firstUser ? { first: firstUser } : {}),
+      identityTrust: this.identityTrust,
     });
     if (user.pending) return { pending: true, user: sessionUserOf(user) };
     return { pending: false, user: sessionUserOf(user), session: await this.issue(user, transport) };
@@ -689,7 +740,7 @@ export class IdentityService {
     login: string,
     name: string,
     password: string,
-    registration: Pick<NewUser, 'pending' | 'roles' | 'first'> = {}
+    registration: Pick<NewUser, 'pending' | 'roles' | 'first' | 'identityTrust'> = { identityTrust: this.identityTrust }
   ): Promise<StoredUser> {
     const hash = await hashPassword(password, this.params);
     try {
@@ -960,6 +1011,59 @@ export class IdentityService {
       await this.store.setPassword(userId, hash, this.now(), '');
     } catch (error) {
       throw storeProblem(error, 'User');
+    }
+  }
+
+  /**
+   * The caller's login identity for the email confirmation routes (#815):
+   * the caller is signed in with a session, not an API key or an OAuth
+   * token (403), and their login is an email address the store keeps an
+   * identity for (404).
+   */
+  private async ownLoginIdentity(p: IdentityPrincipal): Promise<{ identity: StoredLoginIdentity; verifier: EmailVerifier }> {
+    if (p.id === '') throw unauthenticated(new Error('the caller is not authenticated'));
+    sessionOnly(p);
+    if (!this.emailConfirmation) throw identityNotFound('Email confirmation is not available: this API serves none');
+    let identity: StoredLoginIdentity | null;
+    try {
+      identity = await this.loginIdentity(p.id);
+    } catch (error) {
+      if (isStoreError(error, 'not_found')) throw unauthenticated(error);
+      throw error;
+    }
+    if (!identity) throw identityNotFound("The caller's login is not an email address the database keeps an identity for");
+    if (!this.verifier) throw new Error('identity: email confirmation needs a verifier, the notifier that sends its code (IdentityServiceOptions.verifier)');
+    return { identity, verifier: this.verifier };
+  }
+
+  /**
+   * Sends a six-digit code to the caller's login address through the email
+   * channel (#815), held on the login's channel identity, which is written
+   * when the caller has none. An address already verified is sent
+   * nothing.
+   */
+  async sendEmailConfirmation(p: IdentityPrincipal): Promise<void> {
+    const { identity, verifier } = await this.ownLoginIdentity(p);
+    if (identity.trust === 'verified') return;
+    await verifier.startVerification(identity.id, 'verify');
+  }
+
+  /**
+   * Confirms the caller's login address with the code sendEmailConfirmation
+   * sent (#815): the login's channel identity is verified, so the notifier
+   * may mail it. A code that does not verify is 400 with a field error on
+   * code, and counts toward the code's attempts; an address verified
+   * already is confirmed.
+   */
+  async confirmEmail(p: IdentityPrincipal, input: ConfirmEmailInput): Promise<void> {
+    const f = new FieldErrors();
+    if (input.code === '') f.add('code', 'required', 'code is required');
+    f.throwIfAny();
+    const { identity, verifier } = await this.ownLoginIdentity(p);
+    if (identity.trust === 'verified') return;
+    if (!(await verifier.confirmIdentity(identity.id, input.code))) {
+      f.add('code', 'invalid', 'code does not verify: it is wrong, spent or expired');
+      f.throwIfAny();
     }
   }
 

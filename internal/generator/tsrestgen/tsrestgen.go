@@ -688,6 +688,9 @@ type IdentityInfo struct {
 	// RoleReview is the RoleReviewOptions literal of reviewed role edits
 	// (#625), when enabled; empty otherwise.
 	RoleReview string
+	// EmailConfirmation is the API's @userSessions({ emailConfirmation })
+	// (#815): "code" or "trusted", empty for none.
+	EmailConfirmation string
 }
 
 // oauthLiteral renders cfg's oauth as the identity runtime's
@@ -1339,6 +1342,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			Registration:     registrationLiteral(apiOutput.Registration),
 			RoleReview:       roleReviewLiteral(apiOutput.RoleReview),
 		}
+		output.Identity.EmailConfirmation = apigen.IdentityEmailConfirmation(schema)
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {
 			output.Identity.OAuth = oauthLiteral(cfg)
 			output.Identity.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)

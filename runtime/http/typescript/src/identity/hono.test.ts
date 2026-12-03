@@ -540,8 +540,11 @@ describe('identity routes', () => {
     expect(oauthOperations).toBe(7);
     const roleReviewOperations = identityOperations.filter(op => op.roleReview).length;
     expect(roleReviewOperations).toBe(3);
+    // And the email confirmation operations only with emailConfirmation (#815).
+    const emailConfirmationOperations = identityOperations.filter(op => op.emailConfirmation).length;
+    expect(emailConfirmationOperations).toBe(2);
     expect(identityRoutes(service, { sessions: { register: true }, administration: {} })).toHaveLength(
-      identityOperations.length - apiKeyOperations - oauthOperations - roleReviewOperations
+      identityOperations.length - apiKeyOperations - oauthOperations - roleReviewOperations - emailConfirmationOperations
     );
     expect(paths(identityRoutes(service, { administration: { path: '/staff/' } }))).toStartWith('POST /staff/users, GET /staff/users');
     expect(identityOperations.find(op => op.name === 'grantRole')!.path).toBe('users/{id}/roles/{roleId}');

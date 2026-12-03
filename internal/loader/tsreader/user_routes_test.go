@@ -185,7 +185,7 @@ export class Account {}
 @userSessions({ roles: true })
 export class Account {}
 `,
-			want: []string{`a.schema.ts:3:15: @userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, firstUser, login, oauth, path, register and registration`},
+			want: []string{`a.schema.ts:3:15: @userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, emailConfirmation, firstUser, login, oauth, path, register and registration`},
 		},
 		{
 			name: "an unknown key of @userAdministration",

@@ -167,6 +167,26 @@ export interface NewUser {
    * beside roles. Two users created at once make one administrator.
    */
   readonly first?: { readonly role: string; readonly permissions: readonly string[] };
+  /**
+   * The trust the login's email identity is written with (#815), in the
+   * same transaction, when the descriptor names a channel identity table
+   * and the login is an email address: unverified when absent, entered for
+   * @userSessions({ emailConfirmation: "trusted" }).
+   */
+  readonly identityTrust?: LoginIdentityTrust;
+}
+
+/** The trust a login's email identity is written with (#815). */
+export type LoginIdentityTrust = 'unverified' | 'entered';
+
+/** A user's live email channel identity for their login (#815), as loginIdentity answers it. */
+export interface StoredLoginIdentity {
+  /** The channel identity's id, in its key's wire form, which the notifier's startVerification and confirmIdentity take. */
+  readonly id: string;
+  /** The address, normalised: the login in lower case. */
+  readonly address: string;
+  /** unverified, verified or entered. */
+  readonly trust: string;
 }
 
 /** A session a store creates. */
@@ -219,6 +239,22 @@ export interface IdentityStore {
    * pendingAt. Roles without a UserRole table refuse no_roles.
    */
   createUser(user: NewUser): Promise<StoredUser>;
+  /**
+   * Whether the descriptor names a channel identity table where a login
+   * that is an email address is written (#815).
+   */
+  hasLoginIdentities?(): boolean;
+  /**
+   * The user's live email identity for their login (#815): the row of the
+   * channel identity table of kind email whose address is the login and
+   * whose principal is the user, not revoked. A user with none has one
+   * written with trust, as a sign-in does for a user created before the
+   * table was, or whose login changed: a new row, which takes no trust
+   * from the old address's. Null when the store has no such table, or the
+   * login is not an email address; a user that does not exist is
+   * not_found.
+   */
+  loginIdentity?(userId: string, trust: LoginIdentityTrust, at: Date): Promise<StoredLoginIdentity | null>;
   /** Clears the credential's pendingAt (D81); a user who is not pending refuses not_pending. */
   approveUser(userId: string): Promise<void>;
 

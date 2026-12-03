@@ -29,11 +29,14 @@ func identityRouteDecorators() []DecoratorSpec {
 }
 
 // applyUserSessions reads @userSessions({ path?, login?, register?,
-// registration?, defaultRoles?, firstUser?, apiKeys?, oauth? }). login is true and
+// registration?, defaultRoles?, firstUser?, apiKeys?, oauth?,
+// emailConfirmation? }). login is true and
 // register false when absent, and register needs the login; registration,
 // defaultRoles and firstUser (D81) need register. apiKeys (D114), false
 // when absent, needs the login too: a key is made by a caller with a
 // session. oauth (#695) needs the login too: a person signs in to consent.
+// emailConfirmation (#815) is true, false or "trusted", and needs the login
+// too: the caller confirms the address that is their login.
 func applyUserSessions(args []any, set *ir.OperationSet) error {
 	const name = "userSessions"
 	if err := identityRoutesDeclared(name, set); err != nil {
@@ -81,6 +84,19 @@ func applyUserSessions(args []any, set *ir.OperationSet) error {
 			cfg.OAuth = oauth
 			return err
 		},
+		"emailConfirmation": func(v any) error {
+			switch v {
+			case true:
+				cfg.EmailConfirmation = ir.IdentityEmailConfirmationCode
+			case false:
+				cfg.EmailConfirmation = ""
+			case ir.IdentityEmailConfirmationTrusted:
+				cfg.EmailConfirmation = ir.IdentityEmailConfirmationTrusted
+			default:
+				return ArgErrorf(0, "@userSessions emailConfirmation must be true, false or %q", ir.IdentityEmailConfirmationTrusted)
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return err
@@ -100,6 +116,9 @@ func applyUserSessions(args []any, set *ir.OperationSet) error {
 	}
 	if cfg.OAuth != nil && !login {
 		return ArgErrorf(0, "@userSessions: oauth needs the login, since a person signs in to consent; drop oauth or login: false")
+	}
+	if cfg.EmailConfirmation != "" && !login {
+		return ArgErrorf(0, "@userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false")
 	}
 	cfg.NoLogin, cfg.Register, cfg.APIKeys = !login, register, apiKeys
 	set.UserSessions = cfg

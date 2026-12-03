@@ -1096,8 +1096,8 @@ describe('API key routes', () => {
     expect([keyPaths(identityRoutes(onlyUsers, sets)), onlyUsers.apiKeys, onlyUsers.apiKeyAdministration]).toEqual([USERS, false, true]);
     const both = build(KEYS_ON);
     expect(keyPaths(identityRoutes(both, sets))).toEqual([...OWN, ...USERS]);
-    // Every set with its API keys routes every operation but OAuth's (#695) and role-review's (#625).
-    expect(identityRoutes(both, sets)).toHaveLength(identityOperations.filter(op => !op.oauth && !op.roleReview).length);
+    // Every set with its API keys routes every operation but OAuth's (#695), role-review's (#625) and email confirmation's (#815).
+    expect(identityRoutes(both, sets)).toHaveLength(identityOperations.filter(op => !op.oauth && !op.roleReview && !op.emailConfirmation).length);
     // A set the API does not declare has no route, its keys' included.
     expect(keyPaths(identityRoutes(both, { administration: {} }))).toEqual(USERS);
     expect(keyPaths(identityRoutes(both, { sessions: { register: true } }))).toEqual(OWN);
@@ -1191,7 +1191,7 @@ describe('API key routes', () => {
       'DELETE /auth/admin/users/{id}/keys/{keyId} identity.users.write 600',
     ]);
     expect(mounted.find(spec => spec.name === 'revokeUserApiKey')!.pathParams.map(param => param.name)).toEqual(['id', 'keyId']);
-    expect(mounted).toHaveLength(identityOperations.filter(op => !op.oauth && !op.roleReview).length);
+    expect(mounted).toHaveLength(identityOperations.filter(op => !op.oauth && !op.roleReview && !op.emailConfirmation).length);
 
     h.app = app;
     const member = bearer(await h.login('member@example.com', USER_PASSWORD));

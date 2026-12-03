@@ -290,7 +290,12 @@ async fn run() -> Result<(), Failure> {
         Arc::clone(&{{ .Database.Store }}),
         {{ .Config }}.{{ .IdentityField }}.clone(),
     )
-    .map_err(|err| format!("identity of {{ .Service }}: {err}"))?;
+    .map_err(|err| format!("identity of {{ .Service }}: {err}"))?
+{{- if .IdentityVerifier }}
+    // Its email confirmation routes send and check their code through the
+    // notifier (#815).
+    .with_verifier(Arc::new({{ .Deps }}.notifier.clone()))
+{{- end }};
 {{- if .WrapsIdentity }}
 {{ .IdentityAuthenticatorLets }}
 {{- end }}

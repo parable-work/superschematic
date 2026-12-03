@@ -451,6 +451,14 @@ export function source(_target: unknown): ClassDecorator {
  * person in with the API's logins and hold a grant that narrows their
  * permissions as an API key does. It needs the login and an API that
  * serves MCP (outputs.api.mcp), in TypeScript for now.
+ * `emailConfirmation` (#815) adds sendEmailConfirmation and confirmEmail,
+ * with which a user signed in with a session has a six-digit code sent to
+ * the email address that is their login, through the environment's email
+ * channel, and confirms it, so the notifier may mail them. `true` writes
+ * the login's channel identity unverified until then; `"trusted"` writes
+ * it entered, for a deployment whose administrator creates the users or
+ * whose sign-in is another system's. It needs the login, an email login,
+ * and a @channelIdentities table in the authDb.
  */
 export type UserSessionsConfig =
   | {
@@ -459,6 +467,7 @@ export type UserSessionsConfig =
       readonly register?: false;
       readonly apiKeys?: boolean;
       readonly oauth?: boolean | OAuthConfig;
+      readonly emailConfirmation?: boolean | 'trusted';
     }
   | ({
       readonly path?: string;
@@ -466,6 +475,7 @@ export type UserSessionsConfig =
       readonly register: true;
       readonly apiKeys?: boolean;
       readonly oauth?: boolean | OAuthConfig;
+      readonly emailConfirmation?: boolean | 'trusted';
     } & RegistrationConfig)
   | {
       readonly path?: string;

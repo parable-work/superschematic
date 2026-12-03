@@ -539,3 +539,51 @@ func TestUserRoutesRoleReview(t *testing.T) {
 		}
 	}
 }
+
+// TestUserRoutesEmailConfirmation: @userSessions({ emailConfirmation })
+// (#815) gives the API package its mode and WithEmailConfirmation, which
+// the entrypoint passes NewIdentity over the notifier, and routes its two
+// operations to the identity runtime's handlers.
+func TestUserRoutesEmailConfirmation(t *testing.T) {
+	schema := loadUserRoutesAPI(t)
+	for _, set := range schema.OperationSets {
+		if set.UserSessions != nil {
+			set.UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationTrusted
+		}
+	}
+	loaderidentity.ExpandRoutes(schema, loadUserModelDB(t), ir.DefaultIdentityPermissionPrefix)
+	output := generateUserRoutesAPI(t, schema)
+	dir := t.TempDir()
+	if err := apigen.WriteAPI(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		src, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(src)
+	}
+	identitySrc, routesSrc := read("identity.go"), read("routes.go")
+	for _, want := range []string{
+		`const IdentityEmailConfirmation = "trusted"`,
+		`func WithEmailConfirmation(verifier identity.Verifier) identity.Option {`,
+		`return identity.WithEmailConfirmation(IdentityEmailConfirmation, verifier)`,
+	} {
+		if !strings.Contains(identitySrc, want) {
+			t.Errorf("identity.go missing %q:\n%s", want, identitySrc)
+		}
+	}
+	for _, want := range []string{
+		`Handler: identityHandler(cfg.Identity, "sendEmailConfirmation"),`,
+		`Handler: identityHandler(cfg.Identity, "confirmEmail"),`,
+	} {
+		if !strings.Contains(routesSrc, want) {
+			t.Errorf("routes.go missing %q", want)
+		}
+	}
+	plain := generateUserRoutesAPI(t, loadUserRoutesAPI(t))
+	if plain.EmailConfirmation != "" {
+		t.Errorf("an API with no emailConfirmation has %q", plain.EmailConfirmation)
+	}
+}

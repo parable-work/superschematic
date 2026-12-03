@@ -486,6 +486,10 @@ func TestIdentityRoutesApply(t *testing.T) {
 				FirstUser: &ir.IdentityFirstUser{Role: "admin", Permissions: []string{"identity", "finances"}},
 			},
 		},
+		// #815: emailConfirmation true, "trusted" or false.
+		{map[string]any{"emailConfirmation": true}, ir.UserSessionsConfig{EmailConfirmation: ir.IdentityEmailConfirmationCode}},
+		{map[string]any{"emailConfirmation": "trusted"}, ir.UserSessionsConfig{EmailConfirmation: ir.IdentityEmailConfirmationTrusted}},
+		{map[string]any{"emailConfirmation": false}, ir.UserSessionsConfig{}},
 	} {
 		set := &ir.OperationSet{}
 		var args []any
@@ -541,7 +545,7 @@ func TestIdentityRoutesApply(t *testing.T) {
 		want string
 	}{
 		{"userSessions", map[string]any{"login": false, "register": true}, "@userSessions: register needs the login; drop register: true or login: false"},
-		{"userSessions", map[string]any{"roles": true}, `@userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, firstUser, login, oauth, path, register and registration`},
+		{"userSessions", map[string]any{"roles": true}, `@userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, emailConfirmation, firstUser, login, oauth, path, register and registration`},
 		{"userSessions", map[string]any{"login": false, "apiKeys": true}, "@userSessions: apiKeys needs the login, since a key is made by a caller signed in with a session; drop apiKeys: true or login: false"},
 		{"userSessions", map[string]any{"registration": "approval"}, "@userSessions: registration configures register, so it needs register: true"},
 		{"userSessions", map[string]any{"defaultRoles": []any{"member"}, "firstUser": map[string]any{"role": "admin", "permissions": []any{"identity"}}}, "@userSessions: defaultRoles and firstUser configure register, so they need register: true"},
@@ -556,6 +560,8 @@ func TestIdentityRoutesApply(t *testing.T) {
 		{"userSessions", map[string]any{"login": "yes"}, "@userSessions login must be true or false"},
 		{"userSessions", map[string]any{"path": 1.0}, "@userSessions path must be a string literal"},
 		{"userSessions", "auth", "@userSessions config must be an object literal"},
+		{"userSessions", map[string]any{"emailConfirmation": "always"}, `@userSessions emailConfirmation must be true, false or "trusted"`},
+		{"userSessions", map[string]any{"login": false, "emailConfirmation": true}, "@userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false"},
 		{"userSessions", map[string]any{"login": false, "oauth": true}, "@userSessions: oauth needs the login, since a person signs in to consent; drop oauth or login: false"},
 		{"userSessions", map[string]any{"oauth": "yes"}, "@userSessions oauth must be true or an object literal: { accessTokenTtlSeconds?, refreshTokenTtlSeconds?, grantMaxTtlSeconds?, clients?, consentPath? }"},
 		{"userSessions", map[string]any{"oauth": map[string]any{"issuer": "x"}}, `@userSessions oauth has unknown key "issuer"; it takes accessTokenTtlSeconds, clients, consentPath, grantMaxTtlSeconds and refreshTokenTtlSeconds`},

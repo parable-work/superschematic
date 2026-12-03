@@ -501,6 +501,10 @@ type RustAPI struct {
 	Identity              string
 	IdentityField         string
 	IdentityAuthenticator string
+	// IdentityVerifier reports that its identity service's email
+	// confirmation routes (#815) send and check their code through the
+	// notifier its Deps holds.
+	IdentityVerifier bool
 
 	// ServiceAuthenticator is the variable of its service authenticator,
 	// and Callers the EnvConfig field it verifies callers against, when an
@@ -1169,6 +1173,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				d.StoreAPI = api.Alias
 			}
 			api.Identity = taken.take(stem + "_identity")
+			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.Deps.Wiring.Notifier()
 		}
 		for _, call := range o.Deps.Calls {
 			if bare {

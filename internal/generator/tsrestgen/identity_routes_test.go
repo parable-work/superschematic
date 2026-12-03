@@ -43,6 +43,9 @@ const (
 	// @userAdministration({ oauth: true }), with the MCP endpoint they
 	// sign clients in to.
 	withOAuth
+	// withEmailConfirmation is @userSessions({ emailConfirmation: true })
+	// (#815): sendEmailConfirmation and confirmEmail.
+	withEmailConfirmation
 )
 
 // userRoutesFixture is fixture-user-routes-api in shape, with its authDb
@@ -70,6 +73,13 @@ func userRoutesFixture(t *testing.T, shape userRoutesShape) apiFixture {
 			}
 			if set.UserAdministration != nil {
 				set.UserAdministration.OAuth = true
+			}
+		}
+		loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+	case withEmailConfirmation:
+		for _, set := range schema.OperationSets {
+			if set.UserSessions != nil {
+				set.UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationCode
 			}
 		}
 		loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
@@ -268,6 +278,46 @@ func TestGenerateUserRoutesWithOAuth(t *testing.T) {
 	}
 }
 
+// TestGenerateUserRoutesWithEmailConfirmation (#815): an API whose
+// @userSessions confirms the login's email address hands the mode to the
+// identity service and mounts sendEmailConfirmation and confirmEmail with
+// the runtime's handlers, behind the login's rate limit.
+func TestGenerateUserRoutesWithEmailConfirmation(t *testing.T) {
+	output := generateFixture(t, userRoutesFixture(t, withEmailConfirmation))
+	if output.Identity == nil || output.Identity.EmailConfirmation != ir.IdentityEmailConfirmationCode {
+		t.Fatalf("identity = %+v", output.Identity)
+	}
+	byName := endpointsByName(output)
+	for _, name := range []string{ir.IdentityOpSendEmailConfirmation, ir.IdentityOpConfirmEmail} {
+		if ep := byName[name]; ep.IdentityOperation != name || !ep.Manual() {
+			t.Errorf("%s = %+v", name, ep)
+		}
+	}
+	outDir := t.TempDir()
+	if err := WriteAPI(output, outDir); err != nil {
+		t.Fatal(err)
+	}
+	router, err := os.ReadFile(filepath.Join(outDir, "router.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"export const identityEmailConfirmation = 'code' as const;",
+		"emailConfirmation: identityEmailConfirmation,",
+		"| 'emailConfirmation'>): IdentityService",
+		"identityHandler(runtime.identity, 'sendEmailConfirmation')",
+		"identityHandler(runtime.identity, 'confirmEmail')",
+	} {
+		if !strings.Contains(string(router), want) {
+			t.Errorf("router.ts has no %s", want)
+		}
+	}
+	plain := generateFixture(t, userRoutesFixture(t, withProjectOperation))
+	if plain.Identity == nil || plain.Identity.EmailConfirmation != "" {
+		t.Errorf("an API without emailConfirmation: identity = %+v", plain.Identity)
+	}
+}
+
 // TestGenerateUserModelWithoutRouteSets: an API whose authDb has a User
 // table but which declares no route set still authenticates every route
 // with the identity service, which verifies the sessions another API's
@@ -322,6 +372,7 @@ func TestGeneratedUserRoutesAPICompiles(t *testing.T) {
 		"the route sets alone":     routeSetsAlone,
 		"no route sets":            noRouteSets,
 		"with OAuth":               withOAuth,
+		"with email confirmation":  withEmailConfirmation,
 	} {
 		t.Run(name, func(t *testing.T) {
 			materializeAPI(t, userRoutesFixture(t, shape)).typeCheck(t)

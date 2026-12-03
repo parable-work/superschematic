@@ -18,6 +18,7 @@ import {
   PERMISSION_USERS_READ,
   PERMISSION_USERS_WRITE,
   type ChangePasswordInput,
+  type ConfirmEmailInput,
   type CreateApiKeyInput,
   type CreateUserInput,
   type IdentityPrincipal,
@@ -101,6 +102,11 @@ export interface IdentityOperation {
    * administration set has only when IdentityServiceOptions.roleReview is set.
    */
   readonly roleReview?: boolean;
+  /**
+   * True for an email confirmation operation (#815), which the session set
+   * has only when IdentityServiceOptions.emailConfirmation turns it on.
+   */
+  readonly emailConfirmation?: boolean;
   readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly path: string;
   readonly rule: IdentityRule;
@@ -141,6 +147,8 @@ export type IdentityOperationName =
   | 'denyOAuthRequest'
   | 'listOAuthGrants'
   | 'revokeOAuthGrant'
+  | 'sendEmailConfirmation'
+  | 'confirmEmail'
   | 'listUserOAuthGrants'
   | 'revokeUserOAuthGrant'
   | 'listRoleProposals'
@@ -153,6 +161,8 @@ export const REGISTER_RATE_LIMIT = 5;
 export const CHANGE_PASSWORD_RATE_LIMIT = 10;
 export const CREATE_API_KEY_RATE_LIMIT = 10;
 export const ROTATE_API_KEY_RATE_LIMIT = 10;
+/** sendEmailConfirmation's and confirmEmail's (#815): login's. */
+export const EMAIL_CONFIRMATION_RATE_LIMIT = LOGIN_RATE_LIMIT;
 
 /**
  * Every route of the user model, in ir/identity_routes.go's order, each
@@ -191,6 +201,24 @@ export const identityOperations: readonly IdentityOperation[] = [
   { name: 'denyOAuthRequest', administration: false, oauth: true, method: 'POST', path: 'oauth/requests/{id}/deny', rule: 'caller' },
   { name: 'listOAuthGrants', administration: false, oauth: true, method: 'GET', path: 'oauth/grants', rule: 'caller' },
   { name: 'revokeOAuthGrant', administration: false, oauth: true, method: 'DELETE', path: 'oauth/grants/{id}', rule: 'caller' },
+  {
+    name: 'sendEmailConfirmation',
+    administration: false,
+    emailConfirmation: true,
+    method: 'POST',
+    path: 'email/code',
+    rule: 'caller',
+    rateLimitPerMinute: EMAIL_CONFIRMATION_RATE_LIMIT,
+  },
+  {
+    name: 'confirmEmail',
+    administration: false,
+    emailConfirmation: true,
+    method: 'POST',
+    path: 'email/confirm',
+    rule: 'caller',
+    rateLimitPerMinute: EMAIL_CONFIRMATION_RATE_LIMIT,
+  },
   { name: 'listUserOAuthGrants', administration: true, oauth: true, method: 'GET', path: 'users/{id}/oauth/grants', rule: PERMISSION_USERS_READ },
   { name: 'revokeUserOAuthGrant', administration: true, oauth: true, method: 'DELETE', path: 'users/{id}/oauth/grants/{grantId}', rule: PERMISSION_USERS_WRITE },
   { name: 'listRoleProposals', administration: true, roleReview: true, method: 'GET', path: 'role-proposals', rule: 'roleReview' },
@@ -228,6 +256,7 @@ const CREATE_API_KEY_FIELDS = {
 } as const;
 const APPROVE_OAUTH_FIELDS = { nonce: 'string', permissions: 'optionalStrings' } as const;
 const DENY_OAUTH_FIELDS = { nonce: 'string' } as const;
+const CONFIRM_EMAIL_FIELDS = { code: 'string' } as const;
 
 /** The bound of the int64 Go reads an integer member into: a number at or past it is no member's value. */
 const INT64_BOUND = 2 ** 63;
@@ -421,6 +450,16 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
         await service.revokeSession(p, id);
         return done(requestId, p.transport === 'cookie' && idKey(id) === idKey(p.sessionId) ? { 'set-cookie': service.clearCookie() } : {});
       });
+    case 'sendEmailConfirmation':
+      return authed(async (_c, requestId, p) => {
+        await service.sendEmailConfirmation(p);
+        return done(requestId);
+      });
+    case 'confirmEmail':
+      return authed(async (c, requestId, p) => {
+        await service.confirmEmail(p, await decodeBody<ConfirmEmailInput>(c.req.raw, CONFIRM_EMAIL_FIELDS));
+        return done(requestId);
+      });
     case 'createUser':
       return authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS)), requestId));
     case 'listUsers':
@@ -591,6 +630,7 @@ export function identityRoutes<E extends Env = Env>(service: IdentityService, op
       if (!sessions.register && op.name === 'register') continue;
       if (op.apiKeys && !service.apiKeys) continue;
       if (op.oauth && (sessions.noLogin || !service.oauth)) continue;
+      if (op.emailConfirmation && (sessions.noLogin || !service.emailConfirmation)) continue;
       base = sessions.path || DEFAULT_USER_SESSIONS_PATH;
     }
     out.push({ operation: op.name, method: op.method, path: `/${base.replace(/^\/+|\/+$/gu, '')}/${op.path}`, handler: identityHandler<E>(service, op.name)! });

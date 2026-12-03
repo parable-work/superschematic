@@ -189,8 +189,12 @@ type Operation struct {
 	// RoleReview: the route is one of the reviewed role-proposal operations
 	// (#625), which the administration set has only when WithRoleReview is on.
 	RoleReview bool
-	Method     string
-	Path       string
+	// EmailConfirmation: the route is one of the email confirmation
+	// operations (#815), which the session set has only when
+	// WithEmailConfirmation turns them on and the set has the login.
+	EmailConfirmation bool
+	Method            string
+	Path              string
 }
 
 // Operations are every route of the user model, in ir/identity_routes.go's
@@ -208,6 +212,8 @@ var Operations = []Operation{
 	{Name: OpListAPIKeys, APIKeys: true, Method: http.MethodGet, Path: "keys"},
 	{Name: OpRotateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys/{id}/rotate"},
 	{Name: OpRevokeAPIKey, APIKeys: true, Method: http.MethodDelete, Path: "keys/{id}"},
+	{Name: ir.IdentityOpSendEmailConfirmation, EmailConfirmation: true, Method: http.MethodPost, Path: "email/code"},
+	{Name: ir.IdentityOpConfirmEmail, EmailConfirmation: true, Method: http.MethodPost, Path: "email/confirm"},
 	{Name: ir.IdentityOpCreateUser, Administration: true, Method: http.MethodPost, Path: "users"},
 	{Name: ir.IdentityOpListUsers, Administration: true, Method: http.MethodGet, Path: "users"},
 	{Name: ir.IdentityOpGetUser, Administration: true, Method: http.MethodGet, Path: "users/{id}"},
@@ -282,6 +288,17 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 				http.SetCookie(w, s.cfg.ClearCookie())
 			}
 			respond(w, r, true, nil)
+		})
+	case ir.IdentityOpSendEmailConfirmation:
+		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
+			respondTrue(w, r, s.SendEmailConfirmation(r.Context(), p))
+		})
+	case ir.IdentityOpConfirmEmail:
+		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
+			var in ConfirmEmailInput
+			if decode(w, r, &in) {
+				respondTrue(w, r, s.ConfirmEmail(r.Context(), p, in))
+			}
 		})
 	case ir.IdentityOpCreateUser:
 		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -467,6 +484,8 @@ func (s *Service) Routes(sessions *ir.UserSessionsConfig, admin *ir.UserAdminist
 		case !sessions.Register && op.Name == ir.IdentityOpRegister:
 			continue
 		case op.APIKeys && !s.apiKeys:
+			continue
+		case op.EmailConfirmation && (sessions.NoLogin || !s.EmailConfirmation()):
 			continue
 		default:
 			base = sessions.UserSessionsPath()

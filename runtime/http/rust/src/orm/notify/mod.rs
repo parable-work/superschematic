@@ -72,6 +72,8 @@ mod notifier;
 mod replies;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod routes;
+#[cfg(all(feature = "identity", any(feature = "postgres", feature = "sqlite")))]
+mod verify;
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use notifier::{

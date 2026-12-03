@@ -43,10 +43,10 @@ use super::permissions::{
     valid_permission, Route,
 };
 use super::store::{
-    ApiKey, FirstUser, NewApiKey, NewRoleProposal, NewSession, NewUser, NewUserGrants, Role,
-    RoleProposal, Session, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
-    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
-    ROLE_PROPOSAL_STATUS_PENDING,
+    ApiKey, FirstUser, LoginIdentity, LoginIdentityTrust, NewApiKey, NewRoleProposal, NewSession,
+    NewUser, NewUserGrants, Role, RoleProposal, Session, Store, StoreError, User,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::format_rfc3339;
 use super::token::{
@@ -102,6 +102,8 @@ pub struct Service {
     oauth: Option<OAuthServer>,
     oauth_administration: bool,
     access_log: Option<Arc<dyn AccessLog>>,
+    email_confirmation: Option<EmailConfirmation>,
+    verifier: Option<Arc<dyn EmailVerifier>>,
 }
 
 /// Reviewed role-edits policy (#625): when configured on a [`Service`],
@@ -325,6 +327,49 @@ pub struct RegisterInput {
     pub name: String,
     pub password: String,
     pub session: String,
+}
+
+/// `@userSessions({ emailConfirmation })` (#815): `true` sends a code to
+/// an unverified login address; `"trusted"` writes the login's identity
+/// entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmailConfirmation {
+    Code,
+    Trusted,
+}
+
+/// What the email confirmation routes run over (#815): the notifier's
+/// verification, whose code goes out through the environment's email
+/// channel and is held on the login's channel identity. The ORM's
+/// `Notifier` is one.
+#[async_trait::async_trait]
+pub trait EmailVerifier: Send + Sync + 'static {
+    /// Sends a code to the identity's address.
+    async fn start_verification(
+        &self,
+        identity: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    /// Checks a code given in the app; answers whether it verified.
+    async fn confirm_identity(
+        &self,
+        identity: &str,
+        code: &str,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+/// `confirmEmail`'s input (#815).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfirmEmailInput {
+    pub code: String,
+}
+
+impl Input for ConfirmEmailInput {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let [code] = input_members(value, ["code"])?;
+        Ok(ConfirmEmailInput {
+            code: string_member(code, "code")?,
+        })
+    }
 }
 
 /// `changePassword`'s input.
@@ -847,6 +892,8 @@ impl Service {
             oauth: None,
             oauth_administration: false,
             access_log: None,
+            email_confirmation: None,
+            verifier: None,
         })
     }
 
@@ -954,6 +1001,41 @@ impl Service {
     pub fn with_access_log(mut self, log: Arc<dyn AccessLog>) -> Service {
         self.access_log = Some(log);
         self
+    }
+
+    /// Turns on the email confirmation routes (#815), as
+    /// `@userSessions({ emailConfirmation })` declares them:
+    /// `sendEmailConfirmation` and `confirmEmail`, over the verifier
+    /// [`Service::with_verifier`] gives. A login that is an email address is
+    /// written as its user's email identity whenever the store has the
+    /// table: entered under [`EmailConfirmation::Trusted`], unverified
+    /// otherwise.
+    #[must_use]
+    pub fn with_email_confirmation(mut self, mode: EmailConfirmation) -> Service {
+        self.email_confirmation = Some(mode);
+        self
+    }
+
+    /// The notifier the email confirmation routes send and check their code
+    /// through (#815).
+    #[must_use]
+    pub fn with_verifier(mut self, verifier: Arc<dyn EmailVerifier>) -> Service {
+        self.verifier = Some(verifier);
+        self
+    }
+
+    /// Whether the email confirmation routes are turned on
+    /// ([`Service::with_email_confirmation`], #815).
+    pub fn email_confirmation(&self) -> bool {
+        self.email_confirmation.is_some()
+    }
+
+    /// The trust a login's email identity is written with (#815).
+    pub fn identity_trust(&self) -> LoginIdentityTrust {
+        match self.email_confirmation {
+            Some(EmailConfirmation::Trusted) => LoginIdentityTrust::Entered,
+            _ => LoginIdentityTrust::Unverified,
+        }
     }
 
     /// The OAuth 2.1 authorization server, when enabled via
@@ -1115,7 +1197,108 @@ impl Service {
                 .await
                 .map_err(store_failure)?;
         }
+        // A user created before the channel identity table was, or whose
+        // login changed, has their login's email identity written now (#815).
+        self.login_identity(&record.user.id)
+            .await
+            .map_err(store_failure)?;
         self.issue(&record.user, transport).await
+    }
+
+    /// The user's live email identity for their login, written with the
+    /// service's trust when they have none (#815); `None` when the store
+    /// keeps no channel identities or the login is no email address.
+    async fn login_identity(&self, user_id: &str) -> Result<Option<LoginIdentity>, StoreError> {
+        if !self.store.has_login_identities() {
+            return Ok(None);
+        }
+        self.store
+            .login_identity(user_id, self.identity_trust(), self.now())
+            .await
+    }
+
+    /// The caller's login identity for the email confirmation routes
+    /// (#815): the caller is signed in with a session, not an API key or an
+    /// OAuth token (403), and their login is an email address the store
+    /// keeps an identity for (404).
+    async fn own_login_identity(
+        &self,
+        caller: &IdentityPrincipal,
+    ) -> Result<(LoginIdentity, Arc<dyn EmailVerifier>), ApiError> {
+        if caller.id.is_empty() {
+            return Err(unauthenticated());
+        }
+        require_session(caller)?;
+        if self.email_confirmation.is_none() {
+            return Err(ApiError::not_found(
+                "Email confirmation is not available: this API serves none",
+            ));
+        }
+        let identity = match self.login_identity(&caller.id).await {
+            Ok(identity) => identity,
+            Err(StoreError::NotFound) => return Err(unauthenticated()),
+            Err(err) => return Err(store_failure(err)),
+        };
+        let Some(identity) = identity else {
+            return Err(ApiError::not_found(
+                "The caller's login is not an email address the database keeps an identity for",
+            ));
+        };
+        let Some(verifier) = self.verifier.clone() else {
+            return Err(internal(
+                &"email confirmation needs a verifier, the notifier that sends its code (Service::with_verifier)",
+            ));
+        };
+        Ok((identity, verifier))
+    }
+
+    /// Sends a six-digit code to the caller's login address through the
+    /// email channel (#815), held on the login's channel identity, which is
+    /// written when the caller has none. An address already verified is
+    /// sent nothing.
+    pub async fn send_email_confirmation(
+        &self,
+        caller: &IdentityPrincipal,
+    ) -> Result<(), ApiError> {
+        let (identity, verifier) = self.own_login_identity(caller).await?;
+        if identity.trust == "verified" {
+            return Ok(());
+        }
+        verifier
+            .start_verification(&identity.id)
+            .await
+            .map_err(|err| internal(&err))
+    }
+
+    /// Confirms the caller's login address with the code
+    /// `sendEmailConfirmation` sent (#815): the login's channel identity is
+    /// verified, so the notifier may mail it. A code that does not verify is
+    /// 400 with a field error on `code`, and counts toward the code's
+    /// attempts; an address verified already is confirmed.
+    pub async fn confirm_email(
+        &self,
+        caller: &IdentityPrincipal,
+        input: &ConfirmEmailInput,
+    ) -> Result<(), ApiError> {
+        if input.code.is_empty() {
+            return Err(field_refusal("code", "required", "code is required"));
+        }
+        let (identity, verifier) = self.own_login_identity(caller).await?;
+        if identity.trust == "verified" {
+            return Ok(());
+        }
+        let confirmed = verifier
+            .confirm_identity(&identity.id, &input.code)
+            .await
+            .map_err(|err| internal(&err))?;
+        if !confirmed {
+            return Err(field_refusal(
+                "code",
+                "invalid",
+                "code does not verify: it is wrong, spent or expired",
+            ));
+        }
+        Ok(())
     }
 
     /// Creates a user with a password, with the registration's default
@@ -1132,6 +1315,7 @@ impl Service {
             pending: self.registration.approval,
             roles: self.registration.default_roles.clone(),
             first: self.registration.first_user.clone(),
+            identity_trust: self.identity_trust(),
         };
         let user = self
             .create(&input.login, &input.name, &input.password, grants)
@@ -1643,7 +1827,10 @@ impl Service {
             &input.login,
             &input.name,
             &input.password,
-            NewUserGrants::default(),
+            NewUserGrants {
+                identity_trust: self.identity_trust(),
+                ..NewUserGrants::default()
+            },
         )
         .await
         .map(identity_user)

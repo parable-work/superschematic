@@ -725,10 +725,11 @@ func TestHandlers(t *testing.T) {
 	if got := paths(h.svc.Routes(&ir.UserSessionsConfig{}, nil)); strings.Contains(got, "register") || !strings.Contains(got, "POST /auth/login") {
 		t.Errorf("register: false routes %s", got)
 	}
-	// The API key and role-review operations are routed only when turned on (D114, #625).
+	// The API key, role-review and email confirmation operations are
+	// routed only when turned on (D114, #625, #815).
 	optInOps := 0
 	for _, op := range identity.Operations {
-		if op.APIKeys || op.RoleReview {
+		if op.APIKeys || op.RoleReview || op.EmailConfirmation {
 			optInOps++
 		}
 	}

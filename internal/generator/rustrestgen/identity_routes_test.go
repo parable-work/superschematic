@@ -170,6 +170,54 @@ func TestGenerateRustAPIRoleReview(t *testing.T) {
 	}
 }
 
+// TestGenerateRustAPIEmailConfirmation (#815): a Rust API declaring
+// @userSessions({ emailConfirmation }) turns the routes on in
+// src/identity.rs, with the variant its value names, and mounts
+// sendEmailConfirmation and confirmEmail in src/router.rs.
+func TestGenerateRustAPIEmailConfirmation(t *testing.T) {
+	authDB, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-user-model-db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, variant := range map[string]string{ir.IdentityEmailConfirmationCode: "Code", ir.IdentityEmailConfirmationTrusted: "Trusted"} {
+		output := generateRustAPI(t, userRoutesAPI, false, "", nil, func(schema *ir.Schema) {
+			for _, set := range schema.OperationSets {
+				if set.UserSessions != nil {
+					set.UserSessions.EmailConfirmation = mode
+				}
+			}
+			loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+		})
+		if output.Identity == nil || output.Identity.EmailConfirmation != variant {
+			t.Fatalf("%s: Identity = %+v, want EmailConfirmation %s", mode, output.Identity, variant)
+		}
+		dir := t.TempDir()
+		if err := WriteAPI(output, dir); err != nil {
+			t.Fatalf("WriteAPI: %v", err)
+		}
+		read := func(path string) string {
+			b, err := os.ReadFile(filepath.Join(dir, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		identityRS, routerRS := read("src/identity.rs"), read("src/router.rs")
+		if want := "identity::EmailConfirmation::" + variant + ","; !strings.Contains(identityRS, want) || !strings.Contains(identityRS, "fn service_of(") {
+			t.Errorf("%s: src/identity.rs does not turn email confirmation on with %q:\n%s", mode, want, identityRS)
+		}
+		for _, want := range []string{"identity::OP_SEND_EMAIL_CONFIRMATION", "identity::OP_CONFIRM_EMAIL"} {
+			if !strings.Contains(routerRS, want) {
+				t.Errorf("%s: src/router.rs missing %q", mode, want)
+			}
+		}
+	}
+	plain := generateRustAPI(t, userRoutesAPI, false, "", nil)
+	if plain.Identity == nil || plain.Identity.EmailConfirmation != "" {
+		t.Fatalf("an API without emailConfirmation: Identity = %+v", plain.Identity)
+	}
+}
+
 // TestWriteRustAPIUserRoutesWithOAuth verifies that a Rust API declaring
 // @userSessions({ oauth }) with MCP wires OAuth options into src/identity.rs,
 // mounts the OAuth protocol routes and the 7 consent/grant operations in
@@ -320,6 +368,17 @@ func TestUserRoutesAPICrateBuilds(t *testing.T) {
 			},
 			opts: cargoOptions{mcp: true},
 			test: userRoutesCrateTest + identityCrateTest + oauthCrateTest,
+		},
+		"with email confirmation": {
+			edit: func(s, authDB *ir.Schema) {
+				for _, set := range s.OperationSets {
+					if set.UserSessions != nil {
+						set.UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationTrusted
+					}
+				}
+				loaderidentity.ExpandRoutes(s, authDB, ir.DefaultIdentityPermissionPrefix)
+			},
+			test: userRoutesCrateTest + identityCrateTest,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

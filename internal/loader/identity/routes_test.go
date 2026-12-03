@@ -52,6 +52,9 @@ type route struct {
 	// consent marks an OAuth route (#695), hidden because it answers a
 	// person's consent.
 	consent bool
+	// confirmation marks an email confirmation route (#815), hidden because
+	// it takes a code an agent does not hold.
+	confirmation bool
 }
 
 func routeOf(op *ir.FieldDef) route {
@@ -81,6 +84,7 @@ func routeOf(op *ir.FieldDef) route {
 		r.hidden = op.MCP.Hidden && op.MCP.HiddenReason == ir.IdentityPasswordToolReason
 		r.credential = op.MCP.Hidden && op.MCP.HiddenReason == ir.IdentityAPIKeyToolReason
 		r.consent = op.MCP.Hidden && op.MCP.HiddenReason == ir.IdentityOAuthToolReason
+		r.confirmation = op.MCP.Hidden && op.MCP.HiddenReason == ir.IdentityEmailConfirmationToolReason
 	}
 	return r
 }
@@ -296,6 +300,39 @@ func TestExpandRoutesOAuth(t *testing.T) {
 	ExpandRoutes(plain, routesDB(), "identity")
 	if len(plain.OperationSets[0].Operations) != 7 || len(plain.OperationSets[1].Operations) != 13 || plain.Types["OAuthRequest"] != nil {
 		t.Errorf("an API without oauth got OAuth routes: %d and %d operations", len(plain.OperationSets[0].Operations), len(plain.OperationSets[1].Operations))
+	}
+}
+
+// TestExpandRoutesEmailConfirmation (#815): emailConfirmation, true or
+// "trusted", adds sendEmailConfirmation and confirmEmail after the set's
+// other routes, each the caller's own, rate limited as login is and hidden
+// from the tools, and ConfirmEmailInput; without it, or without the login,
+// the set has neither.
+func TestExpandRoutesEmailConfirmation(t *testing.T) {
+	for _, mode := range []string{ir.IdentityEmailConfirmationCode, ir.IdentityEmailConfirmationTrusted} {
+		api := routesAPI(&ir.UserSessionsConfig{EmailConfirmation: mode}, nil)
+		ExpandRoutes(api, routesDB(), "identity")
+		sessions := routesOf(t, api.OperationSets[0])
+		want := []route{
+			{name: "sendEmailConfirmation", method: "POST", path: "auth/email/code", result: "boolean", rule: "auth", rateLimit: 10, confirmation: true},
+			{name: "confirmEmail", method: "POST", path: "auth/email/confirm", result: "boolean", args: "input:ConfirmEmailInput", rule: "auth", rateLimit: 10, confirmation: true},
+		}
+		if len(sessions) != 9 || !reflect.DeepEqual(sessions[7:], want) {
+			t.Errorf("%s: @userSessions({ emailConfirmation }) operations after its seven:\n got %+v\nwant %+v", mode, sessions, want)
+		}
+		if got := fieldsOf(api.Types[ir.IdentityConfirmEmailInputType]); got != "code:string!" {
+			t.Errorf("%s: ConfirmEmailInput = %s", mode, got)
+		}
+	}
+	plain := routesAPI(&ir.UserSessionsConfig{}, nil)
+	ExpandRoutes(plain, routesDB(), "identity")
+	if len(plain.OperationSets[0].Operations) != 7 || plain.Types[ir.IdentityConfirmEmailInputType] != nil {
+		t.Errorf("an API without emailConfirmation got its routes: %d operations", len(plain.OperationSets[0].Operations))
+	}
+	noLogin := routesAPI(&ir.UserSessionsConfig{NoLogin: true, EmailConfirmation: ir.IdentityEmailConfirmationCode}, nil)
+	ExpandRoutes(noLogin, routesDB(), "identity")
+	if len(noLogin.OperationSets[0].Operations) != 2 {
+		t.Errorf("a set without the login got %d operations, want me and capabilities", len(noLogin.OperationSets[0].Operations))
 	}
 }
 

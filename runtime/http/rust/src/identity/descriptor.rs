@@ -34,6 +34,12 @@ pub struct Descriptor {
     /// Absent when the `UserRole` table does not turn review on (#625).
     #[serde(default, rename = "roleProposal")]
     pub role_proposal: Option<DescriptorRoleProposal>,
+    /// The schema's `@channelIdentities` table (#815), present when its
+    /// login is an email address and its user key an `Identity.UUID`: a
+    /// store writes a login there as its user's email identity. Absent in
+    /// a descriptor written before #815.
+    #[serde(default, rename = "channelIdentity")]
+    pub channel_identity: Option<DescriptorChannelIdentity>,
 }
 
 /// The table with the `User` trait.
@@ -276,13 +282,36 @@ pub struct RoleProposalColumns {
     pub decided_at: String,
 }
 
+/// The `@channelIdentities` table (D153, #815).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DescriptorChannelIdentity {
+    pub table: String,
+    pub columns: ChannelIdentityColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChannelIdentityColumns {
+    pub id: String,
+    pub kind: String,
+    pub address: String,
+    pub principal_kind: String,
+    pub principal: String,
+    pub trust: String,
+    pub verified_at: String,
+    pub created_at: String,
+    pub revoked_at: String,
+}
+
 impl Descriptor {
     /// Reads an identity descriptor. It refuses any version but 1, unknown
     /// members, an empty name, a role table without its grant table or the
     /// other way round, a role proposal table without roles, and a name
     /// holding a NUL, which no quoting carries. A descriptor without
-    /// `apiKey` is one written before D114, and one without `oauth` one
-    /// written before #695; each is read as it was.
+    /// `apiKey` is one written before D114, one without `oauth` one
+    /// written before #695, and one without `channelIdentity` one written
+    /// before #815; each is read as it was.
     pub fn parse(json: &str) -> Result<Descriptor, StoreError> {
         let descriptor: Descriptor =
             serde_json::from_str(json).map_err(|err| StoreError::Descriptor(err.to_string()))?;
@@ -453,6 +482,26 @@ impl Descriptor {
                 ("roleProposal.columns.proposedAt", &p.columns.proposed_at),
                 ("roleProposal.columns.decidedBy", &p.columns.decided_by),
                 ("roleProposal.columns.decidedAt", &p.columns.decided_at),
+            ]);
+        }
+        if let Some(ci) = &self.channel_identity {
+            names.extend([
+                ("channelIdentity.table", ci.table.as_str()),
+                ("channelIdentity.columns.id", &ci.columns.id),
+                ("channelIdentity.columns.kind", &ci.columns.kind),
+                ("channelIdentity.columns.address", &ci.columns.address),
+                (
+                    "channelIdentity.columns.principalKind",
+                    &ci.columns.principal_kind,
+                ),
+                ("channelIdentity.columns.principal", &ci.columns.principal),
+                ("channelIdentity.columns.trust", &ci.columns.trust),
+                (
+                    "channelIdentity.columns.verifiedAt",
+                    &ci.columns.verified_at,
+                ),
+                ("channelIdentity.columns.createdAt", &ci.columns.created_at),
+                ("channelIdentity.columns.revokedAt", &ci.columns.revoked_at),
             ]);
         }
         names

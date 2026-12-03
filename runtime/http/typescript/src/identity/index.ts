@@ -120,8 +120,10 @@ export type {
   StoredRoleProposal,
   StoredSession,
   StoredUser,
+  LoginIdentityTrust,
+  StoredLoginIdentity,
 } from './store.js';
-export { SqlIdentityStore } from './sqlstore.js';
+export { SqlIdentityStore, loginAddress } from './sqlstore.js';
 export type { SqlBatchResult, SqlDialect, SqlParam, SqlRow, SqlRunner, SqlStatement, SqlWork } from './sqlstore.js';
 export { postgresIdentityStore, postgresRunner } from './postgres.js';
 export type { PgPool, PgQueryConfig, PgQueryable } from './postgres.js';
@@ -145,10 +147,12 @@ export {
 export type {
   Capabilities,
   ChangePasswordInput,
+  ConfirmEmailInput,
   CreateApiKeyInput,
   CreateUserInput,
   CreatedApiKey,
   CurrentUser,
+  EmailVerifier,
   IdentityApiKey,
   IdentityPrincipal,
   IdentityRequest,
@@ -175,6 +179,7 @@ export {
   CHANGE_PASSWORD_RATE_LIMIT,
   CREATE_API_KEY_RATE_LIMIT,
   DEFAULT_USER_ADMINISTRATION_PATH,
+  EMAIL_CONFIRMATION_RATE_LIMIT,
   DEFAULT_USER_SESSIONS_PATH,
   LOGIN_RATE_LIMIT,
   REGISTER_RATE_LIMIT,

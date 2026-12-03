@@ -10,6 +10,7 @@ import {
   hashPasswordWithSalt,
   hashToken,
   isPassword,
+  loginAddress,
   narrowPermissions,
   newApiKey,
   newToken,
@@ -74,6 +75,7 @@ const SECTIONS = [
   'userWrites',
   'keyPermissions',
   'capabilities',
+  'loginAddresses',
 ];
 
 test('the corpus has the sections this harness runs, and no other', () => {
@@ -220,6 +222,14 @@ describe('capabilities', () => {
   for (const c of capabilities.callers) {
     test(c.name, () => {
       expect(capabilitiesOf(capabilities.routes, c.permissions)).toEqual(c.want);
+    });
+  }
+});
+
+describe('loginAddresses', () => {
+  for (const c of section<Named & { login: string; address: string | null }>('loginAddresses')) {
+    test(c.name, () => {
+      expect(loginAddress(c.login) ?? null).toBe(c.address);
     });
   }
 });

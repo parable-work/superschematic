@@ -28,10 +28,11 @@ pub use client::{Client, ClientError, Conn, Dialect, SqlValue};
 use super::descriptor::{quote, Descriptor};
 use super::scalars::{KeyCodec, Scalars};
 use super::store::{
-    ApiKey, ApiKeyRecord, LoginRecord, NewApiKey, NewRoleProposal, NewSession, NewUser,
-    NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError, User,
-    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
-    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
+    login_address, ApiKey, ApiKeyRecord, LoginIdentity, LoginIdentityTrust, LoginRecord, NewApiKey,
+    NewRoleProposal, NewSession, NewUser, NewUserGrants, Role, RoleProposal, Session,
+    SessionRecord, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
+    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
+    ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::{format_sqlite, parse_timestamp};
 
@@ -50,6 +51,7 @@ pub struct SqlStore {
     session_key: KeyCodec,
     api_key_key: KeyCodec,
     proposal_key: KeyCodec,
+    identity_key: KeyCodec,
     name_is_login: bool,
     t: Names,
     oauth: Option<oauth::OAuthNames>,
@@ -109,6 +111,16 @@ struct Names {
     proposal_proposed_at: String,
     proposal_decided_by: String,
     proposal_decided_at: String,
+    identity: String,
+    identity_id: String,
+    identity_kind: String,
+    identity_address: String,
+    identity_principal_kind: String,
+    identity_principal: String,
+    identity_trust: String,
+    identity_verified_at: String,
+    identity_created_at: String,
+    identity_revoked_at: String,
 }
 
 fn db(err: ClientError) -> StoreError {
@@ -337,6 +349,18 @@ impl SqlStore {
             t.proposal_decided_by = quote(&p.columns.decided_by);
             t.proposal_decided_at = quote(&p.columns.decided_at);
         }
+        if let Some(ci) = &descriptor.channel_identity {
+            t.identity = quote(&ci.table);
+            t.identity_id = quote(&ci.columns.id);
+            t.identity_kind = quote(&ci.columns.kind);
+            t.identity_address = quote(&ci.columns.address);
+            t.identity_principal_kind = quote(&ci.columns.principal_kind);
+            t.identity_principal = quote(&ci.columns.principal);
+            t.identity_trust = quote(&ci.columns.trust);
+            t.identity_verified_at = quote(&ci.columns.verified_at);
+            t.identity_created_at = quote(&ci.columns.created_at);
+            t.identity_revoked_at = quote(&ci.columns.revoked_at);
+        }
         let oauth = descriptor
             .oauth
             .as_ref()
@@ -352,6 +376,7 @@ impl SqlStore {
             session_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             api_key_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             proposal_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
+            identity_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             name_is_login: u.columns.name == u.columns.login,
             scalars,
             t,
@@ -744,6 +769,90 @@ impl SqlStore {
         Ok(key)
     }
 
+    /// Writes the login's email identity for the user with the database key
+    /// `key` (#815), when the descriptor names a channel identity table and
+    /// the login is an email address. An entered row is verified as it is
+    /// written, as the notifier's `add_identity` writes one.
+    async fn write_login_identity_in(
+        &self,
+        q: &mut dyn Run,
+        key: &str,
+        login: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let Some(address) = login_address(login).filter(|_| self.has_login_identities()) else {
+            return Ok(());
+        };
+        let t = &self.t;
+        let query = format!(
+            "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            t.identity,
+            t.identity_kind,
+            t.identity_address,
+            t.identity_principal_kind,
+            t.identity_principal,
+            t.identity_trust,
+            t.identity_verified_at,
+            t.identity_created_at
+        );
+        let verified_at = if trust == LoginIdentityTrust::Entered {
+            self.time_arg(at)
+        } else {
+            SqlValue::Null
+        };
+        q.run(
+            &self.sql(&query),
+            &[
+                "email".into(),
+                address.into(),
+                "user".into(),
+                key.into(),
+                trust.as_str().into(),
+                verified_at,
+                self.time_arg(at),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The live email identity of the user with the database key `key` at
+    /// `address`: its id in wire form and its trust.
+    async fn find_login_identity_in(
+        &self,
+        q: &mut dyn Run,
+        key: &str,
+        address: &str,
+    ) -> Result<Option<(String, String)>, StoreError> {
+        let t = &self.t;
+        let query = format!(
+            "SELECT {}, {} FROM {} WHERE {} = ? AND {} = ? AND {} = ? AND {} IS NULL ORDER BY {}, {} LIMIT 1",
+            t.identity_id,
+            t.identity_trust,
+            t.identity,
+            t.identity_kind,
+            t.identity_address,
+            t.identity_principal,
+            t.identity_revoked_at,
+            t.identity_created_at,
+            t.identity_id
+        );
+        let rows = q
+            .rows(
+                &self.sql(&query),
+                &["email".into(), address.into(), key.into()],
+            )
+            .await?;
+        match rows.first() {
+            Some(row) => Ok(Some((
+                self.identity_key.to_wire(&text(row, 0)?),
+                text(row, 1)?,
+            ))),
+            None => Ok(None),
+        }
+    }
+
     /// Whether no role grant exists.
     async fn no_grant(&self, q: &mut dyn Run) -> Result<bool, StoreError> {
         let query = format!("SELECT 1 FROM {} LIMIT 1", self.t.grant);
@@ -774,6 +883,8 @@ impl SqlStore {
         }
         let key = self
             .create_user_in(q, login, name, &new.password_hash, new.at, grants.pending)
+            .await?;
+        self.write_login_identity_in(q, &key, login, grants.identity_trust, new.at)
             .await?;
         let mut pending = grants.pending;
         let mut roles: Vec<(&str, &[String])> = grants
@@ -1606,6 +1717,43 @@ impl Store for SqlStore {
 
     fn has_api_keys(&self) -> bool {
         self.descriptor.api_key.is_some()
+    }
+
+    fn has_login_identities(&self) -> bool {
+        self.descriptor.channel_identity.is_some()
+    }
+
+    async fn login_identity(
+        &self,
+        user_id: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<Option<LoginIdentity>, StoreError> {
+        if !self.has_login_identities() {
+            return Ok(None);
+        }
+        let key = self.user_key(user_id)?;
+        let login = self
+            .find_user(&self.t.user_key, key.clone())
+            .await?
+            .user
+            .login;
+        let Some(address) = login_address(&login) else {
+            return Ok(None);
+        };
+        let mut q = self.direct();
+        let found = match self.find_login_identity_in(&mut q, &key, &address).await? {
+            Some(found) => Some(found),
+            None => {
+                self.write_login_identity_in(&mut q, &key, &login, trust, at)
+                    .await?;
+                self.find_login_identity_in(&mut q, &key, &address).await?
+            }
+        };
+        let (id, trust) = found.ok_or_else(|| {
+            StoreError::database("the login's email identity is missing once written")
+        })?;
+        Ok(Some(LoginIdentity { id, address, trust }))
     }
 
     async fn create_api_key(&self, new: NewApiKey) -> Result<ApiKey, StoreError> {

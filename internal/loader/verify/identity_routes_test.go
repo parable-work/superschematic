@@ -19,6 +19,11 @@ func routesAPI() *ir.Schema {
 	return schema
 }
 
+// withChannelIdentities declares a @channelIdentities table in db (#815).
+func withChannelIdentities(db *ir.Schema) {
+	db.Types["ChannelIdentity"] = &ir.TypeDef{Name: "ChannelIdentity", Role: ir.RoleDBTable, Owner: "src/users.schema.ts", ChannelIdentities: &ir.ChannelIdentitiesDef{}}
+}
+
 // TestUserModelRoutes runs every rule of the route sets once where it
 // holds and once where it breaks, against userModel as the authDb. A case
 // with no want must verify clean.
@@ -93,6 +98,49 @@ func TestUserModelRoutes(t *testing.T) {
 				sessions(s).UserSessions.OAuth = &ir.IdentityOAuthConfig{Clients: &ir.IdentityOAuthClients{MetadataDocuments: &off, Registration: &off}}
 			},
 			want: "Account: @userSessions oauth.clients turns off both kinds of client, so no client could connect; keep metadataDocuments or registration",
+		},
+		// @userSessions({ emailConfirmation }) (#815).
+		{
+			name: "emailConfirmation over a @channelIdentities table",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationCode },
+			db:   withChannelIdentities,
+		},
+		{
+			name: "emailConfirmation trusted",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationTrusted },
+			db:   withChannelIdentities,
+		},
+		{
+			name: "emailConfirmation without a @channelIdentities table",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationCode },
+			want: "Account: @userSessions emailConfirmation holds the code on the login's channel identity, and the authDb users declares no @channelIdentities table; declare one, or drop emailConfirmation",
+		},
+		{
+			name: "emailConfirmation with a login that is no email",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationCode },
+			db: func(db *ir.Schema) {
+				withChannelIdentities(db)
+				account(db).Fields[1].TypeRef.Name = "Identity.Name"
+			},
+			want: "Account: @userSessions emailConfirmation confirms the email address that is a user's login, and Account.email in the authDb users is Identity.Name; make the login a Contact.Email, or drop emailConfirmation",
+		},
+		{
+			name: "emailConfirmation with a key that is no UUID",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.EmailConfirmation = ir.IdentityEmailConfirmationCode },
+			db: func(db *ir.Schema) {
+				withChannelIdentities(db)
+				account(db).Fields[0].TypeRef.Name = "Generic.Int64"
+			},
+			want: "Account: @userSessions emailConfirmation writes the login's channel identity, whose principal is an Identity.UUID, and Account's key in the authDb users is Generic.Int64",
+		},
+		{
+			name: "emailConfirmation without the login",
+			api: func(s *ir.Schema) {
+				cfg := sessions(s).UserSessions
+				cfg.NoLogin, cfg.Register, cfg.EmailConfirmation = true, false, ir.IdentityEmailConfirmationCode
+			},
+			db:   withChannelIdentities,
+			want: "Account: @userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false",
 		},
 		{name: "sessions alone, without a UserRole table", api: func(s *ir.Schema) { s.OperationSets = s.OperationSets[:1] }, db: func(db *ir.Schema) { delete(db.Types, "Role") }},
 		{name: "a path of segments", api: func(s *ir.Schema) {

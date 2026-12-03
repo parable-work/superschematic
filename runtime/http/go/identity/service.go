@@ -57,6 +57,55 @@ type Service struct {
 	roleReview   *RoleReview
 
 	apiKeys, apiKeyAdministration bool
+
+	// emailConfirmation is @userSessions({ emailConfirmation }) (#815):
+	// EmailConfirmationCode, EmailConfirmationTrusted, or empty for none.
+	emailConfirmation string
+	verifier          Verifier
+}
+
+// The modes of @userSessions({ emailConfirmation }) (#815), as
+// ir.UserSessionsConfig.EmailConfirmation holds them.
+const (
+	// EmailConfirmationCode is emailConfirmation: true: a login's email
+	// identity is written unverified, and a code sent to it confirms it.
+	EmailConfirmationCode = "code"
+	// EmailConfirmationTrusted is emailConfirmation: "trusted": the
+	// identity is written entered.
+	EmailConfirmationTrusted = "trusted"
+)
+
+// Verifier is what the email confirmation routes run over (#815): the
+// notifier's verification functions, which *notify.Notifier has. The code
+// goes out through the environment's email channel and is held on the
+// login's channel identity, whose id the store answers.
+type Verifier interface {
+	StartVerification(ctx context.Context, id, purpose string) error
+	ConfirmIdentity(ctx context.Context, id, code string) (bool, error)
+}
+
+// WithEmailConfirmation turns on the session set's email confirmation
+// operations (#815), as the API's @userSessions({ emailConfirmation })
+// declares them, over verifier: sendEmailConfirmation and confirmEmail,
+// which Routes leaves out without it. mode is EmailConfirmationCode or
+// EmailConfirmationTrusted; under the latter a login's email identity is
+// written entered. A login that is an email address is written as its
+// user's identity, when the store keeps them, whether or not this is set.
+func WithEmailConfirmation(mode string, verifier Verifier) Option {
+	return func(s *Service) { s.emailConfirmation, s.verifier = mode, verifier }
+}
+
+// EmailConfirmation reports whether the session set's email confirmation
+// operations are turned on (WithEmailConfirmation, #815).
+func (s *Service) EmailConfirmation() bool { return s.emailConfirmation != "" }
+
+// identityTrust is the trust a login's email identity is written with
+// (#815).
+func (s *Service) identityTrust() string {
+	if s.emailConfirmation == EmailConfirmationTrusted {
+		return TrustEntered
+	}
+	return TrustUnverified
 }
 
 // RoleReview turns reviewed role edits on (#625): updateRole and grantRole
@@ -197,6 +246,11 @@ func New(store Store, cfg Config, opts ...Option) (*Service, error) {
 	}
 	if err := s.registration.check(); err != nil {
 		return nil, err
+	}
+	switch s.emailConfirmation {
+	case "", EmailConfirmationCode, EmailConfirmationTrusted:
+	default:
+		return nil, fmt.Errorf("identity: email confirmation %q is not %q or %q", s.emailConfirmation, EmailConfirmationCode, EmailConfirmationTrusted)
 	}
 	if s.roleReview != nil && !ValidPermission(s.roleReview.Permission) {
 		return nil, fmt.Errorf("identity: the role review permission %q is not dotted segments of letters, digits, '_' and '-'", s.roleReview.Permission)
@@ -534,7 +588,23 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, erro
 			return IssuedSession{}, err
 		}
 	}
+	// A user created before the channel identity table was, or whose login
+	// changed, has their login's email identity written now (#815).
+	if _, err := s.loginIdentity(ctx, rec.User.ID); err != nil {
+		return IssuedSession{}, err
+	}
 	return s.issue(ctx, rec.User, transport)
+}
+
+// loginIdentity is the user's live email identity for their login, written
+// with the service's trust when they have none (#815); nil when the store
+// keeps no channel identities or the login is no email address.
+func (s *Service) loginIdentity(ctx context.Context, userID string) (*LoginIdentity, error) {
+	store, ok := s.store.(LoginIdentityStore)
+	if !ok || !store.HasLoginIdentities() {
+		return nil, nil
+	}
+	return store.LoginIdentity(ctx, userID, s.identityTrust(), s.now())
 }
 
 // Register creates a user with a password, with the registration's
@@ -552,7 +622,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (Registered, e
 		return Registered{}, err
 	}
 	reg := s.registration
-	user, err := s.createUser(ctx, NewUser{Login: in.Login, Name: in.Name, Pending: reg.Approval, Roles: reg.DefaultRoles, First: reg.FirstUser}, in.Password)
+	user, err := s.createUser(ctx, NewUser{Login: in.Login, Name: in.Name, Pending: reg.Approval, Roles: reg.DefaultRoles, First: reg.FirstUser, IdentityTrust: s.identityTrust()}, in.Password)
 	if err != nil {
 		return Registered{}, err
 	}
@@ -1052,6 +1122,91 @@ func (s *Service) RevokeSession(ctx context.Context, p Principal, sessionID stri
 	return storeError(s.store.RevokeUserSession(ctx, p.ID, sessionID, s.now()), "Session")
 }
 
+// ConfirmEmailInput is confirmEmail's input (#815).
+type ConfirmEmailInput struct {
+	Code string `json:"code"`
+}
+
+// noLoginIdentityMessage is the 404 of an email confirmation route for a
+// caller whose login has no identity (#815).
+const noLoginIdentityMessage = "The caller's login is not an email address the database keeps an identity for"
+
+// ownLoginIdentity is the caller's login identity for the email
+// confirmation routes (#815): the caller is signed in with a session, not
+// an API key or an OAuth token (403), and their login is an email address
+// the store keeps an identity for (404).
+func (s *Service) ownLoginIdentity(ctx context.Context, p Principal) (*LoginIdentity, error) {
+	if p.ID == "" {
+		return nil, unauthenticated(errors.New("the caller is not authenticated"))
+	}
+	if err := sessionOnly(p); err != nil {
+		return nil, err
+	}
+	if !s.EmailConfirmation() {
+		return nil, problem(apperror.ErrCodeNotFound, CodeNotFound, "Email confirmation is not available: this API serves none", nil)
+	}
+	identity, err := s.loginIdentity(ctx, p.ID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, unauthenticated(err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if identity == nil {
+		return nil, problem(apperror.ErrCodeNotFound, CodeNotFound, noLoginIdentityMessage, nil)
+	}
+	if s.verifier == nil {
+		return nil, errors.New("identity: email confirmation needs a verifier, the notifier that sends its code (WithEmailConfirmation)")
+	}
+	return identity, nil
+}
+
+// SendEmailConfirmation sends a six-digit code to the caller's login
+// address through the email channel (#815), held on the login's channel
+// identity, which is written when the caller has none. An address
+// verified already is sent nothing.
+func (s *Service) SendEmailConfirmation(ctx context.Context, p Principal) error {
+	identity, err := s.ownLoginIdentity(ctx, p)
+	if err != nil {
+		return err
+	}
+	if identity.Trust == TrustVerified {
+		return nil
+	}
+	return s.verifier.StartVerification(ctx, identity.ID, "verify")
+}
+
+// ConfirmEmail confirms the caller's login address with the code
+// SendEmailConfirmation sent (#815): the login's channel identity is
+// verified, so the notifier may mail it. A code that does not verify is
+// 400 with a field error on code, and counts toward the code's attempts;
+// an address verified already is confirmed.
+func (s *Service) ConfirmEmail(ctx context.Context, p Principal, in ConfirmEmailInput) error {
+	var f fieldErrors
+	if in.Code == "" {
+		f.add("code", "required", "code is required")
+	}
+	if err := f.err(); err != nil {
+		return err
+	}
+	identity, err := s.ownLoginIdentity(ctx, p)
+	if err != nil {
+		return err
+	}
+	if identity.Trust == TrustVerified {
+		return nil
+	}
+	ok, err := s.verifier.ConfirmIdentity(ctx, identity.ID, in.Code)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		f.add("code", "invalid", "code does not verify: it is wrong, spent or expired")
+		return f.err()
+	}
+	return nil
+}
+
 // require refuses a caller the matcher does not give the administration
 // permission name.
 func (s *Service) require(p Principal, name string) error {
@@ -1115,7 +1270,7 @@ func (s *Service) CreateUser(ctx context.Context, p Principal, in CreateUserInpu
 	if err := f.err(); err != nil {
 		return IdentityUser{}, err
 	}
-	user, err := s.createUser(ctx, NewUser{Login: in.Login, Name: in.Name}, in.Password)
+	user, err := s.createUser(ctx, NewUser{Login: in.Login, Name: in.Name, IdentityTrust: s.identityTrust()}, in.Password)
 	if err != nil {
 		return IdentityUser{}, err
 	}

@@ -178,6 +178,14 @@ const (
 	AddressHandle = "handle"
 )
 
+// EmailScalar is the scalar of an email address. A User table whose login
+// is one has its login written as an email channel identity (#815).
+const EmailScalar = "Contact.Email"
+
+// IsEmailScalar reports whether the scalar named name holds an email
+// address.
+func IsEmailScalar(name string) bool { return name == EmailScalar }
+
 // AddressKinds are the kinds of address, in order.
 var AddressKinds = []string{AddressEmail, AddressPhone, AddressHandle}
 

@@ -4028,5 +4028,37 @@
         }
       }
     ]
-  }
+  },
+  "loginAddresses": [
+    {
+      "name": "an address in lower case",
+      "login": "ada@example.com",
+      "address": "ada@example.com"
+    },
+    {
+      "name": "an address in mixed case is lowered",
+      "login": "Ada.Lovelace@Example.COM",
+      "address": "ada.lovelace@example.com"
+    },
+    {
+      "name": "surrounding white space is trimmed",
+      "login": "  bob@example.com\t",
+      "address": "bob@example.com"
+    },
+    {
+      "name": "a login with no @ has no address",
+      "login": "admin",
+      "address": null
+    },
+    {
+      "name": "an empty login has no address",
+      "login": "",
+      "address": null
+    },
+    {
+      "name": "a plus address keeps its tag",
+      "login": "Carol+Tickets@example.org",
+      "address": "carol+tickets@example.org"
+    }
+  ]
 }

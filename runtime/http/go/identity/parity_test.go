@@ -52,6 +52,15 @@ type parityFile struct {
 	UserWrites           []userWriteCase    `json:"userWrites"`
 	KeyPermissions       []narrowCase       `json:"keyPermissions"`
 	Capabilities         capabilitiesTable  `json:"capabilities"`
+	LoginAddresses       []loginAddressCase `json:"loginAddresses"`
+}
+
+// loginAddressCase (#815): the email channel identity a store writes for
+// login holds address, or none when address is null.
+type loginAddressCase struct {
+	Name    string  `json:"name"`
+	Login   string  `json:"login"`
+	Address *string `json:"address"`
 }
 
 // configCase: the config JSON input reads as want, the config with its
@@ -398,6 +407,11 @@ func TestParityVectors(t *testing.T) {
 			check(t, c.Name, identity.CapabilitiesOf(file.Capabilities.Routes, roles, nil), c.Want)
 		}
 	})
+	t.Run("loginAddresses", func(t *testing.T) {
+		for _, c := range unique(t, file.LoginAddresses, func(c loginAddressCase) string { return c.Name }) {
+			check(t, c.Name, loginAddress(c.Login), c.Address)
+		}
+	})
 }
 
 const oauthParityPath = "../../testdata/oauth_parity.json"
@@ -638,7 +652,30 @@ func parityCorpus(t *testing.T) parityFile {
 		UserWrites:           userWriteCorpus(),
 		KeyPermissions:       narrowCorpus(),
 		Capabilities:         capabilitiesCorpus(),
+		LoginAddresses:       loginAddressCorpus(),
 	}
+}
+
+func loginAddress(login string) *string {
+	if address, ok := identity.LoginAddress(login); ok {
+		return &address
+	}
+	return nil
+}
+
+func loginAddressCorpus() []loginAddressCase {
+	cases := []loginAddressCase{
+		{Name: "an address in lower case", Login: "ada@example.com"},
+		{Name: "an address in mixed case is lowered", Login: "Ada.Lovelace@Example.COM"},
+		{Name: "surrounding white space is trimmed", Login: "  bob@example.com\t"},
+		{Name: "a login with no @ has no address", Login: "admin"},
+		{Name: "an empty login has no address", Login: ""},
+		{Name: "a plus address keeps its tag", Login: "Carol+Tickets@example.org"},
+	}
+	for i := range cases {
+		cases[i].Address = loginAddress(cases[i].Login)
+	}
+	return cases
 }
 
 func configCorpus(t *testing.T) []configCase {

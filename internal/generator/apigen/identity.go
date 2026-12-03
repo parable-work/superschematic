@@ -207,6 +207,20 @@ func IdentityOAuth(schema *ir.Schema) *ir.UserSessionsConfig {
 	return nil
 }
 
+// IdentityEmailConfirmation returns schema's @userSessions({
+// emailConfirmation }) (#815): ir.IdentityEmailConfirmationCode,
+// ir.IdentityEmailConfirmationTrusted, or "" for none. Every server's
+// identity wiring hands it to its runtime, with the notifier whose
+// verification functions its routes run over.
+func IdentityEmailConfirmation(schema *ir.Schema) string {
+	for _, set := range schema.OperationSets {
+		if cfg := set.UserSessions; cfg != nil && cfg.EmailConfirmation != "" && !cfg.NoLogin {
+			return cfg.EmailConfirmation
+		}
+	}
+	return ""
+}
+
 // IdentityOAuthAdministration reports whether schema's @userAdministration
 // turns the administration set's OAuth grant routes on (#695).
 func IdentityOAuthAdministration(schema *ir.Schema) bool {

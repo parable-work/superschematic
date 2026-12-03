@@ -278,6 +278,13 @@ caller (`requireOwnership` and `requiresAuth` need only that); one with
 permissions admits a caller who holds a permission covering any of them.
 A `serviceOnly` route is left out.
 
+### loginAddresses
+
+`{name, login, address}` (#815): the address of the email channel identity
+a store writes for a user whose login is `login`, the login trimmed of
+white space and in lower case, or none when `address` is null: a login
+with no `@` has no identity.
+
 ## The identity runtimes beyond the vectors
 
 What the vectors cannot hold, which the runtimes keep the same:
@@ -347,6 +354,23 @@ What the vectors cannot hold, which the runtimes keep the same:
 - Every failed login (unknown login, a login its scalar refuses, no
   password, a wrong one, a disabled user) is 401 `invalid_credentials`,
   after a verify against a hash at the config's cost.
+- A store whose descriptor has `channelIdentity` (#815) writes a user's
+  login as their email identity: kind `email`, the address
+  `loginAddresses` gives, principal kind `user`, the user's key as the
+  principal, and trust `unverified`, or `entered` with `verifiedAt` set
+  under `emailConfirmation: "trusted"`; `createdAt` is the user's. It
+  writes it in the transaction that creates the user (register and
+  `createUser`), and a sign-in writes it for a user who has no live row of
+  kind `email` with that address and principal, a user created before the
+  table or one whose login changed. A login with no address writes none.
+- `sendEmailConfirmation` and `confirmEmail` (#815) answer a principal
+  that is no session's 403 `forbidden` as `listSessions` does, and a caller
+  whose login has no identity 404 `not_found`. `sendEmailConfirmation`
+  starts the notifier's verification on the login's identity, unless it is
+  verified already. `confirmEmail` refuses an empty `code` 400
+  `bad_request` (`required`), and a code the notifier's `confirmIdentity`
+  does not verify 400 `bad_request` (`invalid`); an identity verified
+  already answers true. Both are rate limited as `login` is.
 - On SQLite a store writes a timestamp as text in UTC to the millisecond,
   `YYYY-MM-DDTHH:MM:SS.sssZ` (the DDL's `strftime('%Y-%m-%dT%H:%M:%fZ',
   'now')`), and a role's permissions as a JSON array. An API key's

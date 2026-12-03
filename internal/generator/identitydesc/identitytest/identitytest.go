@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/loader/notifications"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -41,6 +42,10 @@ type Options struct {
 	// Name is the field the User trait names for the display name; empty
 	// leaves the trait's Name unset, so the login is the name.
 	Name string
+	// ChannelIdentities adds a ChannelIdentity table marked
+	// @channelIdentities (D153), with the fields the loader fills, where a
+	// login that is an email address is written (#815).
+	ChannelIdentities bool
 }
 
 // Schema builds the schema opts describes. Account has its key, its login
@@ -221,6 +226,11 @@ func Schema(tb testing.TB, opts Options) *ir.Schema {
 			},
 			Indexes: []ir.IndexDef{{Keys: []string{ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField}, Unique: true}},
 		})
+	}
+
+	if opts.ChannelIdentities {
+		schema.Types["ChannelIdentity"] = &ir.TypeDef{Name: "ChannelIdentity", Owner: owner, Role: ir.RoleDBTable, ChannelIdentities: &ir.ChannelIdentitiesDef{}}
+		notifications.Expand(schema)
 	}
 
 	for _, name := range []string{opts.Key, UUID, Email, SHA256, DateTime} {

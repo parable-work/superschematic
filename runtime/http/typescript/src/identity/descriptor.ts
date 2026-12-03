@@ -157,6 +157,26 @@ export interface IdentityDescriptor {
       readonly decidedAt: string;
     };
   };
+  /**
+   * The schema's @channelIdentities table (#815), present when its login is
+   * an email address and its user key an Identity.UUID: a store writes a
+   * login there as its user's email identity. A descriptor written before
+   * #815 has none.
+   */
+  readonly channelIdentity?: {
+    readonly table: string;
+    readonly columns: {
+      readonly id: string;
+      readonly kind: string;
+      readonly address: string;
+      readonly principalKind: string;
+      readonly principal: string;
+      readonly trust: string;
+      readonly verifiedAt: string;
+      readonly createdAt: string;
+      readonly revokedAt: string;
+    };
+  };
 }
 
 /** A descriptor a store cannot read. */
@@ -205,6 +225,10 @@ const SHAPE: Record<string, Shape> = {
     table: 'name',
     columns: columns('id', 'kind', 'status', 'role', 'user', 'roleName', 'permissions', 'proposedBy', 'proposedAt', 'decidedBy', 'decidedAt'),
   },
+  channelIdentity: {
+    table: 'name',
+    columns: columns('id', 'kind', 'address', 'principalKind', 'principal', 'trust', 'verifiedAt', 'createdAt', 'revokedAt'),
+  },
 };
 
 function check(value: unknown, shape: Shape, path: string): void {
@@ -228,8 +252,8 @@ function check(value: unknown, shape: Shape, path: string): void {
  * any version but 1, unknown members, an empty name, a role table without
  * its grant table or the other way round, and a name holding a NUL, which
  * no quoting can carry. A descriptor without apiKey is one written before
- * D114, and one without oauth one written before #695; each is read as it
- * was.
+ * D114, one without oauth one written before #695, and one without
+ * channelIdentity one written before #815; each is read as it was.
  */
 export function parseIdentityDescriptor(input: string | unknown): IdentityDescriptor {
   let value: unknown = input;
@@ -253,6 +277,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   if (hasRoleProposal && !hasRole) throw new IdentityDescriptorError('roleProposal requires role and roleGrant');
   const hasApiKey = d.apiKey !== undefined && d.apiKey !== null;
   const hasOAuth = d.oauth !== undefined && d.oauth !== null;
+  const hasChannelIdentity = d.channelIdentity !== undefined && d.channelIdentity !== null;
   for (const member of [
     'user',
     'session',
@@ -261,15 +286,17 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasOAuth ? ['oauth'] : []),
     ...(hasRole ? ['role', 'roleGrant'] : []),
     ...(hasRoleProposal ? ['roleProposal'] : []),
+    ...(hasChannelIdentity ? ['channelIdentity'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
-  const { apiKey, oauth, role, roleGrant, roleProposal, ...rest } = d;
+  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
     ...(hasOAuth ? { oauth } : {}),
     ...(hasRole ? { role, roleGrant } : {}),
     ...(hasRoleProposal ? { roleProposal } : {}),
+    ...(hasChannelIdentity ? { channelIdentity } : {}),
   } as unknown as IdentityDescriptor;
 }

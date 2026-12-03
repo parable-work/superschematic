@@ -157,6 +157,23 @@ func TestNotificationsNeedAChannel(t *testing.T) {
 	}
 }
 
+// TestEmailConfirmationNeedsAChannel (#815): @userSessions({
+// emailConfirmation }) sends its code through a channel adapter.
+func TestEmailConfirmationNeedsAChannel(t *testing.T) {
+	r := New(naming.Naming{})
+	for _, mode := range []string{ir.IdentityEmailConfirmationCode, ir.IdentityEmailConfirmationTrusted} {
+		api := &ir.Schema{Name: "tickets-api", OperationSets: []*ir.OperationSet{{Name: "Account", UserSessions: &ir.UserSessionsConfig{EmailConfirmation: mode}}}}
+		got := r.RuntimeFeaturesUsed(RuntimeFeatureInput{API: api})
+		if len(got) != 1 || got[0] != (ir.RuntimeFeatureUse{Feature: "email confirmation", Interface: ir.RuntimeChannel}) {
+			t.Errorf("%s: RuntimeFeaturesUsed = %v", mode, got)
+		}
+	}
+	plain := &ir.Schema{Name: "tickets-api", OperationSets: []*ir.OperationSet{{Name: "Account", UserSessions: &ir.UserSessionsConfig{}}}}
+	if got := r.RuntimeFeaturesUsed(RuntimeFeatureInput{API: plain}); len(got) != 0 {
+		t.Errorf("sessions with no email confirmation use %v", got)
+	}
+}
+
 // TestEventDecorator (D153): @event reads its kind, payload, title,
 // urgency and description, and refuses an unknown option or no kind.
 func TestEventDecorator(t *testing.T) {

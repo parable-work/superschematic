@@ -1117,7 +1117,7 @@ func TestAPIKeyRoutesAreOptIn(t *testing.T) {
 	}
 	roleReviewOps := 0
 	for _, op := range identity.Operations {
-		if op.RoleReview {
+		if op.RoleReview || op.EmailConfirmation {
 			roleReviewOps++
 		}
 	}

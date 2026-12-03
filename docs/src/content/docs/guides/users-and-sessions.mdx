@@ -87,7 +87,8 @@ methods. `shop-api` serves both:
 <Snippet file="schemas/services/shop-api/src/account.schema.ts" />
 
 `@userSessions({ path?, login?, register?, registration?, defaultRoles?,
-firstUser?, apiKeys? })` serves these, under `auth` by default:
+firstUser?, apiKeys?, oauth?, emailConfirmation? })` serves these, under
+`auth` by default:
 
 | Operation | Route | Rule |
 | --- | --- | --- |
@@ -100,7 +101,9 @@ firstUser?, apiKeys? })` serves these, under `auth` by default:
 
 `@userSessions({ login: false })` serves `me` and `capabilities` alone,
 for an API whose users sign in through another. `apiKeys: true` adds the
-routes a user makes, lists and revokes [API keys](#api-keys) with.
+routes a user makes, lists and revokes [API keys](#api-keys) with, and
+`emailConfirmation` the two that [confirm a login's email
+address](#confirm-a-logins-email-address).
 `@userAdministration({ path?, apiKeys? })` serves the routes that create, list,
 disable, enable and approve users and set their passwords; create, list,
 update and delete roles; and grant and revoke them, under `auth/admin`.
@@ -445,6 +448,48 @@ before the new server runs, as for any expand step: a server ahead of its
 migration serves sessions as before, and a bearer key, and the disabling
 of a user, which revokes their keys, fail until the table is there.
 
+## Confirm a login's email address
+
+Where a user's login is an email address (`Contact.Email`) and the
+`authDb` declares a `@channelIdentities` table
+([Notifications](/superschematic/guides/notifications/)), the identity
+runtime writes the login as the user's email identity (#815). Register
+and `createUser` write it in the transaction that creates the user,
+`unverified`. A sign-in writes it for a user who has none: one created
+before the table, or one whose login changed, which gets a new row that
+takes no trust from the old address. A database with users needs no
+migration of rows. The notifier mails only an address that is `verified`
+or `entered`, so registering with someone else's address mails no one.
+
+`emailConfirmation` turns on the two routes a user confirms the address
+with, in TypeScript, Go and Rust:
+
+```ts
+@userSessions({ register: true, emailConfirmation: true })
+export class Account {}
+```
+
+| Operation | Route | Rule |
+| --- | --- | --- |
+| `sendEmailConfirmation` | `POST auth/email/code`: sends a six-digit code to the login's address through the environment's email channel, unless it is verified already | a caller signed in with a session; 10 a minute |
+| `confirmEmail` | `POST auth/email/confirm`, `{ code }`: verifies the address; a code that is wrong, spent or expired is 400 with a field error on `code` | a caller signed in with a session; 10 a minute |
+
+The runtime implements both over the notifier's `startVerification` and
+`confirmIdentity`, which the generated server hands the identity service
+from its `Deps`, so the API's database is its `authDb` and declares the
+notifier. An API key or an OAuth token is 403, and a caller whose login
+has no identity 404. The code expires in 30 minutes and is spent by five
+wrong answers. `emailConfirmation: "trusted"` serves the same routes and
+writes the login's identity `entered`, which the notifier mails at once,
+for a deployment whose administrator creates the users or whose sign-in
+is another system's. Both need the login, an email login, an
+`Identity.UUID` user key and the `@channelIdentities` table, and the
+stack refuses an environment that runs the API with no channel slot set.
+
+An app that changes a login itself, in the `User` table, gets the new
+address written unverified at the user's next sign-in; the identity of
+the old address is the app's to revoke.
+
 ## OAuth: connecting Claude and other clients
 
 An API key is pasted into a program by hand. Claude's connectors, on
@@ -566,8 +611,7 @@ included: no WAF rule may block it.
 ## What it does not do
 
 The core model has no organizations or tenancy, single sign-on, second
-factors or passkeys, email verification, password reset or account
-lockout; login's rate limit and the hash's cost bound guessing instead. A
+factors or passkeys, password reset routes or account lockout; login's rate limit and the hash's cost bound guessing instead. A
 deployment that needs its own identity model registers its own auth
 provider, as `examples/acme-schematic` does for its own keys.
 

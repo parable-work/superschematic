@@ -107,7 +107,8 @@ func newRouteExpansion(api, db *ir.Schema, prefix string) *routeExpansion {
 // sessionOperations returns the operations of @userSessions under its
 // path: login, logout, me, capabilities, changePassword, listSessions and
 // revokeSession, me and capabilities alone without the login, register with
-// Register, and createApiKey, listApiKeys and revokeApiKey with APIKeys (D114).
+// Register, createApiKey, listApiKeys and revokeApiKey with APIKeys (D114),
+// and sendEmailConfirmation and confirmEmail with EmailConfirmation (#815).
 func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.FieldDef {
 	path := cfg.UserSessionsPath()
 	var ops []*ir.FieldDef
@@ -188,6 +189,28 @@ func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.Fie
 	}
 	if cfg.OAuth != nil && !cfg.NoLogin {
 		ops = append(ops, e.oauthOperations(path)...)
+	}
+	if cfg.EmailConfirmation != "" && !cfg.NoLogin {
+		ops = append(ops, e.emailConfirmationOperations(path)...)
+	}
+	return ops
+}
+
+// emailConfirmationOperations returns the routes of @userSessions({
+// emailConfirmation }) (#815): one sends a code to the caller's login
+// address through the email channel, one confirms it. Both are the
+// caller's own, rate limited as login is, and hidden from the tools.
+func (e *routeExpansion) emailConfirmationOperations(path string) []*ir.FieldDef {
+	send := e.operation(ir.IdentityOpSendEmailConfirmation, "POST", path+"/email/code", "boolean",
+		"Sends a six-digit code to the email address that is the caller's login, through the email channel, unless the address is confirmed already. It answers true.")
+	confirm := e.operation(ir.IdentityOpConfirmEmail, "POST", path+"/email/confirm", "boolean",
+		"Confirms the email address that is the caller's login with the code sendEmailConfirmation sent, so the notifier may mail it. It answers true; a code that does not verify is 400.")
+	e.input(confirm, ir.IdentityConfirmEmailInputType)
+	ops := []*ir.FieldDef{send, confirm}
+	for _, op := range ops {
+		op.Auth = true
+		rateLimited(op, ir.IdentityEmailConfirmationRateLimit)
+		op.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: ir.IdentityEmailConfirmationToolReason}
 	}
 	return ops
 }
@@ -605,6 +628,9 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 		// A key just made has authenticated nothing: no lastUsedAt.
 		fields = append(fields[:len(fields)-1], token)
 		td = output(name, "An API key just made, with its token, which is answered once.", fields...)
+	case ir.IdentityConfirmEmailInputType:
+		td = input(name, "What confirmEmail takes: the code sendEmailConfirmation sent to the caller's login address.",
+			field("code", "string", true, "The code, as the message gave it."))
 	case ir.IdentityOAuthClientInfoType:
 		td = output(name, "An OAuth client as the consent page and the connected apps show it.",
 			field("id", "string", true, "The client_id: its metadata document's URL, or the id registration made."),

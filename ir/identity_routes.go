@@ -69,6 +69,9 @@ const (
 	IdentityChangePasswordRateLimit = 10
 	IdentityCreateAPIKeyRateLimit   = 10
 	IdentityRotateAPIKeyRateLimit   = 10
+	// IdentityEmailConfirmationRateLimit is sendEmailConfirmation's and
+	// confirmEmail's (#815): login's.
+	IdentityEmailConfirmationRateLimit = IdentityLoginRateLimit
 )
 
 // IdentityPasswordToolReason is the @mcp hidden reason of the operations
@@ -78,6 +81,11 @@ const IdentityPasswordToolReason = "It carries a password, which an agent does n
 // IdentityAPIKeyToolReason is the @mcp hidden reason of createApiKey and
 // rotateApiKey (D114), whose answer is a credential.
 const IdentityAPIKeyToolReason = "It answers a credential, which an agent's context should not hold."
+
+// IdentityEmailConfirmationToolReason is the @mcp hidden reason of the
+// email confirmation routes (#815): a person confirms their own address
+// with a code an agent does not hold.
+const IdentityEmailConfirmationToolReason = "It confirms the caller's own email address with a code sent to it, which an agent does not hold."
 
 // IdentityOAuthToolReason is the @mcp hidden reason of the OAuth routes
 // (#695): a person consents in their own browser, and a grant is theirs to
@@ -138,6 +146,37 @@ type UserSessionsConfig struct {
 	// empty config, every member at its default. It needs the login and an
 	// API that serves MCP.
 	OAuth *IdentityOAuthConfig `json:"oauth,omitempty" yaml:"oauth,omitempty"`
+
+	// EmailConfirmation is @userSessions({ emailConfirmation }) (#815):
+	// IdentityEmailConfirmationCode for true, IdentityEmailConfirmationTrusted
+	// for "trusted", empty for none. Either adds sendEmailConfirmation and
+	// confirmEmail, with which a user signed in with a session confirms the
+	// email address that is their login. "trusted" writes the login's
+	// channel identity entered, not unverified. It needs the login, an
+	// email login, and a @channelIdentities table in the authDb.
+	EmailConfirmation string `json:"emailConfirmation,omitempty" yaml:"emailConfirmation,omitempty"`
+}
+
+// The values of UserSessionsConfig.EmailConfirmation (#815).
+const (
+	// IdentityEmailConfirmationCode is emailConfirmation: true. A login's
+	// email identity is written unverified, and a code sent to it confirms
+	// it.
+	IdentityEmailConfirmationCode = "code"
+	// IdentityEmailConfirmationTrusted is emailConfirmation: "trusted", for
+	// a deployment whose administrator creates the users or whose sign-in
+	// is another system's: the identity is written entered.
+	IdentityEmailConfirmationTrusted = "trusted"
+)
+
+// LoginIdentityTrust is the trust the identity runtime writes a login's
+// email identity with (#815): entered under "trusted", unverified
+// otherwise.
+func (c *UserSessionsConfig) LoginIdentityTrust() string {
+	if c != nil && c.EmailConfirmation == IdentityEmailConfirmationTrusted {
+		return IdentityEntered
+	}
+	return IdentityUnverified
 }
 
 // IdentityOAuthConfig is @userSessions' oauth (#695). A member left out
@@ -353,6 +392,16 @@ const (
 	// true: @auth, only with OAuth; revokes a grant of the caller's and
 	// every token it issued.
 	IdentityOpRevokeOAuthGrant = "revokeOAuthGrant"
+	// IdentityOpSendEmailConfirmation is POST <path>/email/code, to true:
+	// @auth and rate-limited, only with EmailConfirmation (#815). It sends
+	// a six-digit code to the caller's login address through the
+	// environment's email channel, unless the address is verified already.
+	IdentityOpSendEmailConfirmation = "sendEmailConfirmation"
+	// IdentityOpConfirmEmail is POST <path>/email/confirm,
+	// ConfirmEmailInput to true: @auth and rate-limited, only with
+	// EmailConfirmation (#815). A code that does not verify is 400 with a
+	// field error on code.
+	IdentityOpConfirmEmail = "confirmEmail"
 )
 
 // The protocol endpoints of @userSessions({ oauth }) (#695). They are no
@@ -608,6 +657,15 @@ var IdentityOAuthTypes = []string{
 // with APIKeys (D114), which an API reserves only then.
 var IdentityAPIKeyTypes = []string{IdentityCreateAPIKeyInputType, IdentityAPIKeyType, IdentityCreatedAPIKeyType}
 
+// IdentityConfirmEmailInputType is confirmEmail's input (#815): code, the
+// code sendEmailConfirmation sent.
+const IdentityConfirmEmailInputType = "ConfirmEmailInput"
+
+// IdentityEmailConfirmationTypes are the types the route expansion adds
+// for a set with EmailConfirmation (#815), which an API reserves only
+// then.
+var IdentityEmailConfirmationTypes = []string{IdentityConfirmEmailInputType}
+
 // IdentityRoleProposalType is a pending or decided proposal for a role edit
 // or role grant (#625): id, kind, status, roleId, userId (optional), name
 // (optional), permissions (optional), proposedBy, proposedAt, decidedBy
@@ -697,6 +755,7 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 	noUserGrant := IdentityRouteError{404, IdentityCodeNotFound, "No user has the id, or no OAuth grant of theirs the grantId, or it is revoked."}
 	noProposal := IdentityRouteError{404, IdentityCodeNotFound, "No role proposal has the id, or the user or role it names no longer exists."}
 	proposalNotPending := IdentityRouteError{409, IdentityCodeNotPending, "The role proposal is already decided."}
+	noLoginAddress := IdentityRouteError{404, IdentityCodeNotFound, "The caller's login is not an email address the database keeps an identity for."}
 	approveProposalForbidden := IdentityRouteError{403, IdentityCodeForbidden, "The caller lacks the review permission, proposed the change themselves, or grants a permission they do not hold."}
 	return map[string][]IdentityRouteError{
 		IdentityOpLogin: {
@@ -750,5 +809,9 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 		IdentityOpListRoleProposals:    {unauthorized, permission},
 		IdentityOpApproveRoleProposal:  {unauthorized, approveProposalForbidden, crossOrigin, noProposal, proposalNotPending, nameTaken},
 		IdentityOpDenyRoleProposal:     {unauthorized, permission, crossOrigin, noProposal, proposalNotPending},
+
+		// The email confirmation routes (#815).
+		IdentityOpSendEmailConfirmation: {unauthorized, byToken, crossOrigin, noLoginAddress},
+		IdentityOpConfirmEmail:          {unauthorized, byToken, crossOrigin, noLoginAddress},
 	}
 }()

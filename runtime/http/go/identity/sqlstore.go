@@ -58,6 +58,7 @@ type SQLStore struct {
 	desc    Descriptor
 
 	userKey, roleKey, sessionKey, apiKeyKey, proposalKey keyCodec
+	identityKey                                          keyCodec
 	loginScalar, nameScalar                              string
 	nameIsLogin                                          bool
 
@@ -91,6 +92,9 @@ type names struct {
 	oauthToken, oauthTokenID, oauthTokenGrant, oauthTokenKind             string
 	oauthTokenHash, oauthTokenCreatedAt, oauthTokenExpiresAt              string
 	oauthTokenUsedAt, oauthTokenRevokedAt                                 string
+	identity, identityID, identityKind, identityAddress                   string
+	identityPrincipalKind, identityPrincipal, identityTrust               string
+	identityVerifiedAt, identityCreatedAt, identityRevokedAt              string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -116,6 +120,7 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		sessionKey:  newKeyCodec(sessionKeyScalar),
 		apiKeyKey:   newKeyCodec(sessionKeyScalar),
 		proposalKey: newKeyCodec(sessionKeyScalar),
+		identityKey: newKeyCodec(sessionKeyScalar),
 		loginScalar: d.User.LoginScalar,
 		nameScalar:  d.User.NameScalar,
 		nameIsLogin: d.User.Columns.Name == d.User.Columns.Login,
@@ -161,6 +166,13 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.proposalRoleName, s.t.proposalPermissions = quote(p.Columns.RoleName), quote(p.Columns.Permissions)
 		s.t.proposalProposedBy, s.t.proposalProposedAt = quote(p.Columns.ProposedBy), quote(p.Columns.ProposedAt)
 		s.t.proposalDecidedBy, s.t.proposalDecidedAt = quote(p.Columns.DecidedBy), quote(p.Columns.DecidedAt)
+	}
+	if ci := d.ChannelIdentity; ci != nil {
+		s.t.identity, s.t.identityID = quote(ci.Table), quote(ci.Columns.ID)
+		s.t.identityKind, s.t.identityAddress = quote(ci.Columns.Kind), quote(ci.Columns.Address)
+		s.t.identityPrincipalKind, s.t.identityPrincipal = quote(ci.Columns.PrincipalKind), quote(ci.Columns.Principal)
+		s.t.identityTrust, s.t.identityVerifiedAt = quote(ci.Columns.Trust), quote(ci.Columns.VerifiedAt)
+		s.t.identityCreatedAt, s.t.identityRevokedAt = quote(ci.Columns.CreatedAt), quote(ci.Columns.RevokedAt)
 	}
 	if o := d.OAuth; o != nil {
 		g := o.Grant
@@ -658,7 +670,82 @@ func (s *SQLStore) insertUser(ctx context.Context, tx *sql.Tx, login, name strin
 		key, nu.PasswordHash, s.timeArg(nu.At), pending); err != nil {
 		return User{}, "", fmt.Errorf("identity: create a credential: %w", err)
 	}
+	if err := s.insertLoginIdentity(ctx, tx, key, login, nu.IdentityTrust, nu.At); err != nil {
+		return User{}, "", err
+	}
 	return User{ID: s.userKey.toWire(key), Login: login, Name: name, Pending: nu.Pending, Roles: []Role{}}, key, nil
+}
+
+// HasLoginIdentities implements LoginIdentityStore (#815).
+func (s *SQLStore) HasLoginIdentities() bool { return s.desc.ChannelIdentity != nil }
+
+// insertLoginIdentity writes the login's email identity for the user with
+// the database key key (#815), when the descriptor names a channel
+// identity table and the login is an email address. An entered row is
+// verified as it is written, as the notifier's AddIdentity writes one.
+func (s *SQLStore) insertLoginIdentity(ctx context.Context, q querier, key, login, trust string, at time.Time) error {
+	address, ok := LoginAddress(login)
+	if !s.HasLoginIdentities() || !ok {
+		return nil
+	}
+	if trust == "" {
+		trust = TrustUnverified
+	}
+	var verifiedAt any
+	if trust == TrustEntered {
+		verifiedAt = s.timeArg(at)
+	}
+	t := s.t
+	if _, err := q.ExecContext(ctx, s.bind("INSERT INTO "+t.identity+" ("+t.identityKind+", "+t.identityAddress+", "+t.identityPrincipalKind+", "+t.identityPrincipal+", "+
+		t.identityTrust+", "+t.identityVerifiedAt+", "+t.identityCreatedAt+") VALUES (?, ?, ?, ?, ?, ?, ?)"),
+		"email", address, "user", key, trust, verifiedAt, s.timeArg(at)); err != nil {
+		return fmt.Errorf("identity: write the login's email identity: %w", err)
+	}
+	return nil
+}
+
+// LoginIdentity implements LoginIdentityStore (#815).
+func (s *SQLStore) LoginIdentity(ctx context.Context, userID, trust string, at time.Time) (*LoginIdentity, error) {
+	if !s.HasLoginIdentities() {
+		return nil, nil
+	}
+	key, ok := s.userKey.toDB(userID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	rec, err := s.findUser(ctx, s.db, s.t.userKey, key)
+	if err != nil {
+		return nil, err
+	}
+	address, ok := LoginAddress(rec.User.Login)
+	if !ok {
+		return nil, nil
+	}
+	t := s.t
+	query := s.bind("SELECT " + t.identityID + ", " + t.identityTrust + " FROM " + t.identity +
+		" WHERE " + t.identityKind + " = ? AND " + t.identityAddress + " = ? AND " + t.identityPrincipal + " = ? AND " + t.identityRevokedAt + " IS NULL" +
+		" ORDER BY " + t.identityCreatedAt + ", " + t.identityID + " LIMIT 1")
+	find := func() (*LoginIdentity, error) {
+		var id, held string
+		switch err := s.db.QueryRowContext(ctx, query, "email", address, key).Scan(&id, &held); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("identity: find the login's email identity: %w", err)
+		}
+		return &LoginIdentity{ID: s.identityKey.toWire(id), Address: address, Trust: held}, nil
+	}
+	found, err := find()
+	if err != nil || found != nil {
+		return found, err
+	}
+	if err := s.insertLoginIdentity(ctx, s.db, key, rec.User.Login, trust, at); err != nil {
+		return nil, err
+	}
+	if found, err = find(); err == nil && found == nil {
+		err = errors.New("identity: the login's email identity is missing once written")
+	}
+	return found, err
 }
 
 // SetPassword implements Store.

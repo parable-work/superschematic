@@ -567,8 +567,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * The API is its own OAuth authorization server, as identityOAuth says
  * (#695); options.oauth adds to it, a metadata fetcher for one.
 {{- end }}
+{{- if .Identity.EmailConfirmation }}
+ *
+ * A caller confirms the email address that is their login, as
+ * identityEmailConfirmation says (#815): options.verifier, the notifier,
+ * sends and checks the code.
+{{- end }}
  */
-export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}>): IdentityService {
+export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}{{ if .Identity.EmailConfirmation }} | 'emailConfirmation'{{ end }}>): IdentityService {
   return new IdentityService({
     ...options,
     routes: routesOf(operationSpecs),
@@ -577,6 +583,9 @@ export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{
 {{- end }}
 {{- if .Identity.RoleReview }}
     roleReview: identityRoleReview,
+{{- end }}
+{{- if .Identity.EmailConfirmation }}
+    emailConfirmation: identityEmailConfirmation,
 {{- end }}
 {{- if .Identity.OAuth }}
     oauth: { ...identityOAuth, ...options.oauth },
@@ -595,6 +604,11 @@ export const identityRegistration: RegistrationOptions = {{ .Identity.Registrati
 
 /** Reviewed role-edits policy, as declared for this API (#625). */
 export const identityRoleReview: RoleReviewOptions = {{ .Identity.RoleReview }};
+{{- end }}
+{{- if .Identity.EmailConfirmation }}
+
+/** How a caller confirms the email address that is their login, as the API's @userSessions({ emailConfirmation }) declares it (#815). */
+export const identityEmailConfirmation = {{ tsString .Identity.EmailConfirmation }} as const;
 {{- end }}
 {{- if .Identity.OAuth }}
 

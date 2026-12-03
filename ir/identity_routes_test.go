@@ -18,6 +18,7 @@ func TestIdentityOperationErrors(t *testing.T) {
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants,
 		IdentityOpRevokeOAuthGrant, IdentityOpListUserOAuthGrants, IdentityOpRevokeUserOAuthGrant,
 		IdentityOpListRoleProposals, IdentityOpApproveRoleProposal, IdentityOpDenyRoleProposal,
+		IdentityOpSendEmailConfirmation, IdentityOpConfirmEmail,
 	}
 	if len(identityOperationErrors) != len(ops) {
 		t.Errorf("the table has %d operations, want %d", len(identityOperationErrors), len(ops))
@@ -51,6 +52,8 @@ func TestIdentityOperationErrors(t *testing.T) {
 		// And the consent and connected-app routes an API key or an OAuth
 		// token (#695).
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants, IdentityOpRevokeOAuthGrant,
+		// And the email confirmation routes (#815).
+		IdentityOpSendEmailConfirmation, IdentityOpConfirmEmail,
 	} {
 		if !hasStatus(IdentityOperationErrors(op), 403) {
 			t.Errorf("%s has no 403 for a caller an API key authenticated", op)
@@ -58,6 +61,21 @@ func TestIdentityOperationErrors(t *testing.T) {
 	}
 	if IdentityOperationErrors("greet") != nil {
 		t.Error("an operation of the project has the user model's errors")
+	}
+}
+
+// TestLoginIdentityTrust (#815): "trusted" writes a login's identity
+// entered, and true or none unverified.
+func TestLoginIdentityTrust(t *testing.T) {
+	for cfg, want := range map[*UserSessionsConfig]string{
+		nil: IdentityUnverified,
+		{}:  IdentityUnverified,
+		{EmailConfirmation: IdentityEmailConfirmationCode}:    IdentityUnverified,
+		{EmailConfirmation: IdentityEmailConfirmationTrusted}: IdentityEntered,
+	} {
+		if got := cfg.LoginIdentityTrust(); got != want {
+			t.Errorf("%+v: LoginIdentityTrust = %q, want %q", cfg, got, want)
+		}
 	}
 }
 

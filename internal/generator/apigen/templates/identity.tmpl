@@ -76,6 +76,20 @@ var IdentityRoleReview = identity.RoleReview{
 	Permission: {{ printf "%q" .Permission }},
 }
 {{- end }}
+{{- with .EmailConfirmation }}
+
+// IdentityEmailConfirmation is {{ $.SchemaName }}'s @userSessions({
+// emailConfirmation }) (#815).
+const IdentityEmailConfirmation = {{ printf "%q" . }}
+
+// WithEmailConfirmation turns on the email confirmation routes (#815) over
+// verifier, the notifier Deps holds, which sends the code through the
+// environment's email channel and checks it. NewIdentity's caller passes
+// it among opts.
+func WithEmailConfirmation(verifier identity.Verifier) identity.Option {
+	return identity.WithEmailConfirmation(IdentityEmailConfirmation, verifier)
+}
+{{- end }}
 {{- if .IdentityEndpoints }}
 
 // identityOperations are the user model's operations {{ .SchemaName }} serves,

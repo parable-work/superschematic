@@ -444,6 +444,48 @@ describe.skipIf(!available)('notifications', () => {
     expect(JSON.stringify(w.relay.mail)).not.toContain(RELAY_TOKEN);
   });
 
+  test('a person who registers is mailed once they confirm the address that is their login, with no handler of the app', async () => {
+    w = await world();
+    const params = { memoryKiB: 64, iterations: 1, parallelism: 1 };
+    const store = await w.db.identityStore(identityDescriptor);
+    // The identity runtime over the notifier's own database (#815): register
+    // writes the login as an unverified email identity, and the email
+    // confirmation calls run over the notifier's verification functions.
+    const identity = new IdentityService({ store, config: { password: { argon2: params } }, emailConfirmation: true, verifier: w.notifier });
+    const registered = await identity.register({ login: 'Erin@example.test', password: 'erin-password-1' });
+    if (registered.pending) throw new Error('open registration left Erin pending');
+    const erin = registered.user.id;
+    const p = await identity.authenticateToken(registered.session.token, 'bearer');
+    const ticket = String((await w.orm.asSystem().ticket.createOne({ title: 'Erin boiler check', status: 'open', owner: erin, watchers: [] })).id);
+    const erinOverdue = () => w.orm.transaction(tx => w.notifier.raise(tx, { table: 'Ticket', key: ticket, kind: 'ticket.overdue' }));
+
+    // Unconfirmed, the address is not one the notifier mails: the notice
+    // reaches her inbox, and no email her.
+    await erinOverdue();
+    await drain(w.queue);
+    expect((await noticesOf(w, erin)).length).toBe(1);
+    expect(w.relay.mail.filter(m => m.to === 'erin@example.test')).toEqual([]);
+    expect(await w.notifier.resolveSender('email', 'erin@example.test')).toEqual([]);
+
+    // She asks for a code, which the mail relay carries, and confirms it.
+    await identity.sendEmailConfirmation(p);
+    const sent = w.relay.mail.at(-1)!;
+    expect(sent.to).toBe('erin@example.test');
+    const code = /(\d{6})/u.exec(sent.text)![1]!;
+    await expect(identity.confirmEmail(p, { code: code === '000000' ? '111111' : '000000' })).rejects.toThrow();
+    await identity.confirmEmail(p, { code });
+    const [resolved] = await w.notifier.resolveSender('email', 'erin@example.test');
+    expect(String(resolved!.principal)).toBe(erin);
+
+    // The next event reaches her by email, through the relay.
+    const before = w.relay.mail.length;
+    await erinOverdue();
+    await drain(w.queue);
+    const mailed = w.relay.mail.slice(before).filter(m => m.to === 'erin@example.test');
+    expect(mailed.length).toBe(1);
+    expect(mailed[0]!.text).toContain('Erin boiler check');
+  });
+
   test("a route's relation recipient reaches the assignee by either its field name or its key member", async () => {
     w = await world();
     const sys = w.orm.asSystem();

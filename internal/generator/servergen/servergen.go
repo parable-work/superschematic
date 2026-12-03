@@ -584,13 +584,20 @@ type API struct {
 	// implementation's AuthMiddleware(deps) to Config.AuthMiddleware: a
 	// public non-identity API, or a non-public non-user-model API whose
 	// behavior routes require an end-user caller.
-	CustomAuth   bool
-	Encrypted    bool
-	ServiceAuth  bool
-	Identity     bool
-	ManualRoutes bool
-	Behaviors    bool
-	Tables       bool
+	CustomAuth  bool
+	Encrypted   bool
+	ServiceAuth bool
+	Identity    bool
+	// EmailConfirmation is true when the API's identity service serves
+	// @userSessions({ emailConfirmation }) (#815): the entrypoint passes
+	// it the API package's WithEmailConfirmation, over Deps.Notifier when
+	// the API's database has a notifier (NotifierVerifier) and nil
+	// otherwise.
+	EmailConfirmation bool
+	NotifierVerifier  bool
+	ManualRoutes      bool
+	Behaviors         bool
+	Tables            bool
 	// Graphs is true when the API serves a version graph's operations,
 	// which read through the ORM of its database and run through each
 	// graph's facade, GraphsOf its ORM (D138).
@@ -1069,6 +1076,8 @@ func Plan(in Input) (*Server, error) {
 			apis[i].Public = o.IsPublic
 			apis[i].ServiceAuth = o.HasServiceCallers
 			apis[i].Identity = o.Auth.Identity
+			apis[i].EmailConfirmation = o.Auth.Identity && o.EmailConfirmation != ""
+			apis[i].NotifierVerifier = apis[i].EmailConfirmation && o.Deps.Wiring != nil && o.Deps.Wiring.Notifier != ""
 			if s.App == nil {
 				apis[i].CustomAuth = o.ScaffoldsAuthMiddleware()
 				apis[i].Encrypted = o.HasEncryptedEndpoints

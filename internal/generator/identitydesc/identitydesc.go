@@ -45,6 +45,32 @@ type Descriptor struct {
 	// RoleProposal is the UserRoleProposal table (#625). Nil when the
 	// schema's UserRole table does not turn review on.
 	RoleProposal *RoleProposal `json:"roleProposal,omitempty"`
+	// ChannelIdentity is the schema's @channelIdentities table (#815),
+	// where a login that is an email address is written as the user's
+	// email identity. Nil unless the schema declares one, the login is an
+	// email scalar and the user key an Identity.UUID, which the table's
+	// principal column holds.
+	ChannelIdentity *ChannelIdentity `json:"channelIdentity,omitempty"`
+}
+
+// ChannelIdentity is the @channelIdentities table (D153, #815).
+type ChannelIdentity struct {
+	Table   string                 `json:"table"`
+	Columns ChannelIdentityColumns `json:"columns"`
+}
+
+// ChannelIdentityColumns are the columns of the @channelIdentities table
+// the identity runtime writes and reads a login's identity by.
+type ChannelIdentityColumns struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Address       string `json:"address"`
+	PrincipalKind string `json:"principalKind"`
+	Principal     string `json:"principal"`
+	Trust         string `json:"trust"`
+	VerifiedAt    string `json:"verifiedAt"`
+	CreatedAt     string `json:"createdAt"`
+	RevokedAt     string `json:"revokedAt"`
 }
 
 // User is the table with the User trait.
@@ -395,6 +421,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	if d.OAuth, err = describeOAuth(schema, userTable); err != nil {
 		return Descriptor{}, err
 	}
+	if d.ChannelIdentity, err = describeChannelIdentity(schema, key, login); err != nil {
+		return Descriptor{}, err
+	}
 
 	if roleTable == nil {
 		return d, nil
@@ -545,6 +574,35 @@ func describeOAuth(schema *ir.Schema, userTable *ir.TypeDef) (*OAuth, error) {
 		if c.err != nil {
 			return nil, c.err
 		}
+	}
+	return d, nil
+}
+
+// describeChannelIdentity describes the schema's @channelIdentities table
+// (#815) when a login is written to it: the login is an email address and
+// the user key an Identity.UUID, the principal column's type.
+func describeChannelIdentity(schema *ir.Schema, key, login *ir.FieldDef) (*ChannelIdentity, error) {
+	table := schema.ChannelIdentitiesTable()
+	if table == nil || key == nil || login == nil || !ir.IsEmailScalar(login.TypeRef.Name) || key.TypeRef.Name != ir.IdentityAPIKeyKeyScalar {
+		return nil, nil
+	}
+	c := columnsOf(schema, table)
+	d := &ChannelIdentity{
+		Table: sqlutil.TableName(table),
+		Columns: ChannelIdentityColumns{
+			ID:            c.column(c.key()),
+			Kind:          c.column(c.field(ir.ChannelIdentityKindField)),
+			Address:       c.column(c.field(ir.ChannelIdentityAddressField)),
+			PrincipalKind: c.column(c.field(ir.ChannelIdentityPrincipalKindField)),
+			Principal:     c.column(c.field(ir.ChannelIdentityPrincipalField)),
+			Trust:         c.column(c.field(ir.ChannelIdentityTrustField)),
+			VerifiedAt:    c.column(c.field(ir.ChannelIdentityVerifiedAtField)),
+			CreatedAt:     c.column(c.field(ir.ChannelIdentityCreatedAtField)),
+			RevokedAt:     c.column(c.field(ir.ChannelIdentityRevokedAtField)),
+		},
+	}
+	if c.err != nil {
+		return nil, c.err
 	}
 	return d, nil
 }

@@ -136,6 +136,12 @@ func (e *emitter) emitIdentityRoutesSet(set *ir.OperationSet, owner string) {
 		if o := cfg.OAuth; o != nil {
 			keys = append(keys, "oauth: "+oauthLiteral(o))
 		}
+		switch cfg.EmailConfirmation {
+		case ir.IdentityEmailConfirmationCode:
+			keys = append(keys, "emailConfirmation: true")
+		case ir.IdentityEmailConfirmationTrusted:
+			keys = append(keys, "emailConfirmation: "+quote(ir.IdentityEmailConfirmationTrusted))
+		}
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("userSessions"), optionalObjectLiteral(keys))
 	}
 	if cfg := set.UserAdministration; cfg != nil {

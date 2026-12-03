@@ -48,8 +48,9 @@ use super::oauth::{ApproveOAuthRequestInput, DenyOAuthRequestInput};
 use super::oauth_axum::oauth_base_of;
 use super::scalars::parse_uuid;
 use super::service::{
-    ChangePasswordInput, CreateApiKeyInput, CreateUserInput, IdentityPrincipal, Input,
-    IssuedSession, LoginInput, RegisterInput, Registered, RoleInput, Service, SetPasswordInput,
+    ChangePasswordInput, ConfirmEmailInput, CreateApiKeyInput, CreateUserInput, IdentityPrincipal,
+    Input, IssuedSession, LoginInput, RegisterInput, Registered, RoleInput, Service,
+    SetPasswordInput,
 };
 use super::token::Transport;
 
@@ -109,6 +110,11 @@ pub const OP_REVOKE_OAUTH_GRANT: &str = "revokeOAuthGrant";
 /// The OAuth grant administration operations of `@userAdministration` (#695).
 pub const OP_LIST_USER_OAUTH_GRANTS: &str = "listUserOAuthGrants";
 pub const OP_REVOKE_USER_OAUTH_GRANT: &str = "revokeUserOAuthGrant";
+/// The email confirmation operations of `@userSessions` (#815): `POST
+/// <path>/email/code`, to `true`, and `POST <path>/email/confirm`,
+/// `ConfirmEmailInput` to `true`.
+pub const OP_SEND_EMAIL_CONFIRMATION: &str = "sendEmailConfirmation";
+pub const OP_CONFIRM_EMAIL: &str = "confirmEmail";
 
 /// The default route prefixes of the two sets.
 pub const DEFAULT_USER_SESSIONS_PATH: &str = "auth";
@@ -134,6 +140,10 @@ pub struct Operation {
     /// only when OAuth is turned on for it ([`Service::with_oauth`],
     /// [`Service::with_oauth_administration`]).
     pub oauth: bool,
+    /// The route is one of the email confirmation operations (#815), which
+    /// the session set has only when [`Service::with_email_confirmation`]
+    /// turns them on.
+    pub email_confirmation: bool,
     pub method: &'static str,
     pub path: &'static str,
 }
@@ -150,6 +160,7 @@ const fn op(
         api_keys: false,
         role_review: false,
         oauth: false,
+        email_confirmation: false,
         method,
         path,
     }
@@ -168,6 +179,7 @@ const fn key_op(
         api_keys: true,
         role_review: false,
         oauth: false,
+        email_confirmation: false,
         method,
         path,
     }
@@ -181,6 +193,7 @@ const fn review_op(name: &'static str, method: &'static str, path: &'static str)
         api_keys: false,
         role_review: true,
         oauth: false,
+        email_confirmation: false,
         method,
         path,
     }
@@ -199,7 +212,22 @@ const fn oauth_op(
         api_keys: false,
         role_review: false,
         oauth: true,
+        email_confirmation: false,
         method,
+        path,
+    }
+}
+
+/// An email confirmation operation (#815).
+const fn email_op(name: &'static str, path: &'static str) -> Operation {
+    Operation {
+        name,
+        administration: false,
+        api_keys: false,
+        role_review: false,
+        oauth: false,
+        email_confirmation: true,
+        method: "POST",
         path,
     }
 }
@@ -261,6 +289,8 @@ pub const OPERATIONS: &[Operation] = &[
     ),
     oauth_op(OP_LIST_OAUTH_GRANTS, false, "GET", "oauth/grants"),
     oauth_op(OP_REVOKE_OAUTH_GRANT, false, "DELETE", "oauth/grants/{id}"),
+    email_op(OP_SEND_EMAIL_CONFIRMATION, "email/code"),
+    email_op(OP_CONFIRM_EMAIL, "email/confirm"),
     oauth_op(
         OP_LIST_USER_OAUTH_GRANTS,
         true,
@@ -471,6 +501,12 @@ impl Service {
                     Some(set) if !set.register && operation.name == OP_REGISTER => continue,
                     Some(_) if operation.api_keys && !self.api_keys() => continue,
                     Some(_) if operation.oauth && self.oauth().is_none() => continue,
+                    Some(set)
+                        if operation.email_confirmation
+                            && (set.no_login || !self.email_confirmation()) =>
+                    {
+                        continue
+                    }
                     Some(set) if set.path.is_empty() => DEFAULT_USER_SESSIONS_PATH,
                     Some(set) => set.path.as_str(),
                     None => continue,
@@ -652,6 +688,15 @@ impl Service {
         }
         let caller = self.caller(parts).await?;
         match op {
+            OP_SEND_EMAIL_CONFIRMATION => {
+                self.send_email_confirmation(&caller).await?;
+                Ok(done(request_id))
+            }
+            OP_CONFIRM_EMAIL => {
+                let input: ConfirmEmailInput = decode_bytes(body)?;
+                self.confirm_email(&caller, &input).await?;
+                Ok(done(request_id))
+            }
             OP_LOGOUT | OP_ME | OP_CAPABILITIES | OP_CHANGE_PASSWORD | OP_LIST_SESSIONS
             | OP_REVOKE_SESSION => {
                 self.serve_session(op, &caller, parts, body, params, request_id)

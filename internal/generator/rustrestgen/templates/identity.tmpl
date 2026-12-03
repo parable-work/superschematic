@@ -97,7 +97,20 @@ pub fn store_on_file(
 {{- if .Identity.Registration }}
 /// `register` admits users as `registration` says (D81).
 {{- end }}
+{{- if .Identity.EmailConfirmation }}
+/// Its email confirmation routes are on, as `@userSessions({
+/// emailConfirmation })` declares them (#815); the server hands it the
+/// notifier they send their code through (`with_verifier`).
 pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
+    Ok(service_of(store, config)?.with_email_confirmation(
+        {{ .RuntimeCrateIdent }}::identity::EmailConfirmation::{{ .Identity.EmailConfirmation }},
+    ))
+}
+
+fn service_of(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
+{{- else }}
+pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
+{{- end }}
 {{- if .Identity.OAuth }}
     let service = Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?

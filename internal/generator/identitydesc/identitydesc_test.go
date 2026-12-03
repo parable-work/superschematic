@@ -303,6 +303,58 @@ func TestDescribeRoleProposal(t *testing.T) {
 	}
 }
 
+// TestDescribeChannelIdentity (#815): a schema with a @channelIdentities
+// table, an email login and a UUID key names the table, where a login is
+// written as its user's email identity; one whose login is not an email,
+// or whose key is not a UUID, names none.
+func TestDescribeChannelIdentity(t *testing.T) {
+	d := describe(t, identitytest.Schema(t, identitytest.Options{ChannelIdentities: true}))
+	want := identitydesc.ChannelIdentity{
+		Table: "channel_identity",
+		Columns: identitydesc.ChannelIdentityColumns{
+			ID: "id", Kind: "kind", Address: "address", PrincipalKind: "principal_kind", Principal: "principal",
+			Trust: "trust", VerifiedAt: "verified_at", CreatedAt: "created_at", RevokedAt: "revoked_at",
+		},
+	}
+	if d.ChannelIdentity == nil || *d.ChannelIdentity != want {
+		t.Fatalf("channelIdentity = %+v, want %+v", d.ChannelIdentity, want)
+	}
+	const last = `  "channelIdentity": {
+    "table": "channel_identity",
+    "columns": {
+      "id": "id",
+      "kind": "kind",
+      "address": "address",
+      "principalKind": "principal_kind",
+      "principal": "principal",
+      "trust": "trust",
+      "verifiedAt": "verified_at",
+      "createdAt": "created_at",
+      "revokedAt": "revoked_at"
+    }
+  }
+}
+`
+	if text := encode(t, d); !strings.HasSuffix(text, last) {
+		t.Fatalf("channelIdentity is not the descriptor's last member:\n%s", text)
+	}
+	if d := describe(t, identitytest.Schema(t, identitytest.Options{ChannelIdentities: true, Key: identitytest.Int64})); d.ChannelIdentity != nil {
+		t.Fatalf("an integer key: channelIdentity = %+v, want none", d.ChannelIdentity)
+	}
+	notEmail := identitytest.Schema(t, identitytest.Options{ChannelIdentities: true})
+	for _, fd := range notEmail.UserTable().Fields {
+		if fd.Name == "email" {
+			fd.TypeRef.Name = "string"
+		}
+	}
+	if d := describe(t, notEmail); d.ChannelIdentity != nil {
+		t.Fatalf("a login that is no email: channelIdentity = %+v, want none", d.ChannelIdentity)
+	}
+	if d := describe(t, identitytest.Schema(t, identitytest.Options{})); d.ChannelIdentity != nil {
+		t.Fatalf("no @channelIdentities table: channelIdentity = %+v, want none", d.ChannelIdentity)
+	}
+}
+
 // TestDescribeRefuses checks each schema the descriptor cannot name: an
 // added table missing, or authored rather than added, a field missing, and
 // a relation to another table.

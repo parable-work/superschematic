@@ -573,6 +573,10 @@ type TypeScriptAPI struct {
 	Identity         string
 	IdentityField    string
 	WrapAuthenticate string
+	// IdentityVerifier is true when the API's @userSessions({
+	// emailConfirmation }) (#815) sends its code through the notifier Deps
+	// holds, which the identity service takes as its verifier.
+	IdentityVerifier bool
 
 	// Callers is its callers field, which serviceAuthenticator reads, when
 	// an operation has a service clause (D37), and Loopback the variable of
@@ -1170,6 +1174,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if o.Identity != nil && !background {
 			api.Identity = taken.take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
+			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
 		}
 		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && mountRoutes {
 			// A job or a worker serves no request, so it turns no client

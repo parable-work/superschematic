@@ -36,6 +36,11 @@ type Descriptor struct {
 	RoleGrant *DescriptorRoleGrant `json:"roleGrant,omitempty"`
 	// RoleProposal is nil unless the UserRole table declares review (#625).
 	RoleProposal *DescriptorRoleProposal `json:"roleProposal,omitempty"`
+	// ChannelIdentity is the schema's @channelIdentities table (#815),
+	// present when its login is an email address and its user key an
+	// Identity.UUID: the store writes a login there as its user's email
+	// identity. A descriptor written before #815 has none.
+	ChannelIdentity *DescriptorChannelIdentity `json:"channelIdentity,omitempty"`
 }
 
 // DescriptorUser is the table with the User trait.
@@ -223,12 +228,29 @@ type DescriptorRoleProposal struct {
 	} `json:"columns"`
 }
 
+// DescriptorChannelIdentity is the @channelIdentities table (D153, #815):
+// the columns the store writes and reads a login's email identity by.
+type DescriptorChannelIdentity struct {
+	Table   string `json:"table"`
+	Columns struct {
+		ID            string `json:"id"`
+		Kind          string `json:"kind"`
+		Address       string `json:"address"`
+		PrincipalKind string `json:"principalKind"`
+		Principal     string `json:"principal"`
+		Trust         string `json:"trust"`
+		VerifiedAt    string `json:"verifiedAt"`
+		CreatedAt     string `json:"createdAt"`
+		RevokedAt     string `json:"revokedAt"`
+	} `json:"columns"`
+}
+
 // ParseDescriptor reads an identity descriptor. It refuses any version but
 // DescriptorVersion, unknown members, an empty name, a role table without
 // its grant table or the other way round, and a name holding a NUL, which
 // no quoting can carry. A descriptor without apiKey is one written before
-// D114, and one without oauth one written before #695; each is read as it
-// was.
+// D114, one without oauth one written before #695, and one without
+// channelIdentity one written before #815; each is read as it was.
 func ParseDescriptor(data []byte) (Descriptor, error) {
 	var d Descriptor
 	if err := checkMemberNames(data, reflect.TypeOf(d)); err != nil {
@@ -294,6 +316,13 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["roleProposal.columns.roleName"], names["roleProposal.columns.permissions"] = p.Columns.RoleName, p.Columns.Permissions
 		names["roleProposal.columns.proposedBy"], names["roleProposal.columns.proposedAt"] = p.Columns.ProposedBy, p.Columns.ProposedAt
 		names["roleProposal.columns.decidedBy"], names["roleProposal.columns.decidedAt"] = p.Columns.DecidedBy, p.Columns.DecidedAt
+	}
+	if c := d.ChannelIdentity; c != nil {
+		names["channelIdentity.table"], names["channelIdentity.columns.id"] = c.Table, c.Columns.ID
+		names["channelIdentity.columns.kind"], names["channelIdentity.columns.address"] = c.Columns.Kind, c.Columns.Address
+		names["channelIdentity.columns.principalKind"], names["channelIdentity.columns.principal"] = c.Columns.PrincipalKind, c.Columns.Principal
+		names["channelIdentity.columns.trust"], names["channelIdentity.columns.verifiedAt"] = c.Columns.Trust, c.Columns.VerifiedAt
+		names["channelIdentity.columns.createdAt"], names["channelIdentity.columns.revokedAt"] = c.Columns.CreatedAt, c.Columns.RevokedAt
 	}
 	for _, member := range slices.Sorted(maps.Keys(names)) {
 		name := names[member]

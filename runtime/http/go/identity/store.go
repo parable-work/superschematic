@@ -228,6 +228,48 @@ type NewUser struct {
 	// the name, beside Roles. Two users created at once make one
 	// administrator.
 	First *FirstUser
+	// IdentityTrust is the trust the login's email identity is written
+	// with (#815), in the same transaction, when the store keeps login
+	// identities and the login is an email address: TrustUnverified when
+	// empty, TrustEntered under emailConfirmation: "trusted".
+	IdentityTrust string
+}
+
+// The trusts a login's email identity is written with (#815), as the
+// @channelIdentities table's trust column holds them.
+const (
+	TrustUnverified = "unverified"
+	TrustEntered    = "entered"
+	TrustVerified   = "verified"
+)
+
+// LoginIdentity is a user's live email channel identity for their login
+// (#815), as LoginIdentityStore.LoginIdentity answers it.
+type LoginIdentity struct {
+	// ID is the channel identity's id in its key's wire form, which the
+	// notifier's StartVerification and ConfirmIdentity take.
+	ID string
+	// Address is the login as LoginAddress normalises it.
+	Address string
+	// Trust is unverified, verified or entered.
+	Trust string
+}
+
+// LoginIdentityStore is a Store that writes a login that is an email
+// address as its user's email channel identity (#815). SQLStore is one; a
+// store that is not keeps no login identities.
+type LoginIdentityStore interface {
+	// HasLoginIdentities reports whether the descriptor names a channel
+	// identity table where a login is written.
+	HasLoginIdentities() bool
+	// LoginIdentity returns the user's live email identity for their
+	// login: the row of kind email whose address is the login and whose
+	// principal is the user, not revoked. A user with none has one written
+	// with trust, as a sign-in does for a user created before the table
+	// was, or whose login changed: a new row, which takes no trust from the
+	// old address's. Nil when the store has no such table or the login is
+	// no email address; a user that does not exist is ErrNotFound.
+	LoginIdentity(ctx context.Context, userID, trust string, at time.Time) (*LoginIdentity, error)
 }
 
 // FirstUser is NewUser.First: the first administrator's role and the

@@ -37,6 +37,7 @@ var notificationsGoCases = []string{
 	"a subscription's brief is dated from its wall start, which reads as its text",
 	"a delivery's statuses move it on and a cleared reference is recorded on its holder",
 	"password reset sends a code through the email adapter and the code sets the password",
+	"a person who registers is mailed once they confirm the address that is their login, with no handler of the app's",
 	"an approval is asked of the principals who hold its permission, and approve and deny by reply decide it within the channel's trust",
 	"a route's relation recipient reaches the assignee by either its field name or its key member",
 	"a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user",

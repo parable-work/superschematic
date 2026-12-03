@@ -94,6 +94,9 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 			if cfg.NoLogin && cfg.Register {
 				r.errorf("", "%s: @userSessions: register needs the login; drop register: true or login: false", set.Name)
 			}
+			if cfg.NoLogin && cfg.EmailConfirmation != "" {
+				r.errorf("", "%s: @userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false", set.Name)
+			}
 			if cfg.NoLogin && cfg.APIKeys {
 				r.errorf("", "%s: @userSessions: apiKeys needs the login, since a key is made by a caller signed in with a session; drop apiKeys: true or login: false", set.Name)
 			}
@@ -280,6 +283,12 @@ func checkIdentityRouteNames(schema, authDB *ir.Schema, r *Result) {
 			break
 		}
 	}
+	for _, set := range schema.OperationSets {
+		if set != nil && set.UserSessions != nil && set.UserSessions.EmailConfirmation != "" {
+			names = append(append([]string{}, names...), ir.IdentityEmailConfirmationTypes...)
+			break
+		}
+	}
 	hasRoleReview := false
 	for _, set := range schema.OperationSets {
 		if set != nil && set.UserAdministration != nil {
@@ -356,6 +365,9 @@ func checkIdentityRoutesAuthDB(schema, authDB *ir.Schema, sessions, admin *ir.Op
 	if sessions != nil && (len(sessions.UserSessions.DefaultRoles) > 0 || sessions.UserSessions.FirstUser != nil) && authDB.UserRoleTable() == nil {
 		r.errorf("", "%s: @userSessions defaultRoles and firstUser grant roles, which need a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", sessions.Name, schema.AuthDB)
 	}
+	if sessions != nil && sessions.UserSessions.EmailConfirmation != "" {
+		checkEmailConfirmation(sessions, authDB, user, schema.AuthDB, r)
+	}
 	var creators []string
 	if sessions != nil && sessions.UserSessions.Register && !sessions.UserSessions.NoLogin {
 		creators = append(creators, sessions.Name+"'s @userSessions({ register: true })")
@@ -417,4 +429,42 @@ func sqlDefaultsToNow(db *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, scalarType
 		return false
 	}
 	return sqlutil.NowDefault(sqlutil.ColumnType(db, fd, scalarTypes), fd.TypeRef.Name) != ""
+}
+
+// checkEmailConfirmation checks @userSessions({ emailConfirmation }) (#815)
+// against the authDb: the login confirmed is an email address, so the
+// User table's login field is an email scalar; the code is held on the
+// login's channel identity, so the authDb declares a @channelIdentities
+// table; and that table's principal column holds a user's key, so the key
+// is an Identity.UUID.
+func checkEmailConfirmation(sessions *ir.OperationSet, authDB *ir.Schema, user *ir.TypeDef, authDBName string, r *Result) {
+	var login *ir.FieldDef
+	for _, fd := range user.Fields {
+		if fd.Name == user.User.Login {
+			login = fd
+		}
+	}
+	if login == nil || !ir.IsEmailScalar(login.TypeRef.Name) {
+		name := "a field it does not have"
+		if login != nil {
+			name = login.TypeRef.Name
+		}
+		r.errorf("", "%s: @userSessions emailConfirmation confirms the email address that is a user's login, and %s.%s in the authDb %s is %s; make the login a Contact.Email, or drop emailConfirmation", sessions.Name, user.Name, user.User.Login, authDBName, name)
+	}
+	if authDB.ChannelIdentitiesTable() == nil {
+		r.errorf("", "%s: @userSessions emailConfirmation holds the code on the login's channel identity, and the authDb %s declares no @channelIdentities table; declare one, or drop emailConfirmation", sessions.Name, authDBName)
+	}
+	if key := userKeyType(user); key != ir.IdentityAPIKeyKeyScalar {
+		r.errorf("", "%s: @userSessions emailConfirmation writes the login's channel identity, whose principal is an Identity.UUID, and %s's key in the authDb %s is %s", sessions.Name, user.Name, authDBName, key)
+	}
+}
+
+// userKeyType returns the type of td's key field.
+func userKeyType(td *ir.TypeDef) string {
+	for _, fd := range td.Fields {
+		if fd.Key {
+			return fd.TypeRef.Name
+		}
+	}
+	return "string"
 }

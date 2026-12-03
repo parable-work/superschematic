@@ -925,6 +925,10 @@ type IdentityInfo struct {
 	OAuth *IdentityOAuthInfo
 	// OAuthAdministration reports whether @userAdministration declares oauth: true.
 	OAuthAdministration bool
+	// EmailConfirmation is the API's @userSessions({ emailConfirmation })
+	// (#815): "Code" or "Trusted", the runtime's EmailConfirmation variant,
+	// or empty for none.
+	EmailConfirmation string
 }
 
 // IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
@@ -1454,6 +1458,12 @@ func identityOf(schema *ir.Schema, opts Options, hasAuth bool, registration *ir.
 			SessionsPath:      cfg.UserSessionsPath(),
 		}
 		info.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)
+	}
+	switch apigen.IdentityEmailConfirmation(schema) {
+	case ir.IdentityEmailConfirmationCode:
+		info.EmailConfirmation = "Code"
+	case ir.IdentityEmailConfirmationTrusted:
+		info.EmailConfirmation = "Trusted"
 	}
 	return info, nil
 }

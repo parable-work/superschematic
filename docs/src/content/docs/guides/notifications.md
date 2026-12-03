@@ -25,6 +25,7 @@ person who sent it.
 | replies by reference, trust per channel kind, echo and undo, and the audit | |
 | a reply no keyword reads, interpreted by an agent run that acts for its sender (TypeScript, [below](#a-reply-an-agent-reads)) | the same in Go and Rust |
 | verifying an address by a code, and password reset by email; the dispatch queue drained on Workers over D1 | |
+| a login that is an email address written as its user's email identity, and the routes that confirm it, in TypeScript, Go and Rust ([below](#a-logins-email-address)) | revoking the old address's identity when an app changes a login itself |
 
 [D153](https://github.com/parable-work/superschematic/issues/602)
 records the design and what is left. `examples/notifications` is the
@@ -362,6 +363,21 @@ sends a reset code to the address the login names, through the email
 adapter, and `complete` sets the new password with the identity service's
 `resetPassword`, which ends every session, and verifies the address.
 
+### A login's email address
+
+The notifier sends email to a `verified` or `entered` identity alone,
+never to the user table's login. So where a login is an email address and
+the database declares `@channelIdentities`, the identity runtime writes
+the login as the user's email identity, `unverified`, when it creates the
+user, and a sign-in writes it for a user who has none (#815).
+`@userSessions({ emailConfirmation: true })` serves
+`POST auth/email/code`, which sends the code through the email adapter
+with `startVerification`, and `POST auth/email/confirm`, which checks it
+with `confirmIdentity`; then the notifier mails the address, with no code
+of the app's. `emailConfirmation: "trusted"` writes the identity
+`entered` instead. [Users and sessions](/superschematic/guides/users-and-sessions/#confirm-a-logins-email-address)
+has the routes.
+
 ## What the generated server wires
 
 A generated TypeScript server of an API over a database that declares the
@@ -393,7 +409,8 @@ export const createRuntimeOptions: RuntimeOptionsConstructor = deps => ({
 });
 ```
 
-Password reset's routes stay the app's; the preferences' and the
+Password reset's routes stay the app's; a login's email confirmation is
+the identity runtime's, over `deps.notifier`. The preferences' and the
 channels' defaults are the schema's seed rows. A Go or a Rust server
 builds no notifier of its own yet, and one over a database that lists
 sqlite first neither: an app builds it there as below.

@@ -242,6 +242,50 @@ pub struct NewUserGrants {
     /// name, beside `roles`. Two users created at once make one
     /// administrator.
     pub first: Option<FirstUser>,
+    /// The trust the login's email identity is written with (#815), in the
+    /// same transaction, when the descriptor names a channel identity table
+    /// and the login is an email address.
+    pub identity_trust: LoginIdentityTrust,
+}
+
+/// The trust a login's email identity is written with (#815): unverified,
+/// or entered under `@userSessions({ emailConfirmation: "trusted" })`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoginIdentityTrust {
+    #[default]
+    Unverified,
+    Entered,
+}
+
+impl LoginIdentityTrust {
+    /// The trust as the channel identity table holds it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoginIdentityTrust::Unverified => "unverified",
+            LoginIdentityTrust::Entered => "entered",
+        }
+    }
+}
+
+/// A user's live email channel identity for their login (#815), as
+/// [`Store::login_identity`] answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginIdentity {
+    /// The channel identity's id, in its key's wire form, which the
+    /// notifier's verification takes.
+    pub id: String,
+    /// The address, normalised: the login in lower case.
+    pub address: String,
+    /// `unverified`, `verified` or `entered`.
+    pub trust: String,
+}
+
+/// A login's address as the email channel identity a store writes for it
+/// holds it (#815): trimmed and in lower case, or `None` for a login with
+/// no `@`, which has none (identity_parity.json's loginAddresses).
+pub fn login_address(login: &str) -> Option<String> {
+    let address = login.trim().to_lowercase();
+    address.contains('@').then_some(address)
 }
 
 /// [`NewUserGrants::first`]: the first administrator's role and the
@@ -314,6 +358,28 @@ pub trait Store: Send + Sync + 'static {
     /// Clears the credential's `pendingAt` (D81). A user who is not
     /// pending is [`StoreError::NotPending`].
     async fn approve_user(&self, user_id: &str) -> Result<(), StoreError>;
+
+    /// Whether the descriptor names a channel identity table where a login
+    /// that is an email address is written (#815).
+    fn has_login_identities(&self) -> bool {
+        false
+    }
+    /// The user's live email identity for their login (#815): the row of
+    /// the channel identity table of kind email whose address is the login
+    /// and whose principal is the user, not revoked. A user with none has
+    /// one written with `trust`, as a sign-in does for a user created
+    /// before the table was, or whose login changed: a new row, which takes
+    /// no trust from the old address's. `None` when the store has no such
+    /// table or the login is not an email address; a user that does not
+    /// exist is [`StoreError::NotFound`].
+    async fn login_identity(
+        &self,
+        _user_id: &str,
+        _trust: LoginIdentityTrust,
+        _at: SystemTime,
+    ) -> Result<Option<LoginIdentity>, StoreError> {
+        Ok(None)
+    }
 
     /// Writes the user's password hash and `passwordChangedAt`, and revokes
     /// the user's sessions but `keep_session` (none when `None`).

@@ -22,6 +22,8 @@ import {
   type StoredRoleProposal,
   type StoredSession,
   type StoredUser,
+  type LoginIdentityTrust,
+  type StoredLoginIdentity,
 } from './store.js';
 
 /*
@@ -254,6 +256,16 @@ interface Names {
   proposalProposedAt: string;
   proposalDecidedBy: string;
   proposalDecidedAt: string;
+  identity: string;
+  identityId: string;
+  identityKind: string;
+  identityAddress: string;
+  identityPrincipalKind: string;
+  identityPrincipal: string;
+  identityTrust: string;
+  identityVerifiedAt: string;
+  identityCreatedAt: string;
+  identityRevokedAt: string;
 }
 
 /** A role read with the database key of a user who holds it. */
@@ -271,6 +283,7 @@ export class SqlIdentityStore implements IdentityStore {
   private readonly sessionKey = new KeyCodec(SESSION_KEY_SCALAR);
   private readonly apiKeyKey = new KeyCodec(SESSION_KEY_SCALAR);
   private readonly proposalKey = new KeyCodec(SESSION_KEY_SCALAR);
+  private readonly identityKey = new KeyCodec(SESSION_KEY_SCALAR);
   private readonly loginScalar: string;
   private readonly nameScalar: string;
   private readonly nameIsLogin: boolean;
@@ -292,7 +305,7 @@ export class SqlIdentityStore implements IdentityStore {
     this.loginScalar = d.user.loginScalar;
     this.nameScalar = d.user.nameScalar;
     this.nameIsLogin = d.user.columns.name === d.user.columns.login;
-    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p } = d;
+    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p, channelIdentity: ci } = d;
     this.t = {
       user: quote(u.table),
       userKey: quote(u.columns.key),
@@ -345,6 +358,16 @@ export class SqlIdentityStore implements IdentityStore {
       proposalProposedAt: p ? quote(p.columns.proposedAt) : '',
       proposalDecidedBy: p ? quote(p.columns.decidedBy) : '',
       proposalDecidedAt: p ? quote(p.columns.decidedAt) : '',
+      identity: ci ? quote(ci.table) : '',
+      identityId: ci ? quote(ci.columns.id) : '',
+      identityKind: ci ? quote(ci.columns.kind) : '',
+      identityAddress: ci ? quote(ci.columns.address) : '',
+      identityPrincipalKind: ci ? quote(ci.columns.principalKind) : '',
+      identityPrincipal: ci ? quote(ci.columns.principal) : '',
+      identityTrust: ci ? quote(ci.columns.trust) : '',
+      identityVerifiedAt: ci ? quote(ci.columns.verifiedAt) : '',
+      identityCreatedAt: ci ? quote(ci.columns.createdAt) : '',
+      identityRevokedAt: ci ? quote(ci.columns.revokedAt) : '',
     };
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
   }
@@ -545,6 +568,8 @@ export class SqlIdentityStore implements IdentityStore {
           `INSERT INTO ${t.credential} (${t.credentialUser}, ${t.passwordHash}, ${t.passwordChangedAt}, ${t.pendingAt}) VALUES (?, ?, ?, ?)`,
           [key, user.passwordHash, timeParam(user.at), pending ? timeParam(user.at) : null]
         );
+        const identity = store.loginIdentityStatement(key, login, user.identityTrust ?? 'unverified', user.at);
+        if (identity) yield* exec(identity.sql, identity.params);
         const granted: { name: string; permissions: readonly string[] }[] = roles.map(role => ({ name: role, permissions: [] }));
         if (candidate && user.first && (yield* store.noGrant())) {
           if (pending) {
@@ -626,6 +651,10 @@ export class SqlIdentityStore implements IdentityStore {
           params: [userKey, user.passwordHash, atParam, pendingParam, userKey],
         });
       }
+      // The login's email identity (#815), written only when the user row
+      // was, as every statement after the first is.
+      const identity = this.loginIdentityStatement(userKey, login, user.identityTrust ?? 'unverified', user.at, userKey);
+      if (identity) stmts.push(identity);
       for (const roleName of roles) {
         stmts.push({
           kind: 'exec',
@@ -1061,6 +1090,58 @@ export class SqlIdentityStore implements IdentityStore {
 
   hasApiKeys(): boolean {
     return this.descriptor.apiKey !== undefined;
+  }
+
+  hasLoginIdentities(): boolean {
+    return this.descriptor.channelIdentity !== undefined;
+  }
+
+  /**
+   * The insert of the login's email identity for the user with the database
+   * key key (#815), or undefined when the descriptor names no channel
+   * identity table or the login is not an email address. An entered row is
+   * verified as it is written, as the notifier's addIdentity writes one.
+   * With guard, the row is written only when a user row has that key, as
+   * a D1 batch's statements after the user's insert are.
+   */
+  private loginIdentityStatement(key: string, login: string, trust: LoginIdentityTrust, at: Date, guard?: string): SqlStatement | undefined {
+    const t = this.t;
+    const address = loginAddress(login);
+    if (t.identity === '' || address === undefined) return undefined;
+    return {
+      kind: 'exec',
+      sql:
+        `INSERT INTO ${t.identity} (${t.identityKind}, ${t.identityAddress}, ${t.identityPrincipalKind}, ${t.identityPrincipal}, ${t.identityTrust}, ${t.identityVerifiedAt}, ${t.identityCreatedAt}) ` +
+        // Postgres types a VALUES list's parameters by the columns; a D1
+        // batch, SQLite alone, guards the row with a SELECT.
+        (guard === undefined ? `VALUES (?, ?, ?, ?, ?, ?, ?)` : `SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`),
+      params: ['email', address, 'user', key, trust, trust === 'entered' ? timeParam(at) : null, timeParam(at), ...(guard === undefined ? [] : [guard])],
+    };
+  }
+
+  loginIdentity(userId: string, trust: LoginIdentityTrust, at: Date): Promise<StoredLoginIdentity | null> {
+    if (!this.hasLoginIdentities()) return Promise.resolve(null);
+    const key = this.userKey.toDB(userId);
+    if (key === undefined) return Promise.reject(this.notFound('user'));
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const rec = yield* store.findUser(t.userKey, key);
+      const address = loginAddress(rec.user.login);
+      if (address === undefined) return null;
+      const select =
+        `SELECT ${t.identityId} AS "identity_id", ${t.identityTrust} AS "identity_trust" FROM ${t.identity} ` +
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL ` +
+        `ORDER BY ${t.identityCreatedAt}, ${t.identityId} LIMIT 1`;
+      let found = yield* rows(select, ['email', address, key]);
+      if (found.length === 0) {
+        const insert = store.loginIdentityStatement(key, rec.user.login, trust, at)!;
+        yield* exec(insert.sql, insert.params);
+        found = yield* rows(select, ['email', address, key]);
+      }
+      const row = found[0]!;
+      return { id: store.identityKey.toWire(row.identity_id), address, trust: textOf(row.identity_trust) };
+    });
   }
 
   /**
@@ -1890,6 +1971,16 @@ export class SqlIdentityStore implements IdentityStore {
       };
     }, true);
   }
+}
+
+/**
+ * A login's address as the email channel identity a store writes for it
+ * holds it (#815): trimmed and in lower case, or undefined for a login
+ * with no @, which has none (identity_parity.json's loginAddresses).
+ */
+export function loginAddress(login: string): string | undefined {
+  const address = login.trim().toLowerCase();
+  return address.includes('@') ? address : undefined;
 }
 
 /** Whether error is a SQLite UNIQUE constraint refusal (used on non-UUID createUser batch conflict). */

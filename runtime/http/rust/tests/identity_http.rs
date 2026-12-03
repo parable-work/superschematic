@@ -1347,10 +1347,11 @@ async fn handlers() {
         }),
         Some(&UserAdministration::default()),
     );
-    // The API key, role review, and OAuth operations are routed only when turned on (D114, #625, #695).
+    // The API key, role review, OAuth and email confirmation operations are
+    // routed only when turned on (D114, #625, #695, #815).
     let opt_in_ops = OPERATIONS
         .iter()
-        .filter(|op| op.api_keys || op.role_review || op.oauth)
+        .filter(|op| op.api_keys || op.role_review || op.oauth || op.email_confirmation)
         .count();
     assert_eq!(every.len(), OPERATIONS.len() - opt_in_ops);
     assert!(
@@ -2699,7 +2700,7 @@ async fn api_key_routes_are_opt_in() {
     let every = both.routes::<()>(Some(&sessions), Some(&administration));
     let extra_ops = OPERATIONS
         .iter()
-        .filter(|op| op.role_review || op.oauth)
+        .filter(|op| op.role_review || op.oauth || op.email_confirmation)
         .count();
     assert_eq!(
         every.len(),
