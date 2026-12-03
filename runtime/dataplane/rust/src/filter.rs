@@ -8,13 +8,15 @@
 //! - Empty `AllOf` matches every row; empty `AnyOf` matches every row (matching
 //!   `declarative-behaviors.md`).
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::plan::{SchemaHash, TypePlan};
 use crate::DataplaneError;
 
 /// Ordered comparison operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CmpOp {
     Eq,
     Ne,
@@ -42,7 +44,8 @@ impl CmpOp {
 }
 
 /// String comparison operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum StrOp {
     Eq,
     Ne,
@@ -96,13 +99,15 @@ impl StrOp {
 }
 
 /// High-level filter expression over column names or indices.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum FilterExpr {
     AllOf(Vec<FilterExpr>),
     AnyOf(Vec<FilterExpr>),
     Not(Box<FilterExpr>),
     IsNull {
         field: String,
+        #[serde(rename = "isNull")]
         is_null: bool,
     },
     CmpI64 {
@@ -118,6 +123,7 @@ pub enum FilterExpr {
     InI64 {
         field: String,
         values: Vec<i64>,
+        #[serde(default)]
         negate: bool,
     },
     CmpF64 {
@@ -133,6 +139,7 @@ pub enum FilterExpr {
     EqBool {
         field: String,
         value: bool,
+        #[serde(default)]
         negate: bool,
     },
     CmpStr {
@@ -143,7 +150,9 @@ pub enum FilterExpr {
     InStr {
         field: String,
         values: Vec<String>,
+        #[serde(default)]
         negate: bool,
+        #[serde(default, rename = "ignoreCase")]
         ignore_case: bool,
     },
     CmpUuid {
@@ -154,6 +163,7 @@ pub enum FilterExpr {
     InUuid {
         field: String,
         values: Vec<u128>,
+        #[serde(default)]
         negate: bool,
     },
     /// Column-to-column `i64` comparison (`Ne` uses `IS DISTINCT FROM` null semantics).

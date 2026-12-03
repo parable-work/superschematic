@@ -8,11 +8,51 @@
 extern "C" {
 #endif
 
+/* Standard Apache Arrow C Data Interface ABI structs (arrow/c/abi.h). */
+#ifndef ARROW_C_DATA_INTERFACE
+#define ARROW_C_DATA_INTERFACE
+
+struct ArrowSchema {
+    const char *format;
+    const char *name;
+    const char *metadata;
+    int64_t flags;
+    int64_t n_children;
+    struct ArrowSchema **children;
+    struct ArrowSchema *dictionary;
+    void (*release)(struct ArrowSchema *);
+    void *private_data;
+};
+
+struct ArrowArray {
+    int64_t length;
+    int64_t null_count;
+    int64_t offset;
+    int64_t n_buffers;
+    int64_t n_children;
+    const void **buffers;
+    struct ArrowArray **children;
+    struct ArrowArray *dictionary;
+    void (*release)(struct ArrowArray *);
+    void *private_data;
+};
+
+#endif /* ARROW_C_DATA_INTERFACE */
+
 /* Opaque handle to a content-addressed Cranelift DataplaneEngine. */
 typedef struct SsDpEngine SsDpEngine;
 
 /* Opaque handle to a compiled schema machine-code kernel. */
 typedef struct SsDpCompiledType SsDpCompiledType;
+
+/* Opaque handle to a compiled filter predicate kernel. */
+typedef struct SsDpCompiledFilter SsDpCompiledFilter;
+
+/* Opaque handle to a compiled single-pass parent + child-table Arrow pipeline. */
+typedef struct SsDpExplodedPipeline SsDpExplodedPipeline;
+
+/* Opaque handle holding parent + child Arrow RecordBatches from one exploded decode. */
+typedef struct SsDpExplodedBatchSet SsDpExplodedBatchSet;
 
 /* Allocates a new DataplaneEngine using the host native Cranelift ISA. */
 SsDpEngine *ss_dp_engine_new(void);
@@ -107,6 +147,118 @@ int32_t ss_dp_type_validate_jsonl_batch(
 
 /* Releases a NUL-terminated string allocated by ss_dp_* functions. Safe on NULL. */
 void ss_dp_string_free(char *ptr);
+
+/* Compiles a JSON-encoded FilterExpr bound to ty's schema. Returns NULL on error. */
+SsDpCompiledFilter *ss_dp_compile_filter_json(
+    const SsDpEngine *engine,
+    const SsDpCompiledType *ty,
+    const uint8_t *filter_ptr,
+    size_t filter_len,
+    char **err_out
+);
+
+/* Releases a compiled filter handle. Safe on NULL. */
+void ss_dp_filter_free(SsDpCompiledFilter *filter);
+
+/*
+ * Streams JSONL directly through the Cranelift kernel into an Arrow RecordBatch
+ * exported zero-copy via the Apache Arrow C Data Interface.
+ *
+ * Returns 0 on success (caller owns out_arrow_array and out_arrow_schema and must
+ * call their release callbacks) or -1 on error (*err_out populated).
+ * When validate != 0 and any rows fail validation, *errors_json_out receives a
+ * JSON array of {row, errors} objects (free via ss_dp_string_free).
+ */
+int32_t ss_dp_type_decode_jsonl_to_arrow_c(
+    const SsDpCompiledType *ty,
+    const uint8_t *jsonl_ptr,
+    size_t jsonl_len,
+    int32_t refuse_unknown,
+    int32_t validate,
+    void *out_arrow_array,
+    void *out_arrow_schema,
+    char **errors_json_out,
+    char **err_out
+);
+
+/*
+ * Decodes JSONL into Arrow, evaluates filter via Cranelift machine code, compacts
+ * matching rows, and exports the filtered batch zero-copy via Arrow C Data Interface.
+ */
+int32_t ss_dp_type_decode_and_filter_jsonl_to_arrow_c(
+    const SsDpCompiledType *ty,
+    const SsDpCompiledFilter *filter,
+    const uint8_t *jsonl_ptr,
+    size_t jsonl_len,
+    void *out_arrow_array,
+    void *out_arrow_schema,
+    size_t *matched_rows_out,
+    size_t *total_rows_out,
+    char **err_out
+);
+
+/* Evaluates filter against JSONL rows and writes a JSON boolean mask into *mask_json_out. */
+int32_t ss_dp_filter_eval_jsonl(
+    const SsDpCompiledType *ty,
+    const SsDpCompiledFilter *filter,
+    const uint8_t *jsonl_ptr,
+    size_t jsonl_len,
+    char **mask_json_out,
+    char **err_out
+);
+
+/* Compiles a single-pass exploded parent + child-table Arrow pipeline from IR JSON. */
+SsDpExplodedPipeline *ss_dp_compile_exploded_pipeline_ir(
+    const SsDpEngine *engine,
+    const uint8_t *schema_ptr,
+    size_t schema_len,
+    const uint8_t *type_name_ptr,
+    size_t type_name_len,
+    const uint8_t *specs_ptr,
+    size_t specs_len,
+    char **err_out
+);
+
+/* Releases an exploded pipeline handle. Safe on NULL. */
+void ss_dp_exploded_pipeline_free(SsDpExplodedPipeline *pipe);
+
+/* Streams JSONL into an opaque SsDpExplodedBatchSet holding parent + child batches. */
+SsDpExplodedBatchSet *ss_dp_exploded_decode_jsonl(
+    const SsDpExplodedPipeline *pipe,
+    const uint8_t *jsonl_ptr,
+    size_t jsonl_len,
+    int32_t refuse_unknown,
+    int32_t validate,
+    char **err_out
+);
+
+/* Writes JSON summary {parentRows, children, errors} of set into *info_json_out. */
+int32_t ss_dp_batch_set_info_json(
+    const SsDpExplodedBatchSet *set,
+    char **info_json_out,
+    char **err_out
+);
+
+/* Exports the parent RecordBatch from set zero-copy via Arrow C Data Interface. */
+int32_t ss_dp_batch_set_export_parent_arrow_c(
+    const SsDpExplodedBatchSet *set,
+    void *out_arrow_array,
+    void *out_arrow_schema,
+    char **err_out
+);
+
+/* Exports a named child RecordBatch from set zero-copy via Arrow C Data Interface. */
+int32_t ss_dp_batch_set_export_child_arrow_c(
+    const SsDpExplodedBatchSet *set,
+    const uint8_t *name_ptr,
+    size_t name_len,
+    void *out_arrow_array,
+    void *out_arrow_schema,
+    char **err_out
+);
+
+/* Releases an exploded batch set handle. Safe on NULL. */
+void ss_dp_batch_set_free(SsDpExplodedBatchSet *set);
 
 #ifdef __cplusplus
 }

@@ -557,6 +557,27 @@ impl<'a> Handler<'a> {
         self.jit.as_ref()
     }
 
+    /// Pre-validates a raw JSON create request body directly from `&[u8]`
+    /// through the Cranelift zero-DOM kernel when JIT acceleration is attached.
+    ///
+    /// Returns `Ok(None)` when JIT is not attached so transports can fall back
+    /// to standard DOM decoding; returns `Ok(Some(issues))` when zero-DOM
+    /// validation ran (empty `issues` indicates a structurally valid payload).
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn validate_create_bytes(
+        &self,
+        model: &Model,
+        body: &[u8],
+    ) -> Result<Option<Vec<ValidationIssue>>, superschematic_dataplane_jit::DataplaneError> {
+        let Some(jit) = &self.jit else {
+            return Ok(None);
+        };
+        let compiled = jit.compile_model(model)?;
+        compiled
+            .validate_json_bytes_to_issues(model, body)
+            .map(Some)
+    }
+
     /// The handler with the access policy it asks.
     #[must_use]
     pub fn with_policy(mut self, policy: &'a Policy) -> Self {

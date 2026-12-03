@@ -368,13 +368,18 @@ impl Runtime {
     }
 
     /// Enables Cranelift JIT acceleration for dynamic schema validation and
-    /// filter evaluation, pre-compiling live models on each publish.
+    /// filter evaluation, pre-compiling live models at startup, on each
+    /// publish, and whenever the runtime store reloads a new model hash.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-    pub fn with_jit(mut self) -> Self {
-        let cache = Arc::new(JitCache::new());
-        for model in self.store.live_models() {
-            let _ = cache.compile_model(model);
-        }
+    pub fn with_jit(self) -> Self {
+        self.with_jit_cache(Arc::new(JitCache::new()))
+    }
+
+    /// Enables Cranelift JIT acceleration using a caller-supplied shared cache,
+    /// immediately pre-compiling any live models recorded in the database.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn with_jit_cache(mut self, cache: Arc<JitCache>) -> Self {
+        self.store.attach_jit(Arc::clone(&cache));
         self.jit = Some(cache);
         self
     }
@@ -383,15 +388,6 @@ impl Runtime {
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     pub fn jit_cache(&self) -> Option<&Arc<JitCache>> {
         self.jit.as_ref()
-    }
-
-    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-    fn warm_jit(&self) {
-        if let Some(jit) = &self.jit {
-            for model in self.store.live_models() {
-                let _ = jit.compile_model(model);
-            }
-        }
     }
 
     pub fn store(&mut self) -> &mut RuntimeStore {
@@ -790,8 +786,6 @@ impl Runtime {
             }
         }
         self.store.serve_record(&record)?;
-        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-        self.warm_jit();
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));
@@ -1015,12 +1009,146 @@ mod tests {
 
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     #[test]
-    fn runtime_with_jit_attaches_shared_cache() {
-        let rt = Runtime::open(":memory:")
+    fn runtime_with_jit_attaches_shared_cache_and_prewarms_on_reload() {
+        let mut rt = Runtime::open(":memory:")
             .expect("open in-memory sqlite")
             .with_jit();
-        let cache = rt.jit_cache().expect("JIT cache attached");
+        let cache = rt.jit_cache().expect("JIT cache attached").clone();
         assert_eq!(cache.compiled_models(), 0);
         assert_eq!(cache.compiled_filters(), 0);
+
+        let record = Record {
+            service: "shop-db".into(),
+            model_hash: "hash-v1".into(),
+            documents: vec![json!({
+                "name": "shop-db",
+                "kind": "DB",
+                "types": {
+                    "Order": {
+                        "name": "Order",
+                        "role": "DBTable",
+                        "fields": [
+                            {"name": "title", "typeRef": {"name": "string"}, "required": true},
+                            {"name": "amount", "typeRef": {"name": "Generic.Int64"}}
+                        ]
+                    }
+                }
+            })],
+            layout: serde_json::from_value(json!({
+                "database": "shop-db",
+                "types": {
+                    "Order": {
+                        "type": "Order",
+                        "table": "orders",
+                        "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
+                        "version": "",
+                        "own": [
+                            {"field": "title", "column": "title", "type": "string"},
+                            {"field": "amount", "column": "amount", "type": "Generic.Int64"}
+                        ],
+                        "uses": [],
+                        "spec": {
+                            "name": "Order",
+                            "fields": [
+                                {"name": "title", "type": "string"},
+                                {"name": "amount", "type": "Generic.Int64"}
+                            ],
+                            "uses": []
+                        }
+                    }
+                }
+            }))
+            .expect("layout parses"),
+            versions: std::collections::BTreeMap::from([("Order".into(), 1)]),
+        };
+
+        // Serving a published record pre-warms the JIT cache immediately.
+        rt.store.serve_record(&record).expect("serve record");
+        assert_eq!(cache.compiled_models(), 1);
+
+        // Simulate an external migration writing superschematic_schema_state +
+        // superschematic_runtime for a new model hash and verify `refresh()`
+        // reloads and pre-warms the new schema automatically.
+        let conn = rt.sqlite().expect("sqlite connection");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS superschematic_schema_state (
+                 service TEXT PRIMARY KEY,
+                 model_hash TEXT NOT NULL,
+                 plan_hash TEXT NOT NULL DEFAULT ''
+             );",
+        )
+        .expect("create schema state");
+        let record_v2 = Record {
+            service: "shop-db".into(),
+            model_hash: "hash-v2".into(),
+            documents: vec![json!({
+                "name": "shop-db",
+                "kind": "DB",
+                "types": {
+                    "Order": {
+                        "name": "Order",
+                        "role": "DBTable",
+                        "fields": [
+                            {"name": "title", "typeRef": {"name": "string"}, "required": true},
+                            {"name": "amount", "typeRef": {"name": "Generic.Int64"}},
+                            {"name": "priority", "typeRef": {"name": "Generic.Int64"}}
+                        ]
+                    }
+                }
+            })],
+            layout: serde_json::from_value(json!({
+                "database": "shop-db",
+                "types": {
+                    "Order": {
+                        "type": "Order",
+                        "table": "orders",
+                        "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
+                        "version": "",
+                        "own": [
+                            {"field": "title", "column": "title", "type": "string"},
+                            {"field": "amount", "column": "amount", "type": "Generic.Int64"},
+                            {"field": "priority", "column": "priority", "type": "Generic.Int64"}
+                        ],
+                        "uses": [],
+                        "spec": {
+                            "name": "Order",
+                            "fields": [
+                                {"name": "title", "type": "string"},
+                                {"name": "amount", "type": "Generic.Int64"},
+                                {"name": "priority", "type": "Generic.Int64"}
+                            ],
+                            "uses": []
+                        }
+                    }
+                }
+            }))
+            .expect("layout v2 parses"),
+            versions: std::collections::BTreeMap::from([("Order".into(), 2)]),
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO superschematic_schema_state (service, model_hash, plan_hash) VALUES (?1, ?2, '')",
+            rusqlite::params![record_v2.service, record_v2.model_hash],
+        )
+        .expect("insert schema state");
+        conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO {RECORD_TABLE} (service, model_hash, documents, layout, versions) VALUES (?1, ?2, ?3, ?4, ?5)"
+            ),
+            rusqlite::params![
+                record_v2.service,
+                record_v2.model_hash,
+                serde_json::to_string(&record_v2.documents).unwrap(),
+                serde_json::to_string(&record_v2.layout).unwrap(),
+                serde_json::to_string(&record_v2.versions).unwrap(),
+            ],
+        )
+        .expect("insert runtime record");
+
+        rt.store.refresh().expect("refresh reloads hash-v2");
+        assert_eq!(
+            cache.compiled_models(),
+            2,
+            "external reload should eagerly pre-compile the updated model"
+        );
     }
 }

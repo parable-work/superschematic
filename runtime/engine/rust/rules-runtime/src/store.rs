@@ -71,6 +71,10 @@ pub struct RuntimeStore {
     /// Whether the record's table is known to exist: a server role that
     /// may not create it reads no record until the runner writes one.
     recorded: bool,
+    /// Shared Cranelift JIT cache pre-warmed whenever published schemas are
+    /// loaded or refreshed from the database.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Option<Arc<superschematic_rules_handler::JitCache>>,
 }
 
 /// The record's table, as a runtime store and the runners create it
@@ -121,6 +125,8 @@ impl RuntimeStore {
             queued: BTreeMap::new(),
             next_seq: 0,
             recorded,
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: None,
         })
     }
 
@@ -223,12 +229,23 @@ impl RuntimeStore {
         }
     }
 
-    /// The live models currently served by this runtime store.
+    /// Attaches a shared Cranelift JIT cache and immediately pre-warms any
+    /// live models already recorded in the database.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-    pub(crate) fn live_models(
-        &self,
-    ) -> impl Iterator<Item = &superschematic_rules_handler::document::Model> {
-        self.types.models.values()
+    pub(crate) fn attach_jit(&mut self, cache: Arc<superschematic_rules_handler::JitCache>) {
+        self.jit = Some(cache);
+        let _ = self.follow();
+        self.warm_jit();
+    }
+
+    /// Pre-compiles every live model currently served into the attached JIT cache.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn warm_jit(&self) {
+        if let Some(jit) = &self.jit {
+            for model in self.types.models.values() {
+                let _ = jit.compile_model(model);
+            }
+        }
     }
 
     /// The record's service, its model, and the runner's state of it.
@@ -307,6 +324,8 @@ impl RuntimeStore {
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
         self.types = Arc::new(record::serve(&record, &self.core, &self.declarations)?);
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        self.warm_jit();
         Ok(())
     }
 
@@ -320,6 +339,8 @@ impl RuntimeStore {
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
         self.types = Arc::new(record::serve(record, &self.core, &self.declarations)?);
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        self.warm_jit();
         Ok(())
     }
 

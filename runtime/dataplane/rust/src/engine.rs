@@ -147,7 +147,7 @@ impl CompiledType {
 
     /// Executes the Cranelift-compiled streaming kernel for one JSON row using a
     /// reusable [`DecodeContext`] (avoiding per-row scratch allocations in batch loops).
-    fn run_row_with_ctx(
+    pub(crate) fn run_row_with_ctx(
         &self,
         json: &[u8],
         ctx: &mut DecodeContext<'_>,
@@ -339,6 +339,14 @@ impl CompiledFilter {
             out.push(self.eval_row(&view));
         }
         BooleanArray::from(out)
+    }
+
+    /// Evaluates the compiled filter over `batch` and compacts the batch to
+    /// contain only matching rows.
+    #[cfg(feature = "arrow")]
+    pub fn compact_record_batch(&self, batch: &RecordBatch) -> Result<RecordBatch, DataplaneError> {
+        let mask = self.filter_record_batch(batch);
+        crate::arrow_sink::filter_record_batch_by_mask(batch, &mask)
     }
 }
 

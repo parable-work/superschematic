@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! superschematic-dev [--db FILE | --memory] [--listen ADDR] [--policy JSON|@FILE]
-//!                    [--as SUBJECT] [--permissions P1,P2]
+//!                    [--as SUBJECT] [--permissions P1,P2] [--jit]
 //!                    [--postgres URL --schema NAME]
 //! ```
 //!
@@ -24,7 +24,7 @@
 //!
 //! ```text
 //! superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME)
-//!                         [--service NAME] [--rows] [--allow HAZARD]...
+//!                         [--service NAME] [--rows] [--jit] [--allow HAZARD]...
 //! ```
 
 use std::process::ExitCode;
@@ -36,7 +36,7 @@ use superschematic_rules_dev::server::{dev_callers, router, Options};
 use superschematic_rules_dev::Dev;
 use superschematic_rules_handler::{Policy, Store};
 
-const USAGE: &str = "usage: superschematic-dev [--db FILE | --memory] [--listen ADDR] [--policy JSON|@FILE] [--as SUBJECT] [--permissions P1,P2] [--postgres URL --schema NAME]\n       superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--allow HAZARD]...";
+const USAGE: &str = "usage: superschematic-dev [--db FILE | --memory] [--listen ADDR] [--policy JSON|@FILE] [--as SUBJECT] [--permissions P1,P2] [--jit] [--postgres URL --schema NAME]\n       superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...";
 
 struct Args {
     db: Option<String>,
@@ -47,6 +47,7 @@ struct Args {
     permissions: Vec<String>,
     postgres: Option<String>,
     schema: String,
+    jit: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -59,6 +60,7 @@ fn args() -> Result<Args, String> {
         permissions: Vec::new(),
         postgres: None,
         schema: "superschematic_dev".to_owned(),
+        jit: false,
     };
     let mut given = std::env::args().skip(1);
     while let Some(flag) = given.next() {
@@ -93,6 +95,7 @@ fn args() -> Result<Args, String> {
             }
             "--postgres" => args.postgres = Some(value()?),
             "--schema" => args.schema = value()?,
+            "--jit" => args.jit = true,
             "--help" | "-h" => return Err(USAGE.to_owned()),
             other => return Err(format!("unknown flag {other}\n{USAGE}")),
         }
@@ -101,7 +104,21 @@ fn args() -> Result<Args, String> {
 }
 
 async fn run<S: Store + Send + 'static>(dev: Dev<S>, args: Args) -> Result<(), String> {
-    let dev = Arc::new(Mutex::new(dev.with_policy(args.policy)));
+    let dev = dev.with_policy(args.policy);
+    let dev = if args.jit {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        {
+            eprintln!("superschematic-dev: Cranelift JIT acceleration enabled");
+            dev.with_jit()
+        }
+        #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+        {
+            return Err("--jit needs the jit feature".to_owned());
+        }
+    } else {
+        dev
+    };
+    let dev = Arc::new(Mutex::new(dev));
     let default = args
         .subject
         .map(|subject| Caller::new(subject, args.permissions));
@@ -158,7 +175,7 @@ async fn shutdown() {
     }
 }
 
-const MOVE_USAGE: &str = "usage: superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--allow HAZARD]...";
+const MOVE_USAGE: &str = "usage: superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...";
 
 /// What `move` takes: the store, the runtime database it moves to, and the
 /// publish's service, rows and allowed hazards.
@@ -169,6 +186,7 @@ struct MoveArgs {
     to: String,
     service: Option<String>,
     rows: bool,
+    jit: bool,
     allow: Vec<String>,
 }
 
@@ -180,6 +198,7 @@ fn move_args(mut given: impl Iterator<Item = String>) -> Result<MoveArgs, String
         to: String::new(),
         service: None,
         rows: false,
+        jit: false,
         allow: Vec::new(),
     };
     while let Some(flag) = given.next() {
@@ -191,6 +210,7 @@ fn move_args(mut given: impl Iterator<Item = String>) -> Result<MoveArgs, String
             "--to" => args.to = value()?,
             "--service" => args.service = Some(value()?),
             "--rows" => args.rows = true,
+            "--jit" => args.jit = true,
             "--allow" => args.allow.push(value()?),
             "--help" | "-h" => return Err(MOVE_USAGE.to_owned()),
             other => return Err(format!("unknown flag {other}\n{MOVE_USAGE}")),
@@ -247,6 +267,16 @@ fn run_move(args: MoveArgs) -> Result<serde_json::Value, String> {
     } else {
         Runtime::open(&args.to).map_err(refused)?
     };
+    if args.jit {
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        {
+            runtime = runtime.with_jit();
+        }
+        #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+        {
+            return Err("--jit needs the jit feature".to_owned());
+        }
+    }
     let publish = Publish {
         service: args.service,
         allow: args.allow,

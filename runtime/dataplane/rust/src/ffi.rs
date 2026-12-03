@@ -5,16 +5,29 @@
 //! static archive via `default-features = false`). Matching C99 declarations
 //! live in `runtime/dataplane/rust/include/superschematic_dataplane.h`.
 
+#[cfg(feature = "arrow")]
+use std::ffi::c_void;
 use std::ffi::{c_char, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
 use std::sync::Arc;
 
+#[cfg(feature = "arrow")]
+use arrow_array::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use serde_json::{json, Map, Value};
 use superschematic_schema_runtime::{UnknownFields, ValidationErrors};
 
-use crate::engine::{CompiledType, DataplaneEngine};
+#[cfg(feature = "arrow")]
+use crate::arrow_sink::{
+    record_batch_to_arrow_c, ChildTableSpec, CompiledExplodedPipeline, ExplodedBatchSet,
+};
+use crate::engine::{CompiledFilter, CompiledType, DataplaneEngine};
+use crate::filter::FilterExpr;
+#[cfg(feature = "arrow")]
+use crate::plan::TypePlan;
+#[cfg(feature = "arrow")]
+use crate::schema::SchemaDocument;
 
 /// Opaque handle to a content-addressed [`DataplaneEngine`].
 pub struct SsDpEngine {
@@ -24,6 +37,26 @@ pub struct SsDpEngine {
 /// Opaque handle to a compiled [`CompiledType`] machine-code kernel.
 pub struct SsDpCompiledType {
     inner: Arc<CompiledType>,
+}
+
+/// Opaque handle to a compiled [`CompiledFilter`] predicate kernel.
+pub struct SsDpCompiledFilter {
+    #[cfg_attr(not(feature = "arrow"), allow(dead_code))]
+    inner: Arc<CompiledFilter>,
+}
+
+/// Opaque handle to a compiled single-pass parent + child-table Arrow pipeline.
+#[cfg(feature = "arrow")]
+pub struct SsDpExplodedPipeline {
+    inner: CompiledExplodedPipeline,
+}
+
+/// Opaque handle holding the Arrow [`RecordBatch`]es and validation errors
+/// produced by [`ss_dp_exploded_decode_jsonl`].
+#[cfg(feature = "arrow")]
+pub struct SsDpExplodedBatchSet {
+    batches: ExplodedBatchSet,
+    row_errors: Vec<(usize, ValidationErrors)>,
 }
 
 fn write_cstring_out(out: *mut *mut c_char, text: &str) {
@@ -444,5 +477,573 @@ pub unsafe extern "C" fn ss_dp_string_free(ptr: *mut c_char) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         drop(CString::from_raw(ptr));
+    }));
+}
+
+// ---- Compiled Filter FFI ----
+
+/// Compiles a JSON-encoded [`FilterExpr`] bound to `ty`'s schema into native
+/// Cranelift machine code.
+///
+/// # Safety
+/// `engine` and `ty` must be valid handles; `filter_ptr` must be valid for
+/// `filter_len` bytes; `err_out` must be `NULL` or writable.
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_compile_filter_json(
+    engine: *const SsDpEngine,
+    ty: *const SsDpCompiledType,
+    filter_ptr: *const u8,
+    filter_len: usize,
+    err_out: *mut *mut c_char,
+) -> *mut SsDpCompiledFilter {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<*mut SsDpCompiledFilter, String> {
+            if engine.is_null() {
+                return Err("engine pointer is null".to_owned());
+            }
+            if ty.is_null() {
+                return Err("compiled type pointer is null".to_owned());
+            }
+            let filter_json = str_from_raw(filter_ptr, filter_len)?;
+            let expr: FilterExpr =
+                serde_json::from_str(filter_json).map_err(|e| format!("parse filter JSON: {e}"))?;
+            let compiled = (*engine)
+                .inner
+                .compile_filter((*ty).inner.plan(), &expr)
+                .map_err(|e| e.to_string())?;
+            Ok(Box::into_raw(Box::new(SsDpCompiledFilter {
+                inner: compiled,
+            })))
+        },
+    ));
+    match result {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_cstring_out(err_out, "internal panic during compile_filter_json");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Releases a compiled filter handle. Passing `NULL` is a no-op.
+///
+/// # Safety
+/// `filter` must be `NULL` or a live pointer returned by
+/// [`ss_dp_compile_filter_json`].
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_filter_free(filter: *mut SsDpCompiledFilter) {
+    if filter.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        drop(Box::from_raw(filter));
+    }));
+}
+
+// ---- Apache Arrow C Data Interface & Child-Table Explosion FFI ----
+
+#[cfg(feature = "arrow")]
+unsafe fn export_batch_into_c_ptrs(
+    batch: &arrow_array::RecordBatch,
+    out_array: *mut c_void,
+    out_schema: *mut c_void,
+) -> Result<(), String> {
+    if out_array.is_null() || out_schema.is_null() {
+        return Err("out_arrow_array and out_arrow_schema must be non-null".to_owned());
+    }
+    let (ffi_array, ffi_schema) = record_batch_to_arrow_c(batch).map_err(|e| e.to_string())?;
+    ptr::write(out_array.cast::<FFI_ArrowArray>(), ffi_array);
+    ptr::write(out_schema.cast::<FFI_ArrowSchema>(), ffi_schema);
+    Ok(())
+}
+
+#[cfg(feature = "arrow")]
+fn row_errors_to_json(row_errors: &[(usize, ValidationErrors)]) -> Value {
+    Value::Array(
+        row_errors
+            .iter()
+            .map(|(row, errs)| {
+                json!({
+                    "row": row,
+                    "errors": errors_to_json_value(errs),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Streams JSONL bytes directly through the Cranelift kernel into an Apache
+/// Arrow `RecordBatch` and transfers ownership zero-copy via the Apache Arrow
+/// C Data Interface (`ArrowArray` + `ArrowSchema`).
+///
+/// When `validate != 0`, per-row validation errors are serialized as a JSON
+/// array into `*errors_json_out` (or `NULL` if all rows were valid).
+///
+/// Returns `0` on success or `-1` on error (`*err_out` populated).
+///
+/// # Safety
+/// `ty`, `out_arrow_array`, and `out_arrow_schema` must be valid pointers
+/// (`out_arrow_array` pointing to a writable `ArrowArray` struct and
+/// `out_arrow_schema` pointing to a writable `ArrowSchema` struct).
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_type_decode_jsonl_to_arrow_c(
+    ty: *const SsDpCompiledType,
+    jsonl_ptr: *const u8,
+    jsonl_len: usize,
+    refuse_unknown: i32,
+    validate: i32,
+    out_arrow_array: *mut c_void,
+    out_arrow_schema: *mut c_void,
+    errors_json_out: *mut *mut c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(errors_json_out);
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Option<String>, String> {
+        if ty.is_null() {
+            return Err("compiled type pointer is null".to_owned());
+        }
+        let bytes = bytes_from_raw(jsonl_ptr, jsonl_len).map_err(str::to_owned)?;
+        let unknown = if refuse_unknown != 0 {
+            UnknownFields::Refuse
+        } else {
+            UnknownFields::Allow
+        };
+        if validate != 0 {
+            let (batch, errs) = (*ty)
+                .inner
+                .decode_jsonl_to_arrow_validated(bytes, unknown)
+                .map_err(|e| e.to_string())?;
+            export_batch_into_c_ptrs(&batch, out_arrow_array, out_arrow_schema)?;
+            if errs.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(row_errors_to_json(&errs).to_string()))
+            }
+        } else {
+            let batch = (*ty)
+                .inner
+                .decode_jsonl_to_arrow(bytes)
+                .map_err(|e| e.to_string())?;
+            export_batch_into_c_ptrs(&batch, out_arrow_array, out_arrow_schema)?;
+            Ok(None)
+        }
+    }));
+    match result {
+        Ok(Ok(maybe_errs)) => {
+            if let Some(errs_json) = maybe_errs {
+                write_cstring_out(errors_json_out, &errs_json);
+            }
+            0
+        }
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(err_out, "internal panic during decode_jsonl_to_arrow_c");
+            -1
+        }
+    }
+}
+
+/// Decodes JSONL into Arrow, evaluates `filter` via its native Cranelift
+/// predicate, compacts matching rows, and exports the compacted batch zero-copy
+/// via the Apache Arrow C Data Interface.
+///
+/// # Safety
+/// `ty`, `filter`, `out_arrow_array`, and `out_arrow_schema` must be valid
+/// pointers; `matched_rows_out` and `total_rows_out` may be `NULL` or writable.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_type_decode_and_filter_jsonl_to_arrow_c(
+    ty: *const SsDpCompiledType,
+    filter: *const SsDpCompiledFilter,
+    jsonl_ptr: *const u8,
+    jsonl_len: usize,
+    out_arrow_array: *mut c_void,
+    out_arrow_schema: *mut c_void,
+    matched_rows_out: *mut usize,
+    total_rows_out: *mut usize,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(usize, usize), String> {
+        if ty.is_null() {
+            return Err("compiled type pointer is null".to_owned());
+        }
+        if filter.is_null() {
+            return Err("compiled filter pointer is null".to_owned());
+        }
+        let bytes = bytes_from_raw(jsonl_ptr, jsonl_len).map_err(str::to_owned)?;
+        let batch = (*ty)
+            .inner
+            .decode_jsonl_to_arrow(bytes)
+            .map_err(|e| e.to_string())?;
+        let total = batch.num_rows();
+        let filtered = (*filter)
+            .inner
+            .compact_record_batch(&batch)
+            .map_err(|e| e.to_string())?;
+        let matched = filtered.num_rows();
+        export_batch_into_c_ptrs(&filtered, out_arrow_array, out_arrow_schema)?;
+        Ok((matched, total))
+    }));
+    match result {
+        Ok(Ok((matched, total))) => {
+            if !matched_rows_out.is_null() {
+                *matched_rows_out = matched;
+            }
+            if !total_rows_out.is_null() {
+                *total_rows_out = total;
+            }
+            0
+        }
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(
+                err_out,
+                "internal panic during decode_and_filter_jsonl_to_arrow_c",
+            );
+            -1
+        }
+    }
+}
+
+/// Evaluates `filter` against JSONL rows decoded by `ty` and writes a JSON
+/// boolean array (`[true,false,...]`) into `*mask_json_out`.
+///
+/// # Safety
+/// `ty` and `filter` must be valid handles; `mask_json_out` and `err_out` must
+/// be `NULL` or writable.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_filter_eval_jsonl(
+    ty: *const SsDpCompiledType,
+    filter: *const SsDpCompiledFilter,
+    jsonl_ptr: *const u8,
+    jsonl_len: usize,
+    mask_json_out: *mut *mut c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(mask_json_out);
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        if ty.is_null() {
+            return Err("compiled type pointer is null".to_owned());
+        }
+        if filter.is_null() {
+            return Err("compiled filter pointer is null".to_owned());
+        }
+        let bytes = bytes_from_raw(jsonl_ptr, jsonl_len).map_err(str::to_owned)?;
+        let batch = (*ty)
+            .inner
+            .decode_jsonl_to_arrow(bytes)
+            .map_err(|e| e.to_string())?;
+        let mask = (*filter).inner.filter_record_batch(&batch);
+        let bools: Vec<bool> = (0..mask.len()).map(|i| mask.value(i)).collect();
+        serde_json::to_string(&bools).map_err(|e| e.to_string())
+    }));
+    match result {
+        Ok(Ok(mask_json)) => {
+            write_cstring_out(mask_json_out, &mask_json);
+            0
+        }
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(err_out, "internal panic during filter_eval_jsonl");
+            -1
+        }
+    }
+}
+
+/// Compiles a single-pass exploded parent + child-table Arrow pipeline from
+/// superschematic Schema IR JSON and a JSON array of [`ChildTableSpec`] objects.
+///
+/// # Safety
+/// `engine` must be valid; buffer pointers must be valid for their lengths;
+/// `err_out` must be `NULL` or writable.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_compile_exploded_pipeline_ir(
+    engine: *const SsDpEngine,
+    schema_ptr: *const u8,
+    schema_len: usize,
+    type_name_ptr: *const u8,
+    type_name_len: usize,
+    specs_ptr: *const u8,
+    specs_len: usize,
+    err_out: *mut *mut c_char,
+) -> *mut SsDpExplodedPipeline {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<*mut SsDpExplodedPipeline, String> {
+            if engine.is_null() {
+                return Err("engine pointer is null".to_owned());
+            }
+            let schema_json = str_from_raw(schema_ptr, schema_len)?;
+            let type_name = str_from_raw(type_name_ptr, type_name_len)?;
+            let specs_json = str_from_raw(specs_ptr, specs_len)?;
+            let doc: SchemaDocument = serde_json::from_str(schema_json)
+                .map_err(|e| format!("parse schema IR JSON: {e}"))?;
+            let plan = TypePlan::from_ir_schema(&doc, type_name).map_err(|e| e.to_string())?;
+            let specs: Vec<ChildTableSpec> = serde_json::from_str(specs_json)
+                .map_err(|e| format!("parse child table specs JSON: {e}"))?;
+            let pipeline = (*engine)
+                .inner
+                .compile_exploded_pipeline(plan, &specs)
+                .map_err(|e| e.to_string())?;
+            Ok(Box::into_raw(Box::new(SsDpExplodedPipeline {
+                inner: pipeline,
+            })))
+        },
+    ));
+    match result {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_cstring_out(
+                err_out,
+                "internal panic during compile_exploded_pipeline_ir",
+            );
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Releases an exploded pipeline handle. Passing `NULL` is a no-op.
+///
+/// # Safety
+/// `pipe` must be `NULL` or a live handle returned by
+/// [`ss_dp_compile_exploded_pipeline_ir`].
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_exploded_pipeline_free(pipe: *mut SsDpExplodedPipeline) {
+    if pipe.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        drop(Box::from_raw(pipe));
+    }));
+}
+
+/// Streams JSONL through `pipe` in one zero-DOM pass, returning an opaque
+/// [`SsDpExplodedBatchSet`] handle holding the parent and all child Arrow
+/// `RecordBatch`es (export each zero-copy via
+/// [`ss_dp_batch_set_export_parent_arrow_c`] and
+/// [`ss_dp_batch_set_export_child_arrow_c`]).
+///
+/// # Safety
+/// `pipe` must be valid; `jsonl_ptr` must be valid for `jsonl_len` bytes;
+/// `err_out` must be `NULL` or writable.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_exploded_decode_jsonl(
+    pipe: *const SsDpExplodedPipeline,
+    jsonl_ptr: *const u8,
+    jsonl_len: usize,
+    refuse_unknown: i32,
+    validate: i32,
+    err_out: *mut *mut c_char,
+) -> *mut SsDpExplodedBatchSet {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<*mut SsDpExplodedBatchSet, String> {
+            if pipe.is_null() {
+                return Err("exploded pipeline pointer is null".to_owned());
+            }
+            let bytes = bytes_from_raw(jsonl_ptr, jsonl_len).map_err(str::to_owned)?;
+            let (batches, row_errors) = if validate != 0 {
+                let unknown = if refuse_unknown != 0 {
+                    UnknownFields::Refuse
+                } else {
+                    UnknownFields::Allow
+                };
+                (*pipe)
+                    .inner
+                    .decode_jsonl_validated(bytes, unknown)
+                    .map_err(|e| e.to_string())?
+            } else {
+                let batches = (*pipe)
+                    .inner
+                    .decode_jsonl(bytes)
+                    .map_err(|e| e.to_string())?;
+                (batches, Vec::new())
+            };
+            Ok(Box::into_raw(Box::new(SsDpExplodedBatchSet {
+                batches,
+                row_errors,
+            })))
+        },
+    ));
+    match result {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            write_cstring_out(err_out, "internal panic during exploded_decode_jsonl");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Writes JSON metadata describing `set` into `*info_json_out`:
+/// `{"parentRows":N,"children":{"table":rows,...},"errors":[{"row":i,"errors":{...}}]}`.
+///
+/// # Safety
+/// `set` must be a valid handle; `info_json_out` and `err_out` must be `NULL`
+/// or writable.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_batch_set_info_json(
+    set: *const SsDpExplodedBatchSet,
+    info_json_out: *mut *mut c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(info_json_out);
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        if set.is_null() {
+            return Err("batch set pointer is null".to_owned());
+        }
+        let s = &*set;
+        let mut children_map = Map::new();
+        for (name, batch) in &s.batches.children {
+            children_map.insert(name.clone(), Value::from(batch.num_rows()));
+        }
+        Ok(json!({
+            "parentRows": s.batches.parent.num_rows(),
+            "children": Value::Object(children_map),
+            "errors": row_errors_to_json(&s.row_errors),
+        })
+        .to_string())
+    }));
+    match result {
+        Ok(Ok(info)) => {
+            write_cstring_out(info_json_out, &info);
+            0
+        }
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(err_out, "internal panic during batch_set_info_json");
+            -1
+        }
+    }
+}
+
+/// Exports the parent Arrow `RecordBatch` from `set` zero-copy into the Apache
+/// Arrow C Data Interface structs.
+///
+/// # Safety
+/// `set`, `out_arrow_array`, and `out_arrow_schema` must be valid pointers.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_batch_set_export_parent_arrow_c(
+    set: *const SsDpExplodedBatchSet,
+    out_arrow_array: *mut c_void,
+    out_arrow_schema: *mut c_void,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if set.is_null() {
+            return Err("batch set pointer is null".to_owned());
+        }
+        export_batch_into_c_ptrs(&(*set).batches.parent, out_arrow_array, out_arrow_schema)
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(
+                err_out,
+                "internal panic during batch_set_export_parent_arrow_c",
+            );
+            -1
+        }
+    }
+}
+
+/// Exports a named child Arrow `RecordBatch` from `set` zero-copy into the
+/// Apache Arrow C Data Interface structs.
+///
+/// # Safety
+/// `set`, `name_ptr`, `out_arrow_array`, and `out_arrow_schema` must be valid.
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_batch_set_export_child_arrow_c(
+    set: *const SsDpExplodedBatchSet,
+    name_ptr: *const u8,
+    name_len: usize,
+    out_arrow_array: *mut c_void,
+    out_arrow_schema: *mut c_void,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    clear_out(err_out);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        if set.is_null() {
+            return Err("batch set pointer is null".to_owned());
+        }
+        let name = str_from_raw(name_ptr, name_len)?;
+        let batch = (*set)
+            .batches
+            .children
+            .get(name)
+            .ok_or_else(|| format!("unknown child table {name:?}"))?;
+        export_batch_into_c_ptrs(batch, out_arrow_array, out_arrow_schema)
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(msg)) => {
+            write_cstring_out(err_out, &msg);
+            -1
+        }
+        Err(_) => {
+            write_cstring_out(
+                err_out,
+                "internal panic during batch_set_export_child_arrow_c",
+            );
+            -1
+        }
+    }
+}
+
+/// Releases an exploded batch set handle (previously exported Arrow C Data
+/// Interface batches remain independently valid via Arc buffer ownership).
+///
+/// # Safety
+/// `set` must be `NULL` or a live handle returned by
+/// [`ss_dp_exploded_decode_jsonl`].
+#[cfg(feature = "arrow")]
+#[no_mangle]
+pub unsafe extern "C" fn ss_dp_batch_set_free(set: *mut SsDpExplodedBatchSet) {
+    if set.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        drop(Box::from_raw(set));
     }));
 }

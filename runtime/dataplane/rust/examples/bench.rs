@@ -15,7 +15,10 @@ use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use serde_json::{json, Value};
 use superschematic_dataplane_jit::scalars::{is_valid_email, is_valid_uuid, parse_iso8601_micros};
-use superschematic_dataplane_jit::{CmpOp, DataplaneEngine, FilterExpr, StrOp, UnknownFields};
+use superschematic_dataplane_jit::{
+    ChildTableSpec, CmpOp, DataplaneEngine, FilterExpr, SchemaDocument, StrOp, TypePlan,
+    UnknownFields,
+};
 
 const NUM_ROWS: usize = 50_000;
 
@@ -257,6 +260,10 @@ fn main() {
     let mask = filter.filter_record_batch(&jit_batch_val);
     let filt_ms = t_filt.elapsed().as_secs_f64() * 1000.0;
 
+    let t_compact = Instant::now();
+    let compacted = filter.compact_record_batch(&jit_batch_val).unwrap();
+    let compact_ms = t_compact.elapsed().as_secs_f64() * 1000.0;
+
     // Verify filter matches Rust loop.
     let st_col = jit_batch_val
         .column(7)
@@ -282,6 +289,7 @@ fn main() {
             matched += 1;
         }
     }
+    assert_eq!(compacted.num_rows(), matched);
 
     println!(
         "Baseline (serde_json::Value DOM + validate + Arrow): {base_ms:.2} ms ({:.1} MiB/s)",
@@ -298,4 +306,188 @@ fn main() {
         base_ms / jit_fast_ms
     );
     println!("Cranelift JIT filter ({NUM_ROWS} Arrow rows, {matched} matched): {filt_ms:.2} ms");
+    println!("Cranelift JIT filter + Arrow compaction ({matched} kept): {compact_ms:.2} ms");
+
+    bench_exploded_child_tables(&engine);
+}
+
+const EXPLODE_PARENTS: usize = 25_000;
+const ITEMS_PER_ORDER: usize = 4;
+
+fn bench_exploded_child_tables(engine: &DataplaneEngine) {
+    let schema_json = json!({
+        "name": "orders-explode-bench",
+        "kind": "DB",
+        "types": {
+            "LineItem": {
+                "name": "LineItem",
+                "role": "Embedded",
+                "fields": [
+                    {"name": "sku", "typeRef": {"name": "string"}, "required": true},
+                    {"name": "qty", "typeRef": {"name": "Generic.Int64"}, "required": true, "validateMin": 1},
+                    {"name": "unitCents", "typeRef": {"name": "Generic.Int64"}, "required": true, "validateMin": 0}
+                ]
+            },
+            "Order": {
+                "name": "Order",
+                "role": "DBTable",
+                "fields": [
+                    {"name": "orderId", "typeRef": {"name": "Identity.UUID"}, "required": true},
+                    {"name": "customer", "typeRef": {"name": "string"}, "required": true},
+                    {"name": "totalCents", "typeRef": {"name": "Generic.Int64"}, "required": true, "validateMin": 0},
+                    {"name": "items", "typeRef": {"name": "LineItem", "isArray": true}}
+                ]
+            }
+        }
+    })
+    .to_string();
+
+    // Place `items` BEFORE `orderId` so the benchmark exercises deferred FK backpatching too.
+    let mut jsonl = Vec::with_capacity(EXPLODE_PARENTS * 260);
+    for i in 0..EXPLODE_PARENTS {
+        let mut items = String::with_capacity(180);
+        items.push('[');
+        let mut total = 0_i64;
+        for k in 0..ITEMS_PER_ORDER {
+            if k > 0 {
+                items.push(',');
+            }
+            let qty = ((i + k) % 10 + 1) as i64;
+            let cents = (((i * 3 + k * 7) % 5000) + 100) as i64;
+            total += qty * cents;
+            items.push_str(&format!(
+                r#"{{"sku":"SKU-{k:02}-{:04}","qty":{qty},"unitCents":{cents}}}"#,
+                i % 10_000
+            ));
+        }
+        items.push(']');
+        let line = format!(
+            r#"{{"items":{items},"customer":"cust-{i}","totalCents":{total},"orderId":"550e8400-e29b-41d4-a716-{i:012x}"}}"#
+        );
+        jsonl.extend_from_slice(line.as_bytes());
+        jsonl.push(b'\n');
+    }
+    let mb = (jsonl.len() as f64) / (1024.0 * 1024.0);
+    let total_children = EXPLODE_PARENTS * ITEMS_PER_ORDER;
+    println!(
+        "\nExploded Workload: {EXPLODE_PARENTS} parents + {total_children} child rows ({mb:.2} MiB JSONL, child array before FK)"
+    );
+
+    let mut spec = ChildTableSpec::new("items", "order_items", "orderId");
+    spec.index_column = None;
+    let specs = vec![spec];
+    let doc: SchemaDocument = serde_json::from_str(&schema_json).unwrap();
+    let plan = TypePlan::from_ir_schema(&doc, "Order").unwrap();
+    let pipeline = engine.compile_exploded_pipeline(plan, &specs).unwrap();
+
+    // Baseline: serde_json::Value DOM + manual parent/child Arrow builders.
+    let t_base = Instant::now();
+    let parent_schema = Arc::new(Schema::new(vec![
+        Field::new("orderId", DataType::Utf8, false),
+        Field::new("customer", DataType::Utf8, false),
+        Field::new("totalCents", DataType::Int64, false),
+    ]));
+    let child_schema = Arc::new(Schema::new(vec![
+        Field::new("_parent_orderId", DataType::Utf8, true),
+        Field::new("sku", DataType::Utf8, false),
+        Field::new("qty", DataType::Int64, false),
+        Field::new("unitCents", DataType::Int64, false),
+    ]));
+    let mut p_oid = StringBuilder::with_capacity(EXPLODE_PARENTS, EXPLODE_PARENTS * 36);
+    let mut p_cust = StringBuilder::with_capacity(EXPLODE_PARENTS, EXPLODE_PARENTS * 12);
+    let mut p_tot = Int64Builder::with_capacity(EXPLODE_PARENTS);
+    let mut c_fk = StringBuilder::with_capacity(total_children, total_children * 36);
+    let mut c_sku = StringBuilder::with_capacity(total_children, total_children * 12);
+    let mut c_qty = Int64Builder::with_capacity(total_children);
+    let mut c_cents = Int64Builder::with_capacity(total_children);
+    for line in jsonl.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_slice(line).unwrap();
+        let obj = val.as_object().unwrap();
+        let oid = obj["orderId"].as_str().unwrap();
+        assert!(is_valid_uuid(oid));
+        p_oid.append_value(oid);
+        p_cust.append_value(obj["customer"].as_str().unwrap());
+        let tot = obj["totalCents"].as_i64().unwrap();
+        assert!(tot >= 0);
+        p_tot.append_value(tot);
+        for item in obj["items"].as_array().unwrap() {
+            let io = item.as_object().unwrap();
+            c_fk.append_value(oid);
+            c_sku.append_value(io["sku"].as_str().unwrap());
+            let q = io["qty"].as_i64().unwrap();
+            assert!(q >= 1);
+            c_qty.append_value(q);
+            let u = io["unitCents"].as_i64().unwrap();
+            assert!(u >= 0);
+            c_cents.append_value(u);
+        }
+    }
+    let base_parent = RecordBatch::try_new(
+        parent_schema,
+        vec![
+            Arc::new(p_oid.finish()),
+            Arc::new(p_cust.finish()),
+            Arc::new(p_tot.finish()),
+        ],
+    )
+    .unwrap();
+    let base_child = RecordBatch::try_new(
+        child_schema,
+        vec![
+            Arc::new(c_fk.finish()),
+            Arc::new(c_sku.finish()),
+            Arc::new(c_qty.finish()),
+            Arc::new(c_cents.finish()),
+        ],
+    )
+    .unwrap();
+    let base_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+
+    // Cranelift JIT single-pass exploded pipeline (validated + fast decode).
+    let t_jit_val = Instant::now();
+    let (set, errs) = pipeline
+        .decode_jsonl_validated(&jsonl, UnknownFields::Refuse)
+        .unwrap();
+    let jit_val_ms = t_jit_val.elapsed().as_secs_f64() * 1000.0;
+    assert!(errs.is_empty());
+
+    let t_jit_fast = Instant::now();
+    let set_fast = pipeline.decode_jsonl(&jsonl).unwrap();
+    let jit_fast_ms = t_jit_fast.elapsed().as_secs_f64() * 1000.0;
+
+    let jit_child = set.children.get("order_items").unwrap();
+    let jit_child_fast = set_fast.children.get("order_items").unwrap();
+    assert_eq!(base_parent.num_rows(), set.parent.num_rows());
+    assert_eq!(base_child.num_rows(), jit_child.num_rows());
+    assert_eq!(base_child.num_rows(), jit_child_fast.num_rows());
+    for col in 0..base_parent.num_columns() {
+        assert_eq!(
+            base_parent.column(col).as_ref(),
+            set.parent.column(col).as_ref()
+        );
+    }
+    for col in 0..base_child.num_columns() {
+        assert_eq!(
+            base_child.column(col).as_ref(),
+            jit_child.column(col).as_ref()
+        );
+    }
+
+    println!(
+        "Baseline (serde_json::Value DOM + explode -> Arrow):   {base_ms:.2} ms ({:.1} MiB/s)",
+        mb / (base_ms / 1000.0)
+    );
+    println!(
+        "Cranelift JIT (validate + explode + FK backpatch):     {jit_val_ms:.2} ms ({:.1} MiB/s) -> {:.2}x faster",
+        mb / (jit_val_ms / 1000.0),
+        base_ms / jit_val_ms
+    );
+    println!(
+        "Cranelift JIT (zero-DOM explode + FK backpatch):       {jit_fast_ms:.2} ms ({:.1} MiB/s) -> {:.2}x faster",
+        mb / (jit_fast_ms / 1000.0),
+        base_ms / jit_fast_ms
+    );
 }

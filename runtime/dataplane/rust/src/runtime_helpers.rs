@@ -64,6 +64,13 @@ pub trait RowSink {
     fn finish_row(&mut self, _seen_mask: &[u64]) -> Result<(), String> {
         Ok(())
     }
+    fn finish_row_with_errors(
+        &mut self,
+        seen_mask: &[u64],
+        _errors: &mut ValidationErrors,
+    ) -> Result<(), String> {
+        self.finish_row(seen_mask)
+    }
 }
 
 /// Execution context passed as an opaque pointer into `ss_decode_row_*`.
@@ -73,6 +80,10 @@ pub struct DecodeContext<'a> {
     pub unknown_fields: UnknownFields,
     pub errors: &'a mut ValidationErrors,
     pub validate: bool,
+    /// Bitmask of top-level `List<Object>` field indices (0..63) whose element
+    /// validation is performed downstream by a child Cranelift kernel in
+    /// `RowSink::finish_row_with_errors` (eliminating double parsing).
+    pub defer_list_validation_mask: u64,
     pub nested_dispatchers: Option<&'a NestedDispatcherMap>,
     pub key_scratch: Vec<u8>,
     pub val_scratch: Vec<u8>,
@@ -94,9 +105,10 @@ impl<'a> DecodeContext<'a> {
             unknown_fields,
             errors,
             validate,
+            defer_list_validation_mask: 0,
             nested_dispatchers: None,
-            key_scratch: Vec::with_capacity(64),
-            val_scratch: Vec::with_capacity(256),
+            key_scratch: Vec::new(),
+            val_scratch: Vec::new(),
             scan_error: None,
             sink_error: None,
         }
@@ -631,19 +643,27 @@ pub unsafe extern "C" fn ss_rt_handle_field(
     let bytes = input_slice(input_ptr, input_len);
     let mut cur = JsonCursor::from_pos(bytes, *pos_inout);
     let field = &ctx.plan.fields[field_idx as usize];
-    let res = handle_field_value(
-        &mut cur,
-        &field.kind,
-        &field.constraints,
-        &field.name,
-        ctx.plan.strict_json,
-        ctx.validate,
-        Some(field.index),
-        ctx.sink,
-        ctx.errors,
-        &mut ctx.val_scratch,
-        ctx.nested_dispatchers,
-    );
+    let defer_list_elems = ctx.validate
+        && field.index < 64
+        && (ctx.defer_list_validation_mask & (1_u64 << field.index)) != 0
+        && matches!(field.kind, FieldValueKind::List(_));
+    let res = if defer_list_elems {
+        handle_deferred_list_field(&mut cur, &field.name, field.index, ctx.sink, ctx.errors)
+    } else {
+        handle_field_value(
+            &mut cur,
+            &field.kind,
+            &field.constraints,
+            &field.name,
+            ctx.plan.strict_json,
+            ctx.validate,
+            Some(field.index),
+            ctx.sink,
+            ctx.errors,
+            &mut ctx.val_scratch,
+            ctx.nested_dispatchers,
+        )
+    };
     *pos_inout = cur.pos();
     match res {
         Ok(present) => i32::from(present),
@@ -666,6 +686,32 @@ enum FieldHandleErr {
 impl From<ScanError> for FieldHandleErr {
     fn from(value: ScanError) -> Self {
         Self::Scan(value)
+    }
+}
+
+fn handle_deferred_list_field(
+    cur: &mut JsonCursor<'_>,
+    path: &str,
+    col: usize,
+    sink: &mut dyn RowSink,
+    errors: &mut ValidationErrors,
+) -> Result<bool, FieldHandleErr> {
+    match cur.peek_kind() {
+        JsonKind::Null => {
+            cur.read_null()?;
+            sink.emit_null(col).map_err(FieldHandleErr::Sink)?;
+            Ok(false)
+        }
+        JsonKind::Array => {
+            let raw = cur.skip_value()?;
+            sink.emit_raw_json(col, raw).map_err(FieldHandleErr::Sink)?;
+            Ok(true)
+        }
+        _ => {
+            cur.skip_value()?;
+            errors.add(path, "type", "expected an array");
+            Ok(true)
+        }
     }
 }
 
@@ -772,40 +818,68 @@ fn handle_field_value(
                 }
                 return Ok(true);
             }
+            if !validate {
+                let raw = cur.skip_value()?;
+                if let Some(col) = emit_col {
+                    sink.emit_raw_json(col, raw).map_err(FieldHandleErr::Sink)?;
+                }
+                return Ok(true);
+            }
             let raw_start = cur.pos();
             cur.expect_byte(b'[')?;
             let mut count = 0_usize;
             let mut first = true;
+            let mut key_buf = Vec::new();
+            let mut val_buf = Vec::new();
             while cur.next_array_item(first)? {
                 first = false;
-                let item_path = index_path(path, count);
                 if cur.peek_kind() == JsonKind::Null {
                     cur.read_null()?;
-                    if validate {
-                        errors.push(item_path, ValidationError::required());
+                    errors.push(index_path(path, count), ValidationError::required());
+                } else if let FieldValueKind::Object(sub_plan) = inner.as_ref() {
+                    if cur.peek_kind() != JsonKind::Object {
+                        cur.skip_value()?;
+                        errors.add(index_path(path, count), "type", "expected an object");
+                    } else {
+                        let raw_obj = cur.skip_value()?;
+                        let mut nested_errs = ValidationErrors::new();
+                        validate_nested_object_with_bufs(
+                            sub_plan,
+                            raw_obj,
+                            &mut nested_errs,
+                            nested_dispatchers,
+                            &mut key_buf,
+                            &mut val_buf,
+                        )?;
+                        if !nested_errs.is_empty() {
+                            let item_path = index_path(path, count);
+                            if strict_parent {
+                                errors.add(item_path, "object", nested_errs.to_string());
+                            } else {
+                                errors.nest(item_path, nested_errs);
+                            }
+                        }
                     }
                 } else {
-                    let mut elem_scratch = Vec::new();
+                    let item_path = index_path(path, count);
                     handle_field_value(
                         cur,
                         inner,
                         constraints,
                         &item_path,
                         strict_parent,
-                        validate,
+                        true,
                         None,
                         sink,
                         errors,
-                        &mut elem_scratch,
+                        &mut val_buf,
                         nested_dispatchers,
                     )?;
                 }
                 count += 1;
             }
             let raw_end = cur.pos();
-            if validate {
-                check_list_bounds(errors, path, count, constraints);
-            }
+            check_list_bounds(errors, path, count, constraints);
             if let Some(col) = emit_col {
                 sink.emit_raw_json(col, &cur.input()[raw_start..raw_end])
                     .map_err(FieldHandleErr::Sink)?;
@@ -1258,18 +1332,44 @@ fn validate_nested_object(
     errors: &mut ValidationErrors,
     nested_dispatchers: Option<&NestedDispatcherMap>,
 ) -> Result<(), FieldHandleErr> {
+    let mut key_buf = Vec::new();
+    let mut val_buf = Vec::new();
+    validate_nested_object_with_bufs(
+        plan,
+        raw,
+        errors,
+        nested_dispatchers,
+        &mut key_buf,
+        &mut val_buf,
+    )
+}
+
+fn validate_nested_object_with_bufs(
+    plan: &TypePlan,
+    raw: &[u8],
+    errors: &mut ValidationErrors,
+    nested_dispatchers: Option<&NestedDispatcherMap>,
+    key_buf: &mut Vec<u8>,
+    val_buf: &mut Vec<u8>,
+) -> Result<(), FieldHandleErr> {
     struct NoopSink;
     impl RowSink for NoopSink {}
     let mut noop = NoopSink;
     let mut cur = JsonCursor::new(raw);
     cur.expect_byte(b'{')?;
-    let mut seen = vec![0_u64; plan.required_mask.len()];
-    let mut key_buf = Vec::new();
-    let mut val_buf = Vec::new();
+    let words = plan.required_mask.len();
+    let mut seen_stack = [0_u64; 4];
+    let mut seen_heap = Vec::new();
+    let seen: &mut [u64] = if words <= seen_stack.len() {
+        &mut seen_stack[..words]
+    } else {
+        seen_heap.resize(words, 0);
+        &mut seen_heap
+    };
     let mut first = true;
     while let Some(key_span) = cur.next_object_key(first)? {
         first = false;
-        let key = decode_string_span(key_span, &mut key_buf)?;
+        let key = decode_string_span(key_span, key_buf)?;
         if let Some(idx) = dispatch_plan_key(plan, key, nested_dispatchers) {
             let field = &plan.fields[idx];
             let present = handle_field_value(
@@ -1282,7 +1382,7 @@ fn validate_nested_object(
                 None,
                 &mut noop,
                 errors,
-                &mut val_buf,
+                val_buf,
                 nested_dispatchers,
             )?;
             if present {
@@ -1319,7 +1419,7 @@ fn count_json_array_text_len(bytes: &[u8]) -> Option<usize> {
     Some(len)
 }
 
-fn check_list_bounds(
+pub(crate) fn check_list_bounds(
     errors: &mut ValidationErrors,
     path: &str,
     len: usize,
@@ -1500,7 +1600,7 @@ pub unsafe extern "C" fn ss_rt_finish_row(
     }
     *pos_inout = cur.pos();
     let seen = slice::from_raw_parts(seen_ptr, word_count as usize);
-    if let Err(err) = ctx.sink.finish_row(seen) {
+    if let Err(err) = ctx.sink.finish_row_with_errors(seen, ctx.errors) {
         ctx.sink_error = Some(err);
         return -2;
     }

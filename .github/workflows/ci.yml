@@ -1209,6 +1209,13 @@ jobs:
       - name: Load pinned tool versions
         run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
 
+      - name: Setup Go (for dataplane Go CGO bridge)
+        if: matrix.part == 'dataplane'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
       - name: Install Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
@@ -1331,10 +1338,21 @@ jobs:
           cargo clippy --all-targets --no-default-features -- -D warnings
           cargo clippy --all-targets --no-default-features --features arrow -- -D warnings
           cargo clippy --all-targets --no-default-features --features aot -- -D warnings
+          cargo clippy --all-targets --no-default-features --features ffi -- -D warnings
           cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
           cargo test
           cargo test --no-default-features
           cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+
+      - name: dataplane C-ABI Python and Go CGO bridges
+        if: matrix.part == 'dataplane'
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        run: |
+          scripts/dataplane-archive.sh >/dev/null
+          python3 -m unittest discover -s runtime/dataplane/python -p 'test_*.py' -v
+          go test -v ./runtime/dataplane/go
+          go test -tags dataplane_cgo -v ./runtime/dataplane/go
 
   rules-rust:
     # The behaviors' core's Rust workspace (runtime/engine/rust, D103): the
@@ -1499,7 +1517,7 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
           rustup default "$RUST_VERSION"
 
       - name: Cache Rust dependencies
@@ -1538,6 +1556,7 @@ jobs:
           cargo clippy --workspace --all-targets --features superschematic-rules-adapter/sqlite -- -D warnings
           cargo clippy --workspace --all-targets --features superschematic-rules-adapter/postgres,superschematic-rules-dev/postgres,superschematic-rules-runtime/postgres -- -D warnings
           cargo clippy --workspace --all-targets --features superschematic-rules-dev/server -- -D warnings
+          cargo check -p superschematic-rules-behaviors -p superschematic-rules-handler --target wasm32-unknown-unknown --features jit
 
   rules-go:
     name: rules-go (the behaviors' core's archive, Go binding, adapter, transcript replay and link check)

@@ -48,8 +48,20 @@ impl<S: Store> Dev<S> {
             request: request_id.to_owned(),
             id: uuid::Uuid::new_v4().as_u128(),
         };
-        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        let handler = {
+            let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let h = match &self.jit {
+                Some(jit) => h.with_jit_cache(jit.clone()),
+                None => h,
+            };
+            h
+        };
         let published = serve_publishing(&handler, &mut self.store, request, &context)?;
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if matches!(request, Request::Publish { .. }) && published.response.is_ok() {
+            self.warm_jit();
+        }
         // The unit committed: its signals reach the streams open on them.
         self.publish(&published.signals);
         if self.drain == crate::Drain::AfterEachRequest {

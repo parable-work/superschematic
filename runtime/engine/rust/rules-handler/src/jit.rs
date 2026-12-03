@@ -52,6 +52,36 @@ impl CompiledModel {
             .validate_json_bytes(json, UnknownFields::Refuse)
     }
 
+    /// Validates raw JSON create payload bytes directly through the Cranelift
+    /// zero-DOM kernel and translates any errors into standard
+    /// [`ValidationIssue`] values matching `own_fields(..., Mode::Create)`
+    /// error codes (`key`, `owned`, `unknown_field`, `required`, etc.).
+    pub fn validate_json_bytes_to_issues(
+        &self,
+        model: &Model,
+        json: &[u8],
+    ) -> Result<Vec<ValidationIssue>, DataplaneError> {
+        let errs = self.validate_json_bytes(json)?;
+        let mut issues = Vec::new();
+        for (field, list) in errs.flatten() {
+            for err in list {
+                if err.validator == "unknown" || err.validator == "unknownField" {
+                    push_unexpected_key_issue(model, &field, &mut issues);
+                } else {
+                    let path = if field.is_empty() {
+                        "/".to_owned()
+                    } else if field.starts_with('/') {
+                        field.clone()
+                    } else {
+                        format!("/{field}")
+                    };
+                    issues.push(ValidationIssue::new(path, err.validator, err.message));
+                }
+            }
+        }
+        Ok(issues)
+    }
+
     /// Runs `own_fields` validation using the Cranelift-compiled native field
     /// dispatcher (`dispatch_field`) for O(1) key classification while keeping
     /// 0-diff parity with [`validate::own_fields`].
@@ -443,7 +473,7 @@ fn field_to_plan(field: &Field, index: usize) -> FieldPlan {
     FieldPlan {
         index,
         name: field.name.clone(),
-        required: field.required,
+        required: field.required && field.default.is_none(),
         internal_metadata: false,
         default_json: field
             .default
@@ -780,6 +810,7 @@ fn model_fingerprint(model: &Model) -> u64 {
         f.type_name.hash(&mut h);
         f.list.hash(&mut h);
         f.required.hash(&mut h);
+        f.default.is_some().hash(&mut h);
         f.min_length.hash(&mut h);
         f.max_length.hash(&mut h);
         f.min.map(f64::to_bits).hash(&mut h);
@@ -863,6 +894,119 @@ mod tests {
             .validate_json_bytes(br#"{"amount":-5}"#)
             .expect("zero-DOM validate invalid");
         assert!(!bad.is_empty());
+
+        let issues_ok = compiled
+            .validate_json_bytes_to_issues(&model, br#"{"title":"Tea","amount":12}"#)
+            .expect("zero-DOM issues valid");
+        assert!(issues_ok.is_empty(), "{issues_ok:?}");
+
+        let issues_bad = compiled
+            .validate_json_bytes_to_issues(
+                &model,
+                br#"{"amount":-5,"status":"paid","id":"k","extra":1}"#,
+            )
+            .expect("zero-DOM issues invalid");
+        let codes: Vec<(&str, &str)> = issues_bad
+            .iter()
+            .map(|i| (i.path.as_str(), i.rule.as_str()))
+            .collect();
+        assert!(codes.contains(&("/id", "key")), "{codes:?}");
+        assert!(codes.contains(&("/status", "owned")), "{codes:?}");
+        assert!(codes.contains(&("/extra", "unknown_field")), "{codes:?}");
+        assert!(codes.contains(&("/title", "required")), "{codes:?}");
+    }
+
+    #[test]
+    fn relation_path_filters_fall_back_gracefully_with_parity() {
+        let declarations = Declarations::ported();
+        let team = read(
+            &json!({
+                "name": "Team",
+                "fields": [
+                    {"name": "key", "typeRef": {"name": "string"}, "required": true}
+                ]
+            }),
+            &declarations,
+        )
+        .expect("team reads");
+        let issue = read(
+            &json!({
+                "name": "Issue",
+                "fields": [
+                    {"name": "title", "typeRef": {"name": "string"}, "required": true},
+                    {"name": "priority", "typeRef": {"name": "Generic.Int64"}},
+                    {"name": "team", "typeRef": {"name": "Team"}, "relation": {"type": "Team"}}
+                ]
+            }),
+            &declarations,
+        )
+        .expect("issue reads");
+        let models = BTreeMap::from([
+            (team.name.clone(), team.clone()),
+            (issue.name.clone(), issue.clone()),
+        ]);
+        let cache = JitCache::new();
+
+        // Direct relation path filter (`Cond::Through`) and `anyOf` mixing local
+        // predicates with a relation path both fall back to `None` cleanly.
+        let through_conds =
+            filter::compile(&issue, &models, &json!({"team": {"key": {"eq": "ENG"}}})).unwrap();
+        assert!(cache.compile_filter(&issue, &through_conds).is_none());
+
+        let mixed_conds = filter::compile(
+            &issue,
+            &models,
+            &json!({"anyOf": [{"priority": {"gte": 3}}, {"team": {"key": {"ne": "OPS"}}}]}),
+        )
+        .unwrap();
+        assert!(cache.compile_filter(&issue, &mixed_conds).is_none());
+
+        // Local-only filters on the same model still compile via Cranelift JIT.
+        let local_conds =
+            filter::compile(&issue, &models, &json!({"priority": {"gte": 2}})).unwrap();
+        let kernel = cache
+            .compile_filter(&issue, &local_conds)
+            .expect("local filter compiles");
+
+        let teams = vec![StoredRow {
+            id: "t1".into(),
+            data: json!({"key": "ENG"}).as_object().cloned().unwrap(),
+            owned: BTreeMap::new(),
+            version: 1,
+        }];
+        let issues = vec![
+            StoredRow {
+                id: "i1".into(),
+                data: json!({"title": "Bug", "priority": 3, "teamId": "t1"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                owned: BTreeMap::new(),
+                version: 1,
+            },
+            StoredRow {
+                id: "i2".into(),
+                data: json!({"title": "Chore", "priority": 1, "teamId": "t1"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                owned: BTreeMap::new(),
+                version: 1,
+            },
+        ];
+        let reach = BTreeMap::from([("Team".to_owned(), teams.as_slice())]);
+        let through_kept: Vec<&str> = issues
+            .iter()
+            .filter(|r| filter::keeps(&through_conds, r, &reach))
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(through_kept, vec!["i1", "i2"]);
+        let local_kept: Vec<&str> = kernel
+            .filter_rows(&issues)
+            .into_iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(local_kept, vec!["i1"]);
     }
 
     #[test]

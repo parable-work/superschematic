@@ -140,4 +140,124 @@ func TestCraneliftDataplaneCGOBridge(t *testing.T) {
 	if got := summary.Errors[0].Errors["slot_key"][0].Validator; got != "pattern" {
 		t.Fatalf("slot_key validator = %q, want pattern", got)
 	}
+
+	// Zero-copy Arrow C Data Interface decode + Cranelift filter pushdown.
+	auditJSONL := []byte(
+		"{\"id\":\"550e8400-e29b-41d4-a716-446655440001\",\"severity\":\"info\",\"latencyMs\":10,\"actor\":{\"id\":\"u1\"}}\n" +
+			"{\"id\":\"550e8400-e29b-41d4-a716-446655440002\",\"severity\":\"error\",\"latencyMs\":250,\"actor\":{\"id\":\"u2\"}}\n" +
+			"{\"id\":\"550e8400-e29b-41d4-a716-446655440003\",\"severity\":\"error\"}\n",
+	)
+	batch, rowErrs, err := ct.DecodeJSONLToArrow(auditJSONL, false, true)
+	if err != nil {
+		t.Fatalf("DecodeJSONLToArrow: %v", err)
+	}
+	defer batch.Close()
+	if len(rowErrs) != 0 {
+		t.Fatalf("unexpected row validation errors: %+v", rowErrs)
+	}
+	if batch.NumRows() != 3 || batch.NumColumns() != 4 {
+		t.Fatalf("Arrow batch dims = (%d, %d), want (3, 4)", batch.NumRows(), batch.NumColumns())
+	}
+	names := batch.ColumnNames()
+	if len(names) != 4 || names[0] != "id" || names[3] != "actor" {
+		t.Fatalf("unexpected column names: %v", names)
+	}
+	formats := batch.ColumnFormats()
+	if len(formats) != 4 || formats[0] != "u" || formats[2] != "l" || formats[3] != "+s" {
+		t.Fatalf("unexpected Arrow C formats: %v", formats)
+	}
+
+	filterJSON := []byte(`{"allOf":[{"cmpStr":{"field":"severity","op":"eq","value":"error"}},{"cmpI64":{"field":"latencyMs","op":"gte","value":100}}]}`)
+	flt, err := eng.CompileFilterJSON(ct, filterJSON)
+	if err != nil {
+		t.Fatalf("CompileFilterJSON: %v", err)
+	}
+	defer flt.Close()
+
+	mask, err := flt.EvalJSONL(ct, auditJSONL)
+	if err != nil {
+		t.Fatalf("EvalJSONL: %v", err)
+	}
+	if len(mask) != 3 || mask[0] || !mask[1] || mask[2] {
+		t.Fatalf("EvalJSONL mask = %v, want [false true false]", mask)
+	}
+
+	filtered, matched, total, err := ct.DecodeAndFilterJSONLToArrow(flt, auditJSONL)
+	if err != nil {
+		t.Fatalf("DecodeAndFilterJSONLToArrow: %v", err)
+	}
+	defer filtered.Close()
+	if matched != 1 || total != 3 || filtered.NumRows() != 1 {
+		t.Fatalf("filtered = (%d/%d, rows=%d), want (1/3, rows=1)", matched, total, filtered.NumRows())
+	}
+
+	// Single-pass exploded parent + child-table pipeline over Arrow C Data Interface.
+	explodeIR := []byte(`{
+	  "name": "go-explode-fixture",
+	  "kind": "DB",
+	  "types": {
+	    "Target": {
+	      "name": "Target",
+	      "role": "EmbeddedStruct",
+	      "fields": [
+	        {"name": "kind", "typeRef": {"name": "string"}, "required": true},
+	        {"name": "code", "typeRef": {"name": "Generic.Int64"}}
+	      ]
+	    },
+	    "Event": {
+	      "name": "Event",
+	      "role": "DBTable",
+	      "fields": [
+	        {"name": "id", "typeRef": {"name": "string"}, "required": true},
+	        {"name": "targets", "typeRef": {"name": "Target", "isArray": true}}
+	      ]
+	    }
+	  }
+	}`)
+	pipe, err := eng.CompileExplodedPipelineIR(explodeIR, "Event", []dataplane.ChildTableSpec{
+		{
+			FieldName:       "targets",
+			TableName:       "events__targets",
+			ParentKeyField:  "id",
+			ParentKeyColumn: "event_id",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileExplodedPipelineIR: %v", err)
+	}
+	defer pipe.Close()
+
+	explodeJSONL := []byte(
+		"{\"id\":\"e1\",\"targets\":[{\"kind\":\"user\",\"code\":200},{\"kind\":\"role\",\"code\":201}]}\n" +
+			"{\"targets\":[{\"kind\":\"api\",\"code\":500}],\"id\":\"e2\"}\n",
+	)
+	set, err := pipe.DecodeJSONL(explodeJSONL, false, true)
+	if err != nil {
+		t.Fatalf("ExplodedPipeline.DecodeJSONL: %v", err)
+	}
+	defer set.Close()
+
+	info, err := set.Info()
+	if err != nil {
+		t.Fatalf("ExplodedBatchSet.Info: %v", err)
+	}
+	if info.ParentRows != 2 || info.Children["events__targets"] != 3 || len(info.Errors) != 0 {
+		t.Fatalf("unexpected exploded info: %+v", info)
+	}
+	parentBatch, err := set.ExportParentArrow()
+	if err != nil {
+		t.Fatalf("ExportParentArrow: %v", err)
+	}
+	defer parentBatch.Close()
+	if parentBatch.NumRows() != 2 || parentBatch.NumColumns() != 1 {
+		t.Fatalf("parent Arrow dims = (%d, %d), want (2, 1)", parentBatch.NumRows(), parentBatch.NumColumns())
+	}
+	childBatch, err := set.ExportChildArrow("events__targets")
+	if err != nil {
+		t.Fatalf("ExportChildArrow: %v", err)
+	}
+	defer childBatch.Close()
+	if childBatch.NumRows() != 3 || childBatch.NumColumns() != 4 {
+		t.Fatalf("child Arrow dims = (%d, %d), want (3, 4)", childBatch.NumRows(), childBatch.NumColumns())
+	}
 }

@@ -1226,4 +1226,164 @@ mod tests {
         };
         assert_eq!(refusal.code, superschematic_rules::Code::Vetoed);
     }
+
+    #[test]
+    fn randomized_declarative_conditions_match_interpreter_parity() {
+        struct XorRng(u64);
+        impl XorRng {
+            fn next(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x >> 12;
+                x ^= x << 25;
+                x ^= x >> 27;
+                self.0 = x;
+                x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            }
+            fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+                &items[(self.next() as usize) % items.len()]
+            }
+        }
+
+        fn gen_cond(rng: &mut XorRng, depth: usize) -> Value {
+            if depth > 0 && (rng.next() % 5) < 2 {
+                let kind = rng.next() % 2;
+                let count = 1 + (rng.next() as usize % 3);
+                let subs: Vec<Value> = (0..count).map(|_| gen_cond(rng, depth - 1)).collect();
+                return if kind == 0 {
+                    json!({"allOf": subs})
+                } else {
+                    json!({"anyOf": subs})
+                };
+            }
+            match rng.next() % 11 {
+                0 => {
+                    let op = *rng.pick(&["eq", "ne", "gt", "gte", "lt", "lte"]);
+                    let rhs = match rng.next() % 4 {
+                        0 => json!(*rng.pick(&[0, 2, 3, 5, 10])),
+                        1 => json!({"config": *rng.pick(&["least", "maxCount"])}),
+                        2 => json!({"param": "floor"}),
+                        _ => json!({"field": "limit"}),
+                    };
+                    json!({"count": {op: rhs}})
+                }
+                1 => {
+                    let lo = if rng.next().is_multiple_of(2) {
+                        json!({"config": "least"})
+                    } else {
+                        json!(1)
+                    };
+                    let hi = if rng.next().is_multiple_of(2) {
+                        json!({"field": "limit"})
+                    } else {
+                        json!(10)
+                    };
+                    json!({"count": {"between": [lo, hi]}})
+                }
+                2 => {
+                    let op = *rng.pick(&["eq", "ne", "gt", "gte", "lt", "lte"]);
+                    json!({"deadline": {op: {"now": true}}})
+                }
+                3 => {
+                    let op = *rng.pick(&["in", "notIn"]);
+                    let rhs = match rng.next() % 3 {
+                        0 => json!({"config": "names"}),
+                        1 => json!([{"caller": true}, "cy"]),
+                        _ => json!(["ann", "bo"]),
+                    };
+                    json!({"name": {op: rhs}})
+                }
+                4 => {
+                    let op = *rng.pick(&["eq", "ne"]);
+                    let rhs = *rng.pick(&["ann", "bo", "cy", ""]);
+                    json!({"name": {op: rhs}})
+                }
+                5 => {
+                    let rhs = if rng.next().is_multiple_of(2) {
+                        json!({"param": "needle"})
+                    } else {
+                        json!(*rng.pick(&["big", "crate", "BOX", "z"]))
+                    };
+                    json!({"label": {"ilike": rhs}})
+                }
+                6 => {
+                    let field = *rng.pick(&["count", "limit", "name", "owner", "active"]);
+                    json!({field: {"isNull": rng.next().is_multiple_of(2)}})
+                }
+                7 => {
+                    let op = *rng.pick(&["eq", "ne"]);
+                    json!({"active": {op: rng.next().is_multiple_of(2)}})
+                }
+                8 => {
+                    let op = *rng.pick(&["eq", "ne"]);
+                    json!({"active": {op: {"field": "flag"}}})
+                }
+                9 => {
+                    let op = *rng.pick(&["eq", "ne"]);
+                    json!({"owner": {op: {"caller": true}}})
+                }
+                _ => {
+                    let op = *rng.pick(&["eq", "ne", "gt", "lt"]);
+                    json!({"deadline": {op: *rng.pick(&[500, 1000, 1500])}})
+                }
+            }
+        }
+
+        let config = json!({"least": 2, "maxCount": 10, "names": ["ann", "bo"]});
+        let params = json!({"floor": 3, "needle": "box"});
+        let rows = [
+            json!({
+                "count": 3, "limit": 5, "deadline": 1500, "label": "Big Box",
+                "name": "bo", "owner": "0f5c4a3e-2b7d-4c1a-9e8f-6a5b4c3d2e1f",
+                "active": true, "flag": false
+            }),
+            json!({
+                "count": 10, "limit": 10, "deadline": 500, "label": "small crate",
+                "name": "cy", "owner": null, "active": false, "flag": false
+            }),
+            json!({
+                "count": null, "limit": 2, "deadline": 1000, "label": null,
+                "name": null, "owner": "0F5C4A3E-2B7D-4C1A-9E8F-6A5B4C3D2E1F",
+                "active": null, "flag": true
+            }),
+            json!({
+                "count": 0, "limit": null, "deadline": null, "label": "empty",
+                "name": "ann", "owner": "00000000-0000-0000-0000-000000000001",
+                "active": true, "flag": true
+            }),
+        ];
+        let callers = ["0f5c4a3e-2b7d-4c1a-9e8f-6a5b4c3d2e1f", "bo", "ann", ""];
+        let type_of = |name: &str| match name {
+            "owner" => "Identity.UUID".to_owned(),
+            "count" | "limit" | "deadline" => "Generic.Int64".to_owned(),
+            "active" | "flag" => "boolean".to_owned(),
+            _ => "string".to_owned(),
+        };
+        let mut rng = XorRng(0xDEC1_A4A7_10E0_2026);
+        let mut compiled_count = 0_usize;
+        for _ in 0..200 {
+            let cond_json = gen_cond(&mut rng, 2);
+            let condition = Condition::parse(&cond_json, "when").expect("valid condition");
+            let Some(compiled) = compile_condition_with_types(&condition, &config, &type_of) else {
+                continue;
+            };
+            compiled_count += 1;
+            for row in &rows {
+                let read = |name: &str| row.get(name).filter(|v| !v.is_null()).cloned();
+                let subject = |name: &str| (read(name), type_of(name));
+                for caller in callers {
+                    let env = Env::new(&config, Some(&params), Some(caller), Some(1_000), &read);
+                    let want = env.holds(&condition, &subject);
+                    let got = compiled.eval(&env, &subject);
+                    assert_eq!(
+                        got, want,
+                        "JIT vs interpreter mismatch for condition={cond_json} row={row} caller={caller}"
+                    );
+                }
+            }
+        }
+        assert!(
+            compiled_count >= 150,
+            "expected most randomized declarative conditions to JIT-compile, got {compiled_count}/200"
+        );
+    }
 }

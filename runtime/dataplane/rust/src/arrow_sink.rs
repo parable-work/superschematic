@@ -14,11 +14,14 @@ use arrow_array::builder::{
     TimestampMicrosecondBuilder,
 };
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Float32Array, Float64Array, Int16Array, Int32Array,
-    Int64Array, ListArray, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
+    make_array, Array, ArrayRef, BooleanArray, Date32Array, Float32Array, Float64Array, Int16Array,
+    Int32Array, Int64Array, ListArray, RecordBatch, StringArray, StructArray,
+    TimestampMicrosecondArray,
 };
+use arrow_data::transform::MutableArrayData;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
-use superschematic_schema_runtime::{UnknownFields, ValidationErrors};
+use serde::{Deserialize, Serialize};
+use superschematic_schema_runtime::{index_path, UnknownFields, ValidationError, ValidationErrors};
 
 use crate::engine::CompiledType;
 use crate::filter::FilterRowView;
@@ -1194,12 +1197,111 @@ impl FilterRowView for ArrowBatchView<'_> {
     }
 }
 
+/// Compacts `batch` keeping only rows where `mask` is `true`, supporting every
+/// Arrow data type emitted by the dataplane sink (primitives, Utf8, timestamps,
+/// dates, nested structs, lists, and 2D grids) with zero extra crate deps.
+pub fn filter_record_batch_by_mask(
+    batch: &RecordBatch,
+    mask: &BooleanArray,
+) -> Result<RecordBatch, DataplaneError> {
+    if batch.num_rows() != mask.len() {
+        return Err(DataplaneError::Arrow(format!(
+            "filter mask length {} does not match batch row count {}",
+            mask.len(),
+            batch.num_rows()
+        )));
+    }
+    let total = batch.num_rows();
+    let mut kept = 0_usize;
+    for i in 0..total {
+        if mask.is_valid(i) && mask.value(i) {
+            kept += 1;
+        }
+    }
+    if kept == total {
+        return Ok(batch.clone());
+    }
+    if kept == 0 {
+        return Ok(batch.slice(0, 0));
+    }
+    if batch.num_columns() == 0 {
+        let opts = arrow_array::RecordBatchOptions::new().with_row_count(Some(kept));
+        return RecordBatch::try_new_with_options(batch.schema(), Vec::new(), &opts)
+            .map_err(|e| DataplaneError::Arrow(e.to_string()));
+    }
+
+    // Collect contiguous true runs once so every column extends in bulk spans.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0_usize;
+    while idx < total {
+        if mask.is_valid(idx) && mask.value(idx) {
+            let start = idx;
+            idx += 1;
+            while idx < total && mask.is_valid(idx) && mask.value(idx) {
+                idx += 1;
+            }
+            runs.push((start, idx));
+        } else {
+            idx += 1;
+        }
+    }
+
+    let mut filtered_cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for col in batch.columns() {
+        let data = col.to_data();
+        let mut mutable = MutableArrayData::new(vec![&data], false, kept);
+        for &(start, end) in &runs {
+            mutable
+                .try_extend(0, start, end)
+                .map_err(|e| DataplaneError::Arrow(e.to_string()))?;
+        }
+        filtered_cols.push(make_array(mutable.freeze()));
+    }
+    RecordBatch::try_new(batch.schema(), filtered_cols)
+        .map_err(|e| DataplaneError::Arrow(e.to_string()))
+}
+
+/// Exports `batch` zero-copy into the Apache Arrow C Data Interface structs
+/// (`FFI_ArrowArray`, `FFI_ArrowSchema`), suitable for PyArrow
+/// (`RecordBatch._import_from_c`) or Arrow Go (`cdata.ImportCArrowRecordBatch`).
+#[cfg(feature = "ffi")]
+pub fn record_batch_to_arrow_c(
+    batch: &RecordBatch,
+) -> Result<
+    (
+        arrow_array::ffi::FFI_ArrowArray,
+        arrow_array::ffi::FFI_ArrowSchema,
+    ),
+    DataplaneError,
+> {
+    let struct_array = if batch.num_columns() == 0 {
+        StructArray::new_empty_fields(batch.num_rows(), None)
+    } else {
+        StructArray::from(batch.clone())
+    };
+    arrow_array::ffi::to_ffi(&struct_array.into_data())
+        .map_err(|e| DataplaneError::Arrow(format!("export Arrow C Data Interface: {e}")))
+}
+
 // ---- Compiled child-table explosion (parent + child Arrow RecordBatches) ----
+
+fn default_scalar_value_column() -> String {
+    "value".to_owned()
+}
+
+fn default_drop_from_parent() -> bool {
+    true
+}
+
+fn default_index_column() -> Option<String> {
+    Some("_index".to_owned())
+}
 
 /// Specification for exploding an array field on a parent schema into a
 /// normalized child Apache Arrow table (for example `orders.items` ->
 /// `orders__items` or `audit_logs.targets` -> `audit_logs__target`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChildTableSpec {
     /// Array field name on the parent schema to explode (`List<Struct>` or `List<Scalar>`).
     pub field_name: String,
@@ -1208,13 +1310,17 @@ pub struct ChildTableSpec {
     /// Parent field whose value is stamped as the foreign key on every child row.
     pub parent_key_field: String,
     /// Foreign-key column name in the child Arrow schema (e.g. `"_parent_id"`).
+    #[serde(default)]
     pub parent_key_column: String,
     /// Optional 0-based `Int32` element ordinal column in the child Arrow schema.
+    #[serde(default = "default_index_column")]
     pub index_column: Option<String>,
     /// Column name used for `List<Scalar>` / `List<Enum>` child tables (default `"value"`).
+    #[serde(default = "default_scalar_value_column")]
     pub scalar_value_column: String,
     /// When `true`, omit `field_name` from the parent `RecordBatch` (the field is
     /// still parsed and validated during streaming).
+    #[serde(default = "default_drop_from_parent")]
     pub drop_from_parent: bool,
 }
 
@@ -1381,8 +1487,13 @@ impl CompiledExplodedPipeline {
             if spec.drop_from_parent {
                 dropped_fields[parent_field_idx] = true;
             }
+            let mut normalized_spec = spec.clone();
+            if normalized_spec.parent_key_column.is_empty() {
+                normalized_spec.parent_key_column =
+                    format!("_parent_{}", normalized_spec.parent_key_field);
+            }
             children.push(CompiledChildTable {
-                spec: spec.clone(),
+                spec: normalized_spec,
                 parent_field_idx,
                 parent_key_idx,
                 parent_key_kind,
@@ -1448,28 +1559,43 @@ impl CompiledExplodedPipeline {
         validate: bool,
     ) -> Result<(ExplodedBatchSet, Vec<(usize, ValidationErrors)>), DataplaneError> {
         let estimated_rows = (jsonl.len() / 256).max(64);
-        let mut sink = ExplodingRowSink::new(self, estimated_rows);
+        let mut defer_mask = 0_u64;
+        if validate {
+            for child in &self.children {
+                if matches!(child.child_kind, CompiledChildKind::Object { .. })
+                    && child.parent_field_idx < 64
+                {
+                    defer_mask |= 1_u64 << child.parent_field_idx;
+                }
+            }
+        }
+        let mut sink =
+            ExplodingRowSink::new(self, estimated_rows, validate, unknown_fields, defer_mask);
         let mut row_errors = Vec::new();
         let mut errors = ValidationErrors::new();
         let mut row_idx = 0_usize;
+        let mut ctx = crate::runtime_helpers::DecodeContext::new(
+            self.parent.plan(),
+            &mut sink,
+            unknown_fields,
+            &mut errors,
+            validate,
+        )
+        .with_nested_dispatchers(self.parent.nested_dispatchers());
+        ctx.defer_list_validation_mask = defer_mask;
 
         for line in jsonl.split(|&b| b == b'\n') {
             let trimmed = trim_ws(line);
             if trimmed.is_empty() {
                 continue;
             }
-            self.parent.decode_row_into(
-                trimmed,
-                &mut sink,
-                unknown_fields,
-                &mut errors,
-                validate,
-            )?;
-            if validate && !errors.is_empty() {
-                row_errors.push((row_idx, std::mem::take(&mut errors)));
+            self.parent.run_row_with_ctx(trimmed, &mut ctx)?;
+            if validate && !ctx.errors.is_empty() {
+                row_errors.push((row_idx, std::mem::take(ctx.errors)));
             }
             row_idx += 1;
         }
+        drop(ctx);
 
         let batches = sink.finish()?;
         Ok((batches, row_errors))
@@ -1482,7 +1608,8 @@ struct ChildBatchState<'a> {
     index_builder: Option<Int32Builder>,
     body: ChildBodyBuilder,
     row_count: usize,
-    pending_raw: Option<Vec<u8>>,
+    pending_raw: Vec<u8>,
+    has_pending: bool,
 }
 
 enum ChildBodyBuilder {
@@ -1495,19 +1622,20 @@ enum ChildBodyBuilder {
 
 impl<'a> ChildBatchState<'a> {
     fn new(def: &'a CompiledChildTable, capacity: usize) -> Self {
-        let parent_key_builder = ColumnBuilder::from_kind(&def.parent_key_kind, capacity);
+        let child_cap = capacity.saturating_mul(2);
+        let parent_key_builder = ColumnBuilder::from_kind(&def.parent_key_kind, child_cap);
         let index_builder = def
             .spec
             .index_column
             .as_ref()
-            .map(|_| Int32Builder::with_capacity(capacity));
+            .map(|_| Int32Builder::with_capacity(child_cap));
         let body = match &def.child_kind {
             CompiledChildKind::Object { compiled } => ChildBodyBuilder::Object(
-                ArrowBatchSink::new(compiled.plan(), capacity)
+                ArrowBatchSink::new(compiled.plan(), child_cap)
                     .with_nested_dispatchers(compiled.nested_dispatchers().clone()),
             ),
             CompiledChildKind::Scalar { kind } => ChildBodyBuilder::Scalar {
-                value_builder: make_boxed_builder(kind, capacity),
+                value_builder: make_boxed_builder(kind, child_cap),
                 kind: clone_kind_shallow(kind),
             },
         };
@@ -1517,7 +1645,8 @@ impl<'a> ChildBatchState<'a> {
             index_builder,
             body,
             row_count: 0,
-            pending_raw: None,
+            pending_raw: Vec::with_capacity(256),
+            has_pending: false,
         }
     }
 
@@ -1566,65 +1695,107 @@ impl<'a> ChildBatchState<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn flush_pending(
         &mut self,
         parent_key: &ParentKeyValue,
         scratch: &mut Vec<u8>,
+        validate_elements: bool,
+        unknown_fields: UnknownFields,
+        strict_parent: bool,
+        parent_constraints: &crate::plan::ValueConstraints,
+        parent_errors: &mut ValidationErrors,
     ) -> Result<(), String> {
-        let Some(raw) = self.pending_raw.take() else {
+        if !self.has_pending {
             return Ok(());
-        };
-        let mut cur = JsonCursor::new(&raw);
+        }
+        self.has_pending = false;
+        let mut cur = JsonCursor::new(&self.pending_raw);
         if cur.peek_kind() != JsonKind::Array {
             return Ok(());
         }
         cur.expect_byte(b'[').map_err(|e| e.to_string())?;
         let mut first = true;
         let mut ordinal = 0_i32;
-        while cur.next_array_item(first).map_err(|e| e.to_string())? {
-            first = false;
-            let elem_kind = cur.peek_kind();
-            match (&self.def.child_kind, &mut self.body) {
-                (CompiledChildKind::Object { compiled }, ChildBodyBuilder::Object(child_sink)) => {
+        match (&self.def.child_kind, &mut self.body) {
+            (CompiledChildKind::Object { compiled }, ChildBodyBuilder::Object(child_sink)) => {
+                let mut child_errors = ValidationErrors::new();
+                let mut child_ctx = crate::runtime_helpers::DecodeContext::new(
+                    compiled.plan(),
+                    child_sink,
+                    if validate_elements {
+                        unknown_fields
+                    } else {
+                        UnknownFields::Allow
+                    },
+                    &mut child_errors,
+                    validate_elements,
+                )
+                .with_nested_dispatchers(compiled.nested_dispatchers());
+                while cur.next_array_item(first).map_err(|e| e.to_string())? {
+                    first = false;
+                    let elem_kind = cur.peek_kind();
                     let elem_raw = cur.skip_value().map_err(|e| e.to_string())?;
                     Self::append_parent_key(&mut self.parent_key_builder, parent_key);
                     if let Some(ref mut idx_b) = self.index_builder {
                         idx_b.append_value(ordinal);
                     }
                     if elem_kind == JsonKind::Object {
-                        let mut child_errors = ValidationErrors::new();
                         compiled
-                            .decode_row_into(
-                                elem_raw,
-                                child_sink,
-                                UnknownFields::Allow,
-                                &mut child_errors,
-                                false,
-                            )
+                            .run_row_with_ctx(elem_raw, &mut child_ctx)
                             .map_err(|e| e.to_string())?;
+                        if validate_elements && !child_ctx.errors.is_empty() {
+                            let nested = std::mem::take(child_ctx.errors);
+                            let item_path = index_path(&self.def.spec.field_name, ordinal as usize);
+                            if strict_parent {
+                                parent_errors.add(item_path, "object", nested.to_string());
+                            } else {
+                                parent_errors.nest(item_path, nested);
+                            }
+                        }
                     } else {
-                        child_sink.begin_row()?;
-                        child_sink.finish_row(&[])?;
+                        if validate_elements {
+                            let item_path = index_path(&self.def.spec.field_name, ordinal as usize);
+                            if elem_kind == JsonKind::Null {
+                                parent_errors.push(item_path, ValidationError::required());
+                            } else {
+                                parent_errors.add(item_path, "type", "expected an object");
+                            }
+                        }
+                        child_ctx.sink.begin_row()?;
+                        child_ctx.sink.finish_row(&[])?;
                     }
                     self.row_count += 1;
+                    ordinal = ordinal.saturating_add(1);
                 }
-                (
-                    CompiledChildKind::Scalar { .. },
-                    ChildBodyBuilder::Scalar {
-                        value_builder,
-                        kind,
-                    },
-                ) => {
+                if validate_elements {
+                    crate::runtime_helpers::check_list_bounds(
+                        parent_errors,
+                        &self.def.spec.field_name,
+                        ordinal as usize,
+                        parent_constraints,
+                    );
+                }
+            }
+            (
+                CompiledChildKind::Scalar { .. },
+                ChildBodyBuilder::Scalar {
+                    value_builder,
+                    kind,
+                },
+            ) => {
+                while cur.next_array_item(first).map_err(|e| e.to_string())? {
+                    first = false;
                     Self::append_parent_key(&mut self.parent_key_builder, parent_key);
                     if let Some(ref mut idx_b) = self.index_builder {
                         idx_b.append_value(ordinal);
                     }
                     append_json_into_boxed(value_builder.as_mut(), kind, &mut cur, scratch, None)?;
                     self.row_count += 1;
+                    ordinal = ordinal.saturating_add(1);
                 }
-                _ => unreachable!(),
             }
-            ordinal = ordinal.saturating_add(1);
+            _ => unreachable!(),
         }
         Ok(())
     }
@@ -1685,14 +1856,24 @@ struct ExplodingRowSink<'a> {
     parent_written: Vec<bool>,
     parent_row_count: usize,
     parent_keys: Vec<ParentKeyValue>,
+    parent_key_present: Vec<bool>,
     parent_key_slots: Vec<Option<usize>>,
     child_states: Vec<ChildBatchState<'a>>,
     child_by_parent_field: Vec<Option<usize>>,
     scratch: Vec<u8>,
+    validate: bool,
+    unknown_fields: UnknownFields,
+    defer_mask: u64,
 }
 
 impl<'a> ExplodingRowSink<'a> {
-    fn new(pipeline: &'a CompiledExplodedPipeline, capacity: usize) -> Self {
+    fn new(
+        pipeline: &'a CompiledExplodedPipeline,
+        capacity: usize,
+        validate: bool,
+        unknown_fields: UnknownFields,
+        defer_mask: u64,
+    ) -> Self {
         let parent_field_count = pipeline.parent.plan().fields.len();
         let parent_columns = pipeline
             .parent_kept_kinds
@@ -1711,6 +1892,7 @@ impl<'a> ExplodingRowSink<'a> {
             }
         }
         let parent_keys = vec![ParentKeyValue::Null; unique_keys];
+        let parent_key_present = vec![false; unique_keys];
 
         let mut child_by_parent_field = vec![None; parent_field_count];
         let mut child_states = Vec::with_capacity(pipeline.children.len());
@@ -1725,10 +1907,14 @@ impl<'a> ExplodingRowSink<'a> {
             parent_written,
             parent_row_count: 0,
             parent_keys,
+            parent_key_present,
             parent_key_slots,
             child_states,
             child_by_parent_field,
             scratch: Vec::with_capacity(256),
+            validate,
+            unknown_fields,
+            defer_mask,
         }
     }
 
@@ -1757,9 +1943,9 @@ impl<'a> ExplodingRowSink<'a> {
 impl RowSink for ExplodingRowSink<'_> {
     fn begin_row(&mut self) -> Result<(), String> {
         self.parent_written.fill(false);
-        self.parent_keys.fill(ParentKeyValue::Null);
+        self.parent_key_present.fill(false);
         for child in &mut self.child_states {
-            child.pending_raw = None;
+            child.has_pending = false;
         }
         Ok(())
     }
@@ -1767,6 +1953,7 @@ impl RowSink for ExplodingRowSink<'_> {
     fn emit_i64(&mut self, field_idx: usize, value: i64) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
             self.parent_keys[slot] = ParentKeyValue::I64(value);
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1795,6 +1982,7 @@ impl RowSink for ExplodingRowSink<'_> {
     fn emit_f64(&mut self, field_idx: usize, value: f64) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
             self.parent_keys[slot] = ParentKeyValue::F64(value);
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1813,6 +2001,7 @@ impl RowSink for ExplodingRowSink<'_> {
     fn emit_bool(&mut self, field_idx: usize, value: bool) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
             self.parent_keys[slot] = ParentKeyValue::Bool(value);
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1828,7 +2017,14 @@ impl RowSink for ExplodingRowSink<'_> {
 
     fn emit_str(&mut self, field_idx: usize, value: &str) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
-            self.parent_keys[slot] = ParentKeyValue::Str(value.to_owned());
+            match &mut self.parent_keys[slot] {
+                ParentKeyValue::Str(buf) => {
+                    buf.clear();
+                    buf.push_str(value);
+                }
+                other => *other = ParentKeyValue::Str(value.to_owned()),
+            }
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1845,6 +2041,7 @@ impl RowSink for ExplodingRowSink<'_> {
     fn emit_timestamp_micros(&mut self, field_idx: usize, micros: i64) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
             self.parent_keys[slot] = ParentKeyValue::TimestampMicros(micros);
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1861,6 +2058,7 @@ impl RowSink for ExplodingRowSink<'_> {
     fn emit_date_days(&mut self, field_idx: usize, days: i32) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
             self.parent_keys[slot] = ParentKeyValue::DateDays(days);
+            self.parent_key_present[slot] = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1876,7 +2074,10 @@ impl RowSink for ExplodingRowSink<'_> {
 
     fn emit_raw_json(&mut self, field_idx: usize, raw: &[u8]) -> Result<(), String> {
         if let Some(child_idx) = self.child_by_parent_field[field_idx] {
-            self.child_states[child_idx].pending_raw = Some(raw.to_vec());
+            let state = &mut self.child_states[child_idx];
+            state.pending_raw.clear();
+            state.pending_raw.extend_from_slice(raw);
+            state.has_pending = true;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1914,10 +2115,10 @@ impl RowSink for ExplodingRowSink<'_> {
 
     fn emit_null(&mut self, field_idx: usize) -> Result<(), String> {
         if let Some(slot) = self.parent_key_slots[field_idx] {
-            self.parent_keys[slot] = ParentKeyValue::Null;
+            self.parent_key_present[slot] = false;
         }
         if let Some(child_idx) = self.child_by_parent_field[field_idx] {
-            self.child_states[child_idx].pending_raw = None;
+            self.child_states[child_idx].has_pending = false;
         }
         if let Some(col_idx) = self.pipeline.parent_col_map[field_idx] {
             if !self.parent_written[col_idx] {
@@ -1928,7 +2129,16 @@ impl RowSink for ExplodingRowSink<'_> {
         Ok(())
     }
 
-    fn finish_row(&mut self, _seen_mask: &[u64]) -> Result<(), String> {
+    fn finish_row(&mut self, seen_mask: &[u64]) -> Result<(), String> {
+        let mut ignored = ValidationErrors::new();
+        self.finish_row_with_errors(seen_mask, &mut ignored)
+    }
+
+    fn finish_row_with_errors(
+        &mut self,
+        _seen_mask: &[u64],
+        errors: &mut ValidationErrors,
+    ) -> Result<(), String> {
         for (idx, written) in self.parent_written.iter().enumerate() {
             if !written {
                 self.parent_columns[idx].append_null();
@@ -1936,10 +2146,27 @@ impl RowSink for ExplodingRowSink<'_> {
         }
         self.parent_row_count += 1;
 
+        let parent_plan = self.pipeline.parent.plan();
         for child in &mut self.child_states {
             let key_slot = self.parent_key_slots[child.def.parent_key_idx].unwrap();
-            let parent_key = &self.parent_keys[key_slot];
-            child.flush_pending(parent_key, &mut self.scratch)?;
+            let parent_key = if self.parent_key_present[key_slot] {
+                &self.parent_keys[key_slot]
+            } else {
+                &ParentKeyValue::Null
+            };
+            let field_idx = child.def.parent_field_idx;
+            let validate_elems =
+                self.validate && field_idx < 64 && (self.defer_mask & (1_u64 << field_idx)) != 0;
+            let parent_constraints = &parent_plan.fields[field_idx].constraints;
+            child.flush_pending(
+                parent_key,
+                &mut self.scratch,
+                validate_elems,
+                self.unknown_fields,
+                parent_plan.strict_json,
+                parent_constraints,
+                errors,
+            )?;
         }
         Ok(())
     }

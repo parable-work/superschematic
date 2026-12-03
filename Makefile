@@ -50,7 +50,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
-        link-check rules-archive \
+        link-check rules-archive dataplane-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
 
@@ -295,9 +295,13 @@ rust:
 		&& cargo clippy --all-targets --no-default-features -- -D warnings \
 		&& cargo clippy --all-targets --no-default-features --features arrow -- -D warnings \
 		&& cargo clippy --all-targets --no-default-features --features aot -- -D warnings \
+		&& cargo clippy --all-targets --no-default-features --features ffi -- -D warnings \
 		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
 		&& cargo test && cargo test --no-default-features \
 		&& cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+	scripts/dataplane-archive.sh >/dev/null
+	python3 -m unittest discover -s runtime/dataplane/python -p 'test_*.py' -v
+	go test ./runtime/dataplane/go && go test -tags dataplane_cgo ./runtime/dataplane/go
 	cd runtime/migrate/go && CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -o $(CURDIR)/bin/superschematic-migrate ./cmd/superschematic-migrate
 	cd runtime/migrate/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
 		&& SUPERSCHEMATIC_MIGRATE_BIN=$(CURDIR)/bin/superschematic-migrate cargo test
@@ -361,6 +365,11 @@ rust-fast-dev:
 # (runtime/rules/go/lib/<goos>_<goarch>).
 rules-archive:
 	scripts/rules-archive.sh >/dev/null
+
+# The Cranelift data-plane static archive, staged where its Go CGO binding
+# links it (runtime/dataplane/go/lib/<goos>_<goarch>).
+dataplane-archive:
+	scripts/dataplane-archive.sh >/dev/null
 
 # One Go binary that links superscalar's, the version graph's and the
 # behaviors' core's archives together and calls each (scripts/link-check.sh,

@@ -36,3 +36,22 @@ type BatchSummary struct {
 	InvalidRows int               `json:"invalidRows"`
 	Errors      []BatchErrorEntry `json:"errors"`
 }
+
+// ChildTableSpec mirrors runtime/dataplane/rust ChildTableSpec JSON for
+// exploding array fields into normalized child Arrow tables in one pass.
+type ChildTableSpec struct {
+	FieldName         string  `json:"fieldName"`
+	TableName         string  `json:"tableName"`
+	ParentKeyField    string  `json:"parentKeyField"`
+	ParentKeyColumn   string  `json:"parentKeyColumn,omitempty"`
+	IndexColumn       *string `json:"indexColumn,omitempty"`
+	ScalarValueColumn string  `json:"scalarValueColumn,omitempty"`
+	DropFromParent    *bool   `json:"dropFromParent,omitempty"`
+}
+
+// ExplodedBatchInfo summarizes an exploded decode's row counts and validation errors.
+type ExplodedBatchInfo struct {
+	ParentRows int               `json:"parentRows"`
+	Children   map[string]int    `json:"children"`
+	Errors     []BatchErrorEntry `json:"errors"`
+}

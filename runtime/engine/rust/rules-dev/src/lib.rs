@@ -57,6 +57,8 @@ pub mod server;
 pub use http::Served;
 #[cfg(feature = "postgres")]
 pub use pg::PgStore;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub use superschematic_rules_handler::JitCache;
 
 /// The version of the layout this crate writes, kept in `dev_meta`.
 pub const LAYOUT_VERSION: &str = "1";
@@ -271,6 +273,9 @@ pub struct Dev<S = SqliteStore> {
     /// The streams open with signals (D77's primitive 2), which each
     /// request's committed signals reach.
     hub: hub::SharedHub,
+    /// Optional shared Cranelift JIT cache pre-warmed on startup and publish.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Option<std::sync::Arc<JitCache>>,
 }
 
 /// The system's time in epoch milliseconds.
@@ -334,6 +339,50 @@ impl<S: Store> Dev<S> {
             drain: Drain::default(),
             policy: Policy::default(),
             hub: hub::SharedHub::default(),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: None,
+        }
+    }
+
+    /// Enables Cranelift JIT acceleration for dynamic schema validation and
+    /// list filter evaluation, pre-compiling any live schemas in the store
+    /// and re-warming on each publish.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn with_jit(self) -> Self {
+        self.with_jit_cache(std::sync::Arc::new(JitCache::new()))
+    }
+
+    /// Enables Cranelift JIT acceleration sharing a caller-managed cache,
+    /// pre-compiling any live schemas already published in the store.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn with_jit_cache(mut self, cache: std::sync::Arc<JitCache>) -> Self {
+        self.jit = Some(cache);
+        self.warm_jit();
+        self
+    }
+
+    /// The shared Cranelift JIT cache attached to this development host, if any.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn jit_cache(&self) -> Option<&std::sync::Arc<JitCache>> {
+        self.jit.as_ref()
+    }
+
+    /// Pre-compiles every live schema document currently in the store into the
+    /// attached JIT cache (no-op when JIT is disabled).
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn warm_jit(&mut self) {
+        let Some(jit) = self.jit.clone() else {
+            return;
+        };
+        if let Ok(StoreAnswer::Live(versions)) = self.store.read(&StoreRead::Live) {
+            for version in versions {
+                if let Ok(model) = superschematic_rules_handler::document::read(
+                    &version.document,
+                    &self.declarations,
+                ) {
+                    let _ = jit.compile_model(&model);
+                }
+            }
         }
     }
 
@@ -411,7 +460,15 @@ impl<S: Store> Dev<S> {
     /// Runs the change queue and the deadlines due by the host's clock, as
     /// its runner.
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
-        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+        let handler = {
+            let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let h = match &self.jit {
+                Some(jit) => h.with_jit_cache(jit.clone()),
+                None => h,
+            };
+            h
+        };
         let mut fresh = || {
             (
                 uuid::Uuid::new_v4().to_string(),
@@ -429,5 +486,107 @@ impl<S: Store> Dev<S> {
             self.publish(&one.signals);
         }
         Ok(ran)
+    }
+}
+
+#[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
+mod jit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dev_with_jit_prewarms_on_publish_and_matches_interpreter() {
+        let caller = Caller::new("dev", Vec::<String>::new());
+        let schema = json!({
+            "name": "Task",
+            "fields": [
+                {"name": "title", "typeRef": {"name": "string"}, "required": true, "validateMaxLength": 40},
+                {"name": "points", "typeRef": {"name": "Generic.Int64"}, "validateMin": 0},
+                {"name": "done", "typeRef": {"name": "boolean"}, "default": false}
+            ]
+        });
+
+        let mut plain = Dev::memory().expect("plain dev");
+        let mut jit = Dev::memory().expect("jit dev").with_jit();
+        let cache = jit.jit_cache().expect("JIT cache attached").clone();
+        assert_eq!(cache.compiled_models(), 0);
+
+        for host in [&mut plain, &mut jit] {
+            host.request(
+                &caller,
+                &Request::Define {
+                    document: schema.clone(),
+                },
+            )
+            .expect("define");
+            host.request(
+                &caller,
+                &Request::Publish {
+                    type_name: "Task".into(),
+                    discard: false,
+                },
+            )
+            .expect("publish");
+        }
+        assert_eq!(
+            cache.compiled_models(),
+            1,
+            "publish should eagerly pre-compile the newly live model"
+        );
+
+        let creates = [
+            json!({"title": "Ship Arrow FFI", "points": 8, "done": false}),
+            json!({"title": "Add parity tests", "points": 5, "done": true}),
+            json!({"title": "Wire CI gates", "points": 3}),
+        ];
+        for payload in creates {
+            let map = payload.as_object().cloned().unwrap();
+            let req = Request::Create {
+                type_name: "Task".into(),
+                data: map,
+                params: serde_json::Map::new(),
+            };
+            let a = plain.request(&caller, &req).expect("plain create");
+            let b = jit.request(&caller, &req).expect("jit create");
+            assert_eq!(a["title"], b["title"]);
+            assert_eq!(a["points"], b["points"]);
+            assert_eq!(a["done"], b["done"]);
+        }
+
+        // Validation error parity on invalid create.
+        let bad = Request::Create {
+            type_name: "Task".into(),
+            data: json!({"points": -4, "extra": 1})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            params: serde_json::Map::new(),
+        };
+        let err_a = plain.request(&caller, &bad).unwrap_err();
+        let err_b = jit.request(&caller, &bad).unwrap_err();
+        assert_eq!(err_a.code, err_b.code);
+        assert_eq!(err_a.details, err_b.details);
+
+        // Filtered list parity exercises Cranelift compiled filter cache.
+        let list_req = Request::List {
+            type_name: "Task".into(),
+            filter: json!({"allOf": [{"points": {"gte": 5}}, {"done": {"eq": false}}]}),
+            sort: Vec::new(),
+            cursor: None,
+            limit: None,
+        };
+        let list_a = plain.request(&caller, &list_req).expect("plain list");
+        let list_b = jit.request(&caller, &list_req).expect("jit list");
+        let titles = |v: &Value| -> Vec<String> {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(titles(&list_a), vec!["Ship Arrow FFI"]);
+        assert_eq!(titles(&list_a), titles(&list_b));
+        assert!(cache.compiled_filters() >= 1);
     }
 }
