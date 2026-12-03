@@ -121,9 +121,9 @@ type Matches<H, S, Left = never> =
 // behavior an engine runs is listed.
 holds<Equal<keyof BehaviorConfigs, keyof BehaviorConfigSchemas>>();
 
-// An engine type's Workflow names no by, overridePermission, repeat or
-// finished (D113).
-holds<Matches<WorkflowConfig, WorkflowConfigSchema, "finished" | "overridePermission" | "repeat" | "transitions[].by">>();
+// An engine type's Workflow names no by, overridePermission, repeat,
+// finished (D113) or named (#817).
+holds<Matches<WorkflowConfig, WorkflowConfigSchema, "finished" | "named" | "overridePermission" | "repeat" | "transitions[].by">>();
 holds<Equal<WorkflowOutcome, ElementOf<NonNullable<DependenciesConfigSchema["satisfiedBy"]>>>>();
 // events is a table's alone (#713).
 holds<Matches<CommentsConfig, CommentsConfigSchema, "events">>();
