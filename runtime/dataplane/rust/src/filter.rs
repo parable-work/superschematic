@@ -47,14 +47,50 @@ pub enum StrOp {
     Eq,
     Ne,
     ContainsIgnoreCase,
+    EqIgnoreCase,
+    NeIgnoreCase,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    /// Postgres-compatible `ILIKE` pattern match (`%` any run, `_` single char,
+    /// `\` escapes the next character, Unicode case-folded).
+    Ilike,
 }
 
 impl StrOp {
-    const fn tag(self) -> u8 {
+    pub(crate) const fn keeps_null(self) -> bool {
+        matches!(self, Self::Ne | Self::NeIgnoreCase)
+    }
+
+    pub(crate) const fn tag(self) -> u8 {
         match self {
             Self::Eq => 1,
             Self::Ne => 2,
             Self::ContainsIgnoreCase => 3,
+            Self::EqIgnoreCase => 4,
+            Self::NeIgnoreCase => 5,
+            Self::Gt => 6,
+            Self::Gte => 7,
+            Self::Lt => 8,
+            Self::Lte => 9,
+            Self::Ilike => 10,
+        }
+    }
+
+    pub(crate) const fn from_tag(tag: i32) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Eq),
+            2 => Some(Self::Ne),
+            3 => Some(Self::ContainsIgnoreCase),
+            4 => Some(Self::EqIgnoreCase),
+            5 => Some(Self::NeIgnoreCase),
+            6 => Some(Self::Gt),
+            7 => Some(Self::Gte),
+            8 => Some(Self::Lt),
+            9 => Some(Self::Lte),
+            10 => Some(Self::Ilike),
+            _ => None,
         }
     }
 }
@@ -103,6 +139,46 @@ pub enum FilterExpr {
         field: String,
         op: StrOp,
         value: String,
+    },
+    InStr {
+        field: String,
+        values: Vec<String>,
+        negate: bool,
+        ignore_case: bool,
+    },
+    CmpUuid {
+        field: String,
+        op: CmpOp,
+        value: u128,
+    },
+    InUuid {
+        field: String,
+        values: Vec<u128>,
+        negate: bool,
+    },
+    /// Column-to-column `i64` comparison (`Ne` uses `IS DISTINCT FROM` null semantics).
+    CmpColI64 {
+        lhs: String,
+        op: CmpOp,
+        rhs: String,
+    },
+    /// Column-to-column `f64` comparison (`Ne` uses `IS DISTINCT FROM` null semantics).
+    CmpColF64 {
+        lhs: String,
+        op: CmpOp,
+        rhs: String,
+    },
+    /// Column-to-column boolean comparison (`negate = true` uses `IS DISTINCT FROM`).
+    CmpColBool {
+        lhs: String,
+        rhs: String,
+        negate: bool,
+    },
+    /// Column-to-column string comparison (`Ne`/`NeIgnoreCase` use `IS DISTINCT FROM`).
+    CmpColStr {
+        lhs: String,
+        op: StrOp,
+        rhs: String,
     },
 }
 
@@ -161,6 +237,43 @@ pub enum BoundFilterNode {
         op: StrOp,
         literal_idx: usize,
     },
+    InStr {
+        col: usize,
+        literal_start: usize,
+        literal_len: usize,
+        negate: bool,
+        ignore_case: bool,
+    },
+    CmpUuid {
+        col: usize,
+        op: CmpOp,
+        value: u128,
+    },
+    InUuid {
+        col: usize,
+        values: Vec<u128>,
+        negate: bool,
+    },
+    CmpColI64 {
+        lhs: usize,
+        op: CmpOp,
+        rhs: usize,
+    },
+    CmpColF64 {
+        lhs: usize,
+        op: CmpOp,
+        rhs: usize,
+    },
+    CmpColBool {
+        lhs: usize,
+        rhs: usize,
+        negate: bool,
+    },
+    CmpColStr {
+        lhs: usize,
+        op: StrOp,
+        rhs: usize,
+    },
 }
 
 impl BoundFilterPlan {
@@ -170,7 +283,7 @@ impl BoundFilterPlan {
         let mut string_literals = Vec::new();
         let root = bind_node(plan, expr, &mut string_literals)?;
         let mut hasher = Sha256::new();
-        hasher.update(b"superschematic-dataplane-filter-v1\0");
+        hasher.update(b"superschematic-dataplane-filter-v2\0");
         hasher.update(plan.hash.0);
         hash_node(&mut hasher, &root, &string_literals);
         let digest = hasher.finalize();
@@ -278,6 +391,66 @@ fn bind_node(
                 literal_idx,
             }
         }
+        FilterExpr::InStr {
+            field,
+            values,
+            negate,
+            ignore_case,
+        } => {
+            if values.is_empty() {
+                BoundFilterNode::ConstBool(true)
+            } else {
+                let literal_start = strings.len();
+                strings.extend(values.iter().cloned());
+                BoundFilterNode::InStr {
+                    col: col_of(field)?,
+                    literal_start,
+                    literal_len: values.len(),
+                    negate: *negate,
+                    ignore_case: *ignore_case,
+                }
+            }
+        }
+        FilterExpr::CmpUuid { field, op, value } => BoundFilterNode::CmpUuid {
+            col: col_of(field)?,
+            op: *op,
+            value: *value,
+        },
+        FilterExpr::InUuid {
+            field,
+            values,
+            negate,
+        } => {
+            if values.is_empty() {
+                BoundFilterNode::ConstBool(true)
+            } else {
+                BoundFilterNode::InUuid {
+                    col: col_of(field)?,
+                    values: values.clone(),
+                    negate: *negate,
+                }
+            }
+        }
+        FilterExpr::CmpColI64 { lhs, op, rhs } => BoundFilterNode::CmpColI64 {
+            lhs: col_of(lhs)?,
+            op: *op,
+            rhs: col_of(rhs)?,
+        },
+        FilterExpr::CmpColF64 { lhs, op, rhs } => BoundFilterNode::CmpColF64 {
+            lhs: col_of(lhs)?,
+            op: *op,
+            rhs: col_of(rhs)?,
+        },
+        FilterExpr::CmpColBool { lhs, rhs, negate } => BoundFilterNode::CmpColBool {
+            lhs: col_of(lhs)?,
+            rhs: col_of(rhs)?,
+            negate: *negate,
+        },
+        FilterExpr::CmpColStr { lhs, op, rhs } => BoundFilterNode::CmpColStr {
+            lhs: col_of(lhs)?,
+            op: *op,
+            rhs: col_of(rhs)?,
+        },
     })
 }
 
@@ -353,7 +526,61 @@ fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode, strings: &[String]) {
         } => {
             hasher.update([11, op.tag()]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(strings[*literal_idx].as_bytes());
+            let s = &strings[*literal_idx];
+            hasher.update((s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        BoundFilterNode::InStr {
+            col,
+            literal_start,
+            literal_len,
+            negate,
+            ignore_case,
+        } => {
+            hasher.update([12, u8::from(*negate), u8::from(*ignore_case)]);
+            hasher.update((*col as u64).to_le_bytes());
+            hasher.update((*literal_len as u64).to_le_bytes());
+            for s in &strings[*literal_start..(*literal_start + *literal_len)] {
+                hasher.update((s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+        }
+        BoundFilterNode::CmpUuid { col, op, value } => {
+            hasher.update([13, op.tag()]);
+            hasher.update((*col as u64).to_le_bytes());
+            hasher.update(value.to_le_bytes());
+        }
+        BoundFilterNode::InUuid {
+            col,
+            values,
+            negate,
+        } => {
+            hasher.update([14, u8::from(*negate)]);
+            hasher.update((*col as u64).to_le_bytes());
+            hasher.update((values.len() as u64).to_le_bytes());
+            for v in values {
+                hasher.update(v.to_le_bytes());
+            }
+        }
+        BoundFilterNode::CmpColI64 { lhs, op, rhs } => {
+            hasher.update([15, op.tag()]);
+            hasher.update((*lhs as u64).to_le_bytes());
+            hasher.update((*rhs as u64).to_le_bytes());
+        }
+        BoundFilterNode::CmpColF64 { lhs, op, rhs } => {
+            hasher.update([16, op.tag()]);
+            hasher.update((*lhs as u64).to_le_bytes());
+            hasher.update((*rhs as u64).to_le_bytes());
+        }
+        BoundFilterNode::CmpColBool { lhs, rhs, negate } => {
+            hasher.update([17, u8::from(*negate)]);
+            hasher.update((*lhs as u64).to_le_bytes());
+            hasher.update((*rhs as u64).to_le_bytes());
+        }
+        BoundFilterNode::CmpColStr { lhs, op, rhs } => {
+            hasher.update([18, op.tag()]);
+            hasher.update((*lhs as u64).to_le_bytes());
+            hasher.update((*rhs as u64).to_le_bytes());
         }
     }
 }
@@ -365,4 +592,8 @@ pub trait FilterRowView {
     fn get_f64(&self, col: usize) -> Option<f64>;
     fn get_bool(&self, col: usize) -> Option<bool>;
     fn get_str(&self, col: usize) -> Option<&str>;
+    /// Optional 128-bit UUID accessor used by `CmpUuid` / `InUuid`.
+    fn get_uuid(&self, _col: usize) -> Option<u128> {
+        None
+    }
 }

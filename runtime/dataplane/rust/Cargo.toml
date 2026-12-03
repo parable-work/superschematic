@@ -15,13 +15,22 @@ repository = "https://github.com/parable-work/superschematic"
 
 [lib]
 name = "superschematic_dataplane_jit"
+# rlib for Rust consumers/tests, staticlib for Go CGO linking, cdylib for Python ctypes / C.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "superschematic-dataplane-aot"
+path = "src/bin/dataplane-aot.rs"
+required-features = ["aot"]
 
 [features]
-default = ["arrow", "aot"]
+default = ["arrow", "aot", "ffi"]
 # Streaming JSONL -> Apache Arrow RecordBatch sink and Arrow projection loader.
 arrow = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema"]
 # Ahead-of-time native object (.o) emission via cranelift-object (with x86 + arm64 cross-compile).
 aot = ["dep:cranelift-object", "cranelift-codegen/x86", "cranelift-codegen/arm64"]
+# Panic-safe C-ABI exports (src/ffi.rs) for staticlib / cdylib bridges (Go, Python, C).
+ffi = []
 
 [dependencies]
 # Cranelift compiler backend (Apache-2.0 WITH LLVM-exception): pure-Rust SSA IR

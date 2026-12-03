@@ -14,15 +14,17 @@ use arrow_array::{BooleanArray, RecordBatch};
 use crate::codegen::{emit_filter_module, emit_type_module, native_isa, CompileOptions};
 use crate::filter::{BoundFilterPlan, FilterExpr, FilterRowView};
 use crate::plan::{SchemaHash, TypePlan, DEFAULT_METADATA_KEY_PREFIX};
-use crate::runtime_helpers::{register_runtime_symbols, DecodeContext, FilterContext, RowSink};
+use crate::runtime_helpers::{
+    register_runtime_symbols, DecodeContext, DispatchFn, FilterContext, NestedDispatcherMap,
+    RowSink,
+};
 use crate::schema::{ArrowProjectionDocument, SchemaDocument};
 use crate::validate::ValidationOnlySink;
 use crate::DataplaneError;
 
 #[cfg(feature = "arrow")]
-use crate::arrow_sink::{ArrowBatchSink, ArrowBatchView};
+use crate::arrow_sink::{ArrowBatchSink, ArrowBatchView, ChildTableSpec, CompiledExplodedPipeline};
 
-type DispatchFn = unsafe extern "C" fn(*const u8, usize) -> i32;
 type DecodeRowFn = unsafe extern "C" fn(*const u8, usize, *mut DecodeContext<'_>) -> i32;
 type EvalFilterFn = unsafe extern "C" fn(*const FilterContext<'_>) -> i32;
 
@@ -37,6 +39,7 @@ pub struct CompiledType {
     module: Option<JITModule>,
     dispatch_fn: DispatchFn,
     decode_row_fn: DecodeRowFn,
+    nested_dispatchers: NestedDispatcherMap,
     dispatch_symbol: String,
     decode_row_symbol: String,
     clif_ir: String,
@@ -81,15 +84,33 @@ impl CompiledType {
         let dispatch_fn: DispatchFn = unsafe { mem::transmute(dispatch_ptr) };
         let decode_row_fn: DecodeRowFn = unsafe { mem::transmute(decode_ptr) };
 
+        let mut nested_dispatchers = HashMap::with_capacity(emitted.nested_dispatchers.len());
+        for (sub_hash, sub_id, _sub_sym) in emitted.nested_dispatchers {
+            let sub_ptr = module.get_finalized_function(sub_id);
+            let sub_fn: DispatchFn = unsafe { mem::transmute(sub_ptr) };
+            nested_dispatchers.insert(sub_hash, sub_fn);
+        }
+
         Ok(Self {
             plan,
             module: Some(module),
             dispatch_fn,
             decode_row_fn,
+            nested_dispatchers,
             dispatch_symbol: emitted.dispatch_symbol,
             decode_row_symbol: emitted.decode_row_symbol,
             clif_ir: emitted.clif_ir,
         })
+    }
+
+    /// Number of nested object Cranelift SWAR dispatchers compiled into this module.
+    pub fn nested_dispatch_count(&self) -> usize {
+        self.nested_dispatchers.len()
+    }
+
+    #[cfg(feature = "arrow")]
+    pub(crate) fn nested_dispatchers(&self) -> &NestedDispatcherMap {
+        &self.nested_dispatchers
     }
 
     pub fn plan(&self) -> &TypePlan {
@@ -163,7 +184,8 @@ impl CompiledType {
         errors: &mut ValidationErrors,
         validate: bool,
     ) -> Result<(), DataplaneError> {
-        let mut ctx = DecodeContext::new(&self.plan, sink, unknown_fields, errors, validate);
+        let mut ctx = DecodeContext::new(&self.plan, sink, unknown_fields, errors, validate)
+            .with_nested_dispatchers(&self.nested_dispatchers);
         self.run_row_with_ctx(json, &mut ctx)
     }
 
@@ -185,7 +207,8 @@ impl CompiledType {
     #[cfg(feature = "arrow")]
     pub fn decode_jsonl_to_arrow(&self, jsonl: &[u8]) -> Result<RecordBatch, DataplaneError> {
         let estimated_rows = (jsonl.len() / 256).max(64);
-        let mut sink = ArrowBatchSink::new(&self.plan, estimated_rows);
+        let mut sink = ArrowBatchSink::new(&self.plan, estimated_rows)
+            .with_nested_dispatchers(self.nested_dispatchers.clone());
         let mut errors = ValidationErrors::new();
         let mut ctx = DecodeContext::new(
             &self.plan,
@@ -193,7 +216,8 @@ impl CompiledType {
             UnknownFields::Allow,
             &mut errors,
             false,
-        );
+        )
+        .with_nested_dispatchers(&self.nested_dispatchers);
         for line in jsonl.split(|&b| b == b'\n') {
             let trimmed = trim_ascii_ws(line);
             if trimmed.is_empty() {
@@ -215,10 +239,12 @@ impl CompiledType {
         unknown_fields: UnknownFields,
     ) -> Result<(RecordBatch, Vec<(usize, ValidationErrors)>), DataplaneError> {
         let estimated_rows = (jsonl.len() / 256).max(64);
-        let mut sink = ArrowBatchSink::new(&self.plan, estimated_rows);
+        let mut sink = ArrowBatchSink::new(&self.plan, estimated_rows)
+            .with_nested_dispatchers(self.nested_dispatchers.clone());
         let mut row_errors = Vec::new();
         let mut errors = ValidationErrors::new();
-        let mut ctx = DecodeContext::new(&self.plan, &mut sink, unknown_fields, &mut errors, true);
+        let mut ctx = DecodeContext::new(&self.plan, &mut sink, unknown_fields, &mut errors, true)
+            .with_nested_dispatchers(&self.nested_dispatchers);
         let mut row_idx = 0_usize;
         for line in jsonl.split(|&b| b == b'\n') {
             let trimmed = trim_ascii_ws(line);
@@ -324,6 +350,7 @@ pub struct AotArtifact {
     pub target_triple: String,
     pub dispatch_symbol: String,
     pub decode_row_symbol: String,
+    pub nested_dispatch_symbols: Vec<String>,
     pub clif_ir: String,
 }
 
@@ -415,6 +442,19 @@ impl DataplaneEngine {
         Ok(compiled)
     }
 
+    /// Compiles a single-pass exploded JSONL -> Apache Arrow pipeline that
+    /// splits one or more array fields on `parent_plan` into normalized child
+    /// Arrow `RecordBatch`es, each backed by its own Cranelift JIT kernel.
+    #[cfg(feature = "arrow")]
+    pub fn compile_exploded_pipeline(
+        &self,
+        parent_plan: TypePlan,
+        child_specs: &[ChildTableSpec],
+    ) -> Result<CompiledExplodedPipeline, DataplaneError> {
+        let parent = self.compile_type_plan(parent_plan)?;
+        CompiledExplodedPipeline::build(self, parent, child_specs)
+    }
+
     /// Emits a linkable ahead-of-time native object file (`.o`, ELF/Mach-O/COFF)
     /// for `plan` using `cranelift-object`.
     ///
@@ -441,6 +481,11 @@ impl DataplaneEngine {
             .map_err(|e| DataplaneError::Codegen(format!("ObjectBuilder::new: {e}")))?;
         let mut module = ObjectModule::new(builder);
         let emitted = emit_type_module(&mut module, plan, &self.opts)?;
+        let nested_dispatch_symbols = emitted
+            .nested_dispatchers
+            .into_iter()
+            .map(|(_, _, sym)| sym)
+            .collect();
         let product = module.finish();
         let object_bytes = product
             .emit()
@@ -450,6 +495,7 @@ impl DataplaneEngine {
             target_triple: triple_str,
             dispatch_symbol: emitted.dispatch_symbol,
             decode_row_symbol: emitted.decode_row_symbol,
+            nested_dispatch_symbols,
             clif_ir: emitted.clif_ir,
         })
     }

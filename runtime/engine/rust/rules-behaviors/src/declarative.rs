@@ -190,6 +190,8 @@ pub struct DeclarativeConfig {
     moves: BTreeMap<Option<String>, Moved>,
     /// What each field a condition or an operand names reads.
     members: BTreeMap<String, Member>,
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Arc<crate::declarative_jit::CompiledRulesCache>,
 }
 
 impl DeclarativeConfig {
@@ -207,9 +209,16 @@ struct Moved {
 
 /// What a field a rule names reads, and the IR type it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Member {
+pub(crate) struct Member {
     read: Read,
     type_name: String,
+}
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+impl Member {
+    pub(crate) fn type_name(&self) -> &str {
+        &self.type_name
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,9 +256,9 @@ enum Given {
 }
 
 #[derive(Clone, Debug)]
-struct Guard {
+pub(crate) struct Guard {
     on: Vec<String>,
-    require: Condition,
+    pub(crate) require: Condition,
     veto: String,
     message: Option<String>,
 }
@@ -268,8 +277,8 @@ enum Returned {
 }
 
 #[derive(Clone, Debug)]
-struct Reaction {
-    when: Condition,
+pub(crate) struct Reaction {
+    pub(crate) when: Condition,
     then: Vec<Effect>,
 }
 
@@ -325,7 +334,7 @@ enum Effect {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Operand {
+pub(crate) enum Operand {
     Literal(Value),
     Param(String),
     Config(String),
@@ -338,14 +347,14 @@ enum Operand {
 /// A condition in the ORM's filter grammar: each field's tests, ANDed,
 /// then each of `allOf`, then one of `anyOf`.
 #[derive(Clone, Debug, Default)]
-struct Condition {
-    tests: Vec<(String, Vec<Test>)>,
-    all_of: Vec<Condition>,
-    any_of: Vec<Condition>,
+pub(crate) struct Condition {
+    pub(crate) tests: Vec<(String, Vec<Test>)>,
+    pub(crate) all_of: Vec<Condition>,
+    pub(crate) any_of: Vec<Condition>,
 }
 
 #[derive(Clone, Debug)]
-enum Test {
+pub(crate) enum Test {
     Compare(Op, Operand),
     Between(Operand, Operand),
     In(Vec<Operand>, bool),
@@ -355,7 +364,7 @@ enum Test {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
+pub(crate) enum Op {
     Eq,
     Ne,
     Gt,
@@ -731,7 +740,7 @@ impl Given {
 
 // config_member reads a member of a use's config: a JSON pointer when it
 // starts with `/`, else the member of that name.
-fn config_member<'c>(config: &'c Value, member: &str) -> Option<&'c Value> {
+pub(crate) fn config_member<'c>(config: &'c Value, member: &str) -> Option<&'c Value> {
     if member.starts_with('/') {
         config.pointer(member)
     } else {
@@ -1199,7 +1208,7 @@ impl Operand {
 }
 
 impl Condition {
-    fn parse(raw: &Value, at: &str) -> Result<Condition, String> {
+    pub(crate) fn parse(raw: &Value, at: &str) -> Result<Condition, String> {
         let Some(members) = raw.as_object() else {
             return Err(format!(
                 "{at} is a condition: an object of fields and their tests, with anyOf and allOf"
@@ -1348,7 +1357,7 @@ impl Test {
 /// What an operand and a condition read: the use's config, an operation's
 /// parameters, the caller's subject, the command's time, and the row's
 /// fields.
-struct Env<'e> {
+pub(crate) struct Env<'e> {
     config: &'e Value,
     params: Option<&'e Value>,
     caller: Option<&'e str>,
@@ -1356,7 +1365,44 @@ struct Env<'e> {
     row: &'e dyn Fn(&str) -> Option<Value>,
 }
 
-impl Env<'_> {
+impl<'e> Env<'e> {
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32"), test))]
+    pub(crate) fn new(
+        config: &'e Value,
+        params: Option<&'e Value>,
+        caller: Option<&'e str>,
+        now: Option<i64>,
+        row: &'e dyn Fn(&str) -> Option<Value>,
+    ) -> Self {
+        Self {
+            config,
+            params,
+            caller,
+            now,
+            row,
+        }
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn row_value(&self, name: &str) -> Option<Value> {
+        (self.row)(name)
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn param_value(&self, name: &str) -> Option<Value> {
+        self.params.and_then(|params| params.get(name)).cloned()
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn caller_subject(&self) -> &str {
+        self.caller.unwrap_or_default()
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn now_value(&self) -> Option<i64> {
+        self.now
+    }
+
     fn value(&self, operand: &Operand) -> Option<Value> {
         match operand {
             Operand::Literal(value) => Some(value.clone()).filter(|value| !value.is_null()),
@@ -1381,7 +1427,7 @@ impl Env<'_> {
 
     // holds says whether a condition holds, each field it tests read by
     // `subject` with its IR type, which a comparison with the caller reads.
-    fn holds(
+    pub(crate) fn holds(
         &self,
         condition: &Condition,
         subject: &dyn Fn(&str) -> (Option<Value>, String),
@@ -1475,7 +1521,7 @@ impl Env<'_> {
 
 // subject_type is the type a subject comparison reads a field as: its own
 // when it holds a subject, else text.
-fn subject_type(type_name: &str) -> &str {
+pub(crate) fn subject_type(type_name: &str) -> &str {
     if holds_subject(type_name) {
         type_name
     } else {
@@ -1526,7 +1572,7 @@ fn order(a: &Value, b: &Value) -> Option<Ordering> {
 
 // number_of reads a number, or a string that holds a decimal one, as an
 // adapter may read a BIGINT.
-fn number_of(value: &Value) -> Option<f64> {
+pub(crate) fn number_of(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number
             .as_f64()
@@ -1673,6 +1719,8 @@ impl Behavior for Declarative {
             states,
             moves,
             members,
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: Arc::new(crate::declarative_jit::CompiledRulesCache::new()),
         })
     }
 
@@ -1815,7 +1863,7 @@ impl Behavior for Declarative {
                 return Ok(Some(veto));
             }
         }
-        for guard in &self.rules.guards {
+        for (guard_idx, guard) in self.rules.guards.iter().enumerate() {
             if !guard.guards(view.use_id(), request) {
                 continue;
             }
@@ -1846,7 +1894,21 @@ impl Behavior for Declarative {
                 row: &read,
             };
             let subject = |name: &str| (read(name), member_type(config, name));
-            if env.holds(&guard.require, &subject) {
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let holds = config.jit.eval_guard(
+                guard_idx,
+                &self.rules.guards,
+                &config.raw,
+                &config.members,
+                &env,
+                &subject,
+            );
+            #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+            let holds = {
+                let _ = guard_idx;
+                env.holds(&guard.require, &subject)
+            };
+            if holds {
                 continue;
             }
             let action = request.action();
@@ -1915,7 +1977,7 @@ impl Behavior for Declarative {
         // when: the image after it meets it and the one before it does not.
         // It acts on the row as it is now, and not at all once the row has
         // moved on from meeting it.
-        let met = |image: Option<&RowImage>, when: &Condition| {
+        let met = |image: Option<&RowImage>, reaction_idx: usize, when: &Condition| {
             let Some(image) = image else {
                 return false;
             };
@@ -1927,11 +1989,28 @@ impl Behavior for Declarative {
                 now: Some(cx.now()),
                 row: &read,
             };
-            env.holds(when, &|name: &str| (read(name), member_type(config, name)))
+            let subject = |name: &str| (read(name), member_type(config, name));
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            {
+                let _ = when;
+                config.jit.eval_reaction(
+                    reaction_idx,
+                    &self.rules.reactions,
+                    &config.raw,
+                    &config.members,
+                    &env,
+                    &subject,
+                )
+            }
+            #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+            {
+                let _ = reaction_idx;
+                env.holds(when, &subject)
+            }
         };
-        for reaction in &self.rules.reactions {
-            if !met(change.after.as_ref(), &reaction.when)
-                || met(change.before.as_ref(), &reaction.when)
+        for (reaction_idx, reaction) in self.rules.reactions.iter().enumerate() {
+            if !met(change.after.as_ref(), reaction_idx, &reaction.when)
+                || met(change.before.as_ref(), reaction_idx, &reaction.when)
             {
                 continue;
             }
@@ -1943,9 +2022,18 @@ impl Behavior for Declarative {
                 now: Some(cx.now()),
                 row: &now_read,
             };
-            let holds_now = env.holds(&reaction.when, &|name: &str| {
-                (now_read(name), member_type(config, name))
-            });
+            let now_subject = |name: &str| (now_read(name), member_type(config, name));
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            let holds_now = config.jit.eval_reaction(
+                reaction_idx,
+                &self.rules.reactions,
+                &config.raw,
+                &config.members,
+                &env,
+                &now_subject,
+            );
+            #[cfg(not(all(feature = "jit", not(target_arch = "wasm32"))))]
+            let holds_now = env.holds(&reaction.when, &now_subject);
             if !holds_now {
                 continue;
             }

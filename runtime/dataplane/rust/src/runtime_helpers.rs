@@ -6,6 +6,7 @@
 //! kernels stay tight, branch-minimal, and register-resident while guaranteeing
 //! zero-DOM streaming execution.
 
+use std::collections::HashMap;
 use std::slice;
 
 use cranelift_jit::JITBuilder;
@@ -14,13 +15,22 @@ use superschematic_schema_runtime::{
 };
 
 use crate::filter::{BoundFilterPlan, FilterRowView, StrOp};
-use crate::plan::{FieldValueKind, ScalarKind, TemporalFormat, TypePlan, ValueConstraints};
+use crate::plan::{
+    FieldValueKind, ScalarKind, SchemaHash, TemporalFormat, TypePlan, ValueConstraints,
+};
 use crate::scalars::{
     epoch_to_micros, parse_iso8601_micros, parse_iso_date_days, validate_string_scalar,
 };
 use crate::scanner::{
     decode_string_span, parse_f64_bytes, parse_integer_bytes, JsonCursor, JsonKind, ScanError,
 };
+
+/// Native Cranelift field-key dispatcher signature (`(key_ptr, key_len) -> field_idx | -1`).
+pub type DispatchFn = unsafe extern "C" fn(*const u8, usize) -> i32;
+
+/// Content-addressed map of compiled Cranelift field dispatchers for nested
+/// object types inside a [`TypePlan`].
+pub type NestedDispatcherMap = HashMap<SchemaHash, DispatchFn>;
 
 /// Sink receiving decoded column values emitted by a Cranelift row kernel.
 pub trait RowSink {
@@ -63,6 +73,7 @@ pub struct DecodeContext<'a> {
     pub unknown_fields: UnknownFields,
     pub errors: &'a mut ValidationErrors,
     pub validate: bool,
+    pub nested_dispatchers: Option<&'a NestedDispatcherMap>,
     pub key_scratch: Vec<u8>,
     pub val_scratch: Vec<u8>,
     pub scan_error: Option<ScanError>,
@@ -83,11 +94,17 @@ impl<'a> DecodeContext<'a> {
             unknown_fields,
             errors,
             validate,
+            nested_dispatchers: None,
             key_scratch: Vec::with_capacity(64),
             val_scratch: Vec::with_capacity(256),
             scan_error: None,
             sink_error: None,
         }
+    }
+
+    pub fn with_nested_dispatchers(mut self, map: &'a NestedDispatcherMap) -> Self {
+        self.nested_dispatchers = Some(map);
+        self
     }
 }
 
@@ -132,7 +149,10 @@ pub fn register_runtime_symbols(builder: &mut JITBuilder) {
     builder.symbol("ss_rt_row_get_i64", ss_rt_row_get_i64 as *const u8);
     builder.symbol("ss_rt_row_get_f64", ss_rt_row_get_f64 as *const u8);
     builder.symbol("ss_rt_row_get_bool", ss_rt_row_get_bool as *const u8);
+    builder.symbol("ss_rt_row_get_u128", ss_rt_row_get_u128 as *const u8);
     builder.symbol("ss_rt_row_cmp_str", ss_rt_row_cmp_str as *const u8);
+    builder.symbol("ss_rt_row_in_str", ss_rt_row_in_str as *const u8);
+    builder.symbol("ss_rt_row_cmp_col_str", ss_rt_row_cmp_col_str as *const u8);
 }
 
 #[inline]
@@ -622,6 +642,7 @@ pub unsafe extern "C" fn ss_rt_handle_field(
         ctx.sink,
         ctx.errors,
         &mut ctx.val_scratch,
+        ctx.nested_dispatchers,
     );
     *pos_inout = cur.pos();
     match res {
@@ -660,6 +681,7 @@ fn handle_field_value(
     sink: &mut dyn RowSink,
     errors: &mut ValidationErrors,
     scratch: &mut Vec<u8>,
+    nested_dispatchers: Option<&NestedDispatcherMap>,
 ) -> Result<bool, FieldHandleErr> {
     if matches!(kind, FieldValueKind::RequiredNull) {
         if cur.peek_kind() == JsonKind::Null {
@@ -726,7 +748,7 @@ fn handle_field_value(
             let raw_obj = cur.skip_value()?;
             if validate {
                 let mut nested_errs = ValidationErrors::new();
-                validate_nested_object(sub_plan, raw_obj, &mut nested_errs)?;
+                validate_nested_object(sub_plan, raw_obj, &mut nested_errs, nested_dispatchers)?;
                 if !nested_errs.is_empty() {
                     if strict_parent {
                         errors.add(path, "object", nested_errs.to_string());
@@ -775,6 +797,7 @@ fn handle_field_value(
                         sink,
                         errors,
                         &mut elem_scratch,
+                        nested_dispatchers,
                     )?;
                 }
                 count += 1;
@@ -839,6 +862,7 @@ fn handle_field_value(
                                 sink,
                                 errors,
                                 &mut elem_scratch,
+                                nested_dispatchers,
                             )?;
                         }
                         col_idx += 1;
@@ -891,6 +915,7 @@ fn handle_field_value(
                         sink,
                         errors,
                         &mut elem_scratch,
+                        nested_dispatchers,
                     )?;
                 }
                 count += 1;
@@ -1210,10 +1235,28 @@ fn handle_scalar_value(
     }
 }
 
+/// Looks up `key` on `plan` via its Cranelift SWAR dispatcher when compiled,
+/// falling back to `plan.field_index(key)` otherwise.
+#[inline]
+pub(crate) fn dispatch_plan_key(
+    plan: &TypePlan,
+    key: &str,
+    nested_dispatchers: Option<&NestedDispatcherMap>,
+) -> Option<usize> {
+    if let Some(&dispatch_fn) = nested_dispatchers.and_then(|m| m.get(&plan.hash)) {
+        // SAFETY: `dispatch_fn` was compiled by `emit_dispatch_fn` for `plan`
+        // inside a `JITModule` kept alive by the active `CompiledType`.
+        let idx = unsafe { dispatch_fn(key.as_bytes().as_ptr(), key.len()) };
+        return if idx >= 0 { Some(idx as usize) } else { None };
+    }
+    plan.field_index(key)
+}
+
 fn validate_nested_object(
     plan: &TypePlan,
     raw: &[u8],
     errors: &mut ValidationErrors,
+    nested_dispatchers: Option<&NestedDispatcherMap>,
 ) -> Result<(), FieldHandleErr> {
     struct NoopSink;
     impl RowSink for NoopSink {}
@@ -1227,7 +1270,7 @@ fn validate_nested_object(
     while let Some(key_span) = cur.next_object_key(first)? {
         first = false;
         let key = decode_string_span(key_span, &mut key_buf)?;
-        if let Some(idx) = plan.field_index(key) {
+        if let Some(idx) = dispatch_plan_key(plan, key, nested_dispatchers) {
             let field = &plan.fields[idx];
             let present = handle_field_value(
                 &mut cur,
@@ -1240,6 +1283,7 @@ fn validate_nested_object(
                 &mut noop,
                 errors,
                 &mut val_buf,
+                nested_dispatchers,
             )?;
             if present {
                 seen[idx / 64] |= 1_u64 << (idx % 64);
@@ -1535,7 +1579,110 @@ pub unsafe extern "C" fn ss_rt_row_get_bool(
     }
 }
 
-/// Evaluates string filter comparisons (`op`: 1 = Eq, 2 = Ne, 3 = ContainsIgnoreCase).
+/// Reads a 128-bit UUID column value into `(*out_hi, *out_lo)` (big-endian halves),
+/// returning `1` if present or `0` if null / not a UUID.
+///
+/// # Safety
+/// Called only by Cranelift-compiled filter kernels with valid `ctx_ptr`,
+/// `out_hi`, and `out_lo`.
+#[no_mangle]
+pub unsafe extern "C" fn ss_rt_row_get_u128(
+    ctx_ptr: *const FilterContext<'_>,
+    col: i32,
+    out_hi: *mut u64,
+    out_lo: *mut u64,
+) -> i32 {
+    let ctx = &*ctx_ptr;
+    match ctx.row.get_uuid(col as usize) {
+        Some(v) => {
+            *out_hi = (v >> 64) as u64;
+            *out_lo = v as u64;
+            1
+        }
+        None => 0,
+    }
+}
+
+#[inline]
+fn str_eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IlikePiece {
+    Any,
+    One,
+    Char(char),
+}
+
+/// Postgres-compatible `ILIKE` matcher (`%` any run, `_` any single char,
+/// `\` escapes the next character, Unicode case-folded).
+pub(crate) fn ilike_matches(text: &str, pattern: &str) -> bool {
+    let text_chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let mut pieces: Vec<IlikePiece> = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => pieces.push(IlikePiece::Any),
+            '_' => pieces.push(IlikePiece::One),
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    pieces.extend(next.to_lowercase().map(IlikePiece::Char));
+                }
+            }
+            c => pieces.extend(c.to_lowercase().map(IlikePiece::Char)),
+        }
+    }
+    let (mut t, mut p) = (0_usize, 0_usize);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text_chars.len() {
+        match pieces.get(p) {
+            Some(IlikePiece::Any) => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(IlikePiece::One) => {
+                t += 1;
+                p += 1;
+            }
+            Some(IlikePiece::Char(c)) if *c == text_chars[t] => {
+                t += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((at, from)) => {
+                    p = at + 1;
+                    t = from + 1;
+                    star = Some((at, from + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pieces[p..].iter().all(|piece| *piece == IlikePiece::Any)
+}
+
+#[inline]
+fn eval_str_op(val: &str, op: StrOp, rhs: &str) -> bool {
+    match op {
+        StrOp::Eq => val == rhs,
+        StrOp::Ne => val != rhs,
+        StrOp::ContainsIgnoreCase => val.to_lowercase().contains(&rhs.to_lowercase()),
+        StrOp::EqIgnoreCase => str_eq_ignore_case(val, rhs),
+        StrOp::NeIgnoreCase => !str_eq_ignore_case(val, rhs),
+        StrOp::Gt => val > rhs,
+        StrOp::Gte => val >= rhs,
+        StrOp::Lt => val < rhs,
+        StrOp::Lte => val <= rhs,
+        StrOp::Ilike => ilike_matches(val, rhs),
+    }
+}
+
+/// Evaluates string filter comparisons against an interned literal.
 ///
 /// # Safety
 /// Called only by Cranelift-compiled filter kernels with a valid `ctx_ptr` and
@@ -1548,22 +1695,70 @@ pub unsafe extern "C" fn ss_rt_row_cmp_str(
     literal_idx: i32,
 ) -> i32 {
     let ctx = &*ctx_ptr;
-    let op = match op_tag {
-        1 => StrOp::Eq,
-        2 => StrOp::Ne,
-        3 => StrOp::ContainsIgnoreCase,
-        _ => return 0,
+    let Some(op) = StrOp::from_tag(op_tag) else {
+        return 0;
     };
     let needle = &ctx.plan.string_literals[literal_idx as usize];
     match ctx.row.get_str(col as usize) {
-        None => i32::from(matches!(op, StrOp::Ne)),
-        Some(val) => {
-            let matched = match op {
-                StrOp::Eq => val == needle,
-                StrOp::Ne => val != needle,
-                StrOp::ContainsIgnoreCase => val.to_lowercase().contains(&needle.to_lowercase()),
-            };
-            i32::from(matched)
+        None => i32::from(op.keeps_null()),
+        Some(val) => i32::from(eval_str_op(val, op, needle)),
+    }
+}
+
+/// Evaluates string set membership (`in` / `notIn`) against a contiguous slice
+/// of interned literals `[start_idx .. start_idx + len)`.
+///
+/// # Safety
+/// Called only by Cranelift-compiled filter kernels with valid `ctx_ptr` and
+/// in-bounds `start_idx..start_idx + len`.
+#[no_mangle]
+pub unsafe extern "C" fn ss_rt_row_in_str(
+    ctx_ptr: *const FilterContext<'_>,
+    col: i32,
+    start_idx: i32,
+    len: i32,
+    negate: i32,
+    ignore_case: i32,
+) -> i32 {
+    let ctx = &*ctx_ptr;
+    let neg = negate != 0;
+    let icase = ignore_case != 0;
+    let Some(val) = ctx.row.get_str(col as usize) else {
+        return i32::from(neg);
+    };
+    let start = start_idx as usize;
+    let end = start + (len as usize);
+    let found = ctx.plan.string_literals[start..end].iter().any(|cand| {
+        if icase {
+            str_eq_ignore_case(val, cand)
+        } else {
+            val == cand
         }
+    });
+    i32::from(found != neg)
+}
+
+/// Evaluates column-to-column string comparisons (`Ne` / `NeIgnoreCase` use
+/// `IS DISTINCT FROM` null semantics).
+///
+/// # Safety
+/// Called only by Cranelift-compiled filter kernels with a valid `ctx_ptr`.
+#[no_mangle]
+pub unsafe extern "C" fn ss_rt_row_cmp_col_str(
+    ctx_ptr: *const FilterContext<'_>,
+    lhs_col: i32,
+    op_tag: i32,
+    rhs_col: i32,
+) -> i32 {
+    let ctx = &*ctx_ptr;
+    let Some(op) = StrOp::from_tag(op_tag) else {
+        return 0;
+    };
+    let lhs = ctx.row.get_str(lhs_col as usize);
+    let rhs = ctx.row.get_str(rhs_col as usize);
+    match (lhs, rhs) {
+        (Some(a), Some(b)) => i32::from(eval_str_op(a, op, b)),
+        (None, None) => 0,
+        (Some(_), None) | (None, Some(_)) => i32::from(op.keeps_null()),
     }
 }

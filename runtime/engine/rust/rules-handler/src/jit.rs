@@ -24,7 +24,7 @@ use crate::document::{Field, Kind, Model};
 use crate::filter::{Cond, Place};
 use crate::store::StoredRow;
 use crate::validate::{self, Mode, Patched};
-use crate::values::instant_of;
+use crate::values::{instant_of, uuid_of};
 
 /// One column bound into a [`CompiledFilterKernel`].
 #[derive(Clone, Debug, PartialEq)]
@@ -289,6 +289,11 @@ impl FilterRowView for StoredRowView<'_> {
             _ => self.value(col)?.as_str(),
         }
     }
+
+    #[inline]
+    fn get_uuid(&self, col: usize) -> Option<u128> {
+        self.get_str(col).and_then(uuid_of)
+    }
 }
 
 /// Thread-safe Cranelift JIT cache shared across requests on a [`crate::Handler`]
@@ -372,8 +377,7 @@ impl JitCache {
 
     /// Lowers and compiles `conds` into a native Cranelift filter kernel,
     /// returning `None` when the filter uses features handled by the
-    /// interpreter fallback (`Cond::Through`, `Kind::Uuid`, `Kind::Json`,
-    /// wildcard `ilike`, or ordered `Kind::Date` ranges).
+    /// interpreter fallback (`Cond::Through`, `Kind::Json`, or `Kind::Object`).
     pub fn compile_filter(
         &self,
         model: &Model,
@@ -632,13 +636,20 @@ fn lower_compare(
         }
         Kind::Text | Kind::Enum(_) | Kind::Date => {
             let text = value.as_str()?;
-            let str_op = match op {
-                "eq" => StrOp::Eq,
-                "ne" => StrOp::Ne,
-                "ilike"
-                    if matches!(kind, Kind::Text) && !text.contains('%') && !text.contains('_') =>
-                {
-                    StrOp::ContainsIgnoreCase
+            let (str_op, needle) = match op {
+                "eq" => (StrOp::Eq, text.to_owned()),
+                "ne" => (StrOp::Ne, text.to_owned()),
+                "gt" => (StrOp::Gt, text.to_owned()),
+                "gte" => (StrOp::Gte, text.to_owned()),
+                "lt" => (StrOp::Lt, text.to_owned()),
+                "lte" => (StrOp::Lte, text.to_owned()),
+                "ilike" if matches!(kind, Kind::Text) => {
+                    if !text.contains('%') && !text.contains('_') && !text.contains('\\') {
+                        (StrOp::ContainsIgnoreCase, text.to_owned())
+                    } else {
+                        // `filter.rs` wraps `ilike` patterns as `%{pattern}%`.
+                        (StrOp::Ilike, format!("%{text}%"))
+                    }
                 }
                 _ => return None,
             };
@@ -646,10 +657,20 @@ fn lower_compare(
             Some(FilterExpr::CmpStr {
                 field,
                 op: str_op,
-                value: text.to_owned(),
+                value: needle,
             })
         }
-        Kind::Uuid | Kind::Json | Kind::Object(_) => None,
+        Kind::Uuid => {
+            let cmp = parse_cmp_op(op)?;
+            let target = value.as_str().and_then(uuid_of)?;
+            let field = intern_column(columns, place, kind);
+            Some(FilterExpr::CmpUuid {
+                field,
+                op: cmp,
+                value: target,
+            })
+        }
+        Kind::Json | Kind::Object(_) => None,
     }
 }
 
@@ -721,24 +742,31 @@ fn lower_among(
             })
         }
         Kind::Text | Kind::Enum(_) | Kind::Date => {
-            let strs: Option<Vec<&str>> = values.iter().map(Value::as_str).collect();
-            let field = intern_column(columns, place, kind);
-            let op = if negate { StrOp::Ne } else { StrOp::Eq };
-            let items: Vec<FilterExpr> = strs?
-                .into_iter()
-                .map(|s| FilterExpr::CmpStr {
-                    field: field.clone(),
-                    op,
-                    value: s.to_owned(),
-                })
+            let strs: Option<Vec<String>> = values
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
                 .collect();
-            Some(if negate {
-                FilterExpr::AllOf(items)
-            } else {
-                FilterExpr::AnyOf(items)
+            let field = intern_column(columns, place, kind);
+            Some(FilterExpr::InStr {
+                field,
+                values: strs?,
+                negate,
+                ignore_case: false,
             })
         }
-        Kind::Uuid | Kind::Json | Kind::Object(_) => None,
+        Kind::Uuid => {
+            let uuids: Option<Vec<u128>> = values
+                .iter()
+                .map(|v| v.as_str().and_then(uuid_of))
+                .collect();
+            let field = intern_column(columns, place, kind);
+            Some(FilterExpr::InUuid {
+                field,
+                values: uuids?,
+                negate,
+            })
+        }
+        Kind::Json | Kind::Object(_) => None,
     }
 }
 
@@ -797,6 +825,8 @@ mod tests {
                     {"name": "score", "typeRef": {"name": "number"}},
                     {"name": "vip", "typeRef": {"name": "boolean"}},
                     {"name": "createdAt", "typeRef": {"name": "Temporal.DateTime"}},
+                    {"name": "shipDate", "typeRef": {"name": "Temporal.Date"}},
+                    {"name": "ownerId", "typeRef": {"name": "Identity.UUID"}},
                     {"name": "tier", "typeRef": {"name": "string"}, "default": "standard"}
                 ]
             }),
@@ -840,13 +870,24 @@ mod tests {
         let model = sample_model();
         let models = BTreeMap::from([(model.name.clone(), model.clone())]);
         let cache = JitCache::new();
+        let u1_hyph = "0190f0e2-7b1c-7d4e-8f00-000000000001";
+        let u1_b62 = crate::values::base62(uuid_of(u1_hyph).unwrap());
+        let u2_hyph = "0190f0e2-7b1c-7d4e-8f00-000000000002";
         let rows = vec![
             StoredRow {
                 id: "o1".into(),
-                data: json!({"title": "Green Tea", "amount": 100, "score": 9.5, "vip": true, "createdAt": "2026-01-10T00:00:00.000Z"})
-                    .as_object()
-                    .cloned()
-                    .unwrap(),
+                data: json!({
+                    "title": "Green Tea 100%",
+                    "amount": 100,
+                    "score": 9.5,
+                    "vip": true,
+                    "createdAt": "2026-01-10T00:00:00.000Z",
+                    "shipDate": "2026-01-15",
+                    "ownerId": u1_b62
+                })
+                .as_object()
+                .cloned()
+                .unwrap(),
                 owned: BTreeMap::from([(
                     "status".into(),
                     json!({"status": "paid"}).as_object().cloned().unwrap(),
@@ -855,10 +896,18 @@ mod tests {
             },
             StoredRow {
                 id: "o2".into(),
-                data: json!({"title": "Black Coffee", "amount": 25, "score": 3.0, "vip": false, "createdAt": "2026-03-15T12:00:00.000Z"})
-                    .as_object()
-                    .cloned()
-                    .unwrap(),
+                data: json!({
+                    "title": "Black Coffee",
+                    "amount": 25,
+                    "score": 3.0,
+                    "vip": false,
+                    "createdAt": "2026-03-15T12:00:00.000Z",
+                    "shipDate": "2026-06-01",
+                    "ownerId": u2_hyph.to_uppercase()
+                })
+                .as_object()
+                .cloned()
+                .unwrap(),
                 owned: BTreeMap::from([(
                     "status".into(),
                     json!({"status": "draft"}).as_object().cloned().unwrap(),
@@ -867,7 +916,10 @@ mod tests {
             },
             StoredRow {
                 id: "o3".into(),
-                data: json!({"title": "Oolong"}).as_object().cloned().unwrap(),
+                data: json!({"title": "ÉCOLE Oolong", "shipDate": "2026-12-20"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
                 owned: BTreeMap::new(),
                 version: 1,
             },
@@ -885,8 +937,23 @@ mod tests {
             json!({"amount": {"isNull": true}}),
             json!({"amount": {"isNull": false}}),
             json!({"title": {"ilike": "tea"}}),
+            json!({"title": {"ilike": "g_een%100\\%"}}),
+            json!({"title": {"ilike": "école%"}}),
+            json!({"title": {"in": ["Black Coffee", "ÉCOLE Oolong"]}}),
+            json!({"title": {"notIn": ["Black Coffee"]}}),
             json!({"status": {"eq": "paid"}}),
+            json!({"status": {"in": ["paid", "shipped"]}}),
+            json!({"status": {"notIn": ["draft"]}}),
             json!({"createdAt": {"gte": "2026-02-01T00:00:00Z"}}),
+            json!({"shipDate": {"between": ["2026-02-01", "2026-12-01"]}}),
+            json!({"shipDate": {"gt": "2026-06-01"}}),
+            json!({"shipDate": {"lte": "2026-06-01"}}),
+            json!({"shipDate": {"in": ["2026-01-15", "2026-12-20"]}}),
+            json!({"ownerId": {"eq": u1_hyph}}),
+            json!({"ownerId": {"ne": u1_hyph}}),
+            json!({"ownerId": {"isNull": true}}),
+            json!({"ownerId": {"in": [u1_hyph, u2_hyph]}}),
+            json!({"ownerId": {"notIn": [u1_hyph]}}),
             json!({"anyOf": [{"amount": {"gte": 100}}, {"vip": {"eq": false}}]}),
             json!({"allOf": [{"amount": {"gt": 10}}, {"title": {"ne": "Black Coffee"}}]}),
         ];

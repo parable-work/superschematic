@@ -13,9 +13,10 @@ publish.workspace = true
 # the development layout and applies the units it returns.
 [features]
 default = []
-# Opt-in Cranelift JIT acceleration for dynamic schema validation and list
-# filter evaluation on native hosts (excluded automatically on wasm32).
-jit = ["dep:superschematic-dataplane-jit"]
+# Opt-in Cranelift JIT acceleration for dynamic schema validation, list
+# filter evaluation, and declarative behavior guards on native hosts
+# (excluded automatically on wasm32).
+jit = ["dep:superschematic-dataplane-jit", "superschematic-rules-behaviors/jit"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }

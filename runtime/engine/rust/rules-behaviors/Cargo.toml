@@ -10,6 +10,12 @@ publish.workspace = true
 
 # Like the core, nothing here does I/O (D103), so the crate builds for
 # wasm32-unknown-unknown, and nothing reads a clock: a time is the command's.
+[features]
+default = []
+# Opt-in Cranelift JIT acceleration for declarative behavior guards and
+# reaction conditions on native hosts (excluded automatically on wasm32).
+jit = ["dep:superschematic-dataplane-jit"]
+
 [dependencies]
 # Schedules' cron lines and time zones (D104): the IANA database bundled into
 # the binary (tzdb-bundle-always) and no other, neither the host's zone files
@@ -29,6 +35,9 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.11.1"
 superschematic-rules = { path = "../rules" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+superschematic-dataplane-jit = { path = "../../../dataplane/rust", default-features = false, optional = true }
 
 [dev-dependencies]
 # Finance.Currency's ISO 4217 table, which the commerce behaviors' copy

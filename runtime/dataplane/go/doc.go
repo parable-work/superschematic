@@ -1,0 +1,38 @@
+// Package dataplane is the Go CGO binding for the Cranelift-powered
+// superschematic data-plane JIT runtime (runtime/dataplane/rust).
+//
+// Enable live native linking by staging the Rust static archive with
+// `scripts/dataplane-archive.sh` and building/testing with `-tags dataplane_cgo`.
+// Without the `dataplane_cgo` build tag, NewEngine returns ErrNotBuilt so pure
+// Go builds in environments without the Rust archive remain unaffected.
+package dataplane
+
+import "errors"
+
+// ErrNotBuilt is returned when this package is built without `-tags dataplane_cgo`.
+var ErrNotBuilt = errors.New("dataplane: built without dataplane_cgo tag; stage archive via scripts/dataplane-archive.sh and pass -tags dataplane_cgo")
+
+// ValidationIssue is a single constraint violation reported by the Cranelift
+// zero-DOM validator.
+type ValidationIssue struct {
+	Validator string `json:"validator"`
+	Message   string `json:"message"`
+}
+
+// ValidationErrors maps dotted field paths (e.g. "actor.email", "items[0].qty")
+// to their reported constraint violations.
+type ValidationErrors map[string][]ValidationIssue
+
+// BatchErrorEntry holds the validation errors for one invalid JSONL row.
+type BatchErrorEntry struct {
+	Row    int              `json:"row"`
+	Errors ValidationErrors `json:"errors"`
+}
+
+// BatchSummary summarizes a single-crossing JSONL batch validation run.
+type BatchSummary struct {
+	TotalRows   int               `json:"totalRows"`
+	ValidRows   int               `json:"validRows"`
+	InvalidRows int               `json:"invalidRows"`
+	Errors      []BatchErrorEntry `json:"errors"`
+}

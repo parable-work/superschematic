@@ -2,7 +2,7 @@
 //! (`cranelift-jit`) and ahead-of-time native object (`cranelift-object`)
 //! backends via the generic `cranelift_module::Module` trait.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -16,8 +16,8 @@ use cranelift_codegen::{verify_function, Context};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{FuncId, Linkage, Module};
 
-use crate::filter::{BoundFilterNode, BoundFilterPlan, CmpOp, StrOp};
-use crate::plan::TypePlan;
+use crate::filter::{BoundFilterNode, BoundFilterPlan, CmpOp};
+use crate::plan::{FieldValueKind, SchemaHash, TypePlan};
 use crate::DataplaneError;
 
 /// Options controlling Cranelift code generation.
@@ -96,6 +96,9 @@ pub struct EmittedTypeFunctions {
     pub decode_row_id: FuncId,
     pub dispatch_symbol: String,
     pub decode_row_symbol: String,
+    /// Native word-comparing dispatchers compiled for every nested object
+    /// [`TypePlan`] reachable through `Object`, `List`, `Grid`, or `Map` fields.
+    pub nested_dispatchers: Vec<(SchemaHash, FuncId, String)>,
     pub clif_ir: String,
 }
 
@@ -168,13 +171,71 @@ pub fn emit_type_module<M: Module>(
         &mut clif_ir,
     )?;
 
+    // 3. Emit native word-comparing dispatchers for every nested object type
+    // reachable from `plan` so nested struct validation and Arrow struct
+    // decoding run through Cranelift SWAR dispatch instead of string scans.
+    let mut nested_plans = Vec::new();
+    let mut seen_hashes = HashSet::new();
+    seen_hashes.insert(plan.hash);
+    collect_nested_plans(plan, &mut nested_plans, &mut seen_hashes);
+
+    let mut nested_dispatchers = Vec::with_capacity(nested_plans.len());
+    for sub in nested_plans {
+        let sub_suffix = sanitize_symbol(&sub.name);
+        let sub_hash = &sub.hash.to_hex()[..8];
+        let sub_symbol = format!("ss_dispatch_{sub_suffix}_{sub_hash}");
+        let sub_id = emit_dispatch_fn(
+            module,
+            &mut ctx,
+            &mut fb_ctx,
+            &sub_symbol,
+            sub,
+            frontend_cfg,
+            ptr_ty,
+            endianness,
+            opts,
+            &mut clif_ir,
+        )?;
+        nested_dispatchers.push((sub.hash, sub_id, sub_symbol));
+    }
+
     Ok(EmittedTypeFunctions {
         dispatch_id,
         decode_row_id,
         dispatch_symbol,
         decode_row_symbol,
+        nested_dispatchers,
         clif_ir,
     })
+}
+
+fn collect_nested_plans<'a>(
+    plan: &'a TypePlan,
+    out: &mut Vec<&'a TypePlan>,
+    seen: &mut HashSet<SchemaHash>,
+) {
+    for field in &plan.fields {
+        collect_nested_kind(&field.kind, out, seen);
+    }
+}
+
+fn collect_nested_kind<'a>(
+    kind: &'a FieldValueKind,
+    out: &mut Vec<&'a TypePlan>,
+    seen: &mut HashSet<SchemaHash>,
+) {
+    match kind {
+        FieldValueKind::Object(sub) => {
+            if seen.insert(sub.hash) {
+                out.push(sub.as_ref());
+                collect_nested_plans(sub.as_ref(), out, seen);
+            }
+        }
+        FieldValueKind::List(inner) | FieldValueKind::Grid(inner) | FieldValueKind::Map(inner) => {
+            collect_nested_kind(inner, out, seen);
+        }
+        FieldValueKind::Scalar(_) | FieldValueKind::Enum { .. } | FieldValueKind::RequiredNull => {}
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -983,7 +1044,10 @@ struct FilterImports {
     get_i64: FuncRef,
     get_f64: FuncRef,
     get_bool: FuncRef,
+    get_u128: FuncRef,
     cmp_str: FuncRef,
+    in_str: FuncRef,
+    cmp_col_str: FuncRef,
 }
 
 /// Compiles a [`BoundFilterPlan`] into a native short-circuiting predicate
@@ -1037,10 +1101,38 @@ pub fn emit_filter_module<M: Module>(
             &[ptr_ty, types::I32, ptr_ty],
             &[types::I32],
         )?,
+        get_u128: declare_import(
+            module,
+            &mut ctx.func,
+            "ss_rt_row_get_u128",
+            &[ptr_ty, types::I32, ptr_ty, ptr_ty],
+            &[types::I32],
+        )?,
         cmp_str: declare_import(
             module,
             &mut ctx.func,
             "ss_rt_row_cmp_str",
+            &[ptr_ty, types::I32, types::I32, types::I32],
+            &[types::I32],
+        )?,
+        in_str: declare_import(
+            module,
+            &mut ctx.func,
+            "ss_rt_row_in_str",
+            &[
+                ptr_ty,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+                types::I32,
+            ],
+            &[types::I32],
+        )?,
+        cmp_col_str: declare_import(
+            module,
+            &mut ctx.func,
+            "ss_rt_row_cmp_col_str",
             &[ptr_ty, types::I32, types::I32, types::I32],
             &[types::I32],
         )?,
@@ -1057,16 +1149,31 @@ pub fn emit_filter_module<M: Module>(
         let ctx_ptr = b.block_params(entry)[0];
         let scratch_i64 =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let scratch_i64_rhs =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let scratch_f64 =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let scratch_f64_rhs =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let scratch_bool =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let scratch_bool_rhs =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let scratch_u128_hi =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let scratch_u128_lo =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let slots = FilterSlots {
             ptr_ty,
             ctx_ptr,
             i64_slot: scratch_i64,
+            i64_slot_rhs: scratch_i64_rhs,
             f64_slot: scratch_f64,
+            f64_slot_rhs: scratch_f64_rhs,
             bool_slot: scratch_bool,
+            bool_slot_rhs: scratch_bool_rhs,
+            u128_hi_slot: scratch_u128_hi,
+            u128_lo_slot: scratch_u128_lo,
         };
 
         let true_blk = b.create_block();
@@ -1100,10 +1207,16 @@ struct FilterSlots {
     ptr_ty: Type,
     ctx_ptr: Value,
     i64_slot: cranelift_codegen::ir::StackSlot,
+    i64_slot_rhs: cranelift_codegen::ir::StackSlot,
     f64_slot: cranelift_codegen::ir::StackSlot,
+    f64_slot_rhs: cranelift_codegen::ir::StackSlot,
     bool_slot: cranelift_codegen::ir::StackSlot,
+    bool_slot_rhs: cranelift_codegen::ir::StackSlot,
+    u128_hi_slot: cranelift_codegen::ir::StackSlot,
+    u128_lo_slot: cranelift_codegen::ir::StackSlot,
 }
 
+#[allow(clippy::cognitive_complexity)]
 fn emit_filter_branch(
     b: &mut FunctionBuilder<'_>,
     rt: &FilterImports,
@@ -1309,14 +1422,7 @@ fn emit_filter_branch(
             literal_idx,
         } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
-            let op_v = b.ins().iconst(
-                types::I32,
-                match op {
-                    StrOp::Eq => 1,
-                    StrOp::Ne => 2,
-                    StrOp::ContainsIgnoreCase => 3,
-                },
-            );
+            let op_v = b.ins().iconst(types::I32, i64::from(op.tag()));
             let lit_v = b.ins().iconst(types::I32, *literal_idx as i64);
             let call = b
                 .ins()
@@ -1324,7 +1430,370 @@ fn emit_filter_branch(
             let matched = b.inst_results(call)[0];
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
+        BoundFilterNode::InStr {
+            col,
+            literal_start,
+            literal_len,
+            negate,
+            ignore_case,
+        } => {
+            let col_v = b.ins().iconst(types::I32, *col as i64);
+            let start_v = b.ins().iconst(types::I32, *literal_start as i64);
+            let len_v = b.ins().iconst(types::I32, *literal_len as i64);
+            let neg_v = b.ins().iconst(types::I32, i64::from(*negate));
+            let icase_v = b.ins().iconst(types::I32, i64::from(*ignore_case));
+            let call = b.ins().call(
+                rt.in_str,
+                &[slots.ctx_ptr, col_v, start_v, len_v, neg_v, icase_v],
+            );
+            let matched = b.inst_results(call)[0];
+            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+        }
+        BoundFilterNode::CmpUuid { col, op, value } => {
+            emit_cmp_uuid(b, rt, slots, *col, *op, *value, true_blk, false_blk);
+        }
+        BoundFilterNode::InUuid {
+            col,
+            values,
+            negate,
+        } => {
+            emit_in_uuid(b, rt, slots, *col, values, *negate, true_blk, false_blk);
+        }
+        BoundFilterNode::CmpColI64 { lhs, op, rhs } => {
+            emit_cmp_col_i64(b, rt, slots, *lhs, *op, *rhs, true_blk, false_blk);
+        }
+        BoundFilterNode::CmpColF64 { lhs, op, rhs } => {
+            emit_cmp_col_f64(b, rt, slots, *lhs, *op, *rhs, true_blk, false_blk);
+        }
+        BoundFilterNode::CmpColBool { lhs, rhs, negate } => {
+            emit_cmp_col_bool(b, rt, slots, *lhs, *rhs, *negate, true_blk, false_blk);
+        }
+        BoundFilterNode::CmpColStr { lhs, op, rhs } => {
+            let lhs_v = b.ins().iconst(types::I32, *lhs as i64);
+            let op_v = b.ins().iconst(types::I32, i64::from(op.tag()));
+            let rhs_v = b.ins().iconst(types::I32, *rhs as i64);
+            let call = b
+                .ins()
+                .call(rt.cmp_col_str, &[slots.ctx_ptr, lhs_v, op_v, rhs_v]);
+            let matched = b.inst_results(call)[0];
+            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_uuid(
+    b: &mut FunctionBuilder<'_>,
+    rt: &FilterImports,
+    slots: &FilterSlots,
+    col: usize,
+    op: CmpOp,
+    value: u128,
+    true_blk: cranelift_codegen::ir::Block,
+    false_blk: cranelift_codegen::ir::Block,
+) {
+    let col_v = b.ins().iconst(types::I32, col as i64);
+    let hi_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_hi_slot, 0);
+    let lo_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_lo_slot, 0);
+    let call = b
+        .ins()
+        .call(rt.get_u128, &[slots.ctx_ptr, col_v, hi_addr, lo_addr]);
+    let present = b.inst_results(call)[0];
+    let cmp_blk = b.create_block();
+    let null_target = if op.keeps_null() { true_blk } else { false_blk };
+    b.ins().brif(present, cmp_blk, &[], null_target, &[]);
+    b.switch_to_block(cmp_blk);
+    b.seal_block(cmp_blk);
+
+    let hi = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.u128_hi_slot, 0);
+    let lo = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
+    let rhs_hi = b.ins().iconst(types::I64, (value >> 64) as u64 as i64);
+    let rhs_lo = b.ins().iconst(types::I64, value as u64 as i64);
+
+    match op {
+        CmpOp::Eq | CmpOp::Ne => {
+            let diff_hi = b.ins().bxor(hi, rhs_hi);
+            let diff_lo = b.ins().bxor(lo, rhs_lo);
+            let diff = b.ins().bor(diff_hi, diff_lo);
+            let cc = if op == CmpOp::Eq {
+                IntCC::Equal
+            } else {
+                IntCC::NotEqual
+            };
+            let matched = b.ins().icmp_imm_u(cc, diff, 0);
+            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+        }
+        CmpOp::Gt | CmpOp::Gte | CmpOp::Lt | CmpOp::Lte => {
+            let hi_strict_cc = match op {
+                CmpOp::Gt | CmpOp::Gte => IntCC::UnsignedGreaterThan,
+                CmpOp::Lt | CmpOp::Lte => IntCC::UnsignedLessThan,
+                _ => unreachable!(),
+            };
+            let lo_cc = match op {
+                CmpOp::Gt => IntCC::UnsignedGreaterThan,
+                CmpOp::Gte => IntCC::UnsignedGreaterThanOrEqual,
+                CmpOp::Lt => IntCC::UnsignedLessThan,
+                CmpOp::Lte => IntCC::UnsignedLessThanOrEqual,
+                _ => unreachable!(),
+            };
+            let hi_wins = b.ins().icmp(hi_strict_cc, hi, rhs_hi);
+            let hi_eq_check = b.create_block();
+            b.ins().brif(hi_wins, true_blk, &[], hi_eq_check, &[]);
+            b.switch_to_block(hi_eq_check);
+            b.seal_block(hi_eq_check);
+            let hi_eq = b.ins().icmp(IntCC::Equal, hi, rhs_hi);
+            let lo_check = b.create_block();
+            b.ins().brif(hi_eq, lo_check, &[], false_blk, &[]);
+            b.switch_to_block(lo_check);
+            b.seal_block(lo_check);
+            let lo_ok = b.ins().icmp(lo_cc, lo, rhs_lo);
+            b.ins().brif(lo_ok, true_blk, &[], false_blk, &[]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_in_uuid(
+    b: &mut FunctionBuilder<'_>,
+    rt: &FilterImports,
+    slots: &FilterSlots,
+    col: usize,
+    values: &[u128],
+    negate: bool,
+    true_blk: cranelift_codegen::ir::Block,
+    false_blk: cranelift_codegen::ir::Block,
+) {
+    let col_v = b.ins().iconst(types::I32, col as i64);
+    let hi_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_hi_slot, 0);
+    let lo_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_lo_slot, 0);
+    let call = b
+        .ins()
+        .call(rt.get_u128, &[slots.ctx_ptr, col_v, hi_addr, lo_addr]);
+    let present = b.inst_results(call)[0];
+    let cmp_blk = b.create_block();
+    let (hit_target, miss_target, null_target) = if negate {
+        (false_blk, true_blk, true_blk)
+    } else {
+        (true_blk, false_blk, false_blk)
+    };
+    b.ins().brif(present, cmp_blk, &[], null_target, &[]);
+    b.switch_to_block(cmp_blk);
+    b.seal_block(cmp_blk);
+
+    let hi = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.u128_hi_slot, 0);
+    let lo = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
+    for (idx, &target_val) in values.iter().enumerate() {
+        let t_hi = b.ins().iconst(types::I64, (target_val >> 64) as u64 as i64);
+        let t_lo = b.ins().iconst(types::I64, target_val as u64 as i64);
+        let d_hi = b.ins().bxor(hi, t_hi);
+        let d_lo = b.ins().bxor(lo, t_lo);
+        let diff = b.ins().bor(d_hi, d_lo);
+        let eq = b.ins().icmp_imm_u(IntCC::Equal, diff, 0);
+        if idx + 1 == values.len() {
+            b.ins().brif(eq, hit_target, &[], miss_target, &[]);
+        } else {
+            let next_blk = b.create_block();
+            b.ins().brif(eq, hit_target, &[], next_blk, &[]);
+            b.switch_to_block(next_blk);
+            b.seal_block(next_blk);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_col_i64(
+    b: &mut FunctionBuilder<'_>,
+    rt: &FilterImports,
+    slots: &FilterSlots,
+    lhs: usize,
+    op: CmpOp,
+    rhs: usize,
+    true_blk: cranelift_codegen::ir::Block,
+    false_blk: cranelift_codegen::ir::Block,
+) {
+    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
+    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
+    let lhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, lhs_v, lhs_addr]);
+    let lhs_present = b.inst_results(lhs_call)[0];
+
+    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
+    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot_rhs, 0);
+
+    let cmp_blk = b.create_block();
+    if op == CmpOp::Ne {
+        let rhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        let lhs_null_blk = b.create_block();
+        let lhs_some_blk = b.create_block();
+        b.ins()
+            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
+        b.switch_to_block(lhs_null_blk);
+        b.seal_block(lhs_null_blk);
+        // lhs is null: distinct iff rhs is present.
+        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
+        b.switch_to_block(lhs_some_blk);
+        b.seal_block(lhs_some_blk);
+        // lhs is present: if rhs is null -> distinct (true), else compare values.
+        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
+    } else {
+        let load_rhs_blk = b.create_block();
+        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
+        b.switch_to_block(load_rhs_blk);
+        b.seal_block(load_rhs_blk);
+        let rhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
+    }
+
+    b.switch_to_block(cmp_blk);
+    b.seal_block(cmp_blk);
+    let a = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
+    let c = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I64, slots.i64_slot_rhs, 0);
+    let cc = match op {
+        CmpOp::Eq => IntCC::Equal,
+        CmpOp::Ne => IntCC::NotEqual,
+        CmpOp::Gt => IntCC::SignedGreaterThan,
+        CmpOp::Gte => IntCC::SignedGreaterThanOrEqual,
+        CmpOp::Lt => IntCC::SignedLessThan,
+        CmpOp::Lte => IntCC::SignedLessThanOrEqual,
+    };
+    let matched = b.ins().icmp(cc, a, c);
+    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_col_f64(
+    b: &mut FunctionBuilder<'_>,
+    rt: &FilterImports,
+    slots: &FilterSlots,
+    lhs: usize,
+    op: CmpOp,
+    rhs: usize,
+    true_blk: cranelift_codegen::ir::Block,
+    false_blk: cranelift_codegen::ir::Block,
+) {
+    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
+    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
+    let lhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, lhs_v, lhs_addr]);
+    let lhs_present = b.inst_results(lhs_call)[0];
+
+    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
+    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot_rhs, 0);
+
+    let cmp_blk = b.create_block();
+    if op == CmpOp::Ne {
+        let rhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        let lhs_null_blk = b.create_block();
+        let lhs_some_blk = b.create_block();
+        b.ins()
+            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
+        b.switch_to_block(lhs_null_blk);
+        b.seal_block(lhs_null_blk);
+        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
+        b.switch_to_block(lhs_some_blk);
+        b.seal_block(lhs_some_blk);
+        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
+    } else {
+        let load_rhs_blk = b.create_block();
+        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
+        b.switch_to_block(load_rhs_blk);
+        b.seal_block(load_rhs_blk);
+        let rhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
+    }
+
+    b.switch_to_block(cmp_blk);
+    b.seal_block(cmp_blk);
+    let a = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
+    let c = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::F64, slots.f64_slot_rhs, 0);
+    let cc = match op {
+        CmpOp::Eq => FloatCC::Equal,
+        CmpOp::Ne => FloatCC::NotEqual,
+        CmpOp::Gt => FloatCC::GreaterThan,
+        CmpOp::Gte => FloatCC::GreaterThanOrEqual,
+        CmpOp::Lt => FloatCC::LessThan,
+        CmpOp::Lte => FloatCC::LessThanOrEqual,
+    };
+    let matched = b.ins().fcmp(cc, a, c);
+    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cmp_col_bool(
+    b: &mut FunctionBuilder<'_>,
+    rt: &FilterImports,
+    slots: &FilterSlots,
+    lhs: usize,
+    rhs: usize,
+    negate: bool,
+    true_blk: cranelift_codegen::ir::Block,
+    false_blk: cranelift_codegen::ir::Block,
+) {
+    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
+    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot, 0);
+    let lhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, lhs_v, lhs_addr]);
+    let lhs_present = b.inst_results(lhs_call)[0];
+
+    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
+    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot_rhs, 0);
+
+    let cmp_blk = b.create_block();
+    if negate {
+        let rhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        let lhs_null_blk = b.create_block();
+        let lhs_some_blk = b.create_block();
+        b.ins()
+            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
+        b.switch_to_block(lhs_null_blk);
+        b.seal_block(lhs_null_blk);
+        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
+        b.switch_to_block(lhs_some_blk);
+        b.seal_block(lhs_some_blk);
+        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
+    } else {
+        let load_rhs_blk = b.create_block();
+        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
+        b.switch_to_block(load_rhs_blk);
+        b.seal_block(load_rhs_blk);
+        let rhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, rhs_v, rhs_addr]);
+        let rhs_present = b.inst_results(rhs_call)[0];
+        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
+    }
+
+    b.switch_to_block(cmp_blk);
+    b.seal_block(cmp_blk);
+    let a = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I8, slots.bool_slot, 0);
+    let c = b
+        .ins()
+        .stack_load(slots.ptr_ty, types::I8, slots.bool_slot_rhs, 0);
+    let cc = if negate {
+        IntCC::NotEqual
+    } else {
+        IntCC::Equal
+    };
+    let matched = b.ins().icmp(cc, a, c);
+    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
 }
 
 fn finalize_function<M: Module>(

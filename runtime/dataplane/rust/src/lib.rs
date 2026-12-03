@@ -18,6 +18,8 @@
 pub mod arrow_sink;
 pub mod codegen;
 pub mod engine;
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod filter;
 pub mod plan;
 pub mod runtime_helpers;
@@ -28,6 +30,8 @@ pub mod validate;
 
 use std::fmt;
 
+#[cfg(feature = "arrow")]
+pub use arrow_sink::{ChildTableSpec, CompiledExplodedPipeline, ExplodedBatchSet};
 pub use codegen::CompileOptions;
 #[cfg(feature = "aot")]
 pub use engine::AotArtifact;

@@ -8,6 +8,44 @@ use superschematic_schema_runtime::{code_points, ValidationError};
 
 use crate::plan::{ScalarKind, TemporalFormat, ValueConstraints};
 
+const BASE62_UUID_DIGITS: &[u8; 62] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Parses a UUID from either its 36-character hyphenated hexadecimal form
+/// (`8-4-4-4-12`, either case) or its 1-to-22 character base62 wire form.
+pub fn parse_uuid_u128(text: &str) -> Option<u128> {
+    if text.len() == 36 {
+        let bytes = text.as_bytes();
+        let mut acc = 0_u128;
+        for (i, &b) in bytes.iter().enumerate() {
+            match i {
+                8 | 13 | 18 | 23 => {
+                    if b != b'-' {
+                        return None;
+                    }
+                }
+                _ => {
+                    let nibble = match b {
+                        b'0'..=b'9' => b - b'0',
+                        b'a'..=b'f' => b - b'a' + 10,
+                        b'A'..=b'F' => b - b'A' + 10,
+                        _ => return None,
+                    };
+                    acc = (acc << 4) | u128::from(nibble);
+                }
+            }
+        }
+        return Some(acc);
+    }
+    if text.is_empty() || text.len() > 22 {
+        return None;
+    }
+    text.bytes().try_fold(0_u128, |n, byte| {
+        let digit = BASE62_UUID_DIGITS.iter().position(|c| *c == byte)?;
+        n.checked_mul(62)?.checked_add(digit as u128)
+    })
+}
+
 /// Validates a string value against a scalar's semantic fast-path rules and
 /// field-level `@validate` constraints.
 pub fn validate_string_scalar(

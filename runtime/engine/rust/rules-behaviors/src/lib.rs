@@ -140,6 +140,8 @@ pub mod comments;
 pub mod constants;
 pub mod currency;
 pub mod declarative;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+mod declarative_jit;
 mod declared;
 pub mod dependencies;
 pub mod derived;
