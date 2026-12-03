@@ -1,4 +1,4 @@
-import { AutoGenerate, Relation, User, UserRole, audience, channelIdentities, event, key, notifier, queue, references, seedRows, unique } from "@superschematic/db";
+import { AutoGenerate, Relation, Seats, User, UserRole, audience, channelIdentities, event, key, notifier, queue, references, seedRows, unique } from "@superschematic/db";
 import { Nullable } from "@superschematic/schema";
 import { Contact, Identity, Temporal } from "superscalar";
 
@@ -47,6 +47,23 @@ export abstract class ChannelTrust {}
 @notifier("deliveries")
 export abstract class Delivery {}
 
+// An issue whose watchers take a seat to hear of it, and whose lead sits in
+// a seat through its field (#825); its owner may keep it to a few.
+@event<Issue>({ kind: "issue.statusChanged", payload: ["title", "status"], title: "title" })
+@audience<Issue>({ owner: "owner" })
+export abstract class Issue implements Seats<Issue, { seats: { lead: { fromField: "lead" }; watcher: { max: 200 } } }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  title: string;
+
+  status: string;
+
+  owner: Identity.UUID;
+
+  lead: Nullable<Identity.UUID>;
+}
+
 // The notifier's tables, which the build fills (D153).
 @notifier("inbox")
 export abstract class Notice {}
@@ -58,8 +75,10 @@ export abstract class Notice {}
 @notifier("preferences")
 export abstract class NoticePreference {}
 
-// Assigned tickets reach their assignee through the to-one relation (#808).
-@seedRows<NoticeRoute>([{ eventKind: "ticket.assigned", name: "Assigned tickets reach their assignee", recipients: [{ path: "assignee" }], subjectTable: "Ticket" }], { key: ["name"] })
+// Assigned tickets reach their assignee through the to-one relation
+// (#808), and an issue's status those seated as its watchers and its lead
+// (#825).
+@seedRows<NoticeRoute>([{ eventKind: "ticket.assigned", name: "Assigned tickets reach their assignee", recipients: [{ path: "assignee" }], subjectTable: "Ticket" }, { eventKind: "issue.statusChanged", name: "Status of what you watch", recipients: [{ seat: "watcher" }, { seat: "lead" }], subjectTable: "Issue" }], { key: ["name"] })
 @notifier("routes")
 export abstract class NoticeRoute {}
 
