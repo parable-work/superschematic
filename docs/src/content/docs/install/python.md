@@ -118,6 +118,37 @@ pattern rewritten so `re` matches what Go's RE2 matches: `\d`, `\w`, `\s`
 and `\b` are ASCII classes and `$` is the end of the text, as every other
 language's validators read them.
 
+## Load environment variables
+
+A schema with an `@envVars` class gets its loader in the types package,
+as the module `<module>.config`, even when the class is all the schema
+declares:
+
+```python
+from schemas_types_shop_config.config import EnvConfigError, load_shop_config
+
+config = load_shop_config()   # reads os.environ; pass a mapping in tests
+config.PORT                   # an int; the schema default when unset
+config.API_KEY.reveal()       # a Secret<string> field is a SecretValue
+repr(config)                  # ... API_KEY=[secret] ...
+```
+
+`load_<type>` is the `@envVars` class's name in snake_case, and it returns
+`Loaded<Type>`, a frozen dataclass with one attribute per variable, named
+as the variable is. It checks each variable's text by its schema type, as
+the TypeScript loader does: a `number` is an integer, a float scalar a
+finite number, a boolean `true` or `false`, and an enum one of its values,
+which it returns as the package's enum member. It then reads the values
+through the package's own model, so a scalar runs its validators and a
+number its range, and `validate_all` checks the field's `Validate` rules.
+An unset or empty variable takes the schema default, else `None`. The
+loader raises `EnvConfigError`, a `ValueError`, naming every missing or
+invalid variable in `problems` and never its value. A `Secret<T>` field
+prints as `[secret]` in `repr`, `str`, a format and a log line, everywhere
+except `reveal()`, and a config that holds one cannot be pickled. The
+loader reads no `.env` file. A `Runtime<T>` field is read once, as any
+other: the Python loader writes no Live handle.
+
 ## Consume a generated SDK
 
 An API schema with `outputs.sdk` for Python writes

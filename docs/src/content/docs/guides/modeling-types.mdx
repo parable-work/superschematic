@@ -717,6 +717,9 @@ effect and changes a `Runtime<T>` field with no restart (D129):
 | TypeScript | `LIVE_FIELDS`, and `Live<Config>`: `new Live<Config>(boot, env?)`, `current`, `fields`, `subscribe(listener)` and `apply(values)` |
 | Rust | `LIVE_FIELDS`, and `LiveConfig`: `new(boot)`, `current()`, `subscribe()`, a tokio watch receiver, `fields()` and `apply(&values)` |
 
+The Python loader writes no Live handle: it reads a `Runtime<T>` field
+once, as any other field, and a new value takes a reload.
+
 `Apply` takes new values as environment text, such as the ones a settings
 service writes. It reads each `Runtime<T>` field from them, or else from
 the environment, parses and checks them as the loader does, and leaves the
@@ -734,6 +737,7 @@ reports every one that is missing or invalid at once, never a value:
 | Go | `LoadConfig() (*ServiceConfig, error)`; it also reads a `.env` file when one is present | `api/<service>`, when `outputs.types` lists Go |
 | Rust | `load_config()`; it also reads a `.env` file when one is present | `api/<service>/src/config.rs`, when `outputs.types` lists Rust, beside the Go loader when it lists Go too |
 | TypeScript | `loadServiceConfig()`, from the types package's `./config` export; it reads no `.env` file | the TypeScript types package ([TypeScript](/superschematic/install/typescript/#load-environment-variables)) |
+| Python | `load_service_config()`, from the types package's `<module>.config`; it reads no `.env` file | the Python types package, when `outputs.types` lists Python ([Python](/superschematic/install/python/#load-environment-variables)) |
 
 The Rust loader holds a number as an `i64` or an `f64` and a scalar's
 text as a `String`, so it checks a number's range itself: it refuses a
@@ -795,8 +799,8 @@ TypeScript API package's `loadEnvConfig()` and the Rust API crate's
   secret fields cleared: `MaskSecrets()` in Go, `mask_secrets()` in
   Python, and `maskSecrets<Type>()` in TypeScript;
 - an `@envVars` field marked secret is `"secret": true` in
-  `values-schema.json`, and the TypeScript loader holds it as a
-  `SecretValue` that prints as `[secret]` until you call `reveal()`;
+  `values-schema.json`, and the TypeScript and Python loaders hold it as
+  a `SecretValue` that prints as `[secret]` until you call `reveal()`;
 - the Rust loader holds it as a `String`, and the `Debug` of a config
   with a secret, and of the API's `EnvConfig` that holds the same
   settings, is written by hand: `{:?}` prints `[secret]` for each secret

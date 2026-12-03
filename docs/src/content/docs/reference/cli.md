@@ -325,9 +325,10 @@ service and a Rust one share. The Go loader imports the Go types, so with
 neither on the build writes no loader there, rather than a Go module that
 cannot compile. When `typescript` is on, the TypeScript types package gets
 the TypeScript loader, `config.ts`, exported as `<types package>/config`,
-whichever standalone loaders the build writes. With none of the three the
-build logs
-`- env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one`.
+and when `python` is on, the Python types package's module gets the Python
+loader, `config.py`, imported as `<module>.config`, whichever standalone
+loaders the build writes. With none of the four the build logs
+`- env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, outputs.types.typescript for the TypeScript one, or outputs.types.python for the Python one`.
 
 `--with-deps` also builds every service the target transitively depends
 on (declared `dependencies`, `authDb` and `calls`), dependencies first. The

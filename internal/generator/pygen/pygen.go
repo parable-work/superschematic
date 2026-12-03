@@ -713,6 +713,18 @@ func pythonScalarSymbol(s codegen.ScalarInfo) string {
 	return symbol
 }
 
+// ScalarSymbols maps each scalar's schema name, such as "Network.Uri", to the
+// symbol the generated package exports for it, such as "NetworkUri".
+func ScalarSymbols(output *ModuleOutput) map[string]string {
+	symbols := make(map[string]string, len(output.Scalars))
+	for _, scalar := range output.Scalars {
+		if symbol := pythonScalarSymbol(scalar); symbol != "" {
+			symbols[scalar.Name] = symbol
+		}
+	}
+	return symbols
+}
+
 // pythonScalarModule returns the snake_case module stem for a scalar (e.g.
 // "Identity.UUID" -> "identity_uuid"), used to name superscalar functions.
 func pythonScalarModule(s codegen.ScalarInfo) string {

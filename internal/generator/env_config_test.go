@@ -12,7 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader"
 )
 
-const envLoaderSkippedLine = "  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one\n"
+const envLoaderSkippedLine = "  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, outputs.types.typescript for the TypeScript one, or outputs.types.python for the Python one\n"
 
 // The standalone env loaders' languages follow outputs.types: a Go loader
 // with the Go types, a Rust loader with the Rust types, and both, side by
@@ -20,8 +20,9 @@ const envLoaderSkippedLine = "  - env-config: values-schema.json only, no loader
 // and replaces the Go types module, so it is written only when that module
 // is; with neither Go nor Rust types the run writes the language-neutral
 // values schema alone. The TypeScript loader is config.ts in the
-// TypeScript types package, beside whichever standalone loaders the run
-// writes. A run with no loader in any language logs why. A file holds the
+// TypeScript types package and the Python one config.py in the Python types
+// package's module, beside whichever standalone loaders the run writes. A
+// run with no loader in any language logs why. A file holds the
 // same bytes whichever other loaders the run writes beside it.
 func TestRunWritesTheEnvLoaderInATypesLanguage(t *testing.T) {
 	cases := []struct {
@@ -96,8 +97,14 @@ func TestRunWritesTheEnvLoaderInATypesLanguage(t *testing.T) {
 				t.Errorf("the TypeScript types package has config.ts = %t, want %t", hasTS, wantTS)
 			}
 
+			wantPy := slices.Contains(tc.types, LangPython)
+			_, err = os.Stat(filepath.Join(TypesDir(out, LangPython, "fixture-general"), "schemas_types_fixture_general", "config.py"))
+			if hasPy := err == nil; hasPy != wantPy {
+				t.Errorf("the Python types package has config.py = %t, want %t", hasPy, wantPy)
+			}
+
 			skipped := strings.Contains(log.String(), envLoaderSkippedLine)
-			if wantSkipped := tc.want[0] == "values-schema.json" && !wantTS; skipped != wantSkipped {
+			if wantSkipped := tc.want[0] == "values-schema.json" && !wantTS && !wantPy; skipped != wantSkipped {
 				t.Errorf("log has the no-loader line = %t, want %t; log:\n%s", skipped, wantSkipped, log.String())
 			}
 		})

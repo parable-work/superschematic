@@ -390,6 +390,27 @@ func (r run) generatePyTypes() error {
 	}
 
 	r.Done("types-python", dir)
+
+	// An @envVars class also gets its Python env loader, config.py, in the
+	// package's module directory; a service imports it as <module>.config.
+	envOutput, err := envgen.GenerateWithOptions(r.Schema, envgen.Options{
+		SchemaName:   r.Config.Name,
+		Dependencies: deps,
+		Naming:       r.Options.Naming,
+	})
+	if err != nil {
+		return fmt.Errorf("generator: python env config for %s: %w", r.Config.Name, err)
+	}
+	if envOutput == nil || envOutput.TypeName == "" {
+		return nil
+	}
+	moduleDir := filepath.Join(dir, output.PythonModuleName)
+	if err := r.measure("output.types-python.env-config", func() error {
+		return envgen.WritePythonConfig(envOutput, moduleDir, pygen.ScalarSymbols(output))
+	}); err != nil {
+		return fmt.Errorf("generator: python env config for %s: %w", r.Config.Name, err)
+	}
+	r.Done("env-config-python", moduleDir)
 	return nil
 }
 
@@ -2088,10 +2109,11 @@ func (r run) generateEnvConfig(languages ...string) error {
 	}
 
 	r.Done("env-config", dir)
-	// The TypeScript loader lives in the TypeScript types package
-	// (generateTSTypes), so only a run with none of the three has no loader.
-	if len(languages) == 0 && !r.Outputs.TypesEnabled(LangTypeScript) {
-		r.Logf("  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one\n")
+	// The TypeScript and Python loaders live in their types packages
+	// (generateTSTypes, generatePyTypes), so only a run with none of the
+	// four has no loader.
+	if len(languages) == 0 && !r.Outputs.TypesEnabled(LangTypeScript) && !r.Outputs.TypesEnabled(LangPython) {
+		r.Logf("  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, outputs.types.typescript for the TypeScript one, or outputs.types.python for the Python one\n")
 	}
 	return nil
 }
