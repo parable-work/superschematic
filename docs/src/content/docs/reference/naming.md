@@ -181,6 +181,31 @@ Default: `superschematic-http-runtime`
 Cargo crate name of the HTTP runtime. Generated Rust API crates import
 it as the identifier form of this name (`superschematic_http_runtime`).
 
+A crate named here in place of the core's, such as a project's own
+runtime crate that wraps `superschematic-http-runtime`, must define the
+Cargo features the generated crates turn on in it, or Cargo cannot resolve
+them:
+
+| Feature | Turned on by |
+| --- | --- |
+| `server` | every generated Rust API crate, through its own default `server` feature |
+| `identity` | an API crate that serves the user model |
+| `postgres` / `sqlite` | an API crate with a database, by its dialect; a types crate's repositories, through its own `postgres` or `sqlite` feature |
+| `identity-postgres` / `identity-sqlite` | an API crate with both a database and the user model, by its dialect |
+| `http-client` | an API crate that calls another API, or whose OAuth server fetches Client ID Metadata Documents |
+
+A wrapping crate forwards each to the core's crate:
+
+```toml
+[features]
+default = ["server"]
+server = ["superschematic-http-runtime/server"]
+postgres = ["superschematic-http-runtime/postgres"]
+```
+
+The API crate turns them on with `default-features = false`, so the
+wrapper's own defaults do not apply.
+
 ### `http_runtime_npm_package`
 
 Default: `@superschematic/http-runtime`
