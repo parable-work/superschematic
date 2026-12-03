@@ -128,7 +128,7 @@ export interface InvoiceUses {
         outcome?: 'moved' | 'skipped' | 'vetoed' | 'forbidden';
       };
     };
-    /** Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. */
+    /** Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. */
     resetTimer: {
       params: { deadline: 'overdue' };
       result: { dueAt: number };
@@ -239,7 +239,9 @@ export const invoiceTable: TableDefinition = {
  * A row of Ticket, the ticket table: A support ticket (D103): its status is a Workflow, and Timers holds it to
  * its SLA. The first answer is due 1.5 seconds after the create, and a
  * ticket still open then escalates; one left waiting on its customer an
- * hour closes; and a reminder falls due a day before a visit.
+ * hour closes; a reminder falls due a day before a visit; and an escalated
+ * ticket nobody has written for 1.5 seconds closes, each write starting
+ * that again (#813), while an open or waiting one has none due.
  */
 export interface TicketRow {
   id: T.IdentityUUID;
@@ -301,20 +303,20 @@ export interface TicketUses {
   readonly timers: UseOperations<{
     /** Fires a deadline that is due and has not fired: marks it fired and moves the status by its then, recording the outcome; a veto or a missing permission the move meets leaves the status as it is and the deadline fired. A deadline whose until holds is cancelled instead. On a deadline not due, fired already or not started it changes nothing. Any principal who may write the instance may call it; the engine's runner calls it on every due deadline, every sweepMs. */
     fireTimer: {
-      params: { deadline: 'idle' | 'remind' | 'respond' };
+      params: { deadline: 'idle' | 'remind' | 'respond' | 'stale' };
       result: {
         fired: boolean;
         outcome?: 'moved' | 'skipped' | 'vetoed' | 'forbidden';
       };
     };
-    /** Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. */
+    /** Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. */
     resetTimer: {
-      params: { deadline: 'idle' | 'remind' | 'respond' };
+      params: { deadline: 'idle' | 'remind' | 'respond' | 'stale' };
       result: { dueAt: number };
     };
     /** Moves a started deadline's due time to dueAt, and a fired one fires again then. A later write keeps it, until what the deadline starts from changes. Needs the config's permission; refused for a deadline not started, cancelled, or whose until holds. */
     snoozeTimer: {
-      params: { deadline: 'idle' | 'remind' | 'respond'; dueAt: number };
+      params: { deadline: 'idle' | 'remind' | 'respond' | 'stale'; dueAt: number };
       result: { dueAt: number };
     };
   }, T.IdentityUUID>;
@@ -842,6 +844,24 @@ export const fixtureTimersDbRules: RulesLayout = {
                   },
                   "until": {
                     "leaves": "open"
+                  }
+                },
+                "stale": {
+                  "afterMs": 1500,
+                  "start": {
+                    "write": true
+                  },
+                  "then": {
+                    "from": [
+                      "escalated"
+                    ],
+                    "transition": "closed"
+                  },
+                  "until": {
+                    "enters": [
+                      "open",
+                      "waiting"
+                    ]
                   }
                 }
               },

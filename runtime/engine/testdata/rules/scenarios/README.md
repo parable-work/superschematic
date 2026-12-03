@@ -148,6 +148,16 @@ writes them, and `test/corpus.test.ts` does not list them.
   cases the same way (`examples/acme-schematic/testdata/rules/acme-rating.json`),
   whose transcript is `../acme-rating.transcript.json`.
 
+- `core-timers-write.json` (#813): Timers' write start, a deadline due
+  afterMs after the last command that wrote the row: the create, an
+  update and a transition each starting it again, an idle row moved by
+  its fire, which starts it nothing again, nor does the fire's move heard
+  from the change queue, while the next write does; a raw write of the
+  status heard behind the creates' own changes, starting it from the
+  write's time; Timers' own snooze and reset keeping theirs; and a
+  message of Comments, a write beside the row, starting nothing. The
+  engine had no write start.
+
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read
 the use's config, and the files that compose them replay on the core that
@@ -180,7 +190,8 @@ A test behavior a file composes is the test kit's fixture
 `runtime/engine/rust/rules-testkit/tests/recurrence_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/aliased_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/bundles_scenarios.rs`,
-`runtime/engine/rust/rules-testkit/tests/declarative_scenarios.rs` and
+`runtime/engine/rust/rules-testkit/tests/declarative_scenarios.rs`,
+`runtime/engine/rust/rules-testkit/tests/timers_write_scenarios.rs` and
 `runtime/engine/rust/rules-testkit/tests/comments_scenarios.rs` replay each file on
 the reference host, and `runtime/engine/rust/rules-testkit/tests/transcript.rs` writes each
 one's transcript to `../<name>.transcript.json` with

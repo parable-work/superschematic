@@ -1100,7 +1100,10 @@ Blueprint (D149), `core-blueprint` (the engine's `workqueue-blueprint.json`)
 to 151 steps, 101 checks and 50 commands, each create of a row whose
 template stamps children a change set that creates every child in the
 child's table (`Cx::create_row`), keyed by a UUID drawn from the command's
-request id, its blockers Dependencies' create parameters. Every transcript's `behaviors` lists the
+request id, its blockers Dependencies' create parameters; and, of
+Timers' write start (#813), the hand-written `core-timers-write` to 35
+steps, 6 checks, a raw write and 28 commands, in 3 scenarios, each
+command's row version held, the version a write start keeps. Every transcript's `behaviors` lists the
 behaviors the core runs, in its order (`superschematic_rules_behaviors::NAMES`). A hand-written file's transcript holds
 each command's row version after the step (`expect.version`), which an
 adapter compares with the version it reads back, so a repeat is held to

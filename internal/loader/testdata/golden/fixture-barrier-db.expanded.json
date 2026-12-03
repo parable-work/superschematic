@@ -461,14 +461,14 @@
         },
         {
           "name": "baseAt",
-          "description": "The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, or the field's.",
+          "description": "The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, the field's or the last write's.",
           "typeRef": {
             "name": "Temporal.DateTime"
           }
         },
         {
           "name": "armedFrom",
-          "description": "The fact it started from, as text: the create's or the entry's time, or the field's value. A write that leaves it as it is arms nothing.",
+          "description": "The fact it started from, as text: the create's or the entry's time, the field's value, or for a write start the version the last write left the row at. A write that leaves it as it is arms nothing.",
           "typeRef": {
             "name": "string"
           }

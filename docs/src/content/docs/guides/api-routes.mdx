@@ -2943,9 +2943,10 @@ export abstract class Ticket implements Timers<Ticket, {
 
 Each deadline starts from the row's create (`{ create: true }`), from the
 time its status enters a state (`{ enters: "waiting" }`, again at each
-entry) or from a date-time field (`{ field: "visitAt" }`, again whenever
-the field moves; a field left empty starts nothing), and falls due
-`afterMs` milliseconds after it, or before it when negative. When it falls
+entry), from a date-time field (`{ field: "visitAt" }`, again whenever
+the field moves; a field left empty starts nothing) or from the row's last
+write (`{ write: true }`, below), and falls due `afterMs` milliseconds
+after it, or before it when negative. When it falls
 due it fires, once, and its `then` moves the status to the state its
 `transition` names while the status is still in the state the deadline
 started in (`from` names others): the outcome is `moved`, or `skipped` for
@@ -2961,9 +2962,34 @@ deadline to the table as the core does, in the core's words: the Workflow
 and a field start's field are there, and the field holds date-times; an
 `enters` state, a `then`'s transition and `from` states and an `until`'s
 states are states of the Workflow, with a transition from each `from`
-state to the `then`'s; a deadline that starts at a field names its
-`then`'s `from` and takes no `until.leaves`, since it is in no state of
-its own; and only a field start takes a negative `afterMs`.
+state to the `then`'s; a deadline that starts at a field or at a write
+names its `then`'s `from` and takes no `until.leaves`, since it is in no
+state of its own; and only a field start takes a negative `afterMs`.
+
+A write start (#813) holds a row to how long it sits idle: "cancel an
+issue nobody has touched for 180 days".
+
+```ts
+export abstract class Issue implements Timers<Issue, {
+  deadlines: {
+    stale: { start: { write: true }; afterMs: 15552000000; then: { transition: "canceled"; from: ["triage", "backlog", "todo"] } };
+  };
+}> { ... }
+```
+
+It starts again at each command that writes the row, at the command's
+time: a create, an update, and an operation or a deadline of another
+behavior, a transition among them. A write past the core, which the
+change queue hears (below), starts it again at the write's time. The
+deadline's own fire does not, so a row its `then` no longer moves is not
+fired again, and neither do Timers' own operations (`fireTimer`,
+`resetTimer`, `snoozeTimer`) and its other deadlines: they write Timers'
+state alone, and a snooze outlasts the command that made it. A write
+beside the row, a message of its conversation (`Comments`), moves no
+version of the row and starts nothing. An `updatedAt` column is no
+substitute: a repository stamps it in its statement, after the behaviors
+have run. Each write of the row rewrites the deadline's sub-table row and
+replaces its message in the deadline queue, in the write's transaction.
 
 The build adds, beside the table:
 

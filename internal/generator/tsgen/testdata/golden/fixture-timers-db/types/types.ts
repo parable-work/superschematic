@@ -66,9 +66,9 @@ export interface InvoiceTimersDeadlines {
   invoice: Invoice;
   /** The deadline's name in the config. */
   name: string;
-  /** The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, or the field's. */
+  /** The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, the field's or the last write's. */
   baseAt?: TemporalDateTime | null;
-  /** The fact it started from, as text: the create's or the entry's time, or the field's value. A write that leaves it as it is arms nothing. */
+  /** The fact it started from, as text: the create's or the entry's time, the field's value, or for a write start the version the last write left the row at. A write that leaves it as it is arms nothing. */
   armedFrom?: string | null;
   /** When it is due, in epoch milliseconds; null once until cancelled it. */
   dueAt?: TemporalDateTime | null;
@@ -84,7 +84,9 @@ export interface InvoiceTimersDeadlines {
  * Ticket - A support ticket (D103): its status is a Workflow, and Timers holds it to
  * its SLA. The first answer is due 1.5 seconds after the create, and a
  * ticket still open then escalates; one left waiting on its customer an
- * hour closes; and a reminder falls due a day before a visit.
+ * hour closes; a reminder falls due a day before a visit; and an escalated
+ * ticket nobody has written for 1.5 seconds closes, each write starting
+ * that again (#813), while an open or waiting one has none due.
  */
 export interface Ticket {
   id?: IdentityUUID | null;
@@ -137,9 +139,9 @@ export interface TicketTimersDeadlines {
   ticket: Ticket;
   /** The deadline's name in the config. */
   name: string;
-  /** The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, or the field's. */
+  /** The time the deadline starts from, in epoch milliseconds: the create's, the status's entry's, the field's or the last write's. */
   baseAt?: TemporalDateTime | null;
-  /** The fact it started from, as text: the create's or the entry's time, or the field's value. A write that leaves it as it is arms nothing. */
+  /** The fact it started from, as text: the create's or the entry's time, the field's value, or for a write start the version the last write left the row at. A write that leaves it as it is arms nothing. */
   armedFrom?: string | null;
   /** When it is due, in epoch milliseconds; null once until cancelled it. */
   dueAt?: TemporalDateTime | null;

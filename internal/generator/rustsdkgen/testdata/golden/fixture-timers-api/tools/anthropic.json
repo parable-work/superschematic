@@ -21,7 +21,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond"],"type":"string"},
+          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond","stale"],"type":"string"},
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["deadline", "id"]
@@ -29,12 +29,12 @@
     },
     {
       "name": "ticket.timers.resetTimer",
-      "description": "Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.",
+      "description": "Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond"],"type":"string"},
+          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond","stale"],"type":"string"},
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["deadline", "id"]
@@ -47,7 +47,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond"],"type":"string"},
+          "deadline": {"description":"The deadline's name.","enum":["idle","remind","respond","stale"],"type":"string"},
           "dueAt": {"description":"When it is due, in epoch milliseconds.","maximum":9007199254740991,"minimum":0,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },

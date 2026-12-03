@@ -99,14 +99,15 @@
 //! the row is at that version is the core's own, which starts nothing
 //! again. Any other write heard keeps the version the row was at when
 //! heard, so each write still queued behind it starts the deadline again
-//! from its own time, the last one's winning. The use's own deadlines, the
-//! reconcile before a fire among them, and its own operations write its
-//! own state alone: they keep the start's time and take the version, so a
-//! fire's move, heard later, does not start the deadline again, nor does a
-//! snooze or a reset. A write beside the row (Comments' messages, D77's
-//! primitive 1) moves no version and runs no after-change hook, so it
-//! counts as no write; a write another use makes as it hears a change is
-//! heard in its turn.
+//! from its own time, the last one's winning; a write heard no later than
+//! the time the deadline starts from, out of its order, starts nothing.
+//! The use's own deadlines, the reconcile before a fire among them, and its
+//! own operations write its own state alone: they keep the start's time
+//! and take the version, so a fire's move, heard later, does not start the
+//! deadline again, nor does a snooze or a reset. A write beside the row
+//! (Comments' messages, D77's primitive 1) moves no version and runs no
+//! after-change hook, so it counts as no write; a write another use makes
+//! as it hears a change is heard in its turn.
 //!
 //! A create start's fact is the sub-table row's `baseAt` once it has one,
 //! and before that the create's time, which the after-change hook of a
@@ -579,8 +580,9 @@ fn reconcile(cx: &Cx<'_, TimersConfig>, created_at: Option<i64>, written: Writte
 // from the write's time and keeps the version the row was at when heard,
 // not the one the hearing leaves: each write still queued behind it, which
 // the row holds already, then arms it again from its own time, so the last
-// write's time is the one it keeps. Returns whether it armed, for until to
-// cancel.
+// write's time is the one it keeps; one no later than the time it starts
+// from, heard out of its order, arms nothing. Returns whether it armed,
+// for until to cancel.
 fn rearm_write(
     cx: &Cx<'_, TimersConfig>,
     name: &str,
@@ -593,6 +595,15 @@ fn rearm_write(
         .and_then(Value::as_str);
     let (at, fact) = match written {
         Written::At(at) => (Some(at), next_version(cx)),
+        // A write heard no later than the time the deadline starts from,
+        // heard out of its order, never moves the start back.
+        Written::Heard(at)
+            if row
+                .and_then(|row| millis(row.value("baseAt")))
+                .is_some_and(|base| at <= base) =>
+        {
+            return Ok(false)
+        }
         Written::Heard(at) => (Some(at), cx.version().unwrap_or_default()),
         Written::Not => (None, next_version(cx)),
         Written::Skip => return Ok(false),

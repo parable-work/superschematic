@@ -48,7 +48,9 @@ CREATE TABLE ticket (
 COMMENT ON TABLE ticket IS 'A support ticket (D103): its status is a Workflow, and Timers holds it to
 its SLA. The first answer is due 1.5 seconds after the create, and a
 ticket still open then escalates; one left waiting on its customer an
-hour closes; and a reminder falls due a day before a visit.';
+hour closes; a reminder falls due a day before a visit; and an escalated
+ticket nobody has written for 1.5 seconds closes, each write starting
+that again (#813), while an open or waiting one has none due.';
 
 CREATE TABLE ticket_timers_deadlines (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,

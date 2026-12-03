@@ -641,8 +641,13 @@ Most are load errors; knowing them saves a build round-trip:
   respond: { start: { create: true }; afterMs: 14400000; then: {
   transition: "escalated" }; until: { leaves: "open" } } }; permission:
   "tickets.timers" }> { ... status: Workflow<{ ... }> }` (D103). A start
-  is `{ create: true }`, `{ enters: "<state>" }` or `{ field: "<date-time
-  field>" }`; `then` and `until` read the table's Workflow field, and a
+  is `{ create: true }`, `{ enters: "<state>" }`, `{ field: "<date-time
+  field>" }` or `{ write: true }`, the row's last write ("cancel an issue
+  nobody touched for 180 days"; not `{ field: "updatedAt" }`, an audit
+  column the core never sees), which every write of the row but the
+  deadline's own fire and Timers' own operations starts again, and which
+  like a field start names its then's `from` (#813); `then` and `until`
+  read the table's Workflow field, and a
   table with several names it with `status: "<field>"`. The build adds the
   sub-table `ticket_timers_deadlines`, the deadline queue
   `ticket_deadline_queue` and the operations `timers.fireTimer`,

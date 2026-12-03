@@ -121,7 +121,7 @@ export class TicketTimersOperations {
   }
 
   /**
-   * Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.
+   * Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.
    * @requires Authentication
    * @param id - id parameter
    * @param input - Request payload

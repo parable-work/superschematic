@@ -71,7 +71,7 @@ func (n *TicketStatusOperations) Transition(
 //
 // Endpoints:
 // - FireTimer: Fires a deadline that is due and has not fired: marks it fired and moves the status by its then, recording the outcome; a veto or a missing permission the move meets leaves the status as it is and the deadline fired. A deadline whose until holds is cancelled instead. On a deadline not due, fired already or not started it changes nothing. Any principal who may write the instance may call it; the engine's runner calls it on every due deadline, every sweepMs. Requires authentication.
-// - ResetTimer: Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. Requires authentication.
+// - ResetTimer: Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds. Requires authentication.
 // - SnoozeTimer: Moves a started deadline's due time to dueAt, and a fired one fires again then. A later write keeps it, until what the deadline starts from changes. Needs the config's permission; refused for a deadline not started, cancelled, or whose until holds. Requires authentication.
 type TicketTimersOperations struct {
 	client jsonClient
@@ -109,7 +109,7 @@ func (n *TicketTimersOperations) FireTimer(
 	return out, nil
 }
 
-// ResetTimer Starts a deadline again from what it starts from now, the create, the status's entry into its state or its field's value, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.
+// ResetTimer Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds.
 // Requires authentication.
 func (n *TicketTimersOperations) ResetTimer(
 	ctx context.Context,

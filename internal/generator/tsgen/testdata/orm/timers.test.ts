@@ -32,6 +32,7 @@ import {
   readRow,
   readSubRows,
   runCreate,
+  runUpdate,
   runChange,
   runDeadline,
   runDelete,
@@ -78,6 +79,8 @@ interface Tables {
   readonly dialect: string;
   /** Creates a ticket and resolves to its key and the time its create ran at, about. */
   create(own: Record<string, unknown>): Promise<string>;
+  /** Updates a ticket's own fields through the core. */
+  update(key: string, patch: Record<string, unknown>): Promise<void>;
   /** The ticket's status, or null when no live row holds it. */
   status(key: string): Promise<string | null>;
   operate(key: string, use: string, operation: string, params: unknown, caller?: CoreCaller): Promise<unknown>;
@@ -130,6 +133,7 @@ async function sqliteTables(): Promise<Tables> {
   return {
     dialect: 'bun:sqlite',
     create: own => runCreate(host, 'Ticket', own, caller),
+    update: (key, patch) => runUpdate(host, 'Ticket', key, patch, caller),
     async status(key) {
       const row = await readRow(host, 'Ticket', key);
       return row === null ? null : String(row.owned?.status?.status ?? null);
@@ -172,6 +176,9 @@ async function postgresTables(): Promise<Tables> {
     dialect: 'Postgres',
     async create(own) {
       return (await orm.ticket.createOne(own as never)).id;
+    },
+    async update(key, patch) {
+      await orm.ticket.updateOne(key, patch as never);
     },
     async status(key) {
       return (await orm.ticket.findOne({ id: { eq: key } }))?.status ?? null;
@@ -245,7 +252,10 @@ for (const dialect of dialects) {
       const key = await t.create({ title: 'Leak' });
       const after = Date.now();
       const rows = await t.subRows(key);
-      expect(rows.map(row => row.key)).toEqual(['respond']);
+      // stale, a write start, starts at the create and is cancelled at once
+      // by its until: an open ticket has none due.
+      expect(rows.map(row => row.key)).toEqual(['respond', 'stale']);
+      expect(rows[1]!.values!.dueAt).toBeUndefined();
       const respond = rows[0]!.values!;
       expect(respond).toMatchObject({ fired: false });
       expect(respond.baseAt as number).toBeGreaterThanOrEqual(before);
@@ -334,6 +344,34 @@ for (const dialect of dialects) {
       expect(Object.fromEntries((await t.subRows(key)).map(row => [row.key, row.values ?? {}]))).toEqual(rows);
       expect(live(await t.messages(key)).map(message => [message.name, message.at])).toEqual(armed);
       expect((await changesOf(t.query, uuidText(key))).map(message => message.id)).not.toContain(update.id);
+    });
+
+    test(`a write start is started again by each write and not by its fire, and an idle row moves, on ${dialect.name}`, async () => {
+      const key = await t.create({ title: 'Idle' });
+      const stale = async () => (await t.subRows(key)).find(row => row.key === 'stale')?.values ?? {};
+      expect((await stale()).dueAt).toBeUndefined();
+      await t.operate(key, 'status', 'transition', { to: 'escalated' });
+      const escalated = await stale();
+      expect(escalated).toMatchObject({ dueAt: (escalated.baseAt as number) + 1500, fired: false });
+      await Bun.sleep(5);
+      await t.update(key, { title: 'Idle, renamed' });
+      const written = await stale();
+      expect(written.baseAt as number).toBeGreaterThan(escalated.baseAt as number);
+      expect(written).toMatchObject({ dueAt: (written.baseAt as number) + 1500, fired: false });
+      const [message] = live(await t.messages(key));
+      expect(message).toMatchObject({ name: 'stale', at: written.dueAt as number });
+      // Idle since the update: it falls due and moves the ticket.
+      expect((await t.runDeadline(key, message!)).ran).toBe(true);
+      expect(await t.status(key)).toBe('closed');
+      const fired = await stale();
+      expect(fired).toMatchObject({ baseAt: written.baseAt, dueAt: written.dueAt, fired: true, outcome: 'moved' });
+      // Every write of the ticket heard, the fire's move among them, is the
+      // core's own: none starts it again.
+      const heard = await changesOf(t.query, uuidText(key));
+      expect(heard.length).toBeGreaterThanOrEqual(4);
+      for (const change of heard) expect((await t.runChange(change)).ran).toBe(true);
+      expect(await stale()).toEqual(fired);
+      expect(live(await t.messages(key))).toEqual([]);
     });
 
     test(`deleting the row removes its deadlines, on ${dialect.name}`, async () => {

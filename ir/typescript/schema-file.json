@@ -3687,7 +3687,7 @@
                           "type": "integer"
                         },
                         "start": {
-                          "description": "What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), or the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared.",
+                          "description": "What the deadline starts from: the instance's create ({ create: true }), each entry of the status into a state of the type's Workflow ({ enters }), the time an own date-time field holds ({ field }), which moves the deadline when it changes and cancels it when it is cleared, or each write of the instance ({ write: true }).",
                           "oneOf": [
                             {
                               "additionalProperties": false,
@@ -3729,6 +3729,19 @@
                                 "field"
                               ],
                               "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "write": {
+                                  "const": true,
+                                  "description": "Starts again at each write of the instance: a create, an update or an operation of another behavior, at its time, or a write heard from the table's change queue, at the write's. The deadline's own fire, and the use's own operations, start it nothing again."
+                                }
+                              },
+                              "required": [
+                                "write"
+                              ],
+                              "type": "object"
                             }
                           ]
                         },
@@ -3737,7 +3750,7 @@
                           "description": "Moves the status of the type's Workflow, through its transition, when the deadline fires while the status is one of from.",
                           "properties": {
                             "from": {
-                              "description": "The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start names them.",
+                              "description": "The states the status moves from; in any other it stays. When absent, the state the deadline starts in: its enters state, or the Workflow's initial state for a create start. A field start and a write start name them.",
                               "items": {
                                 "minLength": 1,
                                 "type": "string"

@@ -73,7 +73,7 @@ func TestOpenAPITimersOperations(t *testing.T) {
 			t.Errorf("%s: responses = %v", tc.path, got)
 		}
 	}
-	if enum := doc.Components.Schemas["TicketTimersDeadline"]["enum"]; !reflect.DeepEqual(enum, []any{"idle", "remind", "respond"}) {
+	if enum := doc.Components.Schemas["TicketTimersDeadline"]["enum"]; !reflect.DeepEqual(enum, []any{"idle", "remind", "respond", "stale"}) {
 		t.Errorf("TicketTimersDeadline = %v", doc.Components.Schemas["TicketTimersDeadline"])
 	}
 	if enum := doc.Components.Schemas["TicketTimersFireTimerResultOutcome"]["enum"]; !reflect.DeepEqual(enum, []any{"moved", "skipped", "vetoed", "forbidden"}) {

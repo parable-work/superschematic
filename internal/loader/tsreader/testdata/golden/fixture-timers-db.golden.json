@@ -114,7 +114,7 @@
     "Ticket": {
       "name": "Ticket",
       "owner": "src/tickets.schema.ts",
-      "comment": "A support ticket (D103): its status is a Workflow, and Timers holds it to\nits SLA. The first answer is due 1.5 seconds after the create, and a\nticket still open then escalates; one left waiting on its customer an\nhour closes; and a reminder falls due a day before a visit.",
+      "comment": "A support ticket (D103): its status is a Workflow, and Timers holds it to\nits SLA. The first answer is due 1.5 seconds after the create, and a\nticket still open then escalates; one left waiting on its customer an\nhour closes; a reminder falls due a day before a visit; and an escalated\nticket nobody has written for 1.5 seconds closes, each write starting\nthat again (#813), while an open or waiting one has none due.",
       "role": "DBTable",
       "behaviors": [
         {
@@ -147,6 +147,24 @@
                 },
                 "until": {
                   "leaves": "open"
+                }
+              },
+              "stale": {
+                "afterMs": 1500,
+                "start": {
+                  "write": true
+                },
+                "then": {
+                  "from": [
+                    "escalated"
+                  ],
+                  "transition": "closed"
+                },
+                "until": {
+                  "enters": [
+                    "open",
+                    "waiting"
+                  ]
                 }
               }
             },

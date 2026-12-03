@@ -35,6 +35,7 @@ var behaviorTimersCases = []string{
 	"a raw SQL update of a Timers field start re-arms its deadline",
 	"a raw SQL delete of a ticket clears its deadline messages",
 	"a repository's bulk update of a field start re-arms its deadline",
+	"a write starts the write deadline again, its fire does not, and an idle row moves",
 }
 
 // TestTimersGoServerAndWorkerOnPostgres builds fixture-timers-db and
@@ -49,7 +50,10 @@ var behaviorTimersCases = []string{
 // behaviorServerDatabaseEnv names: a raw SQL write and a repository's bulk
 // update of a field start are heard through Ticket's change queue, whose
 // trigger create.sql holds, and re-arm the deadline when the worker runs
-// them, and a raw delete clears the row's deadline messages. It then plans the
+// them, and a raw delete clears the row's deadline messages; and a write
+// start (#813) is started again by an update, through the repository, and
+// by a raw SQL write heard, and not by its own fire or the core's own
+// writes heard, an escalated ticket idle 1.5 seconds closing. It then plans the
 // worker's entrypoint over the generated modules and vets it. The module
 // links the core's static archive, which scripts/rules-archive.sh stages;
 // the test skips without it, without the database, and in -short mode.
@@ -702,6 +706,72 @@ func TestTimers(t *testing.T) {
 			if !rearmed(t, column, at) {
 				t.Fatalf("remind of %s = %+v, %v, want armed a day before the new visit", column, read(t, column, "remind"), live(t, column))
 			}
+		}
+	})
+
+	t.Run("a write starts the write deadline again, its fire does not, and an idle row moves", func(t *testing.T) {
+		key, column := create(t, "Stale")
+		if stale := read(t, column, "stale"); !stale.held || stale.dueAt != 0 {
+			t.Fatalf("stale = %+v, want started and cancelled: an open ticket has none due", stale)
+		}
+		if _, err := sam.TicketNamespace.Status.Transition(ctx, key, types.TicketStatusTransitionInput{To: types.TicketStatusState_Escalated}); err != nil {
+			t.Fatalf("transition: %v", err)
+		}
+		escalated := read(t, column, "stale")
+		if escalated.dueAt != escalated.baseAt+1500 || escalated.fired {
+			t.Fatalf("stale = %+v, want due 1500 ms after the transition", escalated)
+		}
+		time.Sleep(500 * time.Millisecond)
+		id, err := dbtypes.ParseIdentityUUID(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		title := "Stale, renamed"
+		if _, err := db.GetTicketRepository().UpdateOne(ctx, id, &orm.TicketUpdate{Title: &title}); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		written := read(t, column, "stale")
+		if written.baseAt <= escalated.baseAt || written.dueAt != written.baseAt+1500 || written.fired {
+			t.Fatalf("stale = %+v, want started again at the update, after %d", written, escalated.baseAt)
+		}
+		if got := live(t, column); len(got) != 1 || got["stale"] != [2]int64{written.dueAt, written.dueAt} {
+			t.Fatalf("the live messages are %v, want stale's alone, at %d", got, written.dueAt)
+		}
+		// pending is how many of the ticket's writes wait in the change
+		// queue: the create's, the transition's, the update's and the
+		// fire's, each the core's own, which start nothing again.
+		pending := func() int {
+			var n int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM ticket_change_queue WHERE row_key = $1 AND state IN ('ready', 'claimed')", column).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		drive(t, func() bool { return status(t, column) == "closed" && pending() == 0 })
+		if got := status(t, column); got != "closed" {
+			t.Fatalf("status = %s, want closed once idle 1500 ms since the update", got)
+		}
+		fired := read(t, column, "stale")
+		if !fired.fired || fired.outcome != "moved" || fired.dueAt != written.dueAt || fired.baseAt != written.baseAt {
+			t.Fatalf("stale = %+v, want fired at %d, moved, started again by neither its fire nor the writes heard", fired, written.dueAt)
+		}
+		if n := pending(); n != 0 {
+			t.Fatalf("%d of the ticket's changes wait, want none", n)
+		}
+		if got := live(t, column); len(got) != 0 {
+			t.Fatalf("the live messages are %v, want none", got)
+		}
+		// A raw SQL write, heard, starts it again from the write's time.
+		if _, err := pool.Exec(ctx, "UPDATE ticket SET title = 'Stale, raw' WHERE id = $1", column); err != nil {
+			t.Fatal(err)
+		}
+		var at int64
+		if err := pool.QueryRow(ctx, "SELECT at FROM ticket_change_queue WHERE row_key = $1 AND state = 'ready'", column).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		drive(t, func() bool { s := read(t, column, "stale"); return !s.fired && s.baseAt == at })
+		if raw := read(t, column, "stale"); raw.fired || raw.baseAt != at || raw.dueAt != at+1500 {
+			t.Fatalf("stale = %+v, want started again at the raw write, %d", raw, at)
 		}
 	})
 }

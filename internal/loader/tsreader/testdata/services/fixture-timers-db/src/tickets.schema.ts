@@ -5,12 +5,15 @@ import { invoicePayment, invoiceTimers } from "./flows";
 // A support ticket (D103): its status is a Workflow, and Timers holds it to
 // its SLA. The first answer is due 1.5 seconds after the create, and a
 // ticket still open then escalates; one left waiting on its customer an
-// hour closes; and a reminder falls due a day before a visit.
+// hour closes; a reminder falls due a day before a visit; and an escalated
+// ticket nobody has written for 1.5 seconds closes, each write starting
+// that again (#813), while an open or waiting one has none due.
 export abstract class Ticket implements Timers<Ticket, {
   deadlines: {
     respond: { start: { create: true }; afterMs: 1500; then: { transition: "escalated" }; until: { leaves: "open" } };
     idle: { start: { enters: "waiting" }; afterMs: 3600000; then: { transition: "closed" } };
     remind: { start: { field: "visitAt" }; afterMs: -86400000 };
+    stale: { start: { write: true }; afterMs: 1500; then: { transition: "closed"; from: ["escalated"] }; until: { enters: ["open", "waiting"] } };
   };
   permission: "tickets.timers";
 }> {

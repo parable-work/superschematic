@@ -464,6 +464,24 @@ const rulesLayoutJSON = `{
                   "until": {
                     "leaves": "open"
                   }
+                },
+                "stale": {
+                  "afterMs": 1500,
+                  "start": {
+                    "write": true
+                  },
+                  "then": {
+                    "from": [
+                      "escalated"
+                    ],
+                    "transition": "closed"
+                  },
+                  "until": {
+                    "enters": [
+                      "open",
+                      "waiting"
+                    ]
+                  }
                 }
               },
               "permission": "tickets.timers"

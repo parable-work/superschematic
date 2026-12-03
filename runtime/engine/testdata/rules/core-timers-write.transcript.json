@@ -1557,7 +1557,7 @@
                     "key": "stale",
                     "values": {
                       "baseAt": 1791536400000,
-                      "armedFrom": "2",
+                      "armedFrom": "1",
                       "dueAt": 1791540000000,
                       "fired": false
                     }
@@ -1573,7 +1573,7 @@
                 "payload": null
               }
             ],
-            "version": 3
+            "version": 2
           }
         },
         {
@@ -1712,7 +1712,7 @@
                     "key": "stale",
                     "values": {
                       "baseAt": 1791538200000,
-                      "armedFrom": "3",
+                      "armedFrom": "2",
                       "dueAt": 1791541800000,
                       "fired": false
                     }
@@ -1728,7 +1728,7 @@
                 "payload": null
               }
             ],
-            "version": 4
+            "version": 3
           }
         },
         {
@@ -2040,7 +2040,7 @@
                     "key": "stale",
                     "values": {
                       "baseAt": 1791538200000,
-                      "armedFrom": "5",
+                      "armedFrom": "4",
                       "dueAt": 1791541800000,
                       "fired": true,
                       "firedAt": 1791541800000,
@@ -2050,7 +2050,7 @@
                 ]
               }
             },
-            "version": 5
+            "version": 4
           }
         },
         {
@@ -2117,7 +2117,7 @@
                     "key": "stale",
                     "values": {
                       "baseAt": 1791538200000,
-                      "armedFrom": "5",
+                      "armedFrom": "4",
                       "dueAt": 1791541800000,
                       "fired": true,
                       "firedAt": 1791541800000,
@@ -2127,7 +2127,7 @@
                 ]
               }
             },
-            "version": 5
+            "version": 4
           }
         },
         {
@@ -2179,7 +2179,7 @@
                     "key": "stale",
                     "values": {
                       "baseAt": 1791538200000,
-                      "armedFrom": "5",
+                      "armedFrom": "4",
                       "dueAt": 1791541800000,
                       "fired": true,
                       "firedAt": 1791541800000,
@@ -2189,7 +2189,7 @@
                 ]
               }
             },
-            "version": 5
+            "version": 4
           }
         }
       ],

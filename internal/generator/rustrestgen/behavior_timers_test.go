@@ -183,7 +183,9 @@ func TestTimersAPICrateBuilds(t *testing.T) {
 // generated Rust SDK, and runs its behavior worker's queues and handlers in
 // process (D103): the cases every language's end-to-end test runs, by the
 // same names, among them a raw SQL write of a field start, a raw SQL
-// delete and a bulk update, each heard through Ticket's change queue. Its
+// delete and a bulk update, each heard through Ticket's change queue, and
+// a write start (#813) that each write starts again, a raw one heard
+// among them, and its fire and the core's own writes heard do not. Its
 // authenticator reads Bearer <subject>:<permission>,... . It skips without
 // the database, without cargo, and in -short mode.
 func TestRustTimersOperationsAndWorkerOnPostgres(t *testing.T) {
@@ -343,6 +345,44 @@ impl Database {
         tx.commit().await.unwrap();
         let text: String = self.client.query_one("SELECT id::text FROM ticket WHERE title = $1", &[&title]).await.unwrap().get(0);
         (serde_json::from_value(json!(key)).unwrap(), text)
+    }
+
+    /// Updates a ticket's own fields through the core, as the repository's
+    /// update does.
+    async fn update(&self, id: &types::IdentityUUID, patch: Value) {
+        let core = superschematic_rules_behaviors::core();
+        let layout = Layout::from_json(RULES_LAYOUT).unwrap();
+        let host = Host::new(&core, &layout);
+        let mut client = self.pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let patch = patch.as_object().cloned().unwrap();
+        postgres::run_update(&host, &*tx, "Ticket", &wire(id), patch, tester(), &ExecuteOptions::default()).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// Writes a ticket's title past the core, as raw SQL does, and answers
+    /// the time its change message holds, read in the write's transaction
+    /// before the worker can claim it.
+    async fn raw_title(&self, ticket: &str, title: &str) -> i64 {
+        let mut client = self.pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        tx.execute("UPDATE ticket SET title = $2 WHERE id::text = $1", &[&ticket, &title]).await.unwrap();
+        let at: i64 = tx
+            .query_one("SELECT at FROM ticket_change_queue WHERE row_key::text = $1 AND write = 'update' ORDER BY at DESC LIMIT 1", &[&ticket])
+            .await
+            .unwrap()
+            .get(0);
+        tx.commit().await.unwrap();
+        at
+    }
+
+    /// How many of a ticket's writes wait in the change queue.
+    async fn pending(&self, ticket: &str) -> i64 {
+        self.client
+            .query_one("SELECT count(*) FROM ticket_change_queue WHERE row_key::text = $1 AND state IN ('ready', 'claimed')", &[&ticket])
+            .await
+            .unwrap()
+            .get(0)
     }
 
     /// Deletes a ticket through the core, as the repository's delete does.
@@ -629,6 +669,35 @@ async fn cases(db: Arc<Database>) {
         })
         .await;
     }
+
+    println!("a write starts the write deadline again, its fire does not, and an idle row moves");
+    let (id11, t11) = db.create("t11").await;
+    assert_eq!(db.sub_row(&t11, "stale").await.expect("stale's sub-table row").due_at, None, "an open ticket has none due");
+    lee.ticket.status.transition(id11, of(json!({"to": "escalated"})), None).await.unwrap();
+    let escalated = db.sub_row(&t11, "stale").await.expect("stale's sub-table row");
+    let first = escalated.base_at.expect("stale starts from the transition");
+    assert_eq!(escalated, SubRow { due_at: Some(first + 1500), base_at: Some(first), fired: Some(false), outcome: None });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    db.update(&id11, json!({"title": "t11, renamed"})).await;
+    let written = db.sub_row(&t11, "stale").await.expect("stale's sub-table row");
+    let again = written.base_at.expect("stale starts from the update");
+    assert!(again > first, "the update started stale again at {again}, after {first}");
+    assert_eq!(written, SubRow { due_at: Some(again + 1500), base_at: Some(again), fired: Some(false), outcome: None });
+    // The changes of the create, the transition, the update and the fire,
+    // each the core's own, start it nothing again.
+    wait_until("t11 closed by stale and its changes run", || async { db.status(&t11).await.0 == "closed" && db.pending(&t11).await == 0 }).await;
+    assert_eq!(
+        db.sub_row(&t11, "stale").await,
+        Some(SubRow { due_at: Some(again + 1500), base_at: Some(again), fired: Some(true), outcome: Some("moved".into()) })
+    );
+    assert!(db.live(&t11).await.is_empty(), "{:?}", db.live(&t11).await);
+    // A raw SQL write, heard, starts it again from the write's time.
+    let at = db.raw_title(&t11, "t11, raw").await;
+    wait_until("t11's stale started again at the raw write", || async {
+        db.sub_row(&t11, "stale").await.is_some_and(|row| row.base_at == Some(at) && row.fired == Some(false))
+    })
+    .await;
+    assert_eq!(db.sub_row(&t11, "stale").await.and_then(|row| row.due_at), Some(at + 1500));
 
     shutdown.cancel();
     for worker in workers {

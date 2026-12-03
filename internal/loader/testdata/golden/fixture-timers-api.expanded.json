@@ -280,6 +280,10 @@
         {
           "name": "Respond",
           "serializedAs": "respond"
+        },
+        {
+          "name": "Stale",
+          "serializedAs": "stale"
         }
       ],
       "origin": "behavior"

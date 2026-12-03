@@ -79,6 +79,7 @@ var timersCases = []string{
 	"a claim a status change cancelled is lost: the deadline never fires on its old arming",
 	"a row deleted past the repository leaves a message the run completes as gone",
 	"a raw SQL write of a field start is heard: its trigger's message, run through runChange with a claim, re-arms the deadline",
+	"a write start is started again by each write and not by its fire, and an idle row moves",
 	"deleting the row removes its deadlines",
 }
 
