@@ -837,7 +837,8 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			}
 		case kind == ir.TableOperationUpdate && column.Relation != "" && workflowNamedOf(body.source, column.Field) != "":
 			// A Workflow's named state (#817): the Workflow vetoes an
-			// update that sets it; a create may name the one it starts in.
+			// update that sets it; a create may name one of the initial
+			// state's category, which the core holds it to.
 			named := workflowNamedOf(body.source, column.Field)
 			why = "the named state of the Workflow on " + body.source.Name + "." + named + ", which a row changes through its transition (" + ownerOperation(body.source.Name, named) + ") and an update may not set; only a create's body names the state a row starts in"
 		case parents[f.Name]:

@@ -76,7 +76,7 @@ const TRANSCRIPTS: [(&str, usize); 42] = [
     ("core-aliased", 46),
     ("core-bundles", 90),
     ("core-timers-write", 35),
-    ("core-workflow-named", 35),
+    ("core-workflow-named", 37),
     ("core-declarative", 49),
     ("acme-rating", 26),
 ];

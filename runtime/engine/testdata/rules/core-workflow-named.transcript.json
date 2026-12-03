@@ -681,6 +681,48 @@
           "step": 11,
           "call": "instances.create",
           "database": "{{dir:1}}/engine.db",
+          "type": "TeamState",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": [
+                "issues.start"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "triage",
+              "own": {
+                "name": "triage",
+                "category": "backlog",
+                "position": 1,
+                "teamId": "t1"
+              },
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "key": "triage",
+            "row": {
+              "own": {
+                "name": "triage",
+                "category": "backlog",
+                "position": 1,
+                "teamId": "t1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
           "type": "Issue",
           "version": 0,
           "command": {
@@ -700,7 +742,7 @@
               },
               "params": {}
             },
-            "request": "request-6"
+            "request": "request-7"
           },
           "expect": {
             "key": "i1",
@@ -721,7 +763,7 @@
         },
         {
           "kind": "command",
-          "step": 12,
+          "step": 13,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -743,60 +785,13 @@
                 "state": "todo-later"
               }
             },
-            "request": "request-7"
+            "request": "request-8"
           },
           "expect": {
             "result": {
               "from": "backlog",
               "to": "todo",
               "state": "todo-later"
-            },
-            "row": {
-              "own": {
-                "title": "Fix it",
-                "teamId": "t1",
-                "stateId": "todo-later"
-              },
-              "owned": {
-                "status": {
-                  "status": "todo",
-                  "enteredAt": 1001000
-                }
-              }
-            },
-            "version": 2
-          }
-        },
-        {
-          "kind": "command",
-          "step": 14,
-          "call": "instances.invoke",
-          "database": "{{dir:1}}/engine.db",
-          "type": "Issue",
-          "version": 0,
-          "command": {
-            "caller": {
-              "subject": "bob",
-              "permissions": []
-            },
-            "now": 1001000,
-            "action": {
-              "kind": "operation",
-              "key": "i1",
-              "useId": "status",
-              "operation": "transition",
-              "params": {
-                "state": "doing"
-              }
-            },
-            "request": "request-8"
-          },
-          "expect": {
-            "refused": {
-              "code": "forbidden",
-              "status": 403,
-              "class": "EngineError",
-              "message": "bob may not move Issue i1's status from todo to in_progress: the transition needs permission issues.start"
             },
             "row": {
               "own": {
@@ -823,6 +818,53 @@
           "version": 0,
           "command": {
             "caller": {
+              "subject": "bob",
+              "permissions": []
+            },
+            "now": 1001000,
+            "action": {
+              "kind": "operation",
+              "key": "i1",
+              "useId": "status",
+              "operation": "transition",
+              "params": {
+                "state": "doing"
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "refused": {
+              "code": "forbidden",
+              "status": 403,
+              "class": "EngineError",
+              "message": "bob may not move Issue i1's status from todo to in_progress: the transition needs permission issues.start"
+            },
+            "row": {
+              "own": {
+                "title": "Fix it",
+                "teamId": "t1",
+                "stateId": "todo-later"
+              },
+              "owned": {
+                "status": {
+                  "status": "todo",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Issue",
+          "version": 0,
+          "command": {
+            "caller": {
               "subject": "alice",
               "permissions": [
                 "issues.start"
@@ -838,7 +880,7 @@
                 "state": "doing"
               }
             },
-            "request": "request-9"
+            "request": "request-10"
           },
           "expect": {
             "result": {
@@ -864,7 +906,7 @@
         },
         {
           "kind": "command",
-          "step": 16,
+          "step": 17,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -884,7 +926,7 @@
                 "state": "review"
               }
             },
-            "request": "request-10"
+            "request": "request-11"
           },
           "expect": {
             "result": {
@@ -910,7 +952,7 @@
         },
         {
           "kind": "command",
-          "step": 18,
+          "step": 19,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -930,7 +972,7 @@
                 "state": "review"
               }
             },
-            "request": "request-11"
+            "request": "request-12"
           },
           "expect": {
             "refused": {
@@ -969,7 +1011,7 @@
         },
         {
           "kind": "command",
-          "step": 19,
+          "step": 20,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -991,7 +1033,7 @@
                 "to": "todo"
               }
             },
-            "request": "request-12"
+            "request": "request-13"
           },
           "expect": {
             "result": {
@@ -1017,7 +1059,7 @@
         },
         {
           "kind": "command",
-          "step": 21,
+          "step": 22,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -1039,7 +1081,7 @@
                 "to": "canceled"
               }
             },
-            "request": "request-13"
+            "request": "request-14"
           },
           "expect": {
             "result": {
@@ -1070,29 +1112,29 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 13,
+          "step": 14,
           "call": "instances.get",
           "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
-          "step": 17,
+          "step": 18,
           "call": "instances.get",
           "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
-          "step": 20,
+          "step": 21,
           "call": "instances.get",
           "reason": "a read of rows, which the transcript holds after each command that names one"
         },
         {
-          "step": 22,
+          "step": 23,
           "call": "instances.get",
           "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
     },
     {
-      "name": "Workflow named states > another team's named state is refused, a state is held to the named states, and a create may start in one",
+      "name": "Workflow named states > another team's named state is refused, a state is held to the named states, and a create starts in one of the initial category alone",
       "clock": {
         "fixed": 1000000
       },
@@ -1740,6 +1782,48 @@
           "step": 11,
           "call": "instances.create",
           "database": "{{dir:1}}/engine.db",
+          "type": "TeamState",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": [
+                "issues.start"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "triage",
+              "own": {
+                "name": "triage",
+                "category": "backlog",
+                "position": 1,
+                "teamId": "t1"
+              },
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "key": "triage",
+            "row": {
+              "own": {
+                "name": "triage",
+                "category": "backlog",
+                "position": 1,
+                "teamId": "t1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
           "type": "Issue",
           "version": 0,
           "command": {
@@ -1759,69 +1843,10 @@
               },
               "params": {}
             },
-            "request": "request-6"
-          },
-          "expect": {
-            "key": "i1",
-            "row": {
-              "own": {
-                "title": "Fix it",
-                "teamId": "t1"
-              },
-              "owned": {
-                "status": {
-                  "status": "backlog",
-                  "enteredAt": 1000000
-                }
-              }
-            },
-            "version": 1
-          }
-        },
-        {
-          "kind": "command",
-          "step": 12,
-          "call": "instances.invoke",
-          "database": "{{dir:1}}/engine.db",
-          "type": "Issue",
-          "version": 0,
-          "command": {
-            "caller": {
-              "subject": "alice",
-              "permissions": [
-                "issues.start"
-              ]
-            },
-            "now": 1000000,
-            "action": {
-              "kind": "operation",
-              "key": "i1",
-              "useId": "status",
-              "operation": "transition",
-              "params": {
-                "state": "t2-doing"
-              }
-            },
             "request": "request-7"
           },
           "expect": {
-            "refused": {
-              "code": "vetoed",
-              "status": 409,
-              "class": "BehaviorVetoError",
-              "message": "behavior Workflow vetoes transition of Issue i1: TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
-              "details": {
-                "behavior": "Workflow",
-                "use": "status",
-                "action": "transition",
-                "reason": "TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
-                "vetoCode": "named_state_foreign",
-                "vetoDetails": {
-                  "state": "t2-doing",
-                  "team": "t1"
-                }
-              }
-            },
+            "key": "i1",
             "row": {
               "own": {
                 "title": "Fix it",
@@ -1858,25 +1883,27 @@
               "useId": "status",
               "operation": "transition",
               "params": {
-                "state": "lost"
+                "state": "t2-doing"
               }
             },
             "request": "request-8"
           },
           "expect": {
             "refused": {
-              "code": "invalid_argument",
-              "status": 400,
-              "class": "OperationParamsError",
-              "message": "operation transition of behavior Workflow on field status: /state: \"lost\" is no TeamState (named.field)",
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Workflow vetoes transition of Issue i1: TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
               "details": {
+                "behavior": "Workflow",
                 "use": "status",
-                "issues": [
-                  {
-                    "path": "/state",
-                    "message": "\"lost\" is no TeamState (named.field)"
-                  }
-                ]
+                "action": "transition",
+                "reason": "TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
+                "vetoCode": "named_state_foreign",
+                "vetoDetails": {
+                  "state": "t2-doing",
+                  "team": "t1"
+                }
               }
             },
             "row": {
@@ -1915,11 +1942,68 @@
               "useId": "status",
               "operation": "transition",
               "params": {
+                "state": "lost"
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_argument",
+              "status": 400,
+              "class": "OperationParamsError",
+              "message": "operation transition of behavior Workflow on field status: /state: \"lost\" is no TeamState (named.field)",
+              "details": {
+                "use": "status",
+                "issues": [
+                  {
+                    "path": "/state",
+                    "message": "\"lost\" is no TeamState (named.field)"
+                  }
+                ]
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Fix it",
+                "teamId": "t1"
+              },
+              "owned": {
+                "status": {
+                  "status": "backlog",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Issue",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": [
+                "issues.start"
+              ]
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "operation",
+              "key": "i1",
+              "useId": "status",
+              "operation": "transition",
+              "params": {
                 "state": "doing",
                 "to": "todo"
               }
             },
-            "request": "request-9"
+            "request": "request-10"
           },
           "expect": {
             "refused": {
@@ -1954,7 +2038,7 @@
         },
         {
           "kind": "command",
-          "step": 16,
+          "step": 17,
           "call": "instances.create",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -1973,11 +2057,11 @@
               "own": {
                 "title": "Ship it",
                 "teamId": "t1",
-                "stateId": "todo-later"
+                "stateId": "triage"
               },
               "params": {}
             },
-            "request": "request-10"
+            "request": "request-11"
           },
           "expect": {
             "key": "i2",
@@ -1985,11 +2069,11 @@
               "own": {
                 "title": "Ship it",
                 "teamId": "t1",
-                "stateId": "todo-later"
+                "stateId": "triage"
               },
               "owned": {
                 "status": {
-                  "status": "todo",
+                  "status": "backlog",
                   "enteredAt": 1000000
                 }
               }
@@ -1999,7 +2083,7 @@
         },
         {
           "kind": "command",
-          "step": 17,
+          "step": 18,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Issue",
@@ -2018,78 +2102,31 @@
               "useId": "status",
               "operation": "transition",
               "params": {
-                "to": "in_progress"
-              }
-            },
-            "request": "request-11"
-          },
-          "expect": {
-            "result": {
-              "from": "todo",
-              "to": "in_progress",
-              "state": "doing"
-            },
-            "row": {
-              "own": {
-                "title": "Ship it",
-                "teamId": "t1",
-                "stateId": "doing"
-              },
-              "owned": {
-                "status": {
-                  "status": "in_progress",
-                  "enteredAt": 1001000
-                }
-              }
-            },
-            "version": 2
-          }
-        },
-        {
-          "kind": "command",
-          "step": 18,
-          "call": "instances.invoke",
-          "database": "{{dir:1}}/engine.db",
-          "type": "Issue",
-          "version": 0,
-          "command": {
-            "caller": {
-              "subject": "alice",
-              "permissions": [
-                "issues.start"
-              ]
-            },
-            "now": 1002000,
-            "action": {
-              "kind": "operation",
-              "key": "i2",
-              "useId": "status",
-              "operation": "transition",
-              "params": {
-                "to": "done"
+                "to": "todo"
               }
             },
             "request": "request-12"
           },
           "expect": {
             "result": {
-              "from": "in_progress",
-              "to": "done",
-              "state": null
+              "from": "backlog",
+              "to": "todo",
+              "state": "todo-first"
             },
             "row": {
               "own": {
                 "title": "Ship it",
-                "teamId": "t1"
+                "teamId": "t1",
+                "stateId": "todo-first"
               },
               "owned": {
                 "status": {
-                  "status": "done",
-                  "enteredAt": 1002000
+                  "status": "todo",
+                  "enteredAt": 1001000
                 }
               }
             },
-            "version": 3
+            "version": 2
           }
         },
         {
@@ -2106,14 +2143,14 @@
                 "issues.start"
               ]
             },
-            "now": 1002000,
+            "now": 1001000,
             "action": {
               "kind": "create",
               "id": "i4",
               "own": {
                 "title": "Rush",
                 "teamId": "t1",
-                "stateId": "review"
+                "stateId": "todo-later"
               },
               "params": {}
             },
@@ -2124,21 +2161,17 @@
               "code": "vetoed",
               "status": 409,
               "class": "BehaviorVetoError",
-              "message": "behavior Workflow vetoes transition of Issue i4: no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
+              "message": "behavior Workflow vetoes create of Issue i4: TeamState todo-later is a named state of todo, and Issue i4's status starts in backlog: create it in a named state of backlog, then make the transition",
               "details": {
                 "behavior": "Workflow",
                 "use": "status",
-                "action": "transition",
-                "reason": "no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
-                "vetoCode": "transition_not_allowed",
+                "action": "create",
+                "reason": "TeamState todo-later is a named state of todo, and Issue i4's status starts in backlog: create it in a named state of backlog, then make the transition",
+                "vetoCode": "named_state_not_initial",
                 "vetoDetails": {
-                  "from": "backlog",
-                  "to": "in_progress",
-                  "state": "review",
-                  "allowed": [
-                    "todo",
-                    "canceled"
-                  ]
+                  "state": "todo-later",
+                  "category": "todo",
+                  "initial": "backlog"
                 }
               }
             }
@@ -2158,7 +2191,55 @@
                 "issues.start"
               ]
             },
-            "now": 1002000,
+            "now": 1001000,
+            "action": {
+              "kind": "create",
+              "id": "i5",
+              "own": {
+                "title": "Rush more",
+                "teamId": "t1",
+                "stateId": "review"
+              },
+              "params": {}
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Workflow vetoes create of Issue i5: TeamState review is a named state of in_progress, and Issue i5's status starts in backlog: create it in a named state of backlog, then make the transition",
+              "details": {
+                "behavior": "Workflow",
+                "use": "status",
+                "action": "create",
+                "reason": "TeamState review is a named state of in_progress, and Issue i5's status starts in backlog: create it in a named state of backlog, then make the transition",
+                "vetoCode": "named_state_not_initial",
+                "vetoDetails": {
+                  "state": "review",
+                  "category": "in_progress",
+                  "initial": "backlog"
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 21,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Issue",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": [
+                "issues.start"
+              ]
+            },
+            "now": 1001000,
             "action": {
               "kind": "create",
               "id": "i3",
@@ -2169,7 +2250,7 @@
               },
               "params": {}
             },
-            "request": "request-14"
+            "request": "request-15"
           },
           "expect": {
             "refused": {
@@ -2199,7 +2280,7 @@
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
         },
         {
-          "step": 15,
+          "step": 16,
           "call": "instances.get",
           "reason": "a read of rows, which the transcript holds after each command that names one"
         }

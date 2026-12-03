@@ -280,44 +280,62 @@ fn an_update_that_names_the_relation_is_vetoed_and_one_that_does_not_is_not() {
 }
 
 #[test]
-fn a_create_may_name_the_named_state_the_row_starts_in() {
+fn a_create_may_name_a_named_state_of_the_initial_category_alone() {
     let mut host = host();
-    // A named state of another category than the initial state's moves the
-    // row there through transition, as the create's caller (D109).
+    // A create that names no named state starts in the initial state, with
+    // none.
     changed(host.create(
-        &caller("alice", &[]),
-        "i1",
-        json!({"title": "Fix it", "teamId": "t1", "stateId": "todo-later"}),
+        &caller("alice", &["issues.start"]),
+        "i0",
+        json!({"title": "Plain", "teamId": "t1"}),
     ));
     assert_eq!(
-        status(&host),
-        (json!("todo"), json!(START), json!("todo-later"))
+        host.row("i0").owned("status", "status"),
+        Some(&json!("backlog"))
     );
+    assert_eq!(host.row("i0").own.get("stateId"), None);
     // One of the initial state's category is where the row starts.
     changed(host.create(
         &caller("alice", &[]),
-        "i3",
+        "i1",
         json!({"title": "Sort it", "teamId": "t1", "stateId": "triage"}),
     ));
     assert_eq!(
-        host.row("i3").owned("status", "status"),
-        Some(&json!("backlog"))
+        status(&host),
+        (json!("backlog"), json!(START), json!("triage"))
     );
-    assert_eq!(host.row("i3").own["stateId"], json!("triage"));
-    // A move no transition makes from the initial state is refused, as the
-    // transition would be.
-    let (code, details) = veto_of(host.create(
-        &caller("alice", &[]),
-        "i4",
-        json!({"title": "Fix it", "teamId": "t1", "stateId": "review"}),
-    ));
-    assert_eq!(code, "transition_not_allowed");
-    assert_eq!(details["from"], json!("backlog"));
-    assert_eq!(details["to"], json!("in_progress"));
-    // A key no named state has is invalid.
+    // One of another category is refused, even where a transition from the
+    // initial state leads to it and the caller holds every permission: no
+    // create moves a row past a transition.
+    for (key, state, category) in [
+        ("i2", "todo-later", "todo"),
+        ("i3", "review", "in_progress"),
+    ] {
+        let (code, details) = veto_of(host.create(
+            &caller("alice", &["issues.start"]),
+            key,
+            json!({"title": "Fix it", "teamId": "t1", "stateId": state}),
+        ));
+        assert_eq!(code, "named_state_not_initial");
+        assert_eq!(
+            details,
+            json!({"state": state, "category": category, "initial": "backlog"})
+        );
+        assert!(!host.memory.rows.contains_key(key), "{key} was written");
+    }
     let refusal = refused(host.create(
         &caller("alice", &[]),
         "i2",
+        json!({"title": "Fix it", "teamId": "t1", "stateId": "todo-later"}),
+    ));
+    assert_eq!(
+        refusal["details"]["reason"],
+        json!("TeamState todo-later is a named state of todo, and Issue i2's status starts in backlog: create it in a named state of backlog, then make the transition")
+    );
+    // A key no named state has is invalid.
+    let refusal = refused(host.create(
+        &caller("alice", &[]),
+        "i4",
         json!({"title": "Fix it", "teamId": "t1", "stateId": "lost"}),
     ));
     assert_eq!(refusal["code"], json!("invalid_instance"), "{refusal}");

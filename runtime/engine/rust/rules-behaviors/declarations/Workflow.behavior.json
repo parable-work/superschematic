@@ -26,7 +26,7 @@
       },
       "named": {
         "additionalProperties": false,
-        "description": "A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name the state the row starts in. A table's alone: an engine type refuses it.",
+        "description": "A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name a named state of the initial state's category, the state the row starts in; one of another category is vetoed. A table's alone: an engine type refuses it.",
         "properties": {
           "category": {
             "description": "The field of the named states' table that holds one of states.",
@@ -243,6 +243,10 @@
     {
       "code": "named_state_foreign",
       "description": "The named state belongs to another parent than the instance's (the config's named.within) (#817)."
+    },
+    {
+      "code": "named_state_not_initial",
+      "description": "A create names a named state whose category is not the initial state, which the row starts in (#817)."
     }
   ]
 }

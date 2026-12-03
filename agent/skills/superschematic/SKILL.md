@@ -513,8 +513,9 @@ Most are load errors; knowing them saves a build round-trip:
   command; two named states of one category move the relation alone, with
   no transition's permission. `{ to }` alone takes the category's first
   named state by `order`, or none. An update never sets the relation; a
-  create may name the named state the row starts in, reached through the
-  transition.
+  create may name a named state of the initial state's category, the one
+  the row starts in; a create naming one of another category is refused
+  (`named_state_not_initial`): create it, then transition.
 - A field whose shape another field picks (a step's result by its kind)
   is a variant union, from `@superschematic/schema` (D149), declared as an
   exported alias and given to the field: `export type StepResult =

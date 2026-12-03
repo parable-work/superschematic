@@ -9,8 +9,8 @@
 // the status to its category and sets the relation in one command; a move
 // between two of one category sets the relation alone; to alone takes the
 // category's first by position, or none; another team's named state, and
-// an update of the relation, are refused; and a create that names a named
-// state starts there through the transition.
+// an update of the relation, are refused; a create may name a named state
+// of the initial state's category, and one of another category is refused.
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -128,11 +128,15 @@ describe('named states, on bun:sqlite', () => {
     expect(await issueState(issue)).toMatchObject({ status: 'todo', state: keys.todoFirst });
   });
 
-  test('a create that names a named state starts there through the transition', async () => {
-    const issue = await runCreate(host, 'Issue', { title: 'Start it', teamId: keys.t1, stateId: keys.todoLater }, reader);
-    expect(await issueState(issue)).toMatchObject({ status: 'todo', state: keys.todoLater });
+  test("a create starts in a named state of the initial category alone, and one that names no state starts in the initial state", async () => {
+    const plain = await runCreate(host, 'Issue', { title: 'Plain', teamId: keys.t1 }, reader);
+    expect(await issueState(plain)).toMatchObject({ status: 'backlog', state: null });
     const triaged = await runCreate(host, 'Issue', { title: 'Sort it', teamId: keys.t1, stateId: keys.triage }, reader);
     expect(await issueState(triaged)).toMatchObject({ status: 'backlog', state: keys.triage });
-    expect((await refusalOf(runCreate(host, 'Issue', { title: 'Rush it', teamId: keys.t1, stateId: keys.review }, reader))).vetoCode).toBe('transition_not_allowed');
+    // Another category is refused, whether or not a transition from the
+    // initial state leads to it, and whatever the caller holds.
+    for (const state of [keys.todoLater, keys.review]) {
+      expect((await refusalOf(runCreate(host, 'Issue', { title: 'Rush it', teamId: keys.t1, stateId: state }, starter))).vetoCode).toBe('named_state_not_initial');
+    }
   });
 });

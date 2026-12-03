@@ -310,7 +310,7 @@ func narrowWorkflow(n *Narrowing, config map[string]any, target Target) error {
 
 // workflowNamedVetoes are the vetoes only a Workflow that binds named
 // states makes (#817).
-var workflowNamedVetoes = []string{"named_state_owned", "named_state_foreign"}
+var workflowNamedVetoes = []string{"named_state_owned", "named_state_foreign", "named_state_not_initial"}
 
 // withoutNamedStates narrows a Workflow that binds no named states (#817)
 // to the transition it had before them: to, required, and no state, in its

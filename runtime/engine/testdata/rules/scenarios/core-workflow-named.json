@@ -1,6 +1,6 @@
 {
   "name": "core-workflow-named",
-  "description": "Workflow's named states (#817): an Issue whose status is a Workflow bound to a table of TeamStates, each a named state of one team whose category is one of the Workflow's states. transition takes state, a named state's key, in place of to and sets the relation in the same command; a move between two named states of one category sets the relation alone; to alone takes the category's first named state by order, or none; a named state of another team is refused, and a create may start in a named state. Cases written by hand in the recorded format, since the engine recorded none. The relations are the engine's Links, which the replay reads as a table's relations.",
+  "description": "Workflow's named states (#817): an Issue whose status is a Workflow bound to a table of TeamStates, each a named state of one team whose category is one of the Workflow's states. transition takes state, a named state's key, in place of to and sets the relation in the same command; a move between two named states of one category sets the relation alone; to alone takes the category's first named state by order, or none; a named state of another team is refused, and a create starts in a named state of the initial state's category alone. Cases written by hand in the recorded format, since the engine recorded none. The relations are the engine's Links, which the replay reads as a table's relations.",
   "source": "written by hand (#817): runtime/engine/testdata/rules/scenarios/core-workflow-named.json",
   "shared": {},
   "scenarios": [
@@ -423,6 +423,47 @@
           "call": "instances.create",
           "principal": "alice",
           "args": [
+            "TeamState",
+            {
+              "name": "triage",
+              "category": "backlog",
+              "position": 1
+            },
+            {
+              "id": "triage",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "triage",
+            "data": {
+              "name": "triage",
+              "category": "backlog",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
             "Issue",
             {
               "title": "Fix it"
@@ -741,7 +782,7 @@
       ]
     },
     {
-      "name": "Workflow named states > another team's named state is refused, a state is held to the named states, and a create may start in one",
+      "name": "Workflow named states > another team's named state is refused, a state is held to the named states, and a create starts in one of the initial category alone",
       "behaviors": [
         "Workflow"
       ],
@@ -1159,6 +1200,47 @@
           "call": "instances.create",
           "principal": "alice",
           "args": [
+            "TeamState",
+            {
+              "name": "triage",
+              "category": "backlog",
+              "position": 1
+            },
+            {
+              "id": "triage",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "triage",
+            "data": {
+              "name": "triage",
+              "category": "backlog",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
             "Issue",
             {
               "title": "Fix it"
@@ -1324,7 +1406,7 @@
               "behaviors": {
                 "Links": {
                   "team": "t1",
-                  "state": "todo-later"
+                  "state": "triage"
                 }
               }
             }
@@ -1338,7 +1420,7 @@
             },
             "behaviors": {
               "status": {
-                "status": "todo",
+                "status": "backlog",
                 "enteredAt": 1000000
               },
               "Links": {
@@ -1349,7 +1431,7 @@
                   },
                   "state": {
                     "schema": "TeamState",
-                    "id": "todo-later"
+                    "id": "triage"
                   }
                 }
               }
@@ -1365,33 +1447,14 @@
             "i2",
             "transition",
             {
-              "to": "in_progress"
+              "to": "todo"
             }
           ],
           "now": 1001000,
           "expect": {
-            "from": "todo",
-            "to": "in_progress",
-            "state": "doing"
-          }
-        },
-        {
-          "engine": "e1",
-          "call": "instances.invoke",
-          "principal": "alice",
-          "args": [
-            "Issue",
-            "i2",
-            "transition",
-            {
-              "to": "done"
-            }
-          ],
-          "now": 1002000,
-          "expect": {
-            "from": "in_progress",
-            "to": "done",
-            "state": null
+            "from": "backlog",
+            "to": "todo",
+            "state": "todo-first"
           }
         },
         {
@@ -1408,6 +1471,43 @@
               "behaviors": {
                 "Links": {
                   "team": "t1",
+                  "state": "todo-later"
+                }
+              }
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Workflow vetoes create of Issue i4: TeamState todo-later is a named state of todo, and Issue i4's status starts in backlog: create it in a named state of backlog, then make the transition",
+            "details": {
+              "behavior": "Workflow",
+              "use": "status",
+              "action": "create",
+              "reason": "TeamState todo-later is a named state of todo, and Issue i4's status starts in backlog: create it in a named state of backlog, then make the transition",
+              "vetoCode": "named_state_not_initial",
+              "vetoDetails": {
+                "state": "todo-later",
+                "category": "todo",
+                "initial": "backlog"
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Rush more"
+            },
+            {
+              "id": "i5",
+              "behaviors": {
+                "Links": {
+                  "team": "t1",
                   "state": "review"
                 }
               }
@@ -1416,21 +1516,17 @@
           "error": {
             "class": "BehaviorVetoError",
             "code": "vetoed",
-            "message": "behavior Workflow vetoes transition of Issue i4: no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
+            "message": "behavior Workflow vetoes create of Issue i5: TeamState review is a named state of in_progress, and Issue i5's status starts in backlog: create it in a named state of backlog, then make the transition",
             "details": {
               "behavior": "Workflow",
               "use": "status",
-              "action": "transition",
-              "reason": "no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
-              "vetoCode": "transition_not_allowed",
+              "action": "create",
+              "reason": "TeamState review is a named state of in_progress, and Issue i5's status starts in backlog: create it in a named state of backlog, then make the transition",
+              "vetoCode": "named_state_not_initial",
               "vetoDetails": {
-                "from": "backlog",
-                "to": "in_progress",
                 "state": "review",
-                "allowed": [
-                  "todo",
-                  "canceled"
-                ]
+                "category": "in_progress",
+                "initial": "backlog"
               }
             }
           }

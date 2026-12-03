@@ -179,7 +179,7 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   { file: 'core-timers-write', floor: 35 },
   // Workflow's named states (#817): a transition to a named state moves the
   // status to its category and sets the relation in one command.
-  { file: 'core-workflow-named', floor: 35 },
+  { file: 'core-workflow-named', floor: 37 },
   // The declarative vocabulary (D103's step 5): test.Votes, whose
   // declaration states its rules, which the transcript holds whole and the
   // core is handed (declare) before the replay.

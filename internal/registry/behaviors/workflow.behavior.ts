@@ -60,7 +60,9 @@ interface WorkflowConfig {
    * and sets the relation in the same command; a move between two named
    * states of one category leaves the status and when it was entered as
    * they are. Only transition sets the relation: an update that names it
-   * is vetoed, and a create may name the state the row starts in. A
+   * is vetoed, and a create may name a named state of the initial state's
+   * category, the state the row starts in; one of another category is
+   * vetoed. A
    * table's alone: an engine type refuses it.
    */
   named?: WorkflowNamed;
@@ -180,6 +182,11 @@ enum WorkflowVeto {
    * config's named.within) (#817).
    */
   named_state_foreign,
+  /**
+   * A create names a named state whose category is not the initial state,
+   * which the row starts in (#817).
+   */
+  named_state_not_initial,
 }
 
 /**

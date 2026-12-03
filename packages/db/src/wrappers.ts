@@ -86,7 +86,8 @@ export interface WorkflowConfig extends Omit<BehaviorConfigs["Workflow"], "trans
    * the same command. A move between two named states of one category
    * sets the relation alone. transition with to alone takes the category's
    * first named state by order, or none. An update may not set the
-   * relation; a create may name the state the row starts in. The build
+   * relation; a create may name a named state of the initial state's
+   * category, and one of another category is refused. The build
    * requires the named table to freeze category (Constants) and the
    * relation to restrict a delete.
    */

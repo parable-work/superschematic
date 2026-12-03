@@ -392,14 +392,14 @@ const BUNDLES_FLOOR: usize = 90;
 /// again, a raw write's change starting it from the write's time, and a
 /// post beside the row starting nothing, each command's version held.
 const TIMERS_WRITE_FLOOR: usize = 35;
-/// core-workflow-named's floor (#817): 35 steps of the scenarios written by
-/// hand, 27 commands and 8 checks: a transition to a named state, which
+/// core-workflow-named's floor (#817): 37 steps of the scenarios written by
+/// hand, 29 commands and 8 checks: a transition to a named state, which
 /// moves the status to its category and sets the relation in one command,
 /// a move between two named states of one category, which sets the
 /// relation alone, to alone taking the category's first named state, or
 /// none, another team's named state refused, and a create that starts in a
-/// named state.
-const WORKFLOW_NAMED_FLOOR: usize = 35;
+/// named state of the initial category, one of another refused.
+const WORKFLOW_NAMED_FLOOR: usize = 37;
 /// core-declarative's floor (D103's step 5): the steps of the scenarios
 /// written by hand over test.Votes, a behavior whose declaration states its
 /// rules, which the transcript holds whole and the core is handed before

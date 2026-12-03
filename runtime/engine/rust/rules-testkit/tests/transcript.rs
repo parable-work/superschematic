@@ -471,16 +471,15 @@ const BUNDLES_FLOOR: usize = 90;
 /// its own count to this one.
 const TIMERS_WRITE_FLOOR: usize = 35;
 /// The steps `core-workflow-named.transcript.json` holds, of the
-/// hand-written `core-workflow-named.json`'s 42 (#817): its 4 define and
-/// publish checks in each of its 2 scenarios, and its 27 commands, creates
-/// of the named states and of the issues (two refused: another team's named
-/// state, and a start no transition makes) and transitions to a named
-/// state, between two of one category and to a category alone, five of
-/// them refused, each holding its row's version after the step; none is a
-/// repeat. The 7 left out are
-/// the opens and the reads of rows. An adapter's replay holds its own
-/// count to this one.
-const WORKFLOW_NAMED_FLOOR: usize = 35;
+/// hand-written `core-workflow-named.json`'s 44 (#817): its 4 define and
+/// publish checks in each of its 2 scenarios, and its 29 commands, creates
+/// of the named states and of the issues (three refused: another team's
+/// named state, and two of another category than the initial state's) and
+/// transitions to a named state, between two of one category and to a
+/// category alone, five of them refused, each holding its row's version
+/// after the step; none is a repeat. The 7 left out are the opens and the
+/// reads of rows. An adapter's replay holds its own count to this one.
+const WORKFLOW_NAMED_FLOOR: usize = 37;
 
 #[test]
 fn the_checked_in_transcripts_are_what_the_writer_writes() {

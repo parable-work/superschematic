@@ -41,7 +41,7 @@ var workflowNamedCases = []string{
 	"a move between two named states of one category sets the relation alone",
 	"to alone takes the category's first named state by position, or none",
 	"another team's named state and an update of the relation are refused",
-	"a create that names a named state starts there through the transition",
+	"a create starts in a named state of the initial category alone, and one that names no state starts in the initial state",
 }
 
 // TestWorkflowNamedEndToEnd holds the generator's layout to the HTTP

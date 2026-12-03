@@ -749,7 +749,7 @@ export type WorkflowConfigSchema = {
   readonly finished?: { readonly [key: string]: 'success' | 'failure' | 'neutral' };
   /** The state a new instance starts in; the first of states when absent. */
   readonly initial?: string;
-  /** A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name the state the row starts in. A table's alone: an engine type refuses it. */
+  /** A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name a named state of the initial state's category, the state the row starts in; one of another category is vetoed. A table's alone: an engine type refuses it. */
   readonly named?: {
     /** The field of the named states' table that holds one of states. */
     readonly category: string;

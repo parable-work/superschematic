@@ -128,11 +128,10 @@
 //! across the table ([`View::read_rows`]), so a Reactions rule and a Timers
 //! deadline, which name a state, still move a row. An update that names the
 //! relation is the veto `named_state_owned`, as only `transition` sets it; a
-//! create may name the named state the row starts in: the row starts in
-//! the initial state, and one of another category moves it there through
-//! `transition`, as the create's caller (D109's start), so the move's `by`
-//! and permission hold for a create as for a caller who makes it. The
-//! result carries `state`, the named state
+//! create may name a named state of the initial state's category, the one
+//! the row starts in, and one of another category is the veto
+//! `named_state_not_initial`: no create moves a row past a transition's
+//! `by` and permission. The result carries `state`, the named state
 //! the row is in after the move, or null. The build holds the named table's
 //! category frozen and the relation's delete restricted, which the core
 //! does not see.
@@ -799,30 +798,11 @@ impl Behavior for Workflow {
         issues
     }
 
-    // initialize starts the status in the initial state. A create that
-    // names a named state of another category (#817) then moves the row
-    // there through its own transition, as the create's caller, so the
-    // transition's by and permission and every other use's guard hold as
-    // they do for a caller who makes the move (D109's start); one of the
-    // initial state's category is where the row starts.
+    // initialize starts the status in the initial state; a named state a
+    // create names is of its category, as the guard holds it (#817).
     fn initialize(&self, cx: &Cx<'_, WorkflowConfig>, _params: &Value) -> Hook<()> {
-        let initial = cx.config().initial.clone();
-        cx.set(STATUS, initial.as_str())?;
-        cx.set(ENTERED_AT, cx.now())?;
-        let Some(named) = &cx.config().named else {
-            return Ok(());
-        };
-        let Some(key) = cx.own_field(&named.key) else {
-            return Ok(());
-        };
-        let key = key_text(&key);
-        match named_category(cx, named, &key)? {
-            Some(category) if category != initial => {
-                cx.call_as_caller(cx.use_id(), TRANSITION, &json!({ "state": key }))?;
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        cx.set(STATUS, cx.config().initial.as_str())?;
+        cx.set(ENTERED_AT, cx.now())
     }
 
     // validate holds a create's named state to the table of them (#817): a
@@ -935,10 +915,14 @@ impl Behavior for Workflow {
                     return Ok(None);
                 }
                 GuardRequest::Create { own, .. } => {
-                    return match own.get(&named.key).filter(|key| !key.is_null()) {
-                        Some(key) => foreign(view, named, &key_text(key), own),
-                        None => Ok(None),
+                    let Some(key) = own.get(&named.key).filter(|key| !key.is_null()) else {
+                        return Ok(None);
                     };
+                    let key = key_text(key);
+                    if let Some(veto) = foreign(view, named, &key, own)? {
+                        return Ok(Some(veto));
+                    }
+                    return not_initial(view, named, &key);
                 }
                 _ => {}
             }
@@ -1215,6 +1199,37 @@ fn named_category(
             .and_then(Value::as_str)
             .map(str::to_owned)
     }))
+}
+
+// not_initial vetoes a create that names a named state whose category is
+// not the initial state, which the row starts in (#817): a create moves no
+// row past a transition's by and permission. None for one of the initial
+// state's category, and for a key no named state has (validation's).
+fn not_initial(
+    view: &View<'_, WorkflowConfig>,
+    named: &WorkflowNamed,
+    key: &str,
+) -> Hook<Option<Veto>> {
+    let initial = view.config().initial.as_str();
+    let Some(category) = named_category(view, named, key)? else {
+        return Ok(None);
+    };
+    if category == initial {
+        return Ok(None);
+    }
+    let mut details = Map::new();
+    details.insert("state".into(), Value::from(key));
+    details.insert("category".into(), Value::from(category.as_str()));
+    details.insert("initial".into(), Value::from(initial));
+    Ok(Some(
+        Veto::new(format!(
+            "{} {key} is a named state of {category}, and {} starts in {initial}: create it in a named state of {initial}, then make the transition",
+            named.table,
+            target(view)
+        ))
+        .with_code("named_state_not_initial")
+        .with_details(details),
+    ))
 }
 
 // within_field is the named states' own field that holds the parent's key:
@@ -2196,6 +2211,7 @@ mod tests {
                 .veto("stale")
                 .veto("named_state_owned")
                 .veto("named_state_foreign")
+                .veto("named_state_not_initial")
         );
     }
 

@@ -144,8 +144,9 @@ writes them, and `test/corpus.test.ts` does not list them.
   it was entered; `to` alone takes the category's first named state by
   `order`, or none; another team's named state, a key no named state has
   and a `to` that is not the state's category are refused; and a create
-  that names a named state starts in the initial state and moves there
-  through the transition, refused when no transition makes the move. The
+  may name a named state of the initial state's category, and one that
+  names a named state of another category is refused
+  (`named_state_not_initial`), whether or not a transition leads there. The
   relations are the engine's Links, which the replay reads as a table's
   relations. No engine implements named states.
 - `core-declarative.json` (D103, step 5): the declarative vocabulary over
