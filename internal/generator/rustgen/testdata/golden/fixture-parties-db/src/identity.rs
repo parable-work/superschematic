@@ -140,5 +140,19 @@ pub const IDENTITY_DESCRIPTOR: &str = r#"{
       "role": "role_id",
       "grantedAt": "granted_at"
     }
+  },
+  "channelIdentity": {
+    "table": "channel_identity",
+    "columns": {
+      "id": "id",
+      "kind": "kind",
+      "address": "address",
+      "principalKind": "principal_kind",
+      "principal": "principal",
+      "trust": "trust",
+      "verifiedAt": "verified_at",
+      "createdAt": "created_at",
+      "revokedAt": "revoked_at"
+    }
   }
 }"#;
