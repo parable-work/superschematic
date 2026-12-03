@@ -10,7 +10,9 @@ import (
 // rustReadInterpreter is the Rust interpreter of the structural predicate
 // (codegen.ReadModel, D31 amended), which validators.rs writes after the
 // model's tables: pick_union_member, which every union's Deserialize and
-// validate_<union> pick their member by.
+// validate_<union> pick their member by. Under rust.tagged_union_decode =
+// "tag" a discriminated union picks the member its discriminator names
+// instead.
 const rustReadInterpreter = `
 /// One field of a type as the structural predicate reads it
 /// (codegen.ReadModel, D31 amended): the Go, TypeScript and Python unions

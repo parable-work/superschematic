@@ -1456,6 +1456,38 @@ field's wire field follows the key. The validators read a null and an
 absent key alike under either value. The key changes the types crate
 alone: the Rust API server's body arguments and the Rust SDK keep the
 two apart, as the reference page says. Any other value fails the load.
+
+### `rust.tagged_union_decode`
+
+Default: `structural`
+
+How a generated discriminated union picks its member: one whose members
+all mark the same field `@internalMetadata`, whose value names the member.
+
+`structural` takes the member the discriminator names when the payload
+reads under that member's types, each scalar field checked by its scalar's
+validator, as the Go, TypeScript and Python unions pick it. A payload whose
+member holds a value its scalar's rules refuse, such as a relative URL in a
+`Network.Url` field or a number past 2^53 in a `Generic.Int64` field, reads
+as no member.
+
+`tag` takes the member the discriminator names and decodes it with the
+member's types, as the member's own `Deserialize` decodes it: a scalar
+field is held to its Rust type alone, any string for a `Network.Url`, any
+`i64` for a `Generic.Int64`. A serde error is the error, and a payload whose
+discriminator is absent, not a string or names no member is refused as
+before. The JSON validators (`validators::parse_<union>`) pick the same
+member and report its errors at its fields' paths. A project whose Rust
+code another compiler's output shaped, and which decodes such values
+through a union, sets it.
+
+```toml
+[rust]
+tagged_union_decode = "tag"
+```
+
+A union with no discriminator picks its member by the structural predicate
+under either value. Any other value fails the load.
 ## `[go_api]`
 
 How the generated Go API routers answer a request they refuse, and the

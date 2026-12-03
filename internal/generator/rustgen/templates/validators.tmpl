@@ -393,6 +393,22 @@ type MemberPrepare = fn(Value, rt::UnknownFields) -> Result<Value, rt::ParseErro
 {{- end}}
 {{- range .Validators.Unions}}
 {{- $union := .}}
+{{- if and .Discriminator $.Naming.Rust.DecodesTaggedUnionsByTag}}
+
+/// The `prepare_<type>` of the member a `{{.Name}}` value is: the member its
+/// `{{.Discriminator}}` discriminator names, as its `Deserialize` picks it
+/// (rust.tagged_union_decode = "tag").
+/// None when the discriminator names no member.
+fn {{.PickFn}}(value: &Value) -> Option<MemberPrepare> {
+    let prepare: MemberPrepare = match value.get({{rustString .Discriminator}}).and_then(Value::as_str) {
+{{- range .Members}}
+        Some({{rustString .TagValue}}) => {{.PrepareFn}},
+{{- end}}
+        _ => return None,
+    };
+    Some(prepare)
+}
+{{- else}}
 
 /// The `prepare_<type>` of the member a `{{.Name}}` value is, as the
 /// structural predicate picks it (`pick_union_member`), as its
@@ -401,6 +417,7 @@ fn {{.PickFn}}(value: &Value) -> Option<MemberPrepare> {
     const PREPARES: [MemberPrepare; {{len .Members}}] = [{{range $i, $m := .Members}}{{if $i}}, {{end}}{{$m.PrepareFn}}{{end}}];
     pick_union_member({{rustString .Name}}, value).map(|index| PREPARES[index])
 }
+{{- end}}
 
 /// Validates a JSON value as `{{.Name}}`: as the member the union picks,
 /// its defaults filled in, by the member's validator, so the errors are at

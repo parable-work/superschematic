@@ -139,6 +139,14 @@ values, a scalar's passes the scalar's validator (a UUID, a date, a
 date-time), a nested object is one its type reads and an inner union one
 some member reads. A field's own rules (a `min`, a `pattern`) take no part.
 
+The naming file's
+[`rust.tagged_union_decode`](/superschematic/reference/naming/#rusttagged_union_decode)
+`= "tag"` changes this for a discriminated union: its `Deserialize` decodes
+the member the discriminator names with the member's types, as the member
+decodes on its own, so a scalar field is held to its Rust type alone (any
+string for a `Network.Url`, any `i64` for a `Generic.Int64`). The
+validators pick the same member and report its errors.
+
 ### Validate
 
 The crate's `validators` module checks a JSON value against a type before

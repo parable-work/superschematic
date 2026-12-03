@@ -47,6 +47,16 @@ type RustConfig struct {
 	// same under both, and so is every other shape of Generic.JSON.
 	OptionalJSONNull string `toml:"optional_json_null"`
 
+	// TaggedUnionDecode is "structural" (default) or "tag": how a
+	// generated discriminated union's Deserialize, and the validators'
+	// pick of its member, choose the member. "structural" takes the member
+	// the discriminator names when the payload reads under it, its scalars
+	// checked by their validators (D31, amended), as the Go, TypeScript and
+	// Python unions pick it. "tag" takes the member the discriminator names
+	// and decodes it with the member's types, as the member's own
+	// Deserialize does; the validators then report the member's errors.
+	TaggedUnionDecode string `toml:"tagged_union_decode"`
+
 	// DevCodegenBackend is "llvm" (default) or "cranelift": the default
 	// Rust codegen backend for local `superschematic stack dev` builds when
 	// neither `--rust-codegen` nor `SUPERSCHEMATIC_RUST_CODEGEN` is set.
@@ -68,6 +78,12 @@ const (
 	RustOptionalJSONNullAbsent = "absent"
 )
 
+// The values of tagged_union_decode.
+const (
+	RustTaggedUnionStructural = "structural"
+	RustTaggedUnionTag        = "tag"
+)
+
 // The values of dev_codegen_backend.
 const (
 	RustCodegenLLVM      = "llvm"
@@ -80,6 +96,7 @@ func defaultRustConfig() RustConfig {
 		ValidateMethods:   RustOff,
 		EnvFragmentMacros: RustOff,
 		OptionalJSONNull:  RustOptionalJSONNullValue,
+		TaggedUnionDecode: RustTaggedUnionStructural,
 		DevCodegenBackend: RustCodegenLLVM,
 	}
 }
@@ -90,6 +107,7 @@ func (c *RustConfig) fill(d RustConfig, fill func(dst *string, def string)) {
 	fill(&c.ValidateMethods, d.ValidateMethods)
 	fill(&c.EnvFragmentMacros, d.EnvFragmentMacros)
 	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
+	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 	fill(&c.DevCodegenBackend, d.DevCodegenBackend)
 }
 
@@ -102,6 +120,9 @@ func (c RustConfig) check() error {
 	}
 	if c.OptionalJSONNull != "" && c.OptionalJSONNull != RustOptionalJSONNullValue && c.OptionalJSONNull != RustOptionalJSONNullAbsent {
 		return fmt.Errorf("rust.optional_json_null is %q: use %q or %q", c.OptionalJSONNull, RustOptionalJSONNullValue, RustOptionalJSONNullAbsent)
+	}
+	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != RustTaggedUnionStructural && c.TaggedUnionDecode != RustTaggedUnionTag {
+		return fmt.Errorf("rust.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, RustTaggedUnionStructural, RustTaggedUnionTag)
 	}
 	if c.DevCodegenBackend != "" && c.DevCodegenBackend != RustCodegenLLVM && c.DevCodegenBackend != RustCodegenCranelift {
 		return fmt.Errorf("rust.dev_codegen_backend is %q: use %q or %q", c.DevCodegenBackend, RustCodegenLLVM, RustCodegenCranelift)
@@ -127,4 +148,9 @@ func (c RustConfig) ReadsOptionalJSONNullAsAbsent() bool {
 // UsesCraneliftDevCodegen reports whether dev_codegen_backend is "cranelift".
 func (c RustConfig) UsesCraneliftDevCodegen() bool {
 	return c.DevCodegenBackend == RustCodegenCranelift
+}
+
+// DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
+func (c RustConfig) DecodesTaggedUnionsByTag() bool {
+	return c.TaggedUnionDecode == RustTaggedUnionTag
 }

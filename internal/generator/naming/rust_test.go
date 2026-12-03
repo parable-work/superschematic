@@ -201,3 +201,37 @@ func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
 		}
 	}
 }
+
+// TestParseReadsTheRustTablesTaggedUnionDecode: a file without the key, and
+// "structural" written out, decode a discriminated union by the structural
+// predicate; "tag" decodes it by its tag; any other value fails the load,
+// naming the key and its values.
+func TestParseReadsTheRustTablesTaggedUnionDecode(t *testing.T) {
+	for name, file := range map[string]string{"no key": "npm_scope = \"@x\"\n", "structural": "[rust]\ntagged_union_decode = \"structural\"\n"} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.Rust.TaggedUnionDecode != RustTaggedUnionStructural || n.Rust.DecodesTaggedUnionsByTag() {
+			t.Errorf("%s: tagged_union_decode = %q, DecodesTaggedUnionsByTag() %t; want structural and false", name, n.Rust.TaggedUnionDecode, n.Rust.DecodesTaggedUnionsByTag())
+		}
+	}
+	if (Naming{}).OrDefault().Rust.DecodesTaggedUnionsByTag() {
+		t.Error("a zero Naming decodes discriminated unions by their tag")
+	}
+	n, err := Parse([]byte("[rust]\ntagged_union_decode = \"tag\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultRustConfig()
+	want.TaggedUnionDecode = RustTaggedUnionTag
+	if n.Rust != want || !n.Rust.DecodesTaggedUnionsByTag() {
+		t.Errorf("[rust] = %+v, want %+v", n.Rust, want)
+	}
+	for _, value := range []string{"on", "discriminator", "Tag"} {
+		_, err := Parse([]byte("[rust]\ntagged_union_decode = \""+value+"\"\n"), "superschematic.toml")
+		if want := `rust.tagged_union_decode is "` + value + `": use "structural" or "tag"`; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want it to hold %q", value, err, want)
+		}
+	}
+}
