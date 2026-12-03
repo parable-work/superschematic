@@ -26,7 +26,7 @@ func TestTimersRoundTrip(t *testing.T) {
 	contains := map[Format][]string{
 		FormatTS: {
 			`import { AutoGenerate, Timers, Workflow, key } from "@superschematic/db";`,
-			`export abstract class Ticket implements Timers<Ticket, { deadlines: { idle: { afterMs: 3600000; start: { enters: "waiting" }; then: { transition: "closed" } }; remind: { afterMs: -86400000; start: { field: "visitAt" } }; respond: { afterMs: 1500; start: { create: true }; then: { transition: "escalated" }; until: { leaves: "open" } } }; permission: "tickets.timers" }> {`,
+			`export abstract class Ticket implements Timers<Ticket, { deadlines: { idle: { afterMs: 3600000; start: { enters: "waiting" }; then: { transition: "closed" } }; remind: { afterMs: -86400000; start: { field: "visitAt" } }; respond: { afterMs: 1500; start: { create: true }; then: { transition: "escalated" }; until: { leaves: "open" } }; stale: { afterMs: 1500; start: { write: true }; then: { from: ["escalated"]; transition: "closed" }; until: { enters: ["open", "waiting"] } } }; permission: "tickets.timers" }> {`,
 			`export abstract class Invoice implements Timers<Invoice, { deadlines: { overdue: { afterMs: 2592000000; start: { create: true }; then: { transition: "overdue" }; until: { leaves: "unpaid" } } }; status: "payment" }> {`,
 		},
 		FormatJSON: {`"implements": true`, `"name": "Timers"`},
