@@ -466,4 +466,35 @@ describe.skipIf(!available)('notifications', () => {
     expect((await noticesOf(w, w.ben)).filter(n => n.eventKind === 'ticket.assigned').length).toBe(2);
     expect(w.relay.sms.map(m => m.to)).toEqual([PHONE.ben, PHONE.ben]);
   });
+
+  test("a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user", async () => {
+    w = await world();
+    const sys = w.orm.asSystem();
+    // The schema's seeded route names Issue's watcher and lead seats (#825).
+    const seeded = (await sys.noticeRoute.findMany({ name: { eq: 'Status of what you watch' } })).rows;
+    expect(seeded.length).toBe(1);
+    expect(seeded[0]!.recipients).toEqual([{ seat: 'watcher' }, { seat: 'lead' }]);
+    // Ann owns the issue and names Ben and Dan on it; Dan leads it, seated
+    // through the field. Cal may not read it.
+    const dan = String((await sys.account.createOne({ email: 'dan@example.test' })).id);
+    const issue = String((await sys.issue.createOne({ title: 'Pump vibration', status: 'open', owner: w.ann, lead: dan, audience: 'named', audienceNamed: [w.ben, dan] })).id);
+    const as = (subject: string) => ({ caller: { subject, permissions: [] } });
+    const stranger = crypto.randomUUID();
+    for (const who of [w.ben, w.cal, w.ann, stranger]) await sys.issue.seats.takeSeat(issue, { seat: 'watcher' }, as(who));
+    await sys.issue.seats.leaveSeat(issue, { seat: 'watcher' }, as(w.ann));
+    const seated = (await sys.issue.seats.listSeats(issue, {})).items.map(item => `${item.seat}:${item.fromField}`);
+    expect(seated).toEqual(['lead:true', 'watcher:false', 'watcher:false', 'watcher:false']);
+    await w.orm.transaction(tx => w.notifier.raise(tx, { table: 'Issue', key: issue, kind: 'issue.statusChanged' }));
+    await drain(w.queue);
+    const heard = async (who: string) => (await noticesOf(w, who)).filter(n => n.eventKind === 'issue.statusChanged').length;
+    expect(await heard(w.ben)).toBe(1);
+    expect(await heard(dan)).toBe(1);
+    // Ann left the seat, Cal cannot read the issue, and the stranger is no user.
+    expect(await heard(w.ann)).toBe(0);
+    expect(await heard(w.cal)).toBe(0);
+    expect(await heard(stranger)).toBe(0);
+    expect((await sys.notice.findMany({ eventKind: { eq: 'issue.statusChanged' } })).rows.length).toBe(2);
+    // Dan holds no address, so the inbox alone holds his notice.
+    expect(w.relay.sms.map(m => m.to)).toEqual([PHONE.ben]);
+  });
 });

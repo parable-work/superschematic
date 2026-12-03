@@ -198,7 +198,7 @@ export default {
     await records(database('records'), rules);
     await filings(database('filings'), rules);
     await search(database('search'), rules);
-    await notices(database('notices'));
+    await notices(database('notices'), rules);
     await searchTextTrigram(database('search-text-trigram'));
   },
 };
@@ -211,9 +211,9 @@ export default {
  * as a delayed message; a reply acknowledges as its sender, and the
  * escalation then sends nothing; a claim released is due again.
  */
-async function notices(db: SqlDatabase): Promise<void> {
+async function notices(db: SqlDatabase, rules: ReturnType<typeof initSync>): Promise<void> {
   await db.exec(noticesSQL);
-  const orm = createNotices(db);
+  const orm = createNotices(db, { rules });
   const system = orm.asSystem();
   const sent: { to: string; body: string }[] = [];
   const sms: ChannelAdapter = {

@@ -21,6 +21,14 @@
 //!
 //! With its `postgres` feature, `postgres::Repositories::new` opens them
 //! over a tokio-postgres client, asynchronously.
+//!
+//! Issue composes behaviors (D103), whose writes go
+//! through the behaviors' core, and this crate binds none: the core's
+//! adapter and the behaviors are the unpublished crates `superschematic-rules-adapter`
+//! and `superschematic-rules-behaviors`, which the build's naming file names
+//! by path (`[paths] rules_adapter_rust` and `rules_behaviors_rust`), and it
+//! names neither. A write of such a table is refused until the repositories
+//! are given a core (`with_rules`).
 
 #![allow(clippy::doc_markdown, clippy::option_option)]
 
@@ -2494,6 +2502,516 @@ impl Serialize for DeliveryFilter {
     }
 }
 
+/// A row of `Issue`.
+///
+/// An issue whose watchers take a seat to hear of it, and whose lead sits in
+/// a seat through its field (#825); its owner may keep it to a few.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueRow {
+    pub id: IdentityUUID,
+    pub title: String,
+    pub status: String,
+    pub owner: IdentityUUID,
+    pub lead: Option<IdentityUUID>,
+    /// Who may see the row: everyone, private (its owner alone), named (its owner and audienceNamed) or inherit (what its parent sees) (D156).
+    pub audience: String,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: String,
+    /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps.
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: String,
+    pub version: i64,
+}
+
+impl Serialize for IssueRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("IssueRow", 11)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("status", &self.status)?;
+        state.serialize_field("owner", &self.owner)?;
+        state.serialize_field("lead", &self.lead)?;
+        state.serialize_field("audience", &self.audience)?;
+        state.serialize_field("audienceNamed", &self.audience_named)?;
+        state.serialize_field("agentAccess", &self.agent_access)?;
+        state.serialize_field("effectiveAudience", &self.effective_audience)?;
+        state.serialize_field("effectiveAgents", &self.effective_agents)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "status", "owner", "lead", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "status" => Ok(Field::F2),
+                    "owner" => Ok(Field::F3),
+                    "lead" => Ok(Field::F4),
+                    "audience" => Ok(Field::F5),
+                    "audienceNamed" => Ok(Field::F6),
+                    "agentAccess" => Ok(Field::F7),
+                    "effectiveAudience" => Ok(Field::F8),
+                    "effectiveAgents" => Ok(Field::F9),
+                    "_version" => Ok(Field::F10),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<Option<IdentityUUID>> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_7: Option<String> = None;
+                let mut f_8: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_9: Option<String> = None;
+                let mut f_10: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("owner"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lead"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audience"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceNamed"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("agentAccess"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAudience"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAgents"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("owner"))?;
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("audience"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("agentAccess"))?;
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("effectiveAgents"))?;
+                let f_10 = f_10.unwrap_or_default();
+                Ok(IssueRow {
+                    id: f_0,
+                    title: f_1,
+                    status: f_2,
+                    owner: f_3,
+                    lead: f_4,
+                    audience: f_5,
+                    audience_named: f_6,
+                    agent_access: f_7,
+                    effective_audience: f_8,
+                    effective_agents: f_9,
+                    version: f_10,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueRow", FIELDS, StructVisitor)
+    }
+}
+
+/// What a create of a row of `Issue` sets; a member left unset takes its
+/// column's default, or the schema's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueCreate {
+    pub id: Option<IdentityUUID>,
+    pub title: String,
+    pub status: String,
+    pub owner: IdentityUUID,
+    pub lead: Option<IdentityUUID>,
+    /// Who may see the row: everyone, private (its owner alone), named (its owner and audienceNamed) or inherit (what its parent sees) (D156).
+    pub audience: Option<String>,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: Option<String>,
+    /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps.
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: Option<String>,
+}
+
+impl Serialize for IssueCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.lead.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("status", &self.status)?;
+        state.serialize_field("owner", &self.owner)?;
+        if let Some(ref value) = self.lead {
+            state.serialize_field("lead", value)?;
+        }
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        state.end()
+    }
+}
+
+/// What an update of a row of `Issue` sets: each member that is `Some`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IssueUpdate {
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<IdentityUUID>,
+    /// `Some(None)` sets the column NULL.
+    pub lead: Option<Option<IdentityUUID>>,
+    /// Who may see the row: everyone, private (its owner alone), named (its owner and audienceNamed) or inherit (what its parent sees) (D156).
+    pub audience: Option<String>,
+    /// The principals a named row is visible to beside its owner, by their ids. `Some(None)` sets the column NULL.
+    pub audience_named: Option<Option<Vec<IdentityUUID>>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: Option<String>,
+    /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps. `Some(None)` sets the column NULL.
+    pub effective_audience: Option<Option<Vec<IdentityUUID>>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: Option<String>,
+}
+
+impl Serialize for IssueUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.status.is_some() {
+            len += 1;
+        }
+        if self.owner.is_some() {
+            len += 1;
+        }
+        if self.lead.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueUpdate", len)?;
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.status {
+            state.serialize_field("status", value)?;
+        }
+        if let Some(ref value) = self.owner {
+            state.serialize_field("owner", value)?;
+        }
+        if let Some(ref value) = self.lead {
+            state.serialize_field("lead", value)?;
+        }
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        state.end()
+    }
+}
+
+/// The rows of `Issue` a read or a write finds: each member set is one
+/// condition, all of them ANDed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IssueFilter {
+    pub id: Option<orm::Equals<IdentityUUID>>,
+    pub title: Option<orm::Text<String>>,
+    pub status: Option<orm::Text<String>>,
+    pub owner: Option<orm::Equals<IdentityUUID>>,
+    pub lead: Option<orm::Equals<IdentityUUID>>,
+    pub audience: Option<orm::Text<String>>,
+    pub audience_named: Option<orm::List<IdentityUUID>>,
+    pub agent_access: Option<orm::Text<String>>,
+    pub effective_audience: Option<orm::List<IdentityUUID>>,
+    pub effective_agents: Option<orm::Text<String>>,
+    pub version: Option<orm::Ordered<i64>>,
+    /// The rows every one of the filters finds, beside the other members (D99).
+    pub all_of: Vec<IssueFilter>,
+    /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
+    pub any_of: Vec<IssueFilter>,
+}
+
+impl Serialize for IssueFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.status.is_some() {
+            len += 1;
+        }
+        if self.owner.is_some() {
+            len += 1;
+        }
+        if self.lead.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.status {
+            state.serialize_field("status", value)?;
+        }
+        if let Some(ref value) = self.owner {
+            state.serialize_field("owner", value)?;
+        }
+        if let Some(ref value) = self.lead {
+            state.serialize_field("lead", value)?;
+        }
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
+}
+
 /// A row of `Notice`.
 ///
 /// The notifier's tables, which the build fills (D153).
@@ -3809,7 +4327,9 @@ impl Serialize for NoticePreferenceFilter {
 
 /// A row of `NoticeRoute`.
 ///
-/// Assigned tickets reach their assignee through the to-one relation (#808).
+/// Assigned tickets reach their assignee through the to-one relation
+/// (#808), and an issue's status those seated as its watchers and its lead
+/// (#825).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoticeRouteRow {
     pub id: IdentityUUID,
@@ -10056,6 +10576,924 @@ impl Serialize for UserRoleGrantFilter {
     }
 }
 
+/// IssueSeatsSeat is a seat of Issue's Seats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IssueSeatsSeat {
+    Lead,
+    Watcher,
+}
+
+impl Serialize for IssueSeatsSeat {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            Self::Lead => "lead",
+            Self::Watcher => "watcher",
+        };
+        serializer.serialize_str(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsSeat {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["lead", "watcher"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = IssueSeatsSeat;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for IssueSeatsSeat")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "lead" => Ok(IssueSeatsSeat::Lead),
+                    "watcher" => Ok(IssueSeatsSeat::Watcher),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
+/// IssueSeatsTakeSeatParams types the parameters of Issue's's takeSeat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsTakeSeatParams {
+    /// The seat to take.
+    pub seat: IssueSeatsSeat,
+    /// The subject to seat; the caller's own when absent. Seating another needs the seat's assign permission.
+    pub subject: Option<String>,
+}
+
+impl Serialize for IssueSeatsTakeSeatParams {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.subject.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsTakeSeatParams", len)?;
+        state.serialize_field("seat", &self.seat)?;
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsTakeSeatParams {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["seat", "subject"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "seat" => Ok(Field::F0),
+                    "subject" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsTakeSeatParams;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsTakeSeatParams")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IssueSeatsSeat> = None;
+                let mut f_1: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("seat"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(IssueSeatsTakeSeatParams {
+                    seat: f_0,
+                    subject: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsTakeSeatParams", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsTakeSeatResult types what Issue's's takeSeat returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsTakeSeatResult {
+    /// The subjects the take unseated to make room, longest seated first; [] for none.
+    pub displaced: Vec<String>,
+    /// The seat.
+    pub seat: IssueSeatsSeat,
+    /// The subject seated, a hyphenated UUID in base62.
+    pub subject: String,
+    /// True when the subject was seated already, so nothing was written; absent otherwise.
+    pub unchanged: Option<bool>,
+}
+
+impl Serialize for IssueSeatsTakeSeatResult {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.unchanged.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsTakeSeatResult", len)?;
+        state.serialize_field("displaced", &self.displaced)?;
+        state.serialize_field("seat", &self.seat)?;
+        state.serialize_field("subject", &self.subject)?;
+        if let Some(ref value) = self.unchanged {
+            state.serialize_field("unchanged", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsTakeSeatResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["displaced", "seat", "subject", "unchanged"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "displaced" => Ok(Field::F0),
+                    "seat" => Ok(Field::F1),
+                    "subject" => Ok(Field::F2),
+                    "unchanged" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsTakeSeatResult;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsTakeSeatResult")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Vec<String>> = None;
+                let mut f_1: Option<IssueSeatsSeat> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<Option<bool>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("displaced"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("unchanged"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("displaced"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("seat"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("subject"))?;
+                let f_3 = f_3.unwrap_or_default();
+                Ok(IssueSeatsTakeSeatResult {
+                    displaced: f_0,
+                    seat: f_1,
+                    subject: f_2,
+                    unchanged: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsTakeSeatResult", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsLeaveSeatParams types the parameters of Issue's's leaveSeat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsLeaveSeatParams {
+    /// The seat to leave.
+    pub seat: IssueSeatsSeat,
+    /// The subject to unseat; the caller's own when absent. Unseating another needs the seat's assign permission.
+    pub subject: Option<String>,
+}
+
+impl Serialize for IssueSeatsLeaveSeatParams {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.subject.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsLeaveSeatParams", len)?;
+        state.serialize_field("seat", &self.seat)?;
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsLeaveSeatParams {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["seat", "subject"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "seat" => Ok(Field::F0),
+                    "subject" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsLeaveSeatParams;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsLeaveSeatParams")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IssueSeatsSeat> = None;
+                let mut f_1: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("seat"))?;
+                let f_1 = f_1.unwrap_or_default();
+                Ok(IssueSeatsLeaveSeatParams {
+                    seat: f_0,
+                    subject: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsLeaveSeatParams", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsLeaveSeatResult types what Issue's's leaveSeat returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsLeaveSeatResult {
+    /// The seat.
+    pub seat: IssueSeatsSeat,
+    /// The subject unseated, a hyphenated UUID in base62.
+    pub subject: String,
+    /// True when the subject was not seated, so nothing was written; absent otherwise.
+    pub unchanged: Option<bool>,
+}
+
+impl Serialize for IssueSeatsLeaveSeatResult {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.unchanged.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsLeaveSeatResult", len)?;
+        state.serialize_field("seat", &self.seat)?;
+        state.serialize_field("subject", &self.subject)?;
+        if let Some(ref value) = self.unchanged {
+            state.serialize_field("unchanged", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsLeaveSeatResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["seat", "subject", "unchanged"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "seat" => Ok(Field::F0),
+                    "subject" => Ok(Field::F1),
+                    "unchanged" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsLeaveSeatResult;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsLeaveSeatResult")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IssueSeatsSeat> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<bool>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("unchanged"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("seat"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("subject"))?;
+                let f_2 = f_2.unwrap_or_default();
+                Ok(IssueSeatsLeaveSeatResult {
+                    seat: f_0,
+                    subject: f_1,
+                    unchanged: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsLeaveSeatResult", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsListSeatsParams types the parameters of Issue's's listSeats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsListSeatsParams {
+    /// Only this seat's subjects.
+    pub seat: Option<IssueSeatsSeat>,
+}
+
+impl Serialize for IssueSeatsListSeatsParams {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.seat.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsListSeatsParams", len)?;
+        if let Some(ref value) = self.seat {
+            state.serialize_field("seat", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsListSeatsParams {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["seat"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "seat" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsListSeatsParams;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsListSeatsParams")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IssueSeatsSeat>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                Ok(IssueSeatsListSeatsParams {
+                    seat: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsListSeatsParams", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsListSeatsResult types what Issue's's listSeats returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsListSeatsResult {
+    pub items: Vec<IssueSeatsListSeatsResultItemsItem>,
+}
+
+impl Serialize for IssueSeatsListSeatsResult {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("IssueSeatsListSeatsResult", 1)?;
+        state.serialize_field("items", &self.items)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsListSeatsResult {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["items"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "items" => Ok(Field::F0),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsListSeatsResult;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsListSeatsResult")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Vec<IssueSeatsListSeatsResultItemsItem>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("items"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("items"))?;
+                Ok(IssueSeatsListSeatsResult {
+                    items: f_0,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsListSeatsResult", FIELDS, StructVisitor)
+    }
+}
+
+/// IssueSeatsListSeatsResultItemsItem types an item of IssueSeatsListSeatsResult.items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsListSeatsResultItemsItem {
+    /// Whether the seat's fromField holds the subject.
+    pub from_field: bool,
+    /// The seat.
+    pub seat: IssueSeatsSeat,
+    /// When it was seated, in epoch milliseconds; null for the subject the seat's fromField holds with no row of its own.
+    pub seated_at: Option<i64>,
+    /// The subject of the caller who seated it; null as seatedAt is.
+    pub seated_by: Option<String>,
+    /// The subject seated.
+    pub subject: String,
+}
+
+impl Serialize for IssueSeatsListSeatsResultItemsItem {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("IssueSeatsListSeatsResultItemsItem", 5)?;
+        state.serialize_field("fromField", &self.from_field)?;
+        state.serialize_field("seat", &self.seat)?;
+        state.serialize_field("seatedAt", &self.seated_at)?;
+        state.serialize_field("seatedBy", &self.seated_by)?;
+        state.serialize_field("subject", &self.subject)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsListSeatsResultItemsItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["fromField", "seat", "seatedAt", "seatedBy", "subject"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "fromField" => Ok(Field::F0),
+                    "seat" => Ok(Field::F1),
+                    "seatedAt" => Ok(Field::F2),
+                    "seatedBy" => Ok(Field::F3),
+                    "subject" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsListSeatsResultItemsItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsListSeatsResultItemsItem")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<bool> = None;
+                let mut f_1: Option<IssueSeatsSeat> = None;
+                let mut f_2: Option<Option<i64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("fromField"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seatedAt"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seatedBy"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("fromField"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("seat"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("subject"))?;
+                Ok(IssueSeatsListSeatsResultItemsItem {
+                    from_field: f_0,
+                    seat: f_1,
+                    seated_at: f_2,
+                    seated_by: f_3,
+                    subject: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsListSeatsResultItemsItem", FIELDS, StructVisitor)
+    }
+}
+
 /// The tables of `fixture-notifications-db` and the clauses their statements are written
 /// with, on Postgres.
 #[cfg(feature = "postgres")]
@@ -11262,6 +12700,270 @@ pub const POSTGRES: &str = r#"{
         }
       },
       "notifier": "deliveries"
+    },
+    {
+      "name": "Issue",
+      "table": "issue",
+      "key": "id",
+      "columns": [
+        {
+          "name": "id",
+          "column": "id",
+          "field": "id",
+          "qualified": "issue.id",
+          "uuid": true,
+          "key": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "title",
+          "column": "title",
+          "field": "title",
+          "qualified": "issue.title",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "status",
+          "column": "status",
+          "field": "status",
+          "qualified": "issue.status",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "owner",
+          "column": "\"owner\"",
+          "field": "owner",
+          "qualified": "issue.\"owner\"",
+          "uuid": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "lead",
+          "column": "lead",
+          "field": "lead",
+          "qualified": "issue.lead",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audience",
+          "column": "audience",
+          "field": "audience",
+          "qualified": "issue.audience",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceNamed",
+          "column": "audience_named",
+          "field": "audienceNamed",
+          "qualified": "issue.audience_named",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "agentAccess",
+          "column": "agent_access",
+          "field": "agentAccess",
+          "qualified": "issue.agent_access",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "effectiveAudience",
+          "column": "effective_audience",
+          "field": "effectiveAudience",
+          "qualified": "issue.effective_audience",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveAgents",
+          "column": "effective_agents",
+          "field": "effectiveAgents",
+          "qualified": "issue.effective_agents",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "_version",
+          "column": "_version",
+          "field": "_version",
+          "qualified": "issue._version",
+          "auto": true,
+          "required": true,
+          "internal": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        }
+      ],
+      "statements": {
+        "columns": "\"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+        "qualifiedColumns": "\"issue\".\"id\", \"issue\".\"title\", \"issue\".\"status\", \"issue\".\"owner\", \"issue\".\"lead\", \"issue\".\"audience\", \"issue\".\"audience_named\", \"issue\".\"agent_access\", \"issue\".\"effective_audience\", \"issue\".\"effective_agents\", \"issue\".\"_version\"",
+        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE id = $1",
+        "live": "",
+        "liveWhere": "",
+        "liveCondition": "",
+        "findOne": "SELECT %s FROM issue%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM issue%s%s%s",
+        "count": "SELECT COUNT(*) FROM issue%s",
+        "page": "SELECT %s FROM issue%s%s LIMIT %d",
+        "pageAfterKey": "issue.id %s %s",
+        "pageAfter": "(%s, issue.id) %s ((SELECT %s FROM issue AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM issue AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageOrder": " ORDER BY %s %s",
+        "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
+        "pageTiebreak": ", issue.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM issue WHERE issue.id = $1)",
+        "insert": "INSERT INTO issue (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO issue (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE issue SET %s WHERE id = $%d",
+        "versionFence": " AND _version = $%d",
+        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+        "updateMany": "UPDATE issue SET %s%s",
+        "updatedAt": "updated_at = statement_timestamp()",
+        "updatedBy": "updated_by = $%d",
+        "upsert": "INSERT INTO issue (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\", (xmax = 0) AS _inserted",
+        "softDelete": "",
+        "softDeleteIfVersion": "",
+        "delete": "DELETE FROM issue WHERE id = $1",
+        "deleteIfVersion": "DELETE FROM issue WHERE id = $1 AND _version = $2",
+        "version": "SELECT _version FROM issue WHERE id = $1"
+      },
+      "uniqueKeys": {
+        "id": {
+          "conflict": "(id)",
+          "keep": "id = issue.id",
+          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE (id) IN (%s)"
+        }
+      },
+      "behaviors": {
+        "owned": [],
+        "noUpsert": true,
+        "reads": {
+          "seats": [
+            "listSeats"
+          ]
+        }
+      },
+      "audience": {
+        "effective": "issue.effective_audience",
+        "agents": "issue.effective_agents"
+      },
+      "events": [
+        {
+          "kind": "issue.statusChanged",
+          "urgency": "normal",
+          "title": "title",
+          "payload": [
+            "title",
+            "status"
+          ]
+        }
+      ],
+      "seats": {
+        "table": "issue_seats_occupants",
+        "rowColumn": "issue_seats_occupants.issue_id",
+        "seatColumn": "issue_seats_occupants.seat",
+        "subjectColumn": "issue_seats_occupants.subject",
+        "seats": {
+          "lead": {
+            "fromField": "lead"
+          },
+          "watcher": {}
+        }
+      }
     },
     {
       "name": "Notice",
@@ -14889,6 +16591,13 @@ pub const POSTGRES: &str = r#"{
         "key": "id",
         "uuid": true
       },
+      "Issue": {
+        "table": "issue",
+        "key": "id",
+        "uuid": true,
+        "owner": "\"owner\"",
+        "restricted": "effective_audience"
+      },
       "Notice": {
         "table": "notice",
         "key": "id",
@@ -15016,6 +16725,10 @@ pub mod postgres {
     pub type DeliveryRepository<'a, C> =
         orm::postgres::Typed<'a, C, DeliveryRow, DeliveryCreate, DeliveryUpdate, DeliveryFilter, IdentityUUID>;
 
+    /// The repository of `Issue` on a Postgres client.
+    pub type IssueRepository<'a, C> =
+        orm::postgres::Typed<'a, C, IssueRow, IssueCreate, IssueUpdate, IssueFilter, IdentityUUID>;
+
     /// The repository of `Notice` on a Postgres client.
     pub type NoticeRepository<'a, C> =
         orm::postgres::Typed<'a, C, NoticeRow, NoticeCreate, NoticeUpdate, NoticeFilter, IdentityUUID>;
@@ -15075,6 +16788,47 @@ pub mod postgres {
     /// The repository of `UserRoleGrant` on a Postgres client.
     pub type UserRoleGrantRepository<'a, C> =
         orm::postgres::Typed<'a, C, UserRoleGrantRow, UserRoleGrantCreate, UserRoleGrantUpdate, UserRoleGrantFilter, IdentityUUID>;
+
+    /// The operations of the Seats `Issue` implements, under `seats` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
+    pub struct IssueSeatsOperations<'a, C>(IssueRepository<'a, C>);
+
+    impl<C: GenericClient + Sync> IssueSeatsOperations<'_, C> {
+        /// Seats a subject in a seat: the caller, with the seat's take permission when it names one, or another, with its assign permission. A full seat refuses it, or unseats the subject seated longest when its onFull is displace. A subject seated already is answered unchanged.
+        pub async fn take_seat(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsTakeSeatParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsTakeSeatResult, orm::Error> {
+            self.0
+                .operation("seats", "takeSeat", key, params, options)
+                .await
+        }
+
+        /// Unseats a subject from a seat: the caller, which needs no permission, or another, with the seat's assign permission. The subject the seat's fromField holds cannot leave while it holds them. A subject not seated is answered unchanged.
+        pub async fn leave_seat(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsLeaveSeatParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsLeaveSeatResult, orm::Error> {
+            self.0
+                .operation("seats", "leaveSeat", key, params, options)
+                .await
+        }
+
+        /// Lists the subjects seated on the row, by seat in code point order, each seat's fromField subject first and then the others in the order they were seated; with seat, only its subjects.
+        pub async fn list_seats(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsListSeatsParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsListSeatsResult, orm::Error> {
+            self.0
+                .operation("seats", "listSeats", key, params, options)
+                .await
+        }
+    }
 
     /// The tables of `fixture-notifications-db` over `pool`, as a generated router serves
     /// its table operations from them (D106).
@@ -15181,6 +16935,17 @@ pub mod postgres {
         /// The repository of `Delivery`.
         pub fn delivery(&self) -> Result<DeliveryRepository<'_, C>, orm::Error> {
             self.0.typed("Delivery")
+        }
+
+        /// The repository of `Issue`.
+        pub fn issue(&self) -> Result<IssueRepository<'_, C>, orm::Error> {
+            self.0.typed("Issue")
+        }
+
+        /// The operations of `Issue`'s `seats`, a typed method
+        /// each ([`IssueSeatsOperations`]).
+        pub fn issue_seats(&self) -> Result<IssueSeatsOperations<'_, C>, orm::Error> {
+            self.issue().map(IssueSeatsOperations)
         }
 
         /// The repository of `Notice`.
@@ -16473,6 +18238,270 @@ pub const SQLITE: &str = r#"{
         }
       },
       "notifier": "deliveries"
+    },
+    {
+      "name": "Issue",
+      "table": "issue",
+      "key": "id",
+      "columns": [
+        {
+          "name": "id",
+          "column": "id",
+          "field": "id",
+          "qualified": "issue.id",
+          "uuid": true,
+          "key": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "title",
+          "column": "title",
+          "field": "title",
+          "qualified": "issue.title",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "status",
+          "column": "status",
+          "field": "status",
+          "qualified": "issue.status",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "owner",
+          "column": "\"owner\"",
+          "field": "owner",
+          "qualified": "issue.\"owner\"",
+          "uuid": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "lead",
+          "column": "lead",
+          "field": "lead",
+          "qualified": "issue.lead",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audience",
+          "column": "audience",
+          "field": "audience",
+          "qualified": "issue.audience",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceNamed",
+          "column": "audience_named",
+          "field": "audienceNamed",
+          "qualified": "issue.audience_named",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "agentAccess",
+          "column": "agent_access",
+          "field": "agentAccess",
+          "qualified": "issue.agent_access",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "effectiveAudience",
+          "column": "effective_audience",
+          "field": "effectiveAudience",
+          "qualified": "issue.effective_audience",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveAgents",
+          "column": "effective_agents",
+          "field": "effectiveAgents",
+          "qualified": "issue.effective_agents",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "_version",
+          "column": "_version",
+          "field": "_version",
+          "qualified": "issue._version",
+          "auto": true,
+          "required": true,
+          "internal": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        }
+      ],
+      "statements": {
+        "columns": "\"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+        "qualifiedColumns": "\"issue\".\"id\", \"issue\".\"title\", \"issue\".\"status\", \"issue\".\"owner\", \"issue\".\"lead\", \"issue\".\"audience\", \"issue\".\"audience_named\", \"issue\".\"agent_access\", \"issue\".\"effective_audience\", \"issue\".\"effective_agents\", \"issue\".\"_version\"",
+        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE id = ?1",
+        "live": "",
+        "liveWhere": "",
+        "liveCondition": "",
+        "findOne": "SELECT %s FROM issue%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM issue%s%s%s",
+        "count": "SELECT COUNT(*) FROM issue%s",
+        "page": "SELECT %s FROM issue%s%s LIMIT %d",
+        "pageAfterKey": "issue.id %s %s",
+        "pageAfter": "(%s, issue.id) %s ((SELECT %s FROM issue AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM issue AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageOrder": " ORDER BY %s %s",
+        "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
+        "pageTiebreak": ", issue.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM issue WHERE issue.id = ?1)",
+        "insert": "INSERT INTO issue (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO issue (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE issue SET %s, _version = _version + 1 WHERE id = ?%d",
+        "versionFence": " AND _version = ?%d",
+        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+        "updateMany": "UPDATE issue SET %s%s",
+        "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
+        "updatedBy": "updated_by = ?%d",
+        "upsert": "INSERT INTO issue (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+        "softDelete": "",
+        "softDeleteIfVersion": "",
+        "delete": "DELETE FROM issue WHERE id = ?1",
+        "deleteIfVersion": "DELETE FROM issue WHERE id = ?1 AND _version = ?2",
+        "version": "SELECT _version FROM issue WHERE id = ?1"
+      },
+      "uniqueKeys": {
+        "id": {
+          "conflict": "(id)",
+          "keep": "id = issue.id",
+          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE (id) IN (VALUES %s)"
+        }
+      },
+      "behaviors": {
+        "owned": [],
+        "noUpsert": true,
+        "reads": {
+          "seats": [
+            "listSeats"
+          ]
+        }
+      },
+      "audience": {
+        "effective": "issue.effective_audience",
+        "agents": "issue.effective_agents"
+      },
+      "events": [
+        {
+          "kind": "issue.statusChanged",
+          "urgency": "normal",
+          "title": "title",
+          "payload": [
+            "title",
+            "status"
+          ]
+        }
+      ],
+      "seats": {
+        "table": "issue_seats_occupants",
+        "rowColumn": "issue_seats_occupants.issue_id",
+        "seatColumn": "issue_seats_occupants.seat",
+        "subjectColumn": "issue_seats_occupants.subject",
+        "seats": {
+          "lead": {
+            "fromField": "lead"
+          },
+          "watcher": {}
+        }
+      }
     },
     {
       "name": "Notice",
@@ -20100,6 +22129,13 @@ pub const SQLITE: &str = r#"{
         "key": "id",
         "uuid": true
       },
+      "Issue": {
+        "table": "issue",
+        "key": "id",
+        "uuid": true,
+        "owner": "\"owner\"",
+        "restricted": "effective_audience"
+      },
       "Notice": {
         "table": "notice",
         "key": "id",
@@ -20225,6 +22261,10 @@ pub mod sqlite {
     pub type DeliveryRepository<'a> =
         orm::sqlite::Typed<'a, DeliveryRow, DeliveryCreate, DeliveryUpdate, DeliveryFilter, IdentityUUID>;
 
+    /// The repository of `Issue` on a SQLite connection.
+    pub type IssueRepository<'a> =
+        orm::sqlite::Typed<'a, IssueRow, IssueCreate, IssueUpdate, IssueFilter, IdentityUUID>;
+
     /// The repository of `Notice` on a SQLite connection.
     pub type NoticeRepository<'a> =
         orm::sqlite::Typed<'a, NoticeRow, NoticeCreate, NoticeUpdate, NoticeFilter, IdentityUUID>;
@@ -20284,6 +22324,41 @@ pub mod sqlite {
     /// The repository of `UserRoleGrant` on a SQLite connection.
     pub type UserRoleGrantRepository<'a> =
         orm::sqlite::Typed<'a, UserRoleGrantRow, UserRoleGrantCreate, UserRoleGrantUpdate, UserRoleGrantFilter, IdentityUUID>;
+
+    /// The operations of the Seats `Issue` implements, under `seats` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
+    pub struct IssueSeatsOperations<'a>(IssueRepository<'a>);
+
+    impl IssueSeatsOperations<'_> {
+        /// Seats a subject in a seat: the caller, with the seat's take permission when it names one, or another, with its assign permission. A full seat refuses it, or unseats the subject seated longest when its onFull is displace. A subject seated already is answered unchanged.
+        pub fn take_seat(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsTakeSeatParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsTakeSeatResult, orm::Error> {
+            self.0.operation("seats", "takeSeat", key, params, options)
+        }
+
+        /// Unseats a subject from a seat: the caller, which needs no permission, or another, with the seat's assign permission. The subject the seat's fromField holds cannot leave while it holds them. A subject not seated is answered unchanged.
+        pub fn leave_seat(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsLeaveSeatParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsLeaveSeatResult, orm::Error> {
+            self.0.operation("seats", "leaveSeat", key, params, options)
+        }
+
+        /// Lists the subjects seated on the row, by seat in code point order, each seat's fromField subject first and then the others in the order they were seated; with seat, only its subjects.
+        pub fn list_seats(
+            &self,
+            key: &IdentityUUID,
+            params: &IssueSeatsListSeatsParams,
+            options: &WriteOptions,
+        ) -> Result<IssueSeatsListSeatsResult, orm::Error> {
+            self.0.operation("seats", "listSeats", key, params, options)
+        }
+    }
 
     /// The tables of `fixture-notifications-db` in the file `database` holds, as a
     /// generated router serves its table operations from them (D106).
@@ -20388,6 +22463,17 @@ pub mod sqlite {
         /// The repository of `Delivery`.
         pub fn delivery(&self) -> Result<DeliveryRepository<'_>, orm::Error> {
             self.0.typed("Delivery")
+        }
+
+        /// The repository of `Issue`.
+        pub fn issue(&self) -> Result<IssueRepository<'_>, orm::Error> {
+            self.0.typed("Issue")
+        }
+
+        /// The operations of `Issue`'s `seats`, a typed method
+        /// each ([`IssueSeatsOperations`]).
+        pub fn issue_seats(&self) -> Result<IssueSeatsOperations<'_>, orm::Error> {
+            self.issue().map(IssueSeatsOperations)
         }
 
         /// The repository of `Notice`.

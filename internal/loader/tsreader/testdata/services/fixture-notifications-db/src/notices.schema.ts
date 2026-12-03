@@ -3,6 +3,7 @@ import { Nullable } from "@superschematic/schema";
 import {
   AutoGenerate,
   Relation,
+  Seats,
   User,
   UserRole,
   audience,
@@ -66,6 +67,23 @@ export abstract class Ticket {
   dueAt: Nullable<Temporal.DateTime>;
 }
 
+// An issue whose watchers take a seat to hear of it, and whose lead sits in
+// a seat through its field (#825); its owner may keep it to a few.
+@audience<Issue>({ owner: "owner" })
+@event<Issue>({ kind: "issue.statusChanged", payload: ["title", "status"], title: "title" })
+export abstract class Issue implements Seats<Issue, { seats: { watcher: { max: 200 }; lead: { fromField: "lead" } } }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  title: string;
+
+  status: string;
+
+  owner: Identity.UUID;
+
+  lead: Nullable<Identity.UUID>;
+}
+
 // An approval someone asked for, in the shape of D158's approvals: whoever
 // holds its permission hears of it and decides it by a reply (D153's
 // approve and deny).
@@ -96,9 +114,14 @@ export abstract class Notice {}
 @notifier("deliveries")
 export abstract class Delivery {}
 
-// Assigned tickets reach their assignee through the to-one relation (#808).
+// Assigned tickets reach their assignee through the to-one relation
+// (#808), and an issue's status those seated as its watchers and its lead
+// (#825).
 @seedRows<NoticeRoute>(
-  [{ name: "Assigned tickets reach their assignee", eventKind: "ticket.assigned", subjectTable: "Ticket", recipients: [{ path: "assignee" }] }],
+  [
+    { name: "Assigned tickets reach their assignee", eventKind: "ticket.assigned", subjectTable: "Ticket", recipients: [{ path: "assignee" }] },
+    { name: "Status of what you watch", eventKind: "issue.statusChanged", subjectTable: "Issue", recipients: [{ seat: "watcher" }, { seat: "lead" }] }
+  ],
   { key: ["name"] }
 )
 @notifier("routes")

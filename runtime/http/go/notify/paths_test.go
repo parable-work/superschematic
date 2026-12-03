@@ -22,6 +22,9 @@ type stubRouteHost struct {
 	routes  []notifications.Row
 	records map[string]map[string]map[string]any
 	notices []notifications.Row
+	// seats are the subjects seated in each seat of a table's Seats, by
+	// table and seat (#825).
+	seats map[string]map[string][]string
 }
 
 func (h *stubRouteHost) Query(_ context.Context, sql string, _ ...any) ([]notifications.Row, error) {
@@ -70,6 +73,10 @@ func (h *stubRouteHost) Find(_ context.Context, _ string, _ json.RawMessage, _ i
 func (h *stubRouteHost) Update(_ context.Context, _, _ string, _ json.RawMessage) error { return nil }
 func (h *stubRouteHost) Permissions(_ context.Context, _ string) ([]string, error)      { return nil, nil }
 func (h *stubRouteHost) RoleHolders(_ context.Context, _ string) ([]string, error)      { return nil, nil }
+func (h *stubRouteHost) Seated(_ context.Context, typeName, _, seat string) ([]string, bool, error) {
+	subjects, ok := h.seats[typeName][seat]
+	return subjects, ok, nil
+}
 func (h *stubRouteHost) ActiveGrants(_ context.Context, _ string, _ time.Time) ([]access.GrantReach, error) {
 	return nil, nil
 }
@@ -248,5 +255,52 @@ func TestRouteZeroRecipientsWarnsAndCompletes(t *testing.T) {
 		if len(paths) != 1 || paths[0] != w.path {
 			t.Errorf("entry %d paths = %#v, want [%q]", i, fields["paths"], w.path)
 		}
+	}
+}
+
+// TestSeatRecipientsAreTheSeatsUsers (#825): a { seat } recipient reaches
+// the subjects the record's Seats lists in the seat that are users' ids, a
+// UUID keying a row of the User table, the UserCredential table's user
+// relation's target; a subject that is no user, and a seat the table does
+// not have, reach no one and are logged.
+func TestSeatRecipientsAreTheSeatsUsers(t *testing.T) {
+	const (
+		ben      = "11111111-1111-4111-8111-111111111111"
+		stranger = "22222222-2222-4222-8222-222222222222"
+	)
+	core, logs := observer.New(zap.WarnLevel)
+	defs := routeTestDefs()
+	defs.Tables["UserCredential"] = notifications.Table{Key: "id", Relations: map[string]notifications.Relation{"user": {Target: "Account", Member: "user"}}}
+	host := &stubRouteHost{
+		defs:    defs,
+		records: map[string]map[string]map[string]any{"Account": {ben: {"id": ben}}},
+		seats:   map[string]map[string][]string{"Ticket": {"watcher": {ben, stranger, "agent-x"}}},
+	}
+	n, err := New(host, Options{Logger: zap.New(core)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := raisedEvent{ID: "ev-1", Table: "Ticket", Key: "t-1", Kind: "ticket.assigned"}
+	watcher, owners := "watcher", "owners"
+	got, err := n.recipientsOf(context.Background(), host, ev, []recipientSpec{{Seat: &watcher}, {Seat: &owners}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []RecipientRef{User(ben)}; !slices.Equal(got, want) {
+		t.Fatalf("recipients = %+v, want %+v", got, want)
+	}
+	var messages []string
+	for _, entry := range logs.All() {
+		fields := entry.ContextMap()
+		subject, _ := fields["subject"].(string)
+		seat, _ := fields["seat"].(string)
+		messages = append(messages, entry.Message+" "+subject+seat)
+	}
+	want := []string{
+		"a seated subject is no user, and is passed over " + stranger + "watcher",
+		"a seated subject is no user, and is passed over agent-xwatcher",
+	}
+	if len(messages) != 3 || !slices.Equal(messages[:2], want) || !strings.HasPrefix(messages[2], "a route names a seat its record has none of") {
+		t.Fatalf("logged %q", messages)
 	}
 }

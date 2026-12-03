@@ -13,7 +13,7 @@ import type { Providers } from './providers/registry.js';
 import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
 import { sha256Hex } from './sha256.js';
-import { idKey } from './uuid.js';
+import { idKey, uuidValue } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
 
 /*
@@ -98,6 +98,9 @@ export const INAPP = 'inapp';
 /** The prefix of a subject that names a role's holders (a Comments mention of role:<name>, #713). */
 export const ROLE_SUBJECT = 'role:';
 
+/** The repository's member a table's Seats operations sit under: the behavior's storage key, as for any use on the type (D103). */
+const SEATS_MEMBER = 'seats';
+
 /** An event as raise takes it. */
 export interface RaiseInput {
   /** The table whose row raised it, by its type's name; absent for an event of no record (channel.down). */
@@ -133,7 +136,9 @@ export type RecipientSpec =
   | { readonly role: string }
   | { readonly party: { readonly table: string; readonly key: string } }
   /** An agent (D158), by name: the route puts a run request on the agent dispatcher's queue, about the event's record, in place of a notice. */
-  | { readonly agent: string; readonly task?: string };
+  | { readonly agent: string; readonly task?: string }
+  /** The users seated in a seat of the event's record (#825), as its table's Seats lists them: through an occupant row or the seat's fromField. */
+  | { readonly seat: string };
 
 /** One step of a route's escalation: after the seconds since the step before, the channels it adds and the recipients it adds. */
 export interface EscalationStep {
@@ -861,6 +866,56 @@ export function createNotifier(options: NotifierOptions): Notifier {
     return out;
   };
 
+  /**
+   * Whether subject is a user's id (#825): a UUID that keys a row of the
+   * database's User table, the UserCredential table's user relation's
+   * target, read as the system; with no User table, a UUID.
+   */
+  const isUser = async (tx: any, subject: string): Promise<boolean> => {
+    if (uuidValue(subject) === undefined) return false;
+    const db = sys(tx);
+    const credentials = tableMember(db, 'UserCredential');
+    const users = credentials ? (db[credentials] as RepositoryShape).def.relations?.find(r => r.field === 'user')?.target : undefined;
+    const table = users ? (db[users] as RepositoryShape | undefined) : undefined;
+    if (!table) return true;
+    return (await table.findOne({ [table.def.key]: { eq: subject } })) !== null;
+  };
+
+  /**
+   * The users seated in seat of the event's record (#825): the subjects its
+   * table's Seats lists, through an occupant row or the seat's fromField,
+   * read through Seats' own listSeats as the system. A table that
+   * implements no Seats or has no such seat reaches no one, and a subject
+   * that is no user's id is passed over; each is logged.
+   */
+  const seatHolders = async (tx: any, event: RaisedEvent, seat: string): Promise<RecipientRef[]> => {
+    if (event.table === undefined || event.key === undefined) return [];
+    const db = sys(tx);
+    const member = tableMember(db, event.table);
+    const def = member ? (db[member] as RepositoryShape).def : undefined;
+    if (!member || !def?.seats || !Object.hasOwn(def.seats.seats, seat)) {
+      log.warn('a route names a seat its record has none of', { subjectTable: event.table, seat });
+      return [];
+    }
+    // A type's Seats sits under the behavior's member, seats (D103).
+    const operations = (db[member] as Record<string, unknown>)[SEATS_MEMBER] as { listSeats(key: unknown, params: unknown): Promise<{ readonly items: readonly { readonly subject: string }[] }> } | undefined;
+    if (!operations) return [];
+    let listed: { readonly items: readonly { readonly subject: string }[] };
+    try {
+      listed = await operations.listSeats(event.key, { seat });
+    } catch (err) {
+      // A record deleted since it raised the event holds no one.
+      if (err instanceof Error && err.name === 'NotFoundError') return [];
+      throw err;
+    }
+    const out: RecipientRef[] = [];
+    for (const { subject } of listed.items) {
+      if (await isUser(tx, subject)) out.push({ kind: 'user', id: subject });
+      else log.warn('a seated subject is no user, and is passed over', { subjectTable: event.table, subjectKey: event.key, seat, subject });
+    }
+    return out;
+  };
+
   const recipientsOf = async (tx: any, event: RaisedEvent, specs: readonly RecipientSpec[]): Promise<RecipientRef[]> => {
     const out: RecipientRef[] = [];
     for (const spec of specs) {
@@ -874,6 +929,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
         out.push(...(await holdersOf(tx, spec.role)));
       } else if ('party' in spec) {
         out.push({ kind: 'party', id: spec.party.key, table: spec.party.table });
+      } else if ('seat' in spec) {
+        out.push(...(await seatHolders(tx, event, spec.seat)));
       }
     }
     const seen = new Set<string>();

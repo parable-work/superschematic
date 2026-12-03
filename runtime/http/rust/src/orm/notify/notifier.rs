@@ -1410,9 +1410,94 @@ impl Notifier {
         Ok(out)
     }
 
-    async fn recipients_of<C: PgClient>(
+    /// Whether `subject` is a user's id (#825): a UUID that keys a row of
+    /// the database's User table, the `UserCredential` table's `user`
+    /// relation's target, read as the system; with no User table, a UUID.
+    async fn is_user<C: PgClient>(&self, client: Db<'_, C>, subject: &str) -> Result<bool> {
+        if crate::uuid62::parse_uuid(subject).is_none() {
+            return Ok(false);
+        }
+        let users = self
+            .definition_of(Some(CREDENTIAL_TABLE))
+            .and_then(|credentials| credentials.relation_target("user"))
+            .filter(|users| self.has_table(users));
+        let Some(users) = users else {
+            return Ok(true);
+        };
+        Ok(self.row_of(client, users, subject).await?.is_some())
+    }
+
+    /// The users seated in `seat` of the event's record (#825): the
+    /// subjects its table's Seats lists, through an occupant row or the
+    /// seat's fromField, read through Seats' own `listSeats` as the system
+    /// over the store's core. A table that implements no Seats or has no
+    /// such seat reaches no one, and a subject that is no user's id is
+    /// passed over; each is logged.
+    async fn seat_holders<'t>(
         &self,
-        client: Db<'_, C>,
+        client: Db<'_, PoolTransaction<'t>>,
+        event: &RaisedEvent,
+        seat: &str,
+    ) -> Result<Vec<RecipientRef>> {
+        let (Some(table), Some(key)) = (&event.table, &event.key) else {
+            return Ok(Vec::new());
+        };
+        let has_seat = self
+            .definition_of(Some(table))
+            .and_then(|def| def.seats.as_ref())
+            .is_some_and(|seats| seats.seats.contains_key(seat));
+        if !has_seat {
+            tracing::warn!(
+                subject_table = %table,
+                seat = %seat,
+                "a route names a seat its record has none of"
+            );
+            return Ok(Vec::new());
+        }
+        let listed = self
+            .sys(client)?
+            .with_rules_of(self.store())
+            .table(table)?
+            .operation(
+                SEATS_MEMBER,
+                "listSeats",
+                &key.as_str().into(),
+                &json!({ "seat": seat }),
+                &none(),
+            )
+            .await;
+        let listed = match listed {
+            Ok(listed) => listed,
+            // A record deleted since it raised the event holds no one.
+            Err(Error::NotFound(_)) => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        let mut out = Vec::new();
+        for subject in listed
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("subject").and_then(Value::as_str))
+        {
+            if self.is_user(client, subject).await? {
+                out.push(RecipientRef::user(subject.to_owned()));
+            } else {
+                tracing::warn!(
+                    subject_table = %table,
+                    subject_key = %key,
+                    seat = %seat,
+                    subject = %subject,
+                    "a seated subject is no user, and is passed over"
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    async fn recipients_of<'t>(
+        &self,
+        client: Db<'_, PoolTransaction<'t>>,
         event: &RaisedEvent,
         specs: &[Value],
     ) -> Result<Vec<RecipientRef>> {
@@ -1449,6 +1534,8 @@ impl Notifier {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                 });
+            } else if let Some(seat) = spec.get("seat").and_then(Value::as_str) {
+                out.extend(self.seat_holders(client, event, seat).await?);
             }
         }
         let mut seen = BTreeSet::new();
@@ -1827,9 +1914,9 @@ impl Notifier {
     /// Routes the event by one route: a notice for each recipient who reads
     /// the record, sent as its urgency says, and the first step of the
     /// route's escalation of an urgent one.
-    async fn route_by<C: PgClient>(
+    async fn route_by<'t>(
         &self,
-        client: Db<'_, C>,
+        client: Db<'_, PoolTransaction<'t>>,
         event: &RaisedEvent,
         row: &Values,
     ) -> Result<()> {
@@ -4148,6 +4235,14 @@ impl PasswordReset {
         Ok(true)
     }
 }
+
+/// The table of a user's password, whose `user` relation names the
+/// database's User table (#825).
+const CREDENTIAL_TABLE: &str = "UserCredential";
+
+/// The repositories' member a table's Seats operations sit under: the
+/// behavior's storage key, as for any use on the type (D103).
+const SEATS_MEMBER: &str = "seats";
 
 fn warn_no_recipients(row: &Values, route_id: &str, event: &RaisedEvent, specs: &[Value]) {
     let route_name = text(row, "name")

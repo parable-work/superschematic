@@ -1706,6 +1706,216 @@ pub fn parse_delivery_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> 
     })
 }
 
+/// The fields `Issue` declares, by their wire names.
+pub const ISSUE_FIELDS: &[&str] = &["id", "title", "status", "owner", "lead", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "_version"];
+
+/// Validates a JSON value as `Issue`. A null value passes; the errors
+/// are empty when the value is valid.
+pub fn validate_issue(value: &Value) -> ValidationErrors {
+    let mut errors = ValidationErrors::new();
+    if value.is_null() {
+        return errors;
+    }
+    {
+        let field = value.get("id");
+        if !rt::is_absent(field) {
+            errors.set_result("id", scalars::validate_identity_uuid(field));
+        }
+    }
+    {
+        let field = value.get("title");
+        if rt::is_absent(field) {
+            errors.push("title", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "title", field);
+    }
+    {
+        let field = value.get("status");
+        if rt::is_absent(field) {
+            errors.push("status", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "status", field);
+    }
+    {
+        let field = value.get("owner");
+        errors.set_result("owner", scalars::validate_identity_uuid_required(field));
+    }
+    {
+        let field = value.get("lead");
+        if !rt::is_absent(field) {
+            errors.set_result("lead", scalars::validate_identity_uuid(field));
+        }
+    }
+    {
+        let field = value.get("audience");
+        if rt::is_absent(field) {
+            errors.push("audience", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "audience", field);
+    }
+    {
+        let field = value.get("audienceNamed");
+        rt::expect_list(&mut errors, "audienceNamed", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("audienceNamed", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "audienceNamed", items);
+        }
+    }
+    {
+        let field = value.get("agentAccess");
+        if rt::is_absent(field) {
+            errors.push("agentAccess", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "agentAccess", field);
+    }
+    {
+        let field = value.get("effectiveAudience");
+        rt::expect_list(&mut errors, "effectiveAudience", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("effectiveAudience", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "effectiveAudience", items);
+        }
+    }
+    {
+        let field = value.get("effectiveAgents");
+        if rt::is_absent(field) {
+            errors.push("effectiveAgents", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "effectiveAgents", field);
+    }
+    {
+        let field = value.get("_version");
+        rt::expect_number(&mut errors, "_version", field);
+    }
+    errors
+}
+
+/// Validates a `Issue` object that must be present: its errors are one
+/// `object` error.
+pub fn validate_issue_required(value: Option<&Value>) -> rt::ScalarResult {
+    rt::require_object(value, validate_issue)
+}
+
+/// Prepares a JSON value as `Issue`: fills its `@default` values,
+/// refuses undeclared keys when asked and validates it, returning the value
+/// `parse_issue` decodes.
+pub fn prepare_issue(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
+    let Value::Object(mut object) = value else {
+        return Err(rt::ParseError::NotAnObject);
+    };
+    rt::fill_default(&mut object, "audience", "\"everyone\"", true);
+    rt::fill_default(&mut object, "agentAccess", "\"followRole\"", true);
+    rt::fill_default(&mut object, "effectiveAgents", "\"followRole\"", true);
+    rt::check_unknown_fields(&object, ISSUE_FIELDS, unknown_fields)?;
+    let value = Value::Object(object);
+    let errors = validate_issue(&value);
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(value)
+}
+
+/// Parses a JSON value as `Issue`: `prepare_issue`, then decodes it.
+pub fn parse_issue(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::Issue, rt::ParseError> {
+    let value = prepare_issue(value, unknown_fields)?;
+    serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `Issue`.
+pub fn parse_issue_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Issue, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_issue(value, unknown_fields)
+}
+
+/// The fields `IssueSeatsOccupants` declares, by their wire names.
+pub const ISSUE_SEATS_OCCUPANTS_FIELDS: &[&str] = &["issue", "number", "seat", "subject", "seatedAt", "seatedBy"];
+
+/// Validates a JSON value as `IssueSeatsOccupants`. A null value passes; the errors
+/// are empty when the value is valid.
+pub fn validate_issue_seats_occupants(value: &Value) -> ValidationErrors {
+    let mut errors = ValidationErrors::new();
+    if value.is_null() {
+        return errors;
+    }
+    {
+        let field = value.get("issue");
+        if let Some(nested) = field {
+            rt::check_nested(&mut errors, "issue".to_owned(), nested, validate_issue);
+        }
+        if rt::is_absent(field) {
+            errors.push("issue", ValidationError::required());
+        }
+    }
+    {
+        let field = value.get("number");
+        if rt::is_absent(field) {
+            errors.push("number", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "number", field);
+    }
+    {
+        let field = value.get("seat");
+        rt::expect_string(&mut errors, "seat", field);
+    }
+    {
+        let field = value.get("subject");
+        rt::expect_string(&mut errors, "subject", field);
+    }
+    {
+        let field = value.get("seatedAt");
+        if !rt::is_absent(field) {
+            errors.set_result("seatedAt", scalars::validate_temporal_date_time(field));
+        }
+    }
+    {
+        let field = value.get("seatedBy");
+        rt::expect_string(&mut errors, "seatedBy", field);
+    }
+    errors
+}
+
+/// Validates a `IssueSeatsOccupants` object that must be present: its errors are one
+/// `object` error.
+pub fn validate_issue_seats_occupants_required(value: Option<&Value>) -> rt::ScalarResult {
+    rt::require_object(value, validate_issue_seats_occupants)
+}
+
+/// Prepares a JSON value as `IssueSeatsOccupants`: fills its `@default` values,
+/// refuses undeclared keys when asked and validates it, returning the value
+/// `parse_issue_seats_occupants` decodes.
+pub fn prepare_issue_seats_occupants(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
+    let Value::Object(object) = value else {
+        return Err(rt::ParseError::NotAnObject);
+    };
+    rt::check_unknown_fields(&object, ISSUE_SEATS_OCCUPANTS_FIELDS, unknown_fields)?;
+    let value = Value::Object(object);
+    let errors = validate_issue_seats_occupants(&value);
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(value)
+}
+
+/// Parses a JSON value as `IssueSeatsOccupants`: `prepare_issue_seats_occupants`, then decodes it.
+pub fn parse_issue_seats_occupants(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::IssueSeatsOccupants, rt::ParseError> {
+    let value = prepare_issue_seats_occupants(value, unknown_fields)?;
+    serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `IssueSeatsOccupants`.
+pub fn parse_issue_seats_occupants_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::IssueSeatsOccupants, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_issue_seats_occupants(value, unknown_fields)
+}
+
 /// The fields `Notice` declares, by their wire names.
 pub const NOTICE_FIELDS: &[&str] = &["id", "recipient", "recipientKind", "reference", "eventId", "eventKind", "urgency", "subjectTable", "subjectKey", "title", "body", "payload", "route", "state", "escalation", "createdAt", "readAt", "acknowledgedAt", "acknowledgedVia", "digestedAt"];
 

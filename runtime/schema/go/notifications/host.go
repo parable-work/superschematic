@@ -87,6 +87,12 @@ type Host interface {
 	// reaches (D156): what a party or an agent run reads a record through.
 	// None for a database with no @accessGrants table.
 	ActiveGrants(ctx context.Context, holder string, now time.Time) ([]access.GrantReach, error)
+	// Seated are the subjects seated in seat of the row of typeName whose
+	// key is key, as the table's Seats lists them (listSeats, D104, #825),
+	// read as the system: through an occupant row or the seat's fromField.
+	// false when typeName implements no Seats or has no seat of the name;
+	// none for a key no live row holds.
+	Seated(ctx context.Context, typeName, key, seat string) ([]string, bool, error)
 }
 
 // Work is a message of the dispatch queue (ir.NotifierDispatch): a step

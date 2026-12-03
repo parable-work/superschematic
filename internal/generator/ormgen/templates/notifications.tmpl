@@ -561,3 +561,45 @@ func (h notifierHost) ActiveGrants(ctx context.Context, holder string, now time.
 	return []access.GrantReach{}, nil
 {{- end }}
 }
+
+// Seated runs a table's Seats' own listSeats as the system (D104, #825):
+// the subjects seated in seat, through an occupant row or the seat's
+// fromField, which a route's { seat } recipient reaches.
+func (h notifierHost) Seated(ctx context.Context, typeName, key, seat string) ([]string, bool, error) {
+{{- if .Notifications.Seats }}
+	repositories := h.repositories()
+	switch typeName {
+{{- range .Notifications.Tables }}
+{{- if .Seats }}
+	case {{ printf "%q" .Type }}:
+		switch seat {
+		case {{ range $i, $seat := .Seats.Seats }}{{ if $i }}, {{ end }}{{ printf "%q" $seat }}{{ end }}:
+		default:
+			return nil, false, nil
+		}
+		id, ok := notifierKey[{{ .KeyType }}](key)
+		if !ok {
+			return nil, true, nil
+		}
+		var params {{ .Seats.Params }}
+		if err := notifierDecode(json.RawMessage(fmt.Sprintf(`{"seat":%q}`, seat)), &params); err != nil {
+			return nil, true, err
+		}
+		listed, err := repositories.Get{{ .Type }}Repository().{{ .Seats.GoName }}().ListSeats(AsSystem(ctx), id, params)
+		if errors.Is(err, ErrNotFound) {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, true, err
+		}
+		out := make([]string, 0, len(listed.Items))
+		for _, item := range listed.Items {
+			out = append(out, item.Subject)
+		}
+		return out, true, nil
+{{- end }}
+{{- end }}
+	}
+{{- end }}
+	return nil, false, nil
+}

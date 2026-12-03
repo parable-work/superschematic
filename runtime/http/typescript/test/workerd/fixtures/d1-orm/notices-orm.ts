@@ -26,6 +26,14 @@ time with upsertOne. On D1 a write whose later statement needs an earlier
 one's answer is refused by name: mergeInto, an upsert that seals an
 Encrypted<T> field, and runEvent.
 
+A table that composes behaviors writes its rows and runs its operations,
+deadlines and changes through the behaviors' core, as on Postgres (D186),
+over the rules module's SQLite store (D103): on openSqlite's file in the
+transaction, on D1 each change set in one batch. createOrm(db, { rules })
+takes the core; with none, the rules package's is made when a behavior
+first runs, from its bundled module, which a Worker passes instead
+(initSync(wasmModule)).
+
 On openSqlite's file a Mergeable table's mergeInto (D147) runs in a
 transaction or savepoint as on Postgres; on D1, which runs no interactive
 transaction, mergeInto is refused.
@@ -33,8 +41,9 @@ createOrm(db, { fieldKeys }) accepts the key secret (string or SecretValue)
 or a keyring for Encrypted<T> fields (D85) on both Bun and Cloudflare
 Workers (via WebCrypto).
 */
-import { sqliteOrm } from '../../../../dist/d1.js';
-import type { OrmDefinition, OrmOptions, SqlDatabase, TableDefinition } from '../../../../dist/d1.js';
+import { initSync } from '../../../../../../rules/typescript/dist/index.js';
+import { sqliteOrm, withRulesCore } from '../../../../dist/d1.js';
+import type { OrmDefinition, OrmOptions, RulesLayout, SqlDatabase, TableDefinition } from '../../../../dist/d1.js';
 import type { FixtureNotificationsDbOrm, FixtureNotificationsDbRepositories } from './orm';
 
 /** The account table on SQLite, as the runtime reads and writes it. */
@@ -338,6 +347,77 @@ export const deliveryTable: TableDefinition = {
   notifier: "deliveries",
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = delivery.id", rows: "SELECT \"id\", \"notice\", \"purpose\", \"recipient\", \"channel_kind\", \"slot\", \"address\", \"attempt\", \"state\", \"provider_message_id\", \"detail\", \"queued_at\", \"due_at\", \"sent_at\", \"delivered_at\", \"read_at\", \"failed_at\", \"acknowledged_at\", \"ended_at\" FROM delivery WHERE (id) IN (VALUES %s)" },
+  },
+};
+
+/** The issue table on SQLite, as the runtime reads and writes it. */
+export const issueTable: TableDefinition = {
+  name: "Issue",
+  table: "issue",
+  key: "id",
+  columns: [
+    { name: "id", column: "id", field: "id", qualified: "issue.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "title", column: "title", field: "title", qualified: "issue.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "status", column: "status", field: "status", qualified: "issue.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "owner", column: "\"owner\"", field: "owner", qualified: "issue.\"owner\"", uuid: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "lead", column: "lead", field: "lead", qualified: "issue.lead", uuid: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "audience", column: "audience", field: "audience", qualified: "issue.audience", required: true, default: "everyone", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "issue.audience_named", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "agentAccess", column: "agent_access", field: "agentAccess", qualified: "issue.agent_access", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "issue.effective_audience", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "effectiveAgents", column: "effective_agents", field: "effectiveAgents", qualified: "issue.effective_agents", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "_version", column: "_version", field: "_version", qualified: "issue._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
+  ],
+  statements: {
+    columns: "\"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+    qualifiedColumns: "\"issue\".\"id\", \"issue\".\"title\", \"issue\".\"status\", \"issue\".\"owner\", \"issue\".\"lead\", \"issue\".\"audience\", \"issue\".\"audience_named\", \"issue\".\"agent_access\", \"issue\".\"effective_audience\", \"issue\".\"effective_agents\", \"issue\".\"_version\"",
+    selectColumn: "\"issue\".\"%s\"",
+    getOne: "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE id = ?1",
+    getOneFields: "SELECT %s FROM issue WHERE id = ?1",
+    getMany: "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE id IN (%s)",
+    live: "",
+    liveWhere: "",
+    liveCondition: "",
+    findOne: "SELECT %s FROM issue%s%s LIMIT 1",
+    findMany: "SELECT %s FROM issue%s%s%s",
+    count: "SELECT COUNT(*) FROM issue%s",
+    page: "SELECT %s FROM issue%s%s LIMIT %d",
+    pageAfterKey: "issue.id %s %s",
+    pageAfter: "(%s, issue.id) %s ((SELECT %s FROM issue AS page_key WHERE page_key.id = %s), %s)",
+    pageAfterNulls: "CASE (SELECT %s IS NULL FROM issue AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageOrder: " ORDER BY %s %s",
+    pageOrderNulls: " ORDER BY %s %s NULLS LAST",
+    pageTiebreak: ", issue.id %s",
+    pageKeyExists: "SELECT EXISTS (SELECT 1 FROM issue WHERE issue.id = ?1)",
+    insert: "INSERT INTO issue (%s) VALUES (%s) RETURNING %s",
+    insertMany: "INSERT INTO issue (%s) VALUES %s RETURNING %s",
+    update: "UPDATE issue SET %s, _version = _version + 1 WHERE id = ?%d",
+    returning: " RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+    updateMany: "UPDATE issue SET %s%s",
+    updatedAt: "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
+    updatedBy: "updated_by = ?%d",
+    upsert: "INSERT INTO issue (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\"",
+    softDelete: "",
+    softDeleteMany: "",
+    delete: "DELETE FROM issue WHERE id = ?1",
+    deleteMany: "DELETE FROM issue%s",
+  },
+  audience: { effective: "issue.effective_audience", agents: "issue.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
+  events: [
+    { kind: "issue.statusChanged", urgency: "normal", title: "title", payload: ["title", "status"] },
+  ],
+  uniqueKeys: {
+    "id": { conflict: "(id)", keep: "id = issue.id", rows: "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE (id) IN (VALUES %s)" },
+  },
+  seats: {
+    table: "issue_seats_occupants",
+    rowColumn: "issue_seats_occupants.issue_id",
+    seatColumn: "issue_seats_occupants.seat",
+    subjectColumn: "issue_seats_occupants.subject",
+    seats: {
+      "lead": { fromField: "lead" },
+      "watcher": {},
+    },
   },
 };
 
@@ -1259,6 +1339,191 @@ export const userRoleGrantTable: TableDefinition = {
   ],
 };
 
+/** Where the behaviors' core finds each table whose fields are behaviors (D103), whose writes run through the core on SQLite as on Postgres. */
+export const fixtureNotificationsDbRules: RulesLayout = {
+  "database": "fixture-notifications-db",
+  "types": {
+    "Issue": {
+      "type": "Issue",
+      "table": "issue",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "status",
+          "column": "status",
+          "type": "string"
+        },
+        {
+          "field": "owner",
+          "column": "owner",
+          "type": "Identity.UUID"
+        },
+        {
+          "field": "lead",
+          "column": "lead",
+          "type": "Identity.UUID"
+        },
+        {
+          "field": "audience",
+          "column": "audience",
+          "type": "string"
+        },
+        {
+          "field": "audienceNamed",
+          "column": "audience_named",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "agentAccess",
+          "column": "agent_access",
+          "type": "string"
+        },
+        {
+          "field": "effectiveAudience",
+          "column": "effective_audience",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveAgents",
+          "column": "effective_agents",
+          "type": "string"
+        }
+      ],
+      "uses": [
+        {
+          "id": "Seats",
+          "behavior": "Seats",
+          "member": "seats",
+          "fields": [],
+          "operations": [
+            {
+              "name": "takeSeat",
+              "writes": true
+            },
+            {
+              "name": "leaveSeat",
+              "writes": true
+            },
+            {
+              "name": "listSeats",
+              "writes": false
+            }
+          ],
+          "tables": [
+            {
+              "name": "occupants",
+              "table": "issue_seats_occupants",
+              "row": "issue_id",
+              "key": {
+                "name": "number",
+                "field": "number",
+                "column": "number",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "seat",
+                  "field": "seat",
+                  "column": "seat",
+                  "type": "string"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "seatedAt",
+                  "field": "seatedAt",
+                  "column": "seated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "seatedBy",
+                  "field": "seatedBy",
+                  "column": "seated_by",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Issue",
+        "uses": [
+          {
+            "behavior": "Seats",
+            "config": {
+              "seats": {
+                "lead": {
+                  "fromField": "lead"
+                },
+                "watcher": {
+                  "max": 200
+                }
+              }
+            },
+            "anchor": "type"
+          }
+        ],
+        "fields": [
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "owner",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "lead",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "audience",
+            "type": "string"
+          },
+          {
+            "name": "audienceNamed",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "agentAccess",
+            "type": "string"
+          },
+          {
+            "name": "effectiveAudience",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveAgents",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  }
+};
+
 /** The tables of fixture-notifications-db on SQLite and the clauses their statements are written with. */
 export const fixtureNotificationsDbOrm: OrmDefinition = {
   database: "fixture-notifications-db",
@@ -1318,6 +1583,7 @@ export const fixtureNotificationsDbOrm: OrmDefinition = {
     channelIdentity: channelIdentityTable,
     channelTrust: channelTrustTable,
     delivery: deliveryTable,
+    issue: issueTable,
     notice: noticeTable,
     noticePreference: noticePreferenceTable,
     noticeRoute: noticeRouteTable,
@@ -1334,13 +1600,16 @@ export const fixtureNotificationsDbOrm: OrmDefinition = {
     userCredential: userCredentialTable,
     userRoleGrant: userRoleGrantTable,
   },
-  references: {"holders":{"Ticket":{"member":"ticket","table":"ticket_references","row":"ticket_id","uuid":true,"maxPerRow":1000}},"targets":{"Account":{"member":"account","table":"account","key":"id","uuid":true},"Approval":{"member":"approval","table":"approval","key":"id","uuid":true},"ChannelIdentity":{"member":"channelIdentity","table":"channel_identity","key":"id","uuid":true},"ChannelTrust":{"member":"channelTrust","table":"channel_trust","key":"id","uuid":true},"Delivery":{"member":"delivery","table":"delivery","key":"id","uuid":true},"Notice":{"member":"notice","table":"notice","key":"id","uuid":true},"NoticePreference":{"member":"noticePreference","table":"notice_preference","key":"id","uuid":true},"NoticeRoute":{"member":"noticeRoute","table":"notice_route","key":"id","uuid":true},"OAuthClient":{"member":"oAuthClient","table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"member":"oAuthCode","table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"member":"oAuthGrant","table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"member":"oAuthToken","table":"oauth_token","key":"id","uuid":true},"Reply":{"member":"reply","table":"reply","key":"id","uuid":true},"Role":{"member":"role","table":"role","key":"id","uuid":true},"Session":{"member":"session","table":"\"session\"","key":"id","uuid":true},"Subscription":{"member":"subscription","table":"subscription","key":"id","uuid":true},"Ticket":{"member":"ticket","table":"ticket","key":"id","uuid":true,"owner":"\"owner\"","restricted":"effective_audience"},"UserApiKey":{"member":"userApiKey","table":"user_api_key","key":"id","uuid":true},"UserCredential":{"member":"userCredential","table":"user_credential","key":"id","uuid":true},"UserRoleGrant":{"member":"userRoleGrant","table":"user_role_grant","key":"id","uuid":true}}},
+  rules: fixtureNotificationsDbRules,
+  references: {"holders":{"Ticket":{"member":"ticket","table":"ticket_references","row":"ticket_id","uuid":true,"maxPerRow":1000}},"targets":{"Account":{"member":"account","table":"account","key":"id","uuid":true},"Approval":{"member":"approval","table":"approval","key":"id","uuid":true},"ChannelIdentity":{"member":"channelIdentity","table":"channel_identity","key":"id","uuid":true},"ChannelTrust":{"member":"channelTrust","table":"channel_trust","key":"id","uuid":true},"Delivery":{"member":"delivery","table":"delivery","key":"id","uuid":true},"Issue":{"member":"issue","table":"issue","key":"id","uuid":true,"owner":"\"owner\"","restricted":"effective_audience"},"Notice":{"member":"notice","table":"notice","key":"id","uuid":true},"NoticePreference":{"member":"noticePreference","table":"notice_preference","key":"id","uuid":true},"NoticeRoute":{"member":"noticeRoute","table":"notice_route","key":"id","uuid":true},"OAuthClient":{"member":"oAuthClient","table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"member":"oAuthCode","table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"member":"oAuthGrant","table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"member":"oAuthToken","table":"oauth_token","key":"id","uuid":true},"Reply":{"member":"reply","table":"reply","key":"id","uuid":true},"Role":{"member":"role","table":"role","key":"id","uuid":true},"Session":{"member":"session","table":"\"session\"","key":"id","uuid":true},"Subscription":{"member":"subscription","table":"subscription","key":"id","uuid":true},"Ticket":{"member":"ticket","table":"ticket","key":"id","uuid":true,"owner":"\"owner\"","restricted":"effective_audience"},"UserApiKey":{"member":"userApiKey","table":"user_api_key","key":"id","uuid":true},"UserCredential":{"member":"userCredential","table":"user_credential","key":"id","uuid":true},"UserRoleGrant":{"member":"userRoleGrant","table":"user_role_grant","key":"id","uuid":true}}},
 };
 
 /**
  * Opens the repositories of fixture-notifications-db over db, a SqlDatabase, acting
- * as the user options names, or as the user it is when a string.
+ * as the user options names, or as the user it is when a string. The
+ * behaviors' core is options.rules, or the rules package's, made when a
+ * behavior first runs.
  */
 export function createOrm(db: SqlDatabase, options?: string | null | OrmOptions): FixtureNotificationsDbOrm {
-  return sqliteOrm<FixtureNotificationsDbRepositories>(db, fixtureNotificationsDbOrm, options) as FixtureNotificationsDbOrm;
+  return sqliteOrm<FixtureNotificationsDbRepositories>(db, fixtureNotificationsDbOrm, withRulesCore(options, initSync)) as FixtureNotificationsDbOrm;
 }

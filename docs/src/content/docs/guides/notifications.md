@@ -138,6 +138,7 @@ await orm.asSystem().noticeRoute.createOne({
 | `{ role: "oncall" }` | the users holding the role |
 | `{ payload: "subjects" }` | the principals a member of the event's payload names, a string or a list: each a user, `role:<name>` the role's holders (a Comments event's subjects, #713) |
 | `{ party: { table, key } }` | a party row, through its grants |
+| `{ seat: "watcher" }` | the users seated in a seat of the record's `Seats`: each occupant, and the subject its `fromField` holds (#825) |
 | `{ agent: name }` | an agent (D158): the route puts a run request about the record on the dispatcher's queue, in place of a notice ([agent runs](/superschematic/guides/agent-runs/)) |
 
 Expose the route table through table operations behind a permission, so
@@ -147,6 +148,31 @@ Each recipient reads the record through its table's repository as
 themselves: its audience and their grants hold. One who cannot read it
 gets nothing, and nothing records that they were skipped. The notifier
 asks again when it sends, so one who lost the record since hears nothing.
+
+A table that keeps its watchers as a seat tells them through a `{ seat }`
+recipient
+([#825](https://github.com/parable-work/superschematic/issues/825)):
+
+```ts
+export abstract class Issue
+  implements Seats<Issue, { seats: { watcher: { max: 200 }; lead: { fromField: "lead" } } }> { ... }
+
+await sys.noticeRoute.createOne({
+  name: "Status of what you watch",
+  eventKind: "issue.statusChanged",
+  subjectTable: "Issue",
+  recipients: [{ seat: "watcher" }, { seat: "lead" }],
+});
+```
+
+A subject watches with `takeSeat` and stops with `leaveSeat`. The notifier
+reads the seat through Seats' own `listSeats`, as the system, when it
+routes the event, so the subject a `fromField` holds is among them, and
+one who left the seat is not. Each subject is a user, held to reading the
+record as any recipient is. A subject that is no user's id is passed over
+and logged, as is a seat the record's table does not have. A seeded
+route's `{ seat }` must name a seat of its `subjectTable`, or of the one
+table that declares its event kind; the build refuses any other.
 
 ## A table's conversation in the inbox
 

@@ -1252,6 +1252,466 @@ impl<'de> Deserialize<'de> for Delivery {
     }
 }
 
+fn default_issue_audience() -> String {
+    "everyone".to_string()
+}
+
+fn default_issue_agent_access() -> String {
+    "followRole".to_string()
+}
+
+fn default_issue_effective_agents() -> String {
+    "followRole".to_string()
+}
+
+/// An issue whose watchers take a seat to hear of it, and whose lead sits in
+/// a seat through its field (#825); its owner may keep it to a few.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Issue {
+    pub id: Option<IdentityUUID>,
+    pub title: String,
+    pub status: String,
+    pub owner: IdentityUUID,
+    pub lead: Option<IdentityUUID>,
+    /// Who may see the row: everyone, private (its owner alone), named (its owner and audienceNamed) or inherit (what its parent sees) (D156).
+    pub audience: String,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: String,
+    /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps.
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: String,
+    pub version: i64,
+}
+
+impl Serialize for Issue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 7_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.lead.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Issue", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("status", &self.status)?;
+        state.serialize_field("owner", &self.owner)?;
+        if let Some(ref value) = self.lead {
+            state.serialize_field("lead", value)?;
+        }
+        state.serialize_field("audience", &self.audience)?;
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        state.serialize_field("agentAccess", &self.agent_access)?;
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        state.serialize_field("effectiveAgents", &self.effective_agents)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Issue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "status", "owner", "lead", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "status" => Ok(Field::F2),
+                    "owner" => Ok(Field::F3),
+                    "lead" => Ok(Field::F4),
+                    "audience" => Ok(Field::F5),
+                    "audienceNamed" => Ok(Field::F6),
+                    "agentAccess" => Ok(Field::F7),
+                    "effectiveAudience" => Ok(Field::F8),
+                    "effectiveAgents" => Ok(Field::F9),
+                    "_version" => Ok(Field::F10),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Issue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Issue")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<Option<IdentityUUID>> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_7: Option<String> = None;
+                let mut f_8: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_9: Option<String> = None;
+                let mut f_10: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("owner"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lead"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audience"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceNamed"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("agentAccess"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAudience"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAgents"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("owner"))?;
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_else(default_issue_audience);
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_else(default_issue_agent_access);
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.unwrap_or_else(default_issue_effective_agents);
+                let f_10 = f_10.unwrap_or_default();
+                Ok(Issue {
+                    id: f_0,
+                    title: f_1,
+                    status: f_2,
+                    owner: f_3,
+                    lead: f_4,
+                    audience: f_5,
+                    audience_named: f_6,
+                    agent_access: f_7,
+                    effective_audience: f_8,
+                    effective_agents: f_9,
+                    version: f_10,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Issue", FIELDS, StructVisitor)
+    }
+}
+
+/// One row per subject seated on the row, keyed by its number, the order they were seated in: the seat, the subject, and when and by whom it was seated. A leave or a displacement deletes its row; the subject a seat's fromField holds needs none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueSeatsOccupants {
+    /// The Issue row the rows are of; deleting it deletes them.
+    pub issue: Option<Issue>,
+    /// The occupant's number on the row, one past the greatest when it was seated, in ten digits zero-padded so the key's order is theirs.
+    pub number: String,
+    /// The seat.
+    pub seat: Option<String>,
+    /// The subject seated, a hyphenated UUID kept in base62.
+    pub subject: Option<String>,
+    /// When it was seated, in epoch milliseconds.
+    pub seated_at: Option<TemporalDateTime>,
+    /// The subject of the caller who seated it: the subject itself, or the one who assigned it.
+    pub seated_by: Option<String>,
+}
+
+impl Serialize for IssueSeatsOccupants {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.issue.is_some() {
+            len += 1;
+        }
+        if self.seat.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.seated_at.is_some() {
+            len += 1;
+        }
+        if self.seated_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IssueSeatsOccupants", len)?;
+        if let Some(ref value) = self.issue {
+            state.serialize_field("issue", value)?;
+        }
+        state.serialize_field("number", &self.number)?;
+        if let Some(ref value) = self.seat {
+            state.serialize_field("seat", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.seated_at {
+            state.serialize_field("seatedAt", value)?;
+        }
+        if let Some(ref value) = self.seated_by {
+            state.serialize_field("seatedBy", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueSeatsOccupants {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["issue", "number", "seat", "subject", "seatedAt", "seatedBy"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "issue" => Ok(Field::F0),
+                    "number" => Ok(Field::F1),
+                    "seat" => Ok(Field::F2),
+                    "subject" => Ok(Field::F3),
+                    "seatedAt" => Ok(Field::F4),
+                    "seatedBy" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IssueSeatsOccupants;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IssueSeatsOccupants")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Issue>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<String>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<TemporalDateTime>> = None;
+                let mut f_5: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("issue"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("number"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seat"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seatedAt"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seatedBy"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("number"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                Ok(IssueSeatsOccupants {
+                    issue: f_0,
+                    number: f_1,
+                    seat: f_2,
+                    subject: f_3,
+                    seated_at: f_4,
+                    seated_by: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IssueSeatsOccupants", FIELDS, StructVisitor)
+    }
+}
+
 fn default_notice_recipient_kind() -> String {
     "user".to_string()
 }
@@ -1957,7 +2417,9 @@ fn default_notice_route_enabled() -> bool {
     true
 }
 
-/// Assigned tickets reach their assignee through the to-one relation (#808).
+/// Assigned tickets reach their assignee through the to-one relation
+/// (#808), and an issue's status those seated as its watchers and its lead
+/// (#825).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoticeRoute {
     pub id: Option<IdentityUUID>,

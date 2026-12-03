@@ -31,7 +31,7 @@ use runtime::orm::notify::{
 };
 use runtime::orm::store::{PartQueue, Store as Tables, TxRepositories};
 use runtime::orm::rowfeatures::RowRef;
-use runtime::orm::{Values, WriteOptions};
+use runtime::orm::{Caller, Values, WriteOptions};
 use runtime::providers::{
     providers_from, ChannelAdapter, ChannelHealth, ConfigValue, DeliveryState, DeliveryStatus, InboundMessage,
     OutboundMessage, ProviderDefinition, ProviderInstance, ProvidersOptions, RuntimeInterface, SendResult,
@@ -39,7 +39,7 @@ use runtime::providers::{
 };
 use runtime::queue::QueueDefinition;
 use runtime::worker::WorkerQueue;
-use runtime::BoxError;
+use runtime::{BoxError, Principal};
 use serde_json::{json, Value};
 
 const RELAY_TOKEN: &str = "relay-token";
@@ -485,6 +485,28 @@ impl World {
                 &[step],
             )
             .await;
+    }
+
+    /// Runs `operation` of the issue's Seats on its watcher seat as `who`,
+    /// who holds no permission, in a transaction of its own.
+    async fn seat(&self, operation: &str, issue: &str, who: &str) {
+        let mut client = self.store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let principal = Principal::new(who, Vec::<String>::new());
+        let r = tx
+            .db()
+            .repositories(self.store.definition().unwrap())
+            .unwrap()
+            .as_system()
+            .with_rules_of(&self.store)
+            .with_caller(Caller::of(Some(&principal)));
+        r.table("Issue")
+            .unwrap()
+            .operation("seats", operation, &json!(issue), &json!({ "seat": "watcher" }), &WriteOptions::default())
+            .await
+            .unwrap();
+        drop(r);
+        tx.commit().await.unwrap();
     }
 
     async fn notices_of(&self, user: &str) -> Vec<Values> {
@@ -1102,6 +1124,88 @@ async fn notifications() {
                 "ben": ben_notices.len(),
                 "ann": w.notices_of(&w.ann).await.len(),
                 "cal": w.notices_of(&w.cal).await.len(),
+            }),
+        );
+        w.drop_schema().await;
+    }
+
+    {
+        case("a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user");
+        let w = world(Options::default()).await;
+        // The schema's seeded route names Issue's watcher and lead seats (#825).
+        let seeded = w.rows("NoticeRoute", json!({ "name": { "eq": "Status of what you watch" } }), None).await;
+        assert_eq!(seeded.len(), 1, "{seeded:?}");
+        assert_eq!(seeded[0]["recipients"], json!([{ "seat": "watcher" }, { "seat": "lead" }]));
+        // Ann owns the issue and names Ben and Dan on it; Dan leads it,
+        // seated through the field. Cal may not read it.
+        let (ann, ben) = (w.ann.clone(), w.ben.clone());
+        let (dan, issue) = w
+            .tx(async |r| {
+                let dan = text(&r.table("Account")?.create_one(&values(json!({ "email": "dan@example.test" }))).await?, "id");
+                let issue = r
+                    .table("Issue")?
+                    .create_one(&values(json!({
+                        "title": "Pump vibration", "status": "open", "owner": ann, "lead": dan,
+                        "audience": "named", "audienceNamed": [ben, dan],
+                    })))
+                    .await?;
+                Ok::<_, BoxError>((dan, text(&issue, "id")))
+            })
+            .await
+            .unwrap();
+        let stranger = "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned();
+        for who in [&w.ben, &w.cal, &w.ann, &stranger] {
+            w.seat("takeSeat", &issue, who).await;
+        }
+        w.seat("leaveSeat", &issue, &w.ann).await;
+        let listed = w
+            .tx(async |r| {
+                r.table("Issue")?
+                    .operation("seats", "listSeats", &json!(issue), &json!({}), &WriteOptions::default())
+                    .await
+            })
+            .await
+            .unwrap();
+        let seated: Vec<String> = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| format!("{}:{}", item["seat"].as_str().unwrap(), item["fromField"]))
+            .collect();
+        assert_eq!(seated, ["lead:true", "watcher:false", "watcher:false", "watcher:false"]);
+        {
+            let mut client = w.store.client().await.unwrap();
+            let tx = client.transaction().await.unwrap();
+            w.notifier.raise(tx.db(), RaiseInput::of("Issue", issue.clone(), "issue.statusChanged")).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        w.drain().await;
+        let heard = async |who: &str| {
+            w.notices_of(who)
+                .await
+                .iter()
+                .filter(|notice| text(notice, "eventKind") == "issue.statusChanged")
+                .count()
+        };
+        let (ben_heard, dan_heard) = (heard(&w.ben).await, heard(&dan).await);
+        assert_eq!((ben_heard, dan_heard), (1, 1));
+        // Ann left the seat, Cal cannot read the issue, and the stranger is
+        // no user.
+        let (ann_heard, cal_heard, stranger_heard) = (heard(&w.ann).await, heard(&w.cal).await, heard(&stranger).await);
+        assert_eq!((ann_heard, cal_heard, stranger_heard), (0, 0, 0));
+        // Dan holds no address, so the inbox alone holds his notice.
+        let sms = Relays::to(&w.relays.sms());
+        assert_eq!(sms, [PHONE_BEN]);
+        answer(
+            "seat",
+            json!({
+                "seated": seated,
+                "sms": sms,
+                "ben": ben_heard,
+                "dan": dan_heard,
+                "ann": ann_heard,
+                "cal": cal_heard,
+                "stranger": stranger_heard,
             }),
         );
         w.drop_schema().await;

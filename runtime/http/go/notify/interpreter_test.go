@@ -92,6 +92,9 @@ func (h *stubReplyHost) Permissions(_ context.Context, _ string) ([]string, erro
 	return nil, nil
 }
 func (h *stubReplyHost) RoleHolders(_ context.Context, _ string) ([]string, error) { return nil, nil }
+func (h *stubReplyHost) Seated(_ context.Context, _, _, _ string) ([]string, bool, error) {
+	return nil, false, nil
+}
 func (h *stubReplyHost) ActiveGrants(_ context.Context, _ string, _ time.Time) ([]access.GrantReach, error) {
 	return nil, nil
 }

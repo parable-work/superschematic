@@ -40,15 +40,30 @@ type NotificationsModel struct {
 	// table's, whose rows a user's permissions and a role's holders are
 	// read from; each empty without one.
 	Roles, Grants string
+
+	// Seats is a database one of whose Tables implements Seats, whose
+	// seated subjects a route's { seat } recipient reaches (#825).
+	Seats bool
 }
 
 // NotificationsTable is a repository as the notifier reads it: its type,
-// its key's Go type, and whether its rows are released (D139), which have
-// no update.
+// its key's Go type, whether its rows are released (D139), which have no
+// update, and its Seats, nil for a table that implements none.
 type NotificationsTable struct {
 	Type     string
 	KeyType  string
 	Released bool
+	Seats    *NotificationsSeats
+}
+
+// NotificationsSeats is a table's Seats as the notifier reads who sits in
+// a seat (#825): the repository's method its operations hang under
+// (Seats), the struct of listSeats' parameters, and the seats' names,
+// sorted.
+type NotificationsSeats struct {
+	GoName string
+	Params string
+	Seats  []string
 }
 
 // notifierPartDef is a notifier part's JSON (notifications.Part).
@@ -173,9 +188,12 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 			defs.Parts[part] = notifierPartDef{Type: td.Name, Table: t.Quoted, Columns: columns}
 		}
 		defs.Tables[repo.TypeName] = def
-		model.Tables = append(model.Tables, NotificationsTable{Type: repo.TypeName, KeyType: repo.PrimaryKeyType, Released: repo.Released})
+		model.Tables = append(model.Tables, NotificationsTable{Type: repo.TypeName, KeyType: repo.PrimaryKeyType, Released: repo.Released, Seats: notifierSeatsOf(schema, td, repo)})
 	}
 	sort.Slice(model.Tables, func(i, j int) bool { return model.Tables[i].Type < model.Tables[j].Type })
+	for _, table := range model.Tables {
+		model.Seats = model.Seats || table.Seats != nil
+	}
 	if role := schema.UserRoleTable(); role != nil {
 		if _, ok := defs.Tables[role.Name]; ok {
 			model.Roles = role.Name
@@ -190,6 +208,32 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 	}
 	model.Definitions = string(data)
 	return model, nil
+}
+
+// notifierSeatsOf is td's Seats as the notifier reads it (#825): the use
+// repo writes its operations under, with listSeats among them, and the
+// seats its config names; nil for a table that implements no Seats.
+func notifierSeatsOf(schema *ir.Schema, td *ir.TypeDef, repo Repository) *NotificationsSeats {
+	seats := sqlutil.SeatsOf(schema, td)
+	if seats == nil {
+		return nil
+	}
+	for _, use := range repo.Uses {
+		if use.Behavior != "Seats" {
+			continue
+		}
+		for _, op := range use.Operations {
+			if op.Name != "listSeats" || op.Table {
+				continue
+			}
+			out := &NotificationsSeats{GoName: use.GoName, Params: op.Params}
+			for _, seat := range seats.Seats {
+				out.Seats = append(out.Seats, seat.Name)
+			}
+			return out
+		}
+	}
+	return nil
 }
 
 // writeNotifications writes notifications.go for a database that uses the

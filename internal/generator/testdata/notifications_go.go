@@ -30,6 +30,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 
 	orm "example.com/schemas/orm/fixture-notifications-db"
@@ -929,6 +930,60 @@ func TestNotifications(t *testing.T) {
 			t.Fatalf("ben's notices after assigneeId route: %+v", w.notices(w.ben))
 		}
 		if got := to(w.relays.smsSent()); !slices.Equal(got, []string{phoneBen, phoneBen}) {
+			t.Fatalf("sms to %v", got)
+		}
+	})
+
+	t.Run("a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user", func(t *testing.T) {
+		w := newWorld(t, options{})
+		// The schema's seeded route names Issue's watcher and lead seats (#825).
+		seededName := "Status of what you watch"
+		seeded, _ := must2(w.db.GetNoticeRouteRepository().FindMany(system, &orm.NoticeRouteFilter{Name: &orm.StringFilter{Eq: &seededName}}, &orm.NoticeRouteFindOptions{Fields: orm.NoticeRouteFields{}.All(), Limit: 10}))
+		if len(seeded) != 1 || string(must(json.Marshal(seeded[0].Recipients))) != `[{"seat":"watcher"},{"seat":"lead"}]` {
+			t.Fatalf("seeded seat routes: %+v", seeded)
+		}
+		// Ann owns the issue and names Ben and Dan on it; Dan leads it,
+		// seated through the field. Cal may not read it.
+		dan := must(w.db.GetAccountRepository().CreateOne(system, &types.Account{Email: "dan@example.test"})).Id.String()
+		issue := must(w.db.GetIssueRepository().CreateOne(system, &orm.IssueCreate{Title: "Pump vibration", Status: "open", Owner: w.id(w.ann), Lead: ptr(w.id(dan)), Audience: "named", AudienceNamed: []types.IdentityUUID{w.id(w.ben), w.id(dan)}, AgentAccess: "followRole"}))
+		seats := w.db.GetIssueRepository().Seats()
+		as := func(subject string) context.Context {
+			return orm.WithBehaviorCaller(system, rules.Caller{Subject: subject})
+		}
+		stranger := uuid.NewString()
+		for _, who := range []string{w.ben, w.cal, w.ann, stranger} {
+			must(seats.TakeSeat(as(who), *issue.Id, orm.IssueSeatsTakeSeatParams{Seat: orm.IssueSeatsSeat("watcher")}))
+		}
+		must(seats.LeaveSeat(as(w.ann), *issue.Id, orm.IssueSeatsLeaveSeatParams{Seat: orm.IssueSeatsSeat("watcher")}))
+		listed := must(seats.ListSeats(system, *issue.Id, orm.IssueSeatsListSeatsParams{}))
+		var held []string
+		for _, item := range listed.Items {
+			held = append(held, fmt.Sprintf("%s:%t", item.Seat, item.FromField))
+		}
+		if !slices.Equal(held, []string{"lead:true", "watcher:false", "watcher:false", "watcher:false"}) {
+			t.Fatalf("seated: %v", held)
+		}
+		must(w.raise(notify.RaiseInput{Table: "Issue", Key: issue.Id.String(), Kind: "issue.statusChanged"}))
+		w.drain()
+		heard := func(who string) int {
+			n := 0
+			for _, notice := range w.notices(who) {
+				if notice.EventKind == "issue.statusChanged" {
+					n++
+				}
+			}
+			return n
+		}
+		if heard(w.ben) != 1 || heard(dan) != 1 {
+			t.Fatalf("ben heard %d, dan %d", heard(w.ben), heard(dan))
+		}
+		// Ann left the seat, Cal cannot read the issue, and the stranger is
+		// no user.
+		if heard(w.ann) != 0 || heard(w.cal) != 0 || heard(stranger) != 0 {
+			t.Fatalf("ann heard %d, cal %d, the stranger %d", heard(w.ann), heard(w.cal), heard(stranger))
+		}
+		// Dan holds no address, so the inbox alone holds his notice.
+		if got := to(w.relays.smsSent()); !slices.Equal(got, []string{phoneBen}) {
 			t.Fatalf("sms to %v", got)
 		}
 	})

@@ -102,7 +102,9 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 //   - subjectTable, when non-empty, must name a declared table of schema;
 //   - each { path } recipient (and escalation step recipient) must resolve
 //     on the subject table through walkSubjectPath, allowing a to-one
-//     relation's field name or <relation>Id key member on the last step.
+//     relation's field name or <relation>Id key member on the last step;
+//   - each { seat } recipient must name a seat of the subject table's
+//     Seats (#825, checkSeatRecipient).
 func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef, r *Result) {
 	declared := in.registry().EventKinds(schema)
 	allKinds := map[string]bool{}
@@ -166,6 +168,10 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 				if !ok {
 					continue
 				}
+				if rawSeat, hasSeat := spec["seat"]; hasSeat {
+					checkSeatRecipient(routes, owner, where, subjectSource, rawSeat, r)
+					continue
+				}
 				rawPath, hasPath := spec["path"]
 				if !hasPath {
 					continue
@@ -188,6 +194,25 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 				}
 			}
 		}
+	}
+}
+
+// checkSeatRecipient holds a seeded route's { seat } recipient to a seat
+// of the route's subject table's Seats (#825): its subjectTable, or the
+// one table that declares its event kind. A route of no table names no
+// seat, since every table's events would reach it.
+func checkSeatRecipient(routes *ir.TypeDef, owner, where string, subject *ir.TypeDef, raw any, r *Result) {
+	seat, ok := raw.(string)
+	if !ok || strings.TrimSpace(seat) == "" {
+		r.errorf(routes.Owner, "%s: %s names an empty seat", owner, where)
+		return
+	}
+	if subject == nil {
+		r.errorf(routes.Owner, "%s: %s names seat %q, a seat of the route's subjectTable, and the route names none", owner, where, seat)
+		return
+	}
+	if problem := seatProblem(subject, seat); problem != "" {
+		r.errorf(routes.Owner, "%s: %s names seat %q, %s", owner, where, seat, problem)
 	}
 }
 

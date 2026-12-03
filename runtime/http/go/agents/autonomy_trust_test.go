@@ -299,6 +299,9 @@ func (h *sqliteAgentTestHost) Permissions(_ context.Context, _ string) ([]string
 func (h *sqliteAgentTestHost) RoleHolders(_ context.Context, _ string) ([]string, error) {
 	return nil, nil
 }
+func (h *sqliteAgentTestHost) Seated(_ context.Context, _, _, _ string) ([]string, bool, error) {
+	return nil, false, nil
+}
 func (h *sqliteAgentTestHost) ActiveGrants(_ context.Context, holder string, _ time.Time) ([]access.GrantReach, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

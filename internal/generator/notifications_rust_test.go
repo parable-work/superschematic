@@ -29,6 +29,7 @@ var notificationsRustCases = []string{
 	"password reset sends a code through the email adapter and the code sets the password",
 	"an approval is asked of the principals who hold its permission, and approve and deny by reply decide it within the channel's trust",
 	"a route's relation recipient reaches the assignee by either its field name or its key member",
+	"a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user",
 }
 
 // TestRustNotificationsEndToEnd builds fixture-notifications-db's Rust

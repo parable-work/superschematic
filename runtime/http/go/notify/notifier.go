@@ -20,6 +20,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
+	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
 // Error is the refusal of a notifier call: an unknown event kind, a
@@ -667,7 +668,8 @@ func (n *Notifier) payloadPrincipals(ctx context.Context, h notifications.Host, 
 
 // recipientSpec is one of a route's recipients (D153): Payload the
 // principals a member of the event's payload names (#713), a Comments
-// event's subjects.
+// event's subjects; Seat the users seated in a seat of the event's record
+// (#825).
 type recipientSpec struct {
 	Path      *string `json:"path"`
 	Payload   *string `json:"payload"`
@@ -680,6 +682,7 @@ type recipientSpec struct {
 	} `json:"party"`
 	Agent *string `json:"agent"`
 	Task  string  `json:"task"`
+	Seat  *string `json:"seat"`
 }
 
 func specsOf(v any) []recipientSpec {
@@ -695,6 +698,58 @@ func specsOf(v any) []recipientSpec {
 		return nil
 	}
 	return out
+}
+
+// seatHolders are the users seated in seat of the event's record (#825):
+// the subjects its table's Seats lists, through an occupant row or the
+// seat's fromField, read through Seats' own listSeats as the system
+// (Host.Seated). A table that implements no Seats or has no such seat
+// reaches no one, and a subject that is no user's id is passed over; each
+// is logged.
+func (n *Notifier) seatHolders(ctx context.Context, h notifications.Host, event raisedEvent, seat string) ([]RecipientRef, error) {
+	if event.Table == "" || event.Key == "" {
+		return nil, nil
+	}
+	subjects, ok, err := h.Seated(n.system(ctx), event.Table, event.Key, seat)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		n.log.Warn("a route names a seat its record has none of", zap.String("subjectTable", event.Table), zap.String("seat", seat))
+		return nil, nil
+	}
+	var out []RecipientRef
+	for _, subject := range subjects {
+		user, err := n.isUser(ctx, h, subject)
+		if err != nil {
+			return nil, err
+		}
+		if !user {
+			n.log.Warn("a seated subject is no user, and is passed over", zap.String("subjectTable", event.Table), zap.String("subjectKey", event.Key), zap.String("seat", seat), zap.String("subject", subject))
+			continue
+		}
+		out = append(out, User(subject))
+	}
+	return out, nil
+}
+
+// credentialTable is the table of a user's password, whose user relation
+// names the database's User table (ir.IdentityCredentialTable).
+const credentialTable = "UserCredential"
+
+// isUser reports whether subject is a user's id (#825): a UUID that keys a
+// row of the database's User table, the UserCredential table's user
+// relation's target, read as the system; with no User table, a UUID.
+func (n *Notifier) isUser(ctx context.Context, h notifications.Host, subject string) (bool, error) {
+	if rowrefs.UUIDToDB(subject) == "" {
+		return false, nil
+	}
+	users := n.defs.Tables[credentialTable].Relations["user"].Target
+	if _, ok := n.defs.Tables[users]; users == "" || !ok {
+		return true, nil
+	}
+	_, found, err := h.Record(n.system(ctx), users, subject)
+	return found, err
 }
 
 func (n *Notifier) recipientsOf(ctx context.Context, h notifications.Host, event raisedEvent, specs []recipientSpec) ([]RecipientRef, error) {
@@ -731,6 +786,12 @@ func (n *Notifier) recipientsOf(ctx context.Context, h notifications.Host, event
 			}
 		case spec.Party != nil:
 			out = append(out, RecipientRef{Kind: "party", ID: spec.Party.Key, Table: spec.Party.Table})
+		case spec.Seat != nil:
+			seated, err := n.seatHolders(ctx, h, event, *spec.Seat)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, seated...)
 		}
 	}
 	seen := map[string]bool{}
