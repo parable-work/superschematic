@@ -295,8 +295,10 @@ func TestTimersTablesOnPostgres(t *testing.T) {
 		id := *row.Id
 		subs := subRows(t, "ticket_timers_deadlines", "ticket", id)
 		respond, ok := subs["respond"]
-		if !ok || len(subs) != 1 {
-			t.Fatalf("the sub-table rows are %+v, want respond alone", subs)
+		// stale, a write start (#813), starts at the create and its until
+		// cancels it at once: an open ticket has none due.
+		if stale, held := subs["stale"]; !ok || !held || len(subs) != 2 || stale.dueAt != 0 {
+			t.Fatalf("the sub-table rows are %+v, want respond, and stale cancelled", subs)
 		}
 		if respond.baseAt != millis(row.StatusEnteredAt) || respond.baseAt < before || respond.dueAt != respond.baseAt+1500 || respond.fired || respond.armedFrom != fmt.Sprint(respond.baseAt) {
 			t.Fatalf("respond = %+v, want due 1500 ms after the create at %d, not fired", respond, millis(row.StatusEnteredAt))
@@ -612,8 +614,8 @@ func TestTimersTablesOnPostgres(t *testing.T) {
 	t.Run("deleting the row removes its deadlines", func(t *testing.T) {
 		visit := types.TemporalDateTime(time.Now().Add(72 * time.Hour).UTC())
 		id := create(t, &TicketCreate{Title: "Bin", VisitAt: &visit})
-		if got := len(subRows(t, "ticket_timers_deadlines", "ticket", id)); got != 2 {
-			t.Fatalf("the row has %d sub-table rows, want respond and remind", got)
+		if got := len(subRows(t, "ticket_timers_deadlines", "ticket", id)); got != 3 {
+			t.Fatalf("the row has %d sub-table rows, want respond, remind and stale", got)
 		}
 		if err := db.Ticket.DeleteOne(ctx, id); err != nil {
 			t.Fatalf("delete: %v", err)
