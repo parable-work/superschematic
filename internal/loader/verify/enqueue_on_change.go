@@ -105,39 +105,7 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 		}
 		return c, ok
 	}
-	// An Encrypted<T> field's column holds a ciphertext (D85) the trigger
-	// cannot open: each write seals it with a fresh nonce, so a comparison
-	// sees every write, and a message would carry a value no worker opens.
-	encrypted := func(c tableColumn) bool { return c.field != nil && c.field.EncryptedAtRest }
-	for _, name := range def.Fields {
-		c, ok := column(name, "fields")
-		switch {
-		case ok && encrypted(c):
-			r.errorf(td.Owner, "%s: fields names %s, an Encrypted<T> field, whose ciphertext every write and every key rotation changes, so the trigger would enqueue on each; leave it out, and compare a field that changes with it", where, name)
-		case ok && !comparable(c.column.Type):
-			r.errorf(td.Owner, "%s: fields names %s, a %s column, which IS DISTINCT FROM cannot compare; leave it out", where, name, c.column.Type)
-		}
-	}
-	notNull := map[string]bool{}
-	for _, cond := range def.When {
-		c, ok := column(cond.Field, "when")
-		if !ok {
-			continue
-		}
-		switch {
-		case cond.Equals != nil && encrypted(c):
-			r.errorf(td.Owner, "%s: when %s equals %v: %s is an Encrypted<T> field, whose column holds a ciphertext no value equals; test whether it is null, or test another field", where, cond.Field, cond.Equals, cond.Field)
-		case (cond.IsNull || cond.NotNull) && !c.column.Nullable:
-			r.errorf(td.Owner, "%s: when tests whether %s is null, and it is required, so it never is; leave the condition out", where, cond.Field)
-		case cond.Equals != nil:
-			if err := equalsFits(schema, c, cond.Equals); err != nil {
-				r.errorf(td.Owner, "%s: when %s equals %v: %v", where, cond.Field, cond.Equals, err)
-			}
-		}
-		if cond.NotNull {
-			notNull[cond.Field] = true
-		}
-	}
+	notNull := checkChangeFilter(schema, td, where, "enqueue", def.Fields, def.When, columns, r)
 
 	fields := map[string]*ir.FieldDef{}
 	for _, f := range queue.Fields {
@@ -161,7 +129,7 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 		if !ok {
 			continue
 		}
-		if encrypted(c) {
+		if encryptedColumn(c) {
 			r.errorf(td.Owner, "%s: message field %s takes %s, an Encrypted<T> field, whose ciphertext is bound to %s's row and no worker opens; carry the row's key in the message, and read %s through the repository", where, name, from, td.Name, from)
 			continue
 		}
@@ -182,6 +150,61 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 		}
 		r.errorf(td.Owner, "%s: %s's field %s is required and its column has no default, so the message maps it to a field of %s", where, queue.Name, mf.Name, td.Name)
 	}
+}
+
+// checkChangeFilter checks the fields and conditions of a trigger on td's
+// writes, an @enqueueOnChange's or an @event raise's (#824), where names
+// the declaration in an error and does what the trigger does (enqueue,
+// raise the event): each names a field of the table with a column; a
+// field an update compares is no ciphertext and has equality; a condition
+// tests a nullable field for null, or a field its literal fits. It
+// returns the fields a condition holds to not null.
+func checkChangeFilter(schema *ir.Schema, td *ir.TypeDef, where, does string, fields []string, when []*ir.EnqueueCondition, columns map[string]tableColumn, r *Result) map[string]bool {
+	column := func(name, role string) (tableColumn, bool) {
+		c, ok := columns[name]
+		if !ok {
+			r.errorf(td.Owner, "%s: %s names %q, which is no field of %s with a column", where, role, name, td.Name)
+		}
+		return c, ok
+	}
+	for _, name := range fields {
+		c, ok := column(name, "fields")
+		switch {
+		case ok && encryptedColumn(c):
+			r.errorf(td.Owner, "%s: fields names %s, an Encrypted<T> field, whose ciphertext every write and every key rotation changes, so the trigger would %s on each; leave it out, and compare a field that changes with it", where, name, does)
+		case ok && !comparable(c.column.Type):
+			r.errorf(td.Owner, "%s: fields names %s, a %s column, which IS DISTINCT FROM cannot compare; leave it out", where, name, c.column.Type)
+		}
+	}
+	notNull := map[string]bool{}
+	for _, cond := range when {
+		c, ok := column(cond.Field, "when")
+		if !ok {
+			continue
+		}
+		switch {
+		case cond.Equals != nil && encryptedColumn(c):
+			r.errorf(td.Owner, "%s: when %s equals %v: %s is an Encrypted<T> field, whose column holds a ciphertext no value equals; test whether it is null, or test another field", where, cond.Field, cond.Equals, cond.Field)
+		case (cond.IsNull || cond.NotNull) && !c.column.Nullable:
+			r.errorf(td.Owner, "%s: when tests whether %s is null, and it is required, so it never is; leave the condition out", where, cond.Field)
+		case cond.Equals != nil:
+			if err := equalsFits(schema, c, cond.Equals); err != nil {
+				r.errorf(td.Owner, "%s: when %s equals %v: %v", where, cond.Field, cond.Equals, err)
+			}
+		}
+		if cond.NotNull {
+			notNull[cond.Field] = true
+		}
+	}
+	return notNull
+}
+
+// encryptedColumn reports whether c is an Encrypted<T> field's column,
+// which holds a ciphertext (D85) a trigger cannot open: each write seals
+// it with a fresh nonce, so a comparison sees every write, and a message
+// would carry a value no worker opens.
+func encryptedColumn(c tableColumn) bool {
+	return c.field != nil && c.field.EncryptedAtRest
 }
 
 // comparable reports whether IS DISTINCT FROM compares a column of type

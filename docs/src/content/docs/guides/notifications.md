@@ -107,6 +107,40 @@ behavior worker's Workers method hands a behavior's event over with
 worker of a references table's `cleared` queue with
 `notifier.cleared(tx, message)`.
 
+### Raise it at a change of its row
+
+When an event is no more than "this field of the row changed", let the
+`@event` say so with `raise`, and no code raises it:
+
+```ts
+@event<Issue>({
+  kind: "issue.assigned", payload: ["title", "status"], title: "title",
+  raise: { on: ["insert", "update"], fields: ["assignee"], when: [{ field: "assignee", notNull: true }] },
+})
+@event<Issue>({
+  kind: "issue.statusChanged", payload: ["status"], title: "title", urgency: "record",
+  raise: { on: ["update"], fields: ["status"] },
+})
+export abstract class Issue { ... }
+```
+
+`on`, `fields` and `when` mean what they mean on `@enqueueOnChange`: the
+writes that raise it (`insert` and `update`), the fields whose change makes
+an update raise it (every update when left out), and the conditions the
+row as written must meet. The build writes a trigger on the table, on
+Postgres and SQLite, that puts a `raise` step (a new event id, the table,
+the row's key and the kind) on the dispatch queue in the writer's
+transaction, so a repository's write, a behavior's command and a script's
+`UPDATE` each raise it. The worker reads the payload fields from the row as
+it is when the step runs, then routes the event as a call of `raise` would,
+with the step's id, so a step that runs again after a failure raises it
+once. A `delete` is refused at `check`, since the worker would have no row
+to read: raise that one in code before the delete.
+
+The payload is the row a moment after the write, so two quick moves of a
+status may raise two events that both carry the later status, and the
+value the field held before is not in it.
+
 Run the notifier on a worker of the dispatch queue:
 
 ```ts

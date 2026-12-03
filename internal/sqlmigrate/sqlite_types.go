@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
 // SQLite stores a value as one of five storage classes, and a column's
@@ -112,11 +114,9 @@ func sqliteElement(pg string) string {
 
 // SQLite defaults write the forms the schema runtime reads.
 const (
-	// sqliteUUIDDefault is a version 4 UUID in its lowercase string form:
-	// 122 random bits, the version nibble 4, and the variant bits 10.
-	sqliteUUIDDefault = "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || " +
-		"substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || " +
-		"substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))"
+	// sqliteUUIDDefault is a version 4 UUID in its lowercase string form
+	// (sqlutil.SQLiteNewUUID).
+	sqliteUUIDDefault = sqlutil.SQLiteNewUUID
 	// sqliteTimestampDefault is the current instant in RFC 3339, UTC, to
 	// the millisecond.
 	sqliteTimestampDefault = "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"

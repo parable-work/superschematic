@@ -185,7 +185,9 @@ struct RaisedEvent {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeWork {
-    /// `route`, `deliver`, `timeout`, `escalate`, `digest` or `brief`.
+    /// `route`, `raise`, `deliver`, `timeout`, `escalate`, `digest` or
+    /// `brief`. A raise step's event is the table, the row's key and the
+    /// kind an `@event`'s raise trigger wrote (#824).
     pub step: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,
@@ -1094,6 +1096,50 @@ impl Notifier {
     /// The route step of `input`, its payload's declared members read
     /// from `row`, and the event's id.
     fn raise_work(&self, input: RaiseInput, row: Option<Values>) -> Result<(NoticeWork, String)> {
+        let event = self.raised_event(input, row);
+        let id = same_id(&event.id);
+        let mut work = NoticeWork::step("route");
+        work.event = Some(serde_json::to_value(&event).map_err(failed)?);
+        Ok((work, id))
+    }
+
+    /// Raises the event of a raise step (#824), which an `@event`'s raise
+    /// trigger put on the dispatch queue with a new event id, the table,
+    /// the row's key and the kind: as [`Notifier::raise`] would, its
+    /// payload read from the row as it is now, and routed at once. Its id
+    /// is the step's, so a step that runs again routes the same event,
+    /// which holds one notice per recipient.
+    async fn raise_step(&self, event: Option<Value>) -> Result<()> {
+        let event = event.unwrap_or(Value::Null);
+        let text = |member: &str| match event.get(member) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let (Some(id), Some(table), Some(key), Some(kind)) =
+            (text("id"), text("table"), text("key"), text("kind"))
+        else {
+            return Err(refused(format!(
+                "a raise step names no id, table, key and kind: {event}"
+            )));
+        };
+        let input = RaiseInput {
+            id: Some(id),
+            ..RaiseInput::of(table, same_id(&key), kind)
+        };
+        let row = match self.raise_row(&input, false)? {
+            Some((table, key)) => {
+                let client = self.store().client().await?;
+                self.row_of(client.db(), &table, &key).await?
+            }
+            None => None,
+        };
+        self.route(self.raised_event(input, row)).await
+    }
+
+    /// The event `input` raises, its payload's declared members read from
+    /// `row`.
+    fn raised_event(&self, input: RaiseInput, row: Option<Values>) -> RaisedEvent {
         let mut payload = Values::new();
         if let Some(declared) = self.event_of(input.table.as_deref(), &input.kind) {
             if input.key.is_some() {
@@ -1109,7 +1155,7 @@ impl Notifier {
             }
         }
         payload.extend(input.payload);
-        let event = RaisedEvent {
+        RaisedEvent {
             id: input.id.unwrap_or_else(new_id),
             table: input.table,
             key: input.key,
@@ -1117,11 +1163,7 @@ impl Notifier {
             urgency: input.urgency,
             payload,
             at: millis(self.now()),
-        };
-        let id = same_id(&event.id);
-        let mut work = NoticeWork::step("route");
-        work.event = Some(serde_json::to_value(&event).map_err(failed)?);
-        Ok((work, id))
+        }
     }
 
     // ---- recipients ----
@@ -2701,6 +2743,7 @@ impl Notifier {
                         .map_err(|err| failed(format!("the route step's event: {err}")))?;
                 self.route(event).await
             }
+            "raise" => self.raise_step(message.event).await,
             "deliver" => self.deliver_any(&of(&message.delivery)).await,
             "timeout" => self.timeout(&of(&message.delivery)).await,
             "escalate" => self.escalate(&of(&message.notice)).await,

@@ -37,8 +37,18 @@ func TestNotificationsFixtureLoads(t *testing.T) {
 	if ticket == nil || len(ticket.Events) != 4 {
 		t.Fatalf("Ticket's events are %+v", ticket)
 	}
-	if overdue := ticket.EventOf("ticket.overdue"); overdue == nil || overdue.Urgency != ir.UrgencyUrgent || overdue.Title != "title" || !slices.Equal(overdue.Payload, []string{"title"}) {
+	if overdue := ticket.EventOf("ticket.overdue"); overdue == nil || overdue.Urgency != ir.UrgencyUrgent || overdue.Title != "title" || !slices.Equal(overdue.Payload, []string{"title"}) || overdue.Raise != nil {
 		t.Errorf("ticket.overdue = %+v", overdue)
+	}
+	// An event a change of its row raises (#824), its writes in their one
+	// order.
+	issue := db.Types["Issue"]
+	if led := issue.EventOf("issue.led"); led == nil || led.Raise == nil || !slices.Equal(led.Raise.On, []string{"insert", "update"}) ||
+		!slices.Equal(led.Raise.Fields, []string{"lead"}) || len(led.Raise.When) != 1 || led.Raise.When[0].Field != "lead" || !led.Raise.When[0].NotNull {
+		t.Errorf("issue.led = %+v", led)
+	}
+	if moved := issue.EventOf("issue.moved"); moved == nil || moved.Raise == nil || !slices.Equal(moved.Raise.On, []string{"update"}) || moved.Urgency != ir.UrgencyRecord {
+		t.Errorf("issue.moved = %+v", moved)
 	}
 	want := map[string][]string{
 		ir.NotifierInbox:         {"recipient", "reference", "eventId", "eventKind", "urgency", "state", "acknowledgedAt"},
@@ -118,6 +128,38 @@ func TestNotificationsRefusals(t *testing.T) {
 		"a kind of one word": {
 			`kind: "ticket.assigned"`, `kind: "assigned"`,
 			"dotted lower-camel words",
+		},
+		"a raise whose fields name no field": {
+			`raise: { on: ["update"], fields: ["status"] }`, `raise: { on: ["update"], fields: ["stage"] }`,
+			`Type '"stage"' is not assignable to type 'TableField<Issue>'`,
+		},
+		"a raise on a delete": {
+			`raise: { on: ["update"], fields: ["status"] }`, `raise: { on: ["update", "delete"], fields: ["status"] }`,
+			`Type '"delete"' is not assignable to type '"insert" | "update"'`,
+		},
+		"a raise on a write it does not know": {
+			`raise: { on: ["update"], fields: ["status"] }`, `raise: { on: ["upsert"] }`,
+			`Type '"upsert"' is not assignable to type '"insert" | "update"'`,
+		},
+		"a raise's fields with no update": {
+			`raise: { on: ["update"], fields: ["status"] }`, `raise: { on: ["insert"], fields: ["status"] }`,
+			"fields names the fields whose change makes an update raise the event, and on names no update",
+		},
+		"a raise's when on no column": {
+			`when: [{ field: "lead", notNull: true }]`, `when: [{ field: "leader", notNull: true }]`,
+			`Type '"leader"' is not assignable to type 'TableField<Issue>'`,
+		},
+		"a raise's when testing a required field for null": {
+			`when: [{ field: "lead", notNull: true }]`, `when: [{ field: "title", notNull: true }]`,
+			"when tests whether title is null, and it is required, so it never is",
+		},
+		"a raise with no dispatch queue": {
+			"@queue()\n@notifier(\"dispatch\")\nexport abstract class NoticeWork {}", "",
+			`@event issue.led on Issue: raise puts a raise step on the notifier's dispatch queue, and fixture-notifications-db declares none`,
+		},
+		"a raise of an option it does not take": {
+			`raise: { on: ["update"], fields: ["status"] }`, `raise: { on: ["update"], message: { id: "id" } }`,
+			`'message' does not exist in type 'EventRaise<Issue>'`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

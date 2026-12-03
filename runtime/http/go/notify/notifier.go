@@ -488,21 +488,64 @@ func (n *Notifier) Cleared(ctx context.Context, tx any, message ClearedReference
 // raiseIn raises input in h. A behavior's event and a cleared reference's
 // need no declaration, which only sets their urgency and title.
 func (n *Notifier) raiseIn(ctx context.Context, h notifications.Host, input RaiseInput, undeclared bool) (string, error) {
+	event, err := n.raisedEventOf(ctx, h, input, undeclared)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		return "", err
+	}
+	if err := h.Enqueue(ctx, notifications.Work{Step: "route", Event: data}, 0); err != nil {
+		return "", err
+	}
+	return SameID(event.ID), nil
+}
+
+// raiseStep raises the event of a raise step (#824), which an @event's
+// raise trigger put on the dispatch queue with a new event id, the table,
+// the row's key and the kind: as Raise would, its payload read from the
+// row as it is now, and routed at once. Its id is the step's, so a step
+// that runs again routes the same event, which holds one notice per
+// recipient.
+func (n *Notifier) raiseStep(ctx context.Context, work notifications.Work) error {
+	var step struct {
+		ID    string `json:"id"`
+		Table string `json:"table"`
+		Key   any    `json:"key"`
+		Kind  string `json:"kind"`
+	}
+	if err := json.Unmarshal(work.Event, &step); err != nil {
+		return fmt.Errorf("notify: the raise step's event: %w", err)
+	}
+	if step.ID == "" || step.Table == "" || step.Kind == "" || step.Key == nil {
+		return refused("a raise step names no id, table, key and kind: %s", work.Event)
+	}
+	event, err := n.raisedEventOf(ctx, n.host, RaiseInput{Table: step.Table, Key: SameID(fmt.Sprint(step.Key)), Kind: step.Kind, ID: step.ID}, false)
+	if err != nil {
+		return err
+	}
+	return n.route(ctx, event)
+}
+
+// raisedEventOf is the event input raises, its payload's declared fields
+// read from its row through h.
+func (n *Notifier) raisedEventOf(ctx context.Context, h notifications.Host, input RaiseInput, undeclared bool) (raisedEvent, error) {
 	declared, hasDeclared := notifications.Event{}, false
 	if input.Table != "" {
 		if _, ok := n.defs.Tables[input.Table]; !ok {
-			return "", refused("raise: %s is no table of the database", input.Table)
+			return raisedEvent{}, refused("raise: %s is no table of the database", input.Table)
 		}
 		declared, hasDeclared = n.defs.EventOf(input.Table, input.Kind)
 		if !hasDeclared && !undeclared {
-			return "", refused("raise: %s declares no event %s; declare it with @event", input.Table, input.Kind)
+			return raisedEvent{}, refused("raise: %s declares no event %s; declare it with @event", input.Table, input.Kind)
 		}
 	}
 	payload := map[string]any{}
 	if hasDeclared && len(declared.Payload) > 0 && input.Key != "" {
 		record, _, err := h.Record(n.system(ctx), input.Table, input.Key)
 		if err != nil {
-			return "", err
+			return raisedEvent{}, err
 		}
 		for _, field := range declared.Payload {
 			payload[field] = record[field]
@@ -515,15 +558,7 @@ func (n *Notifier) raiseIn(ctx context.Context, h notifications.Host, input Rais
 	if id == "" {
 		id = uuid.NewString()
 	}
-	event := raisedEvent{ID: id, Table: input.Table, Key: input.Key, Kind: input.Kind, Urgency: input.Urgency, Payload: payload, At: n.now().UnixMilli()}
-	data, err := json.Marshal(event)
-	if err != nil {
-		return "", err
-	}
-	if err := h.Enqueue(ctx, notifications.Work{Step: "route", Event: data}, 0); err != nil {
-		return "", err
-	}
-	return SameID(id), nil
+	return raisedEvent{ID: id, Table: input.Table, Key: input.Key, Kind: input.Kind, Urgency: input.Urgency, Payload: payload, At: n.now().UnixMilli()}, nil
 }
 
 // ---- recipients ----
@@ -1640,6 +1675,8 @@ func (n *Notifier) Handle(ctx context.Context, work notifications.Work) error {
 			event.Payload = map[string]any{}
 		}
 		return n.route(ctx, event)
+	case "raise":
+		return n.raiseStep(ctx, work)
 	case "deliver":
 		return n.deliverAny(ctx, work.Delivery)
 	case "timeout":

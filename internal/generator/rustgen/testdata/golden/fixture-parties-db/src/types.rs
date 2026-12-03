@@ -3906,9 +3906,9 @@ impl<'de> Deserialize<'de> for NoticeRoute {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoticeWork {
-    /// route, deliver, timeout, escalate, digest or brief.
+    /// route, raise, deliver, timeout, escalate, digest or brief.
     pub step: String,
-    /// The event a route step routes.
+    /// The event a route step routes, or the id, table, key and kind of the one a raise step raises.
     pub event: Option<GenericJSON>,
     /// The notice an escalate step is of.
     pub notice: Option<IdentityUUID>,

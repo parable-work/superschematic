@@ -47,6 +47,7 @@ var notificationsCases = []string{
 	"a route's relation recipient reaches the assignee by either its field name or its key member",
 	"a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user",
 	"a person who registers is mailed once they confirm the address that is their login, with no handler of the app",
+	"an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out",
 }
 
 // notificationsSQLiteCheck is what tsc checks the package against on

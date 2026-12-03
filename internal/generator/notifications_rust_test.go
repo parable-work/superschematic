@@ -31,6 +31,7 @@ var notificationsRustCases = []string{
 	"an approval is asked of the principals who hold its permission, and approve and deny by reply decide it within the channel's trust",
 	"a route's relation recipient reaches the assignee by either its field name or its key member",
 	"a route's seat recipient reaches those seated in the seat and its fromField's subject, and not one who left it, one who cannot read the record or a subject that is no user",
+	"an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out",
 }
 
 // TestRustNotificationsEndToEnd builds fixture-notifications-db's Rust

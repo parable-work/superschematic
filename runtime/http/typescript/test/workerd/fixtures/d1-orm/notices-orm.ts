@@ -405,6 +405,8 @@ export const issueTable: TableDefinition = {
   audience: { effective: "issue.effective_audience", agents: "issue.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
   events: [
     { kind: "issue.statusChanged", urgency: "normal", title: "title", payload: ["title", "status"] },
+    { kind: "issue.led", urgency: "normal", title: "title", payload: ["title", "status"] },
+    { kind: "issue.moved", urgency: "record", title: "title", payload: ["status"] },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = issue.id", rows: "SELECT \"id\", \"title\", \"status\", \"owner\", \"lead\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"_version\" FROM issue WHERE (id) IN (VALUES %s)" },

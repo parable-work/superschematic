@@ -35,7 +35,7 @@ import (
 
 // EventDef is one @event of a DB table (D153).
 //
-// In TypeScript: @event<T>({ kind, payload?, title?, urgency?, description? })
+// In TypeScript: @event<T>({ kind, payload?, title?, urgency?, description?, raise? })
 type EventDef struct {
 	// Kind names the event: dotted lower-camel words, ticket.assigned. A
 	// kind a behavior of the table emits (D104) is its use's member, a
@@ -57,7 +57,45 @@ type EventDef struct {
 
 	// Description says what the event means, for a reader of the routes.
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+
+	// Raise is the change of the row that raises the event (#824); nil
+	// for an event only code raises.
+	Raise *EventRaise `json:"raise,omitempty" yaml:"raise,omitempty"`
 }
+
+// EventRaise is an @event's raise (#824): the writes to a row of its table
+// that raise the event, whatever wrote the row. Its options mean what an
+// @enqueueOnChange's do. sqlgen writes a trigger on the table that puts a
+// raise step (a new event id, the table, the row's key and the kind) on the
+// notifier's dispatch queue in the writer's transaction, and the notifier's
+// worker reads the payload fields from the row and routes the event, as a
+// call of raise does: a step that runs again routes the same event.
+type EventRaise struct {
+	// On are the writes that raise, in the order EventRaiseWrites lists
+	// them: insert and update. A delete leaves the worker no row to read.
+	On []string `json:"on" yaml:"on"`
+
+	// Fields are the fields of the table whose change makes an update
+	// raise: an update that changes none of them, as IS DISTINCT FROM
+	// compares them, raises nothing. Empty raises on every update. A
+	// relation is its key's column.
+	Fields []string `json:"fields,omitempty" yaml:"fields,omitempty"`
+
+	// When are the conditions the row as written must meet to raise, all
+	// of them, in order.
+	When []*EnqueueCondition `json:"when,omitempty" yaml:"when,omitempty"`
+}
+
+// EventRaiseWrites are the writes an @event's raise takes, in the order
+// its On lists them.
+func EventRaiseWrites() []string {
+	return []string{EnqueueOnInsert, EnqueueOnUpdate}
+}
+
+// NotifierStepRaise is the dispatch queue's step a raise trigger puts on
+// it (#824): its event holds the event's id, the table, the row's key and
+// the kind.
+const NotifierStepRaise = "raise"
 
 // The urgency of an event (D153).
 const (
@@ -319,6 +357,11 @@ func validateEvents(td *TypeDef) []error {
 		if event.Urgency != "" && !slices.Contains(Urgencies, event.Urgency) {
 			errs = append(errs, fmt.Errorf("%s: @event %s: urgency %q is none of %v", td.Name, event.Kind, event.Urgency, Urgencies))
 		}
+		if event.Raise != nil {
+			if err := CheckEventRaise(event.Raise); err != nil {
+				errs = append(errs, fmt.Errorf("%s: @event %s: raise %w", td.Name, event.Kind, err))
+			}
+		}
 	}
 	if td.Notifier != nil && !slices.Contains(NotifierParts, td.Notifier.Part) {
 		errs = append(errs, fmt.Errorf("%s: @notifier part %q is none of %v", td.Name, td.Notifier.Part, NotifierParts))
@@ -330,6 +373,59 @@ func validateEvents(td *TypeDef) []error {
 		errs = append(errs, fmt.Errorf("%s: a class is one of the notifier's tables or the channel identities, not both", td.Name))
 	}
 	return errs
+}
+
+// CheckEventRaise checks what an @event's raise alone decides (#824): its
+// writes are insert and update, each once; fields only with an update,
+// each named once; and each condition on a field and one of isNull,
+// notNull and equals. Whether the fields and conditions name columns of
+// the table is the loader's verification pass's.
+func CheckEventRaise(raise *EventRaise) error {
+	if len(raise.On) == 0 {
+		return fmt.Errorf(`on names no write; list the writes that raise the event, as on: ["insert", "update"]`)
+	}
+	seen := map[string]bool{}
+	for _, write := range raise.On {
+		switch {
+		case write == EnqueueOnDelete:
+			return fmt.Errorf(`on names "delete", which leaves the notifier no row to read the event from; raise it in code before the delete`)
+		case !slices.Contains(EventRaiseWrites(), write):
+			return fmt.Errorf("on names %q; it lists insert and update", write)
+		case seen[write]:
+			return fmt.Errorf("on names %q twice", write)
+		}
+		seen[write] = true
+	}
+	if len(raise.Fields) > 0 && !seen[EnqueueOnUpdate] {
+		return fmt.Errorf("fields names the fields whose change makes an update raise the event, and on names no update")
+	}
+	fields := map[string]bool{}
+	for _, f := range raise.Fields {
+		if f == "" || fields[f] {
+			return fmt.Errorf("fields names %q twice or empty", f)
+		}
+		fields[f] = true
+	}
+	for i, c := range raise.When {
+		if c == nil || c.Field == "" {
+			return fmt.Errorf("when[%d] names no field", i)
+		}
+		set := 0
+		for _, on := range []bool{c.IsNull, c.NotNull, c.Equals != nil} {
+			if on {
+				set++
+			}
+		}
+		if set != 1 {
+			return fmt.Errorf("when[%d] on %s sets %d of isNull, notNull and equals; a condition sets one", i, c.Field, set)
+		}
+		switch c.Equals.(type) {
+		case nil, string, float64, bool:
+		default:
+			return fmt.Errorf("when[%d] equals %v; it compares with a string, a number or a boolean", i, c.Equals)
+		}
+	}
+	return nil
 }
 
 // NotifierPartsOf returns the parts the schema declares, sorted.

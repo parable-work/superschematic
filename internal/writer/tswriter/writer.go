@@ -476,21 +476,7 @@ func enqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
 		parts = append(parts, "fields: "+strs(def.Fields))
 	}
 	if len(def.When) > 0 {
-		conditions := make([]string, len(def.When))
-		for i, c := range def.When {
-			cond := []string{"field: " + quote(c.Field)}
-			switch {
-			case c.IsNull:
-				cond = append(cond, "isNull: true")
-			case c.NotNull:
-				cond = append(cond, "notNull: true")
-			default:
-				literal, _ := json.Marshal(c.Equals)
-				cond = append(cond, "equals: "+string(literal))
-			}
-			conditions[i] = objectLiteral(cond)
-		}
-		parts = append(parts, "when: ["+strings.Join(conditions, ", ")+"]")
+		parts = append(parts, "when: "+enqueueConditionsLiteral(def.When))
 	}
 	var message []string
 	for _, field := range slices.Sorted(maps.Keys(def.Message)) {
@@ -504,6 +490,27 @@ func enqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
 		parts = append(parts, "of: "+quote(def.Of))
 	}
 	return def.Queue + ", " + objectLiteral(parts)
+}
+
+// enqueueConditionsLiteral renders an @enqueueOnChange's or an @event
+// raise's when: a list of { field, isNull: true }, { field, notNull: true }
+// and { field, equals: literal }.
+func enqueueConditionsLiteral(when []*ir.EnqueueCondition) string {
+	conditions := make([]string, len(when))
+	for i, c := range when {
+		cond := []string{"field: " + quote(c.Field)}
+		switch {
+		case c.IsNull:
+			cond = append(cond, "isNull: true")
+		case c.NotNull:
+			cond = append(cond, "notNull: true")
+		default:
+			literal, _ := json.Marshal(c.Equals)
+			cond = append(cond, "equals: "+string(literal))
+		}
+		conditions[i] = objectLiteral(cond)
+	}
+	return "[" + strings.Join(conditions, ", ") + "]"
 }
 
 // stateMachineArgs renders @stateMachine's options (D118): the field, each

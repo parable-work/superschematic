@@ -76,6 +76,7 @@ func TestGoNotifierOnSQLite(t *testing.T) {
 			"a reply of ack acknowledges the notice and stops its escalation, and a reply of done changes the record as its sender",
 			"the dispatch queue's worker claims its messages over the database and drains them",
 			"a route's relation recipient reaches the assignee by either its field name or its key member",
+			"an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out",
 		},
 	})
 }

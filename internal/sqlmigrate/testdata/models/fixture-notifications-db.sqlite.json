@@ -2512,6 +2512,26 @@
       "table": "issue"
     },
     {
+      "definition": "CREATE TRIGGER \"trg_issue_raise_issue_led_insert\" AFTER INSERT ON \"issue\" FOR EACH ROW\nWHEN NEW.\"lead\" IS NOT NULL\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Issue', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'issue.led'));\nEND",
+      "name": "trg_issue_raise_issue_led_insert",
+      "origin": "Issue",
+      "table": "issue",
+      "when": "lead IS NOT NULL"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_issue_raise_issue_led_update\" AFTER UPDATE ON \"issue\" FOR EACH ROW\nWHEN (OLD.\"lead\" IS NOT NEW.\"lead\") AND NEW.\"lead\" IS NOT NULL\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Issue', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'issue.led'));\nEND",
+      "name": "trg_issue_raise_issue_led_update",
+      "origin": "Issue",
+      "table": "issue",
+      "when": "lead IS NOT NULL"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_issue_raise_issue_moved_update\" AFTER UPDATE ON \"issue\" FOR EACH ROW\nWHEN (OLD.\"status\" IS NOT NEW.\"status\")\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Issue', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'issue.moved'));\nEND",
+      "name": "trg_issue_raise_issue_moved_update",
+      "origin": "Issue",
+      "table": "issue"
+    },
+    {
       "definition": "CREATE TRIGGER \"trg_issue_references_clear\" AFTER DELETE ON \"issue\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Issue deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Ticket', CAST(\"ticket_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"ticket_references\" WHERE \"target_table\" = 'Issue' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  DELETE FROM \"ticket_references\" WHERE \"target_table\" = 'Issue' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\nEND",
       "name": "trg_issue_references_clear",
       "origin": "Issue",

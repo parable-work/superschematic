@@ -1,0 +1,31 @@
+{
+  "dialect": "sqlite",
+  "from": "38301c750a7aa7836f2556dde520538fbdd9d1a69f4a4dc9f512b3f82fb5e0ae",
+  "hash": "e77c324db65efd55f76c11eed902c4730c343f0a2984ef7ccb0db14bd56675e6",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_raise_order_changed_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Order', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'order.changed'));\nEND"
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed_insert",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_raise_order_changed_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\")\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Order', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'order.changed'));\nEND"
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed_update",
+      "transactional": true
+    }
+  ],
+  "to": "3319fe4d664b83f730605ca8165578736c7141084e47a30eb654d389b1f68f3e",
+  "toModel": null,
+  "version": 1
+}

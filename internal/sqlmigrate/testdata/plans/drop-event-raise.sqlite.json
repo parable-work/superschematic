@@ -1,0 +1,32 @@
+{
+  "dialect": "sqlite",
+  "expanded": "3319fe4d664b83f730605ca8165578736c7141084e47a30eb654d389b1f68f3e",
+  "from": "3319fe4d664b83f730605ca8165578736c7141084e47a30eb654d389b1f68f3e",
+  "hash": "9c0ccdb99d894eb78d30878c419e0226b6544af8ab2432066526041261665a15",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_raise_order_changed_insert\""
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed_insert",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_raise_order_changed_update\""
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed_update",
+      "transactional": true
+    }
+  ],
+  "to": "38301c750a7aa7836f2556dde520538fbdd9d1a69f4a4dc9f512b3f82fb5e0ae",
+  "toModel": null,
+  "version": 1
+}

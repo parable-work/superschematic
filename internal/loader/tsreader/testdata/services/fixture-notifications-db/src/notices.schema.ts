@@ -68,9 +68,18 @@ export abstract class Ticket {
 }
 
 // An issue whose watchers take a seat to hear of it, and whose lead sits in
-// a seat through its field (#825); its owner may keep it to a few.
+// a seat through its field (#825); its owner may keep it to a few. Naming
+// a lead raises issue.led, and a move of its status issue.moved, whatever
+// writes the row (#824).
 @audience<Issue>({ owner: "owner" })
 @event<Issue>({ kind: "issue.statusChanged", payload: ["title", "status"], title: "title" })
+@event<Issue>({
+  kind: "issue.led",
+  payload: ["title", "status"],
+  title: "title",
+  raise: { on: ["insert", "update"], fields: ["lead"], when: [{ field: "lead", notNull: true }] }
+})
+@event<Issue>({ kind: "issue.moved", payload: ["status"], title: "title", urgency: "record", raise: { on: ["update"], fields: ["status"] } })
 export abstract class Issue implements Seats<Issue, { seats: { watcher: { max: 200 }; lead: { fromField: "lead" } } }> {
   @key
   id: AutoGenerate<Identity.UUID>;

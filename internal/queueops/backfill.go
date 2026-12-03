@@ -33,7 +33,9 @@ func BackfillStatements(schema *ir.Schema, opts sqlgen.Options, queue string, di
 	}
 	var statements []string
 	for _, e := range out.EnqueueTriggers {
-		if e.Queue != queue {
+		if e.Queue != queue || e.Raise != nil {
+			// An @event's raise (#824) raises at a write alone: a backfill
+			// would raise each row's event again.
 			continue
 		}
 		switch dialect {

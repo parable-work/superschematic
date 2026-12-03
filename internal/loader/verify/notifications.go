@@ -240,7 +240,33 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		if event.Title != "" && fieldNamed(td, event.Title) == nil {
 			fail("title %s is no field of %s", event.Title, td.Name)
 		}
+		if event.Raise != nil {
+			checkEventRaise(schema, td, event, r)
+		}
 	}
+}
+
+// checkEventRaise checks an @event's raise (#824) as an @enqueueOnChange's
+// fields and conditions are checked (checkChangeFilter), and that the
+// schema has the notifier's dispatch queue, which the trigger puts the
+// raise step on.
+func checkEventRaise(schema *ir.Schema, td *ir.TypeDef, event *ir.EventDef, r *Result) {
+	where := fmt.Sprintf("@event %s on %s: raise", event.Kind, td.Name)
+	if err := ir.CheckEventRaise(event.Raise); err != nil {
+		r.errorf(td.Owner, "%s %v", where, err)
+		return
+	}
+	dispatch := false
+	for _, other := range schema.Types {
+		if other != nil && other.Notifier != nil && other.Notifier.Part == ir.NotifierDispatch && other.Queue != nil {
+			dispatch = true
+		}
+	}
+	if !dispatch {
+		r.errorf(td.Owner, `%s puts a raise step on the notifier's dispatch queue, and %s declares none; declare @queue() @notifier("dispatch") on an empty class`, where, schema.Name)
+	}
+	columns := enqueueColumns(schema, td, sqlutil.ScalarSQLTypes(schema))
+	checkChangeFilter(schema, td, where, "raise the event", event.Raise.Fields, event.Raise.When, columns, r)
 }
 
 // keyCount is how many key fields td has.

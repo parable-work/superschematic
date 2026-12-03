@@ -1,0 +1,22 @@
+{
+  "dialect": "sqlite",
+  "from": "3319fe4d664b83f730605ca8165578736c7141084e47a30eb654d389b1f68f3e",
+  "hash": "cddbf2dfed24d163f4387ea54400e3f1e45a4ce969cc38424f362decf1ec6685",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_raise_order_changed_update\"",
+        "CREATE TRIGGER \"trg_order_raise_order_changed_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\" OR OLD.\"total\" IS NOT NEW.\"total\")\nBEGIN\n  INSERT INTO \"notice_work_queue\" (\"step\", \"event\") VALUES ('raise', json_object('id', (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))), 'table', 'Order', 'key', CAST(NEW.\"id\" AS TEXT), 'kind', 'order.changed'));\nEND"
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed_update",
+      "transactional": true
+    }
+  ],
+  "to": "e4906ce3417035defc7812119cb78c2c16dfef7c5a8ee119a7eaebb05c983009",
+  "toModel": null,
+  "version": 1
+}

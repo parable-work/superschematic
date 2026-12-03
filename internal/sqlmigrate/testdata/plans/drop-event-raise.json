@@ -1,0 +1,32 @@
+{
+  "dialect": "postgres",
+  "expanded": "933e8354ae2708a1d13cc3d4b2e0661650cd867a6310c676a715e1e8be9c82a1",
+  "from": "933e8354ae2708a1d13cc3d4b2e0661650cd867a6310c676a715e1e8be9c82a1",
+  "hash": "ea00dfd44b02f3a65a64c18f6c9326135178180d97f6606aebf1a80c7cf58ebb",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_order_raise_order_changed ON \"order\""
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION order_raise_order_changed()"
+      ],
+      "subject": "function/order_raise_order_changed",
+      "transactional": true
+    }
+  ],
+  "to": "afba62b3acb5813104aea425b073b92ccf3f1bd5fa8502da8a9d0849d8b5fed4",
+  "toModel": null,
+  "version": 1
+}

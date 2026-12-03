@@ -170,7 +170,7 @@ export { accessGrants, accessLog, audience, calendarSource, team, teamMembers } 
 export type { AgentAccessValue, AudienceOptions, AudienceValue, CalendarSourceOptions } from "./access";
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
-export type { EventOptions, NotifierPart, Urgency } from "./notifications";
+export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";
 export { agents } from "./agents";
 export type { AgentsPart } from "./agents";
 export { conversations, party, runRequests } from "./parties";

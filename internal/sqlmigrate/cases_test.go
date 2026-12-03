@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
+	"github.com/parable-work/superschematic/internal/loader/notifications"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -666,6 +667,18 @@ var planCases = []planCase{
 	{name: "drop-enqueue-on-change",
 		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
 		after:  func(s *ir.Schema) { shipQueue(s, shipKey) }},
+	// An @event's raise (#824): the trigger that puts a raise step on the
+	// notifier's dispatch queue, added, replaced and dropped as an
+	// @enqueueOnChange's is.
+	{name: "add-event-raise",
+		before: noticeWork,
+		after:  func(s *ir.Schema) { noticeWork(s); raiseOrder(s, "note") }},
+	{name: "change-event-raise",
+		before: func(s *ir.Schema) { noticeWork(s); raiseOrder(s, "note") },
+		after:  func(s *ir.Schema) { noticeWork(s); raiseOrder(s, "note", "total") }},
+	{name: "drop-event-raise",
+		before: func(s *ir.Schema) { noticeWork(s); raiseOrder(s, "note") },
+		after:  noticeWork},
 	// backfill: true (D88): the step that creates the trigger enqueues one
 	// message for each order that meets when, so the orders with a note
 	// wait once each and the one with none does not.
@@ -1143,6 +1156,21 @@ func enqueueShip(s *ir.Schema, on []string, fields ...string) {
 		Queue: "OrderShipped", On: on, Fields: fields,
 		Message: map[string]string{"orderId": "id", "note": "note"},
 	}}
+}
+
+// noticeWork adds the notifier's dispatch queue (D153), whose fields the
+// notifications expansion fills.
+func noticeWork(s *ir.Schema) {
+	s.Types["NoticeWork"] = &ir.TypeDef{Name: "NoticeWork", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}, Notifier: &ir.NotifierDef{Part: ir.NotifierDispatch}}
+	notifications.Expand(s)
+}
+
+// raiseOrder has a change of Order's fields, on an insert or an update,
+// raise order.changed (#824).
+func raiseOrder(s *ir.Schema, fields ...string) {
+	typeNamed(s, "Order").Events = []*ir.EventDef{{Kind: "order.changed", Raise: &ir.EventRaise{
+		On: []string{ir.EnqueueOnInsert, ir.EnqueueOnUpdate}, Fields: fields,
+	}}}
 }
 
 // orderMachine declares the @stateMachine of Order.status (D118), over the

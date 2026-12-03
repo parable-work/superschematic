@@ -31,7 +31,12 @@ caused it or not at all, and an enqueue due now wakes the worker on Workers
 at once (D151). A behavior's event (D104), which the core writes to its
 table's event queue in the command's transaction, reaches the notifier from
 the behavior worker's Workers method (fromBehaviorEvent), and a cleared
-reference (D154) from its queue's worker (cleared).
+reference (D154) from its queue's worker (cleared). An @event's raise
+(#824) is a trigger on its table that puts a raise step (a new event id,
+the table, the row's key and the kind) on the dispatch queue in the
+writer's transaction, whatever wrote the row; the worker raises it as raise
+would, reading the payload fields from the row, with the step's id, so a
+step that runs again raises the event once.
 
 Routing. The worker routes an event in one transaction: each enabled route
 of its kind (or *) and table whose filter, in the repositories' filter
@@ -147,9 +152,9 @@ export interface EscalationStep {
   readonly recipients?: readonly RecipientSpec[];
 }
 
-/** A message of the dispatch queue. */
+/** A message of the dispatch queue. A raise step's event is the id, the table, the row's key and the kind an @event's raise trigger wrote (#824). */
 export interface NoticeWork {
-  readonly step: 'route' | 'deliver' | 'timeout' | 'escalate' | 'digest' | 'brief';
+  readonly step: 'route' | 'raise' | 'deliver' | 'timeout' | 'escalate' | 'digest' | 'brief';
   readonly event?: unknown;
   readonly notice?: string | null;
   readonly delivery?: string | null;
@@ -749,6 +754,14 @@ export function createNotifier(options: NotifierOptions): Notifier {
    * declaration, which only sets their urgency and title.
    */
   const raiseIn = async (tx: any, input: RaiseInput, undeclared = false): Promise<string> => {
+    const event = await raisedEvent(tx, input, undeclared);
+    await enqueue(tx, options.dispatch, { step: 'route', event });
+    return sameId(event.id);
+  };
+  const raise = (tx: any, input: RaiseInput): Promise<string> => raiseIn(tx, input);
+
+  /** The event input raises, its payload's declared fields read from its row in tx. */
+  const raisedEvent = async (tx: any, input: RaiseInput, undeclared: boolean): Promise<RaisedEvent> => {
     const definition = definitionOf(input.table);
     if (input.table !== undefined && !definition) throw new NotifierError(`raise: ${input.table} is no table of the database`);
     const declared = eventOf(input.table, input.kind);
@@ -759,7 +772,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
       for (const field of declared.payload) payload[field] = row?.[field] ?? null;
     }
     Object.assign(payload, input.payload ?? {});
-    const event: RaisedEvent = {
+    return {
       id: input.id ?? newId(),
       ...(input.table !== undefined ? { table: input.table } : {}),
       ...(input.key !== undefined ? { key: String(input.key) } : {}),
@@ -768,10 +781,20 @@ export function createNotifier(options: NotifierOptions): Notifier {
       payload,
       at: now().getTime(),
     };
-    await enqueue(tx, options.dispatch, { step: 'route', event });
-    return sameId(event.id);
   };
-  const raise = (tx: any, input: RaiseInput): Promise<string> => raiseIn(tx, input);
+
+  /**
+   * Raises the event of a raise step (#824), which an @event's raise trigger put on the queue: as raise would, its
+   * payload read from the row as it is now, and routed at once. Its id is the one the trigger gave the step, so a
+   * step that runs again routes the same event, which holds one notice per recipient.
+   */
+  const raiseStep = async (message: NoticeWork): Promise<void> => {
+    const step = (message.event ?? {}) as { id?: unknown; table?: unknown; key?: unknown; kind?: unknown };
+    if (typeof step.id !== 'string' || typeof step.table !== 'string' || typeof step.kind !== 'string' || step.key === undefined || step.key === null) {
+      throw new NotifierError(`a raise step names no id, table, key and kind: ${JSON.stringify(message.event ?? null)}`);
+    }
+    await route(await raisedEvent(orm, { id: step.id, table: step.table, key: sameId(step.key), kind: step.kind }, false));
+  };
 
   // ---- recipients ----
 
@@ -1318,6 +1341,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
     switch (message.step) {
       case 'route':
         return route(message.event as RaisedEvent);
+      case 'raise':
+        return raiseStep(message);
       case 'deliver':
         return deliverAny(String(message.delivery));
       case 'timeout':

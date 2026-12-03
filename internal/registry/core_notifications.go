@@ -67,10 +67,10 @@ func notificationDecorators() []DecoratorSpec {
 	}
 }
 
-// eventOf reads @event<T>({ kind, payload?, title?, urgency?, description? })
+// eventOf reads @event<T>({ kind, payload?, title?, urgency?, description?, raise? })
 // on the class named typeName.
 func eventOf(typeName string, args []any) (*ir.EventDef, error) {
-	const shape = "@event<T>({ kind, payload?, title?, urgency?, description? })"
+	const shape = "@event<T>({ kind, payload?, title?, urgency?, description?, raise? })"
 	if len(args) != 1 {
 		return nil, fmt.Errorf("@event on %s takes one options object: %s", typeName, shape)
 	}
@@ -95,6 +95,14 @@ func eventOf(typeName string, args []any) (*ir.EventDef, error) {
 			}
 			continue
 		}
+		if key == "raise" {
+			raise, err := eventRaiseOf(value)
+			if err != nil {
+				return nil, ArgErrorf(0, "@event on %s: raise %v", typeName, err)
+			}
+			event.Raise = raise
+			continue
+		}
 		text, ok := value.(string)
 		if !ok || strings.TrimSpace(text) == "" {
 			return nil, ArgErrorf(0, "@event on %s: %s is a non-empty string; got %v", typeName, key, value)
@@ -109,13 +117,50 @@ func eventOf(typeName string, args []any) (*ir.EventDef, error) {
 		case "description":
 			event.Description = text
 		default:
-			return nil, ArgErrorf(0, "@event on %s has no option %q; it takes kind, payload, title, urgency and description", typeName, key)
+			return nil, ArgErrorf(0, "@event on %s has no option %q; it takes kind, payload, title, urgency, description and raise", typeName, key)
 		}
 	}
 	if event.Kind == "" {
 		return nil, ArgErrorf(0, "@event on %s needs a kind: %s", typeName, shape)
 	}
 	return event, nil
+}
+
+// eventRaiseOf reads an @event's raise: { on, fields?, when? }, the
+// options of @enqueueOnChange of the same names (#824).
+func eventRaiseOf(value any) (*ir.EventRaise, error) {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf(`is an options object: { on: ["insert", "update"], fields?, when? }`)
+	}
+	raise := &ir.EventRaise{}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		var err error
+		switch value := obj[key]; key {
+		case "on":
+			if raise.On, err = stringList(value); err != nil {
+				return nil, fmt.Errorf(`on is a list of the writes that raise the event, "insert" and "update": %v`, err)
+			}
+		case "fields":
+			if raise.Fields, err = stringList(value); err != nil {
+				return nil, fmt.Errorf("fields is a list of the table's fields whose change raises the event: %v", err)
+			}
+		case "when":
+			if raise.When, err = enqueueConditions(value); err != nil {
+				return nil, fmt.Errorf("when: %v", err)
+			}
+		default:
+			return nil, fmt.Errorf("has no option %q; it takes on, fields and when", key)
+		}
+	}
+	if err := ir.CheckEventRaise(raise); err != nil {
+		return nil, err
+	}
+	// The writes in their one order, so every form writes them alike.
+	sort.SliceStable(raise.On, func(i, j int) bool {
+		return slices.Index(ir.EventRaiseWrites(), raise.On[i]) < slices.Index(ir.EventRaiseWrites(), raise.On[j])
+	})
+	return raise, nil
 }
 
 // notificationsFeature is the notifier as a runtime feature (D159): an API

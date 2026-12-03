@@ -539,4 +539,43 @@ describe.skipIf(!available)('notifications', () => {
     // Dan holds no address, so the inbox alone holds his notice.
     expect(w.relay.sms.map(m => m.to)).toEqual([PHONE.ben]);
   });
+
+  test("an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out", async () => {
+    w = await world();
+    const sys = w.orm.asSystem();
+    // Naming an issue's lead reaches the lead; a move of its status is recorded for its owner (#824).
+    await sys.noticeRoute.createOne({ name: 'Issues you lead', eventKind: 'issue.led', subjectTable: 'Issue', recipients: [{ path: 'lead' }] });
+    await sys.noticeRoute.createOne({ name: 'Moves of your issues', eventKind: 'issue.moved', subjectTable: 'Issue', recipients: [{ path: 'owner' }] });
+    const heard = async (who: string, kind: string) => (await noticesOf(w, who)).filter(n => n.eventKind === kind);
+    // An insert through the repository that names a lead raises issue.led, its payload read from the row.
+    const issue = String((await sys.issue.createOne({ title: 'Pump vibration', status: 'open', owner: w.ann, lead: w.ben })).id);
+    expect(await drain(w.queue)).toBeGreaterThan(0);
+    const benLed = await heard(w.ben, 'issue.led');
+    expect(benLed.length).toBe(1);
+    expect(benLed[0]!.payload).toEqual({ title: 'Pump vibration', status: 'open' });
+    expect(benLed[0]!.title).toBe('Pump vibration');
+    // An update that changes none of its fields, and one that leaves no lead, raise nothing.
+    await sys.issue.updateOne(issue, { title: 'Pump vibration at night' });
+    await sys.issue.updateOne(issue, { lead: null });
+    expect(await drain(w.queue)).toBe(0);
+    // A write in SQL, no repository's, that makes Ann the lead raises it as the repository's does; its step run twice
+    // raises it once.
+    await w.db.raw(`UPDATE issue SET lead = owner WHERE title = $1`, ['Pump vibration at night']);
+    const claims = await w.queue.claim(20, 30);
+    expect(claims.length).toBe(1);
+    await claims[0]!.handle(new AbortController().signal);
+    await claims[0]!.handle(new AbortController().signal);
+    await w.queue.complete(claims[0]!.id, claims[0]!.token);
+    expect(await drain(w.queue)).toBeGreaterThan(0);
+    expect((await heard(w.ann, 'issue.led')).length).toBe(1);
+    expect((await heard(w.ben, 'issue.led')).length).toBe(1);
+    // A move of the status raises issue.moved, of record urgency: the owner's inbox holds it, and nothing is sent.
+    const sent = w.relay.sms.length + w.relay.mail.length;
+    await sys.issue.updateOne(issue, { status: 'done' });
+    await drain(w.queue);
+    const moved = await heard(w.ann, 'issue.moved');
+    expect(moved.length).toBe(1);
+    expect(moved[0]!.payload).toEqual({ status: 'done' });
+    expect(w.relay.sms.length + w.relay.mail.length).toBe(sent);
+  });
 });

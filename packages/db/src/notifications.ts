@@ -3,6 +3,8 @@ Events, notifications and channels (D153): the events a table's rows raise,
 the notifier's tables, and the table of channel identities.
 */
 
+import type { EnqueueCondition, TableField } from "./decorators";
+
 /** How urgent an event is: sent now and acknowledged, sent now outside quiet hours, batched into a digest, or history alone. */
 export type Urgency = "urgent" | "normal" | "digest" | "record";
 
@@ -18,6 +20,25 @@ export interface EventOptions<T> {
   readonly urgency?: Urgency;
   /** What it means, for whoever edits the routes. */
   readonly description?: string;
+  /**
+   * The change of the row that raises it, whatever wrote the row: the options of `@enqueueOnChange` of the same
+   * names. A kind without it is raised by code alone.
+   */
+  readonly raise?: EventRaise<T>;
+}
+
+/**
+ * The change of a row that raises an event (#824): a trigger on the table puts a raise step on the notifier's
+ * dispatch queue in the writer's transaction, and the notifier's worker reads the payload fields from the row as it
+ * then is and routes the event. A delete raises nothing: the worker would have no row to read.
+ */
+export interface EventRaise<T> {
+  /** The writes that raise it. */
+  readonly on: readonly ("insert" | "update")[];
+  /** The table's fields whose change makes an update raise it; every update raises it unless set. */
+  readonly fields?: readonly TableField<T>[];
+  /** The conditions the row as written must meet, all of them. */
+  readonly when?: readonly EnqueueCondition<T>[];
 }
 
 /**
@@ -26,11 +47,16 @@ export interface EventOptions<T> {
  * ```ts
  * @event<Ticket>({ kind: "ticket.assigned", payload: ["title", "priority"], title: "title" })
  * @event<Ticket>({ kind: "ticket.overdue", title: "title", urgency: "urgent" })
+ * @event<Ticket>({
+ *   kind: "ticket.moved", payload: ["status"], title: "title", urgency: "record",
+ *   raise: { on: ["update"], fields: ["status"] },
+ * })
  * export abstract class Ticket { ... }
  * ```
  *
  * An operation or a handler raises one with the notifier's raise, in the
- * transaction of the change. The notifier routes it by the route rows,
+ * transaction of the change; one with raise is raised by any write of its
+ * row that raise names, a script's too. The notifier routes it by the route rows,
  * holds each recipient to the record's audience when it sends, and
  * delivers it through the channels each recipient's preferences name.
  */

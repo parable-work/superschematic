@@ -335,8 +335,15 @@ export interface EventDef {
   description?: string;
   kind: string;
   payload?: string[];
+  raise?: EventRaise;
   title?: string;
   urgency?: string;
+}
+
+export interface EventRaise {
+  fields?: string[];
+  on: string[];
+  when?: EnqueueCondition[];
 }
 
 export interface Fence {

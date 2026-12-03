@@ -1308,4 +1308,85 @@ async fn notifications() {
         );
         w.drop_schema().await;
     }
+
+    {
+        case("an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out");
+        let w = world(Options::default()).await;
+        // Naming an issue's lead reaches the lead; a move of its status is
+        // recorded for its owner (#824).
+        w.route("Issues you lead", "issue.led", json!([{ "path": "lead" }])).await;
+        w.route("Moves of your issues", "issue.moved", json!([{ "path": "owner" }])).await;
+        let heard = async |who: &str, kind: &str| -> Vec<Values> {
+            w.notices_of(who)
+                .await
+                .into_iter()
+                .filter(|notice| text(notice, "eventKind") == kind)
+                .collect()
+        };
+        // An insert through the repository that names a lead raises
+        // issue.led, its payload read from the row.
+        let (ann, ben) = (w.ann.clone(), w.ben.clone());
+        let issue = w
+            .tx(async |r| {
+                let issue = r
+                    .table("Issue")?
+                    .create_one(&values(json!({ "title": "Pump vibration", "status": "open", "owner": ann, "lead": ben })))
+                    .await?;
+                Ok::<_, BoxError>(text(&issue, "id"))
+            })
+            .await
+            .unwrap();
+        assert!(w.drain().await > 0, "the insert put no step on the dispatch queue");
+        let led = heard(&w.ben, "issue.led").await;
+        assert_eq!(led.len(), 1);
+        assert_eq!(led[0]["payload"], json!({ "title": "Pump vibration", "status": "open" }));
+        assert_eq!(text(&led[0], "title"), "Pump vibration");
+        // An update that changes none of its fields, and one that leaves no
+        // lead, raise nothing.
+        for update in [json!({ "title": "Pump vibration at night" }), json!({ "lead": null })] {
+            w.tx(async |r| r.table("Issue")?.update_one(&json!(issue), &values(update), &WriteOptions::default()).await)
+                .await
+                .unwrap();
+        }
+        assert_eq!(w.drain().await, 0);
+        // A write in SQL, no repository's, that makes Ann the lead raises it
+        // as the repository's does; its step run twice raises it once.
+        w.backend
+            .execute(
+                "UPDATE issue SET lead = owner WHERE title = $1",
+                "UPDATE issue SET lead = owner WHERE title = ?1",
+                &["Pump vibration at night"],
+            )
+            .await;
+        let queue = w.notifier.worker_queue();
+        let claims = queue.claim(20, Duration::from_secs(30)).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        w.notifier.handle(claims[0].message.clone()).await.unwrap();
+        w.notifier.handle(claims[0].message.clone()).await.unwrap();
+        queue.complete(&claims[0].id, &claims[0].token).await.unwrap();
+        w.drain().await;
+        let (ann_led, ben_led) = (heard(&w.ann, "issue.led").await.len(), heard(&w.ben, "issue.led").await.len());
+        assert_eq!((ann_led, ben_led), (1, 1));
+        // A move of the status raises issue.moved, of record urgency: the
+        // owner's inbox holds it, and nothing is sent.
+        let sent = w.relays.sms().len() + w.relays.mail().len();
+        w.tx(async |r| r.table("Issue")?.update_one(&json!(issue), &values(json!({ "status": "done" })), &WriteOptions::default()).await)
+            .await
+            .unwrap();
+        w.drain().await;
+        let moved = heard(&w.ann, "issue.moved").await;
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0]["payload"], json!({ "status": "done" }));
+        assert_eq!(w.relays.sms().len() + w.relays.mail().len(), sent);
+        answer(
+            "raise",
+            json!({
+                "ledPayload": led[0]["payload"],
+                "annLed": ann_led,
+                "benLed": ben_led,
+                "movedPayload": moved[0]["payload"],
+            }),
+        );
+        w.drop_schema().await;
+    }
 }

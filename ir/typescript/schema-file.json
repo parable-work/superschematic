@@ -4941,6 +4941,9 @@
           },
           "type": "array"
         },
+        "raise": {
+          "$ref": "#/$defs/EventRaise"
+        },
         "title": {
           "default": "",
           "type": "string"
@@ -4952,6 +4955,35 @@
       },
       "required": [
         "kind"
+      ],
+      "type": "object"
+    },
+    "EventRaise": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "on": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "when": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnqueueCondition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "on"
       ],
       "type": "object"
     },

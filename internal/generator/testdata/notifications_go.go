@@ -1098,4 +1098,69 @@ func TestNotifications(t *testing.T) {
 			t.Fatalf("sms to %v", got)
 		}
 	})
+
+	t.Run("an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out", func(t *testing.T) {
+		w := newWorld(t, options{})
+		// Naming an issue's lead reaches the lead; a move of its status is
+		// recorded for its owner (#824).
+		w.route("Issues you lead", "issue.led", `[{"path":"lead"}]`, "")
+		w.route("Moves of your issues", "issue.moved", `[{"path":"owner"}]`, "")
+		heard := func(who, kind string) []notify.Notice {
+			var out []notify.Notice
+			for _, notice := range w.notices(who) {
+				if notice.EventKind == kind {
+					out = append(out, notice)
+				}
+			}
+			return out
+		}
+		issues := w.db.GetIssueRepository()
+		// An insert through the repository that names a lead raises
+		// issue.led, its payload read from the row.
+		issue := must(issues.CreateOne(system, &orm.IssueCreate{Title: "Pump vibration", Status: "open", Owner: w.id(w.ann), Lead: ptr(w.id(w.ben)), Audience: "everyone", AgentAccess: "followRole"}))
+		if w.drain() == 0 {
+			t.Fatal("the insert put no step on the dispatch queue")
+		}
+		led := heard(w.ben, "issue.led")
+		if len(led) != 1 || fmt.Sprint(led[0].Payload) != "map[status:open title:Pump vibration]" || led[0].Title != "Pump vibration" {
+			t.Fatalf("ben's issue.led notices: %+v", led)
+		}
+		// An update that changes none of its fields, and one that leaves no
+		// lead, raise nothing.
+		title := "Pump vibration at night"
+		must(issues.UpdateOne(system, *issue.Id, &orm.IssueUpdate{Title: &title}))
+		must(issues.UpdateOne(system, *issue.Id, &orm.IssueUpdate{LeadSetNull: true}))
+		if n := w.drain(); n != 0 {
+			t.Fatalf("writes that change no lead put %d steps on the queue", n)
+		}
+		// A write in SQL, no repository's, that makes Ann the lead raises
+		// it as the repository's does; its step run twice raises it once.
+		w.exec(`UPDATE issue SET lead = owner WHERE title = $1`, title)
+		queue := w.notifier.WorkerQueue()
+		ctx := context.Background()
+		claims := must(queue.Claim(ctx, 20, 30*time.Second))
+		if len(claims) != 1 {
+			t.Fatalf("the SQL write put %d steps on the queue", len(claims))
+		}
+		check(t, claims[0].Handle(ctx))
+		check(t, claims[0].Handle(ctx))
+		check(t, queue.Complete(ctx, claims[0].ID, claims[0].Token))
+		w.drain()
+		if len(heard(w.ann, "issue.led")) != 1 || len(heard(w.ben, "issue.led")) != 1 {
+			t.Fatalf("ann heard %d, ben %d", len(heard(w.ann, "issue.led")), len(heard(w.ben, "issue.led")))
+		}
+		// A move of the status raises issue.moved, of record urgency: the
+		// owner's inbox holds it, and nothing is sent.
+		sent := len(w.relays.smsSent()) + len(w.relays.mailSent())
+		done := "done"
+		must(issues.UpdateOne(system, *issue.Id, &orm.IssueUpdate{Status: &done}))
+		w.drain()
+		moved := heard(w.ann, "issue.moved")
+		if len(moved) != 1 || fmt.Sprint(moved[0].Payload) != "map[status:done]" {
+			t.Fatalf("ann's issue.moved notices: %+v", moved)
+		}
+		if now := len(w.relays.smsSent()) + len(w.relays.mailSent()); now != sent {
+			t.Fatalf("a record event sent %d messages", now-sent)
+		}
+	})
 }

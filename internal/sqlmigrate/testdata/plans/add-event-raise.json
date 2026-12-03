@@ -1,0 +1,31 @@
+{
+  "dialect": "postgres",
+  "from": "afba62b3acb5813104aea425b073b92ccf3f1bd5fa8502da8a9d0849d8b5fed4",
+  "hash": "94b76303a3bc57a08b9d23041b8fa71502403a77e991b30a0b0220b3a863aee7",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_raise_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Raises order.changed after a write to order: a raise step of NoticeWork (#824).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO notice_work_queue (step, event) VALUES ('raise', jsonb_build_object('id', gen_random_uuid()::text, 'table', 'Order', 'key', NEW.id::text, 'kind', 'order.changed'));\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
+      ],
+      "subject": "function/order_raise_order_changed",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_raise_order_changed\n  AFTER INSERT OR UPDATE ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_raise_order_changed()"
+      ],
+      "subject": "trigger/order/trg_order_raise_order_changed",
+      "transactional": true
+    }
+  ],
+  "to": "933e8354ae2708a1d13cc3d4b2e0661650cd867a6310c676a715e1e8be9c82a1",
+  "toModel": null,
+  "version": 1
+}

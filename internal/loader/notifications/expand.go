@@ -321,11 +321,13 @@ func replyFields() ([]*ir.FieldDef, []ir.IndexDef) {
 }
 
 // dispatchFields are a message of the notifier's queue: a step and what it
-// is of, each due when its message is (D80).
+// is of, each due when its message is (D80). A raise step is an @event's
+// raise trigger's (#824): its event is the event's id, the table, the row's
+// key and the kind.
 func dispatchFields() []*ir.FieldDef {
 	return []*ir.FieldDef{
-		fielddef.Required("step", "string", "route, deliver, timeout, escalate, digest or brief."),
-		fielddef.Optional("event", jsonScalar, "The event a route step routes."),
+		fielddef.Required("step", "string", "route, raise, deliver, timeout, escalate, digest or brief."),
+		fielddef.Optional("event", jsonScalar, "The event a route step routes, or the id, table, key and kind of the one a raise step raises."),
 		fielddef.Optional("notice", uuidScalar, "The notice an escalate step is of."),
 		fielddef.Optional("delivery", uuidScalar, "The delivery a deliver or timeout step is of."),
 		fielddef.Optional("recipient", uuidScalar, "The principal a digest step is for."),

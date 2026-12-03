@@ -2,10 +2,12 @@ package sqlgen
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -76,6 +78,32 @@ type EnqueueTrigger struct {
 	// the key's order, -1 for one the message leaves to its column's
 	// default; nil for any other queue.
 	ReplaceKeys []int
+
+	// Raise is set on an @event's raise (#824): the trigger puts a raise
+	// step on the notifier's dispatch queue, Queue, whose event is the
+	// JSON object of a new event id, the table, the row's key and the kind.
+	// Nil on an @enqueueOnChange.
+	Raise *EnqueueRaise
+}
+
+// EnqueueRaise is the event of a raise trigger's step (#824): its value,
+// the column at At of the trigger's Columns, is the JSON object
+// { id, table, key, kind } each dialect builds: a new UUID, the event's id,
+// which a step that runs again keeps; Table and Kind, literals; and the
+// row's quoted Key column as text.
+type EnqueueRaise struct {
+	Table, Kind, Key string
+	At               int
+}
+
+// event is the raise step's event from row, its identifiers quoted by
+// quote: jsonb_build_object on Postgres, json_object on SQLite.
+func (r *EnqueueRaise) event(row string, quote func(string) string, sqlite bool) string {
+	id, key, build := "gen_random_uuid()::text", row+"."+quote(r.Key)+"::text", "jsonb_build_object"
+	if sqlite {
+		id, key, build = sqlutil.SQLiteNewUUID, "CAST("+row+"."+quote(r.Key)+" AS TEXT)", "json_object"
+	}
+	return build + "('id', " + id + ", 'table', " + sqlutil.QuoteLiteral(r.Table) + ", 'key', " + key + ", 'kind', " + sqlutil.QuoteLiteral(r.Kind) + ")"
 }
 
 // EnqueueThrough is a message's value read through a to-one relation of
@@ -137,9 +165,107 @@ func buildEnqueueTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.S
 			out = append(out, trigger)
 		}
 	}
+	raises, err := buildRaiseTriggers(tableTypes, byName, schema)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, raises...)
 	slices.SortStableFunc(out, func(a, b EnqueueTrigger) int {
-		return strings.Compare(a.Table+"/"+a.Queue, b.Table+"/"+b.Queue)
+		return strings.Compare(a.Table+"/"+a.Queue+"/"+a.FunctionName, b.Table+"/"+b.Queue+"/"+b.FunctionName)
 	})
+	return out, nil
+}
+
+// buildRaiseTriggers builds the trigger of each @event raise of the
+// schema's tables (#824): after a write it takes, it puts a raise step on
+// the notifier's dispatch queue, whose event names the table, the row's
+// key and the kind, and the notifier's worker raises the event from the
+// row. Its function is <table>_raise_<kind>, the kind in snake case.
+func buildRaiseTriggers(tableTypes []*ir.TypeDef, tables map[string]*Table, schema *ir.Schema) ([]EnqueueTrigger, error) {
+	var dispatch *ir.TypeDef
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		if td := schema.Types[name]; td != nil && td.Queue != nil && td.Notifier != nil && td.Notifier.Part == ir.NotifierDispatch {
+			dispatch = td
+		}
+	}
+	var out []EnqueueTrigger
+	names := map[string]string{}
+	for _, td := range tableTypes {
+		for _, event := range td.Events {
+			if event == nil || event.Raise == nil {
+				continue
+			}
+			where := fmt.Sprintf("@event %s on %s: raise", event.Kind, td.Name)
+			source := tables[td.Name+"/"+sqlutil.TableName(td)]
+			if source == nil || source.PrimaryKey == "" {
+				return nil, fmt.Errorf("%s: %s has no table with a key", where, td.Name)
+			}
+			if dispatch == nil {
+				return nil, fmt.Errorf("%s: the schema has no @notifier(\"dispatch\") queue to put the raise step on", where)
+			}
+			queue := tables[dispatch.Name+"/"+QueueTableName(dispatch)]
+			if queue == nil {
+				return nil, fmt.Errorf("%s: the dispatch queue %s has no table", where, dispatch.Name)
+			}
+			step, eventColumn := queueColumnOf(queue, dispatch.Name, "step"), queueColumnOf(queue, dispatch.Name, "event")
+			if step == nil || eventColumn == nil {
+				return nil, fmt.Errorf("%s: the dispatch queue %s has no step or event column", where, dispatch.Name)
+			}
+			name := source.Name + "_raise_" + strings.ReplaceAll(codegen.ToSnakeCase(event.Kind), ".", "_")
+			if other, taken := names[name]; taken {
+				return nil, fmt.Errorf("%s: its trigger is %s, as %s's is; give one of the kinds another name", where, name, other)
+			}
+			names[name] = event.Kind
+			t := EnqueueTrigger{
+				Origin:           td.Name,
+				Queue:            dispatch.Name,
+				Table:            source.Name,
+				QuotedTable:      source.QuotedName,
+				QueueTable:       queue.Name,
+				QuotedQueueTable: queue.QuotedName,
+				FunctionName:     name,
+				TriggerName:      "trg_" + name,
+				On:               append([]string(nil), event.Raise.On...),
+				Columns:          []string{step.QuotedName, eventColumn.QuotedName},
+				Values:           []string{sqlutil.QuoteLiteral(ir.NotifierStepRaise), ""},
+				Literal:          []bool{true, false},
+				SourceKey:        source.PrimaryKey,
+				Raise:            &EnqueueRaise{Table: td.Name, Kind: event.Kind, Key: source.PrimaryKey, At: 1},
+			}
+			for _, name := range []string{t.FunctionName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate} {
+				if len(name) > sqlutil.PostgresIdentifierLimit {
+					return nil, fmt.Errorf("%s: its trigger %s is %d bytes, over PostgreSQL's %d-byte limit; give the table or the kind a shorter name", where, name, len(name), sqlutil.PostgresIdentifierLimit)
+				}
+			}
+			column := func(field string) (*Column, error) {
+				for i := range source.Columns {
+					c := &source.Columns[i]
+					if c.Origin == td.Name+"."+field || (c.Origin == "" && c.Name == field && field == "id") {
+						return c, nil
+					}
+				}
+				return nil, fmt.Errorf("%s: %s has no column of field %s", where, td.Name, field)
+			}
+			for _, field := range event.Raise.Fields {
+				c, err := column(field)
+				if err != nil {
+					return nil, err
+				}
+				t.Fields = append(t.Fields, c.QuotedName)
+			}
+			for _, cond := range event.Raise.When {
+				c, err := column(cond.Field)
+				if err != nil {
+					return nil, err
+				}
+				t.When = append(t.When, EnqueueWhen{Column: c.QuotedName, IsNull: cond.IsNull, NotNull: cond.NotNull, Equals: cond.Equals})
+			}
+			spec := sqlutil.QueueSpecOf(dispatch, queue.QuotedName, []string{step.QuotedName, eventColumn.QuotedName}, true)
+			t.Conflict = sqlutil.PostgresQueueStatements(spec).Conflict
+			t.SQLiteConflict = sqlutil.SQLiteQueueStatements(spec).Conflict
+			out = append(out, t)
+		}
+	}
 	return out, nil
 }
 
@@ -342,7 +468,7 @@ const backfillRow = "superschematic_backfill_row"
 // takes the rows of one key under replace.
 func (t EnqueueTrigger) backfillSQL(quote func(string) string, table, queue, yes, no, conflict string, per perKey) string {
 	const row = "src"
-	columns, values := t.columnsAndValues(row, quote)
+	columns, values := t.columnsAndValues(row, quote, yes == "1")
 	conds := []string{yes}
 	if len(t.When) > 0 {
 		conds = conds[:0]
@@ -423,7 +549,11 @@ func (t EnqueueTrigger) Trigger() Trigger {
 func (t EnqueueTrigger) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nBEGIN\n", sqlutil.QuoteIdentifier(t.FunctionName))
-	fmt.Fprintf(&b, "  -- Enqueues a message of %s after a write to %s (D80).\n", t.Queue, t.Table)
+	if t.Raise != nil {
+		fmt.Fprintf(&b, "  -- Raises %s after a write to %s: a raise step of %s (#824).\n", t.Raise.Kind, t.Table, t.Queue)
+	} else {
+		fmt.Fprintf(&b, "  -- Enqueues a message of %s after a write to %s (D80).\n", t.Queue, t.Table)
+	}
 	if len(t.Fields) > 0 {
 		fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.changed("IS DISTINCT FROM"))
 	}
@@ -446,7 +576,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 // pgInsert is the function's insert from row, NEW or OLD, under its
 // conditions, at indent.
 func (t EnqueueTrigger) pgInsert(row, indent string) string {
-	insert := t.insert(row, t.QuotedQueueTable, func(c string) string { return c }, t.Conflict) + ";"
+	insert := t.insert(row, t.QuotedQueueTable, func(c string) string { return c }, t.Conflict, false) + ";"
 	if len(t.When) == 0 {
 		return indentLines(insert, indent) + "\n"
 	}
@@ -464,8 +594,8 @@ func indentLines(s, indent string) string {
 
 // insert is the INSERT of the message from row, its identifiers quoted by
 // quote, ended on a line of its own with conflict.
-func (t EnqueueTrigger) insert(row, table string, quote func(string) string, conflict string) string {
-	columns, values := t.columnsAndValues(row, quote)
+func (t EnqueueTrigger) insert(row, table string, quote func(string) string, conflict string, sqlite bool) string {
+	columns, values := t.columnsAndValues(row, quote, sqlite)
 	s := "INSERT INTO " + table + " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
 	if conflict != "" {
 		s += "\n  " + conflict
@@ -476,14 +606,19 @@ func (t EnqueueTrigger) insert(row, table string, quote func(string) string, con
 // columnsAndValues are the queue columns the insert sets and the value of
 // each from row, its identifiers quoted by quote: a literal as it is, a
 // column of the row, and a value through a relation as the subquery that
-// reads the related row's column.
-func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string) ([]string, []string) {
+// reads the related row's column; a raise step's event as the dialect,
+// SQLite or Postgres, builds it.
+func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, sqlite bool) ([]string, []string) {
 	columns := make([]string, len(t.Columns))
 	values := make([]string, len(t.Values))
 	for i := range t.Columns {
 		columns[i] = quote(t.Columns[i])
 		values[i] = t.Values[i]
 		if t.Literal[i] {
+			continue
+		}
+		if t.Raise != nil && i == t.Raise.At {
+			values[i] = t.Raise.event(row, quote, sqlite)
 			continue
 		}
 		values[i] = row + "." + quote(t.Values[i])
@@ -568,7 +703,7 @@ func (t EnqueueTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigge
 		if len(when) > 0 {
 			fmt.Fprintf(&b, "WHEN %s\n", strings.Join(when, " AND "))
 		}
-		insert := t.insert(row, quote(t.QueueTable), unquote, t.SQLiteConflict)
+		insert := t.insert(row, quote(t.QueueTable), unquote, t.SQLiteConflict, true)
 		fmt.Fprintf(&b, "BEGIN\n%s;\nEND", indentLines(insert, "  "))
 		out = append(out, SQLiteTrigger{Name: name, Table: t.Table, Definition: b.String()})
 	}

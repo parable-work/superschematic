@@ -145,6 +145,16 @@ func eventArgs(event *ir.EventDef) string {
 			parts = append(parts, opt.key+": "+quote(opt.value))
 		}
 	}
+	if raise := event.Raise; raise != nil {
+		options := []string{"on: " + stringListLiteral(raise.On)}
+		if len(raise.Fields) > 0 {
+			options = append(options, "fields: "+stringListLiteral(raise.Fields))
+		}
+		if len(raise.When) > 0 {
+			options = append(options, "when: "+enqueueConditionsLiteral(raise.When))
+		}
+		parts = append(parts, "raise: "+objectLiteral(options))
+	}
 	return objectLiteral(parts)
 }
 

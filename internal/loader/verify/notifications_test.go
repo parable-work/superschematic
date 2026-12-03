@@ -305,3 +305,68 @@ func TestNotificationRouteSeedRowsRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestEventRaiseRefused (#824): the verification pass holds an @event's
+// raise as it holds an @enqueueOnChange's fields and conditions, whatever
+// form the schema was read from: a field of no column, a write that is not
+// insert or update (a delete leaves the worker no row), a condition on no
+// column, and a schema with no dispatch queue are each refused; a raise
+// that names the table's columns is not.
+func TestEventRaiseRefused(t *testing.T) {
+	reg := registry.New(naming.Default())
+	cases := map[string]struct {
+		raise      *ir.EventRaise
+		noDispatch bool
+		want       string
+	}{
+		"a field of no column": {
+			raise: &ir.EventRaise{On: []string{ir.EnqueueOnUpdate}, Fields: []string{"stage"}},
+			want:  `@event ticket.assigned on Ticket: raise: fields names "stage", which is no field of Ticket with a column`,
+		},
+		"a delete": {
+			raise: &ir.EventRaise{On: []string{ir.EnqueueOnDelete}},
+			want:  `@event ticket.assigned on Ticket: raise on names "delete", which leaves the notifier no row to read the event from`,
+		},
+		"a write it does not know": {
+			raise: &ir.EventRaise{On: []string{"upsert"}},
+			want:  `on names "upsert"; it lists insert and update`,
+		},
+		"a condition on no column": {
+			raise: &ir.EventRaise{On: []string{ir.EnqueueOnInsert}, When: []*ir.EnqueueCondition{{Field: "watchersCount", NotNull: true}}},
+			want:  `@event ticket.assigned on Ticket: raise: when names "watchersCount", which is no field of Ticket with a column`,
+		},
+		"a required field tested for null": {
+			raise: &ir.EventRaise{On: []string{ir.EnqueueOnInsert}, When: []*ir.EnqueueCondition{{Field: "title", IsNull: true}}},
+			want:  "when tests whether title is null, and it is required, so it never is",
+		},
+		"no dispatch queue": {
+			raise:      &ir.EventRaise{On: []string{ir.EnqueueOnUpdate}, Fields: []string{"assignee"}},
+			noDispatch: true,
+			want:       `raise puts a raise step on the notifier's dispatch queue, and notices-db declares none`,
+		},
+		"a raise of the table's columns": {
+			raise: &ir.EventRaise{On: []string{ir.EnqueueOnInsert, ir.EnqueueOnUpdate}, Fields: []string{"assignee", "dueAt"}, When: []*ir.EnqueueCondition{{Field: "assignee", NotNull: true}}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			db := notificationRoutesSchema(nil)
+			db.Types["Ticket"].Events[0].Raise = tc.raise
+			if tc.noDispatch {
+				delete(db.Types, "NoticeWork")
+			}
+			r := &Result{}
+			checkNotifications(db, Input{Registry: reg}, r)
+			got := strings.Join(messages(r.Errors), "\n")
+			if tc.want == "" {
+				if strings.Contains(got, "raise") {
+					t.Fatalf("errors = %q, want none of the raise", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("errors = %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+}

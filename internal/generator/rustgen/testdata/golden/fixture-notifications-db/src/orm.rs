@@ -2545,7 +2545,9 @@ impl Serialize for DeliveryFilter {
 /// A row of `Issue`.
 ///
 /// An issue whose watchers take a seat to hear of it, and whose lead sits in
-/// a seat through its field (#825); its owner may keep it to a few.
+/// a seat through its field (#825); its owner may keep it to a few. Naming
+/// a lead raises issue.led, and a move of its status issue.moved, whatever
+/// writes the row (#824).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueRow {
     pub id: IdentityUUID,
@@ -13118,6 +13120,23 @@ pub const POSTGRES: &str = r#"{
             "title",
             "status"
           ]
+        },
+        {
+          "kind": "issue.led",
+          "urgency": "normal",
+          "title": "title",
+          "payload": [
+            "title",
+            "status"
+          ]
+        },
+        {
+          "kind": "issue.moved",
+          "urgency": "record",
+          "title": "title",
+          "payload": [
+            "status"
+          ]
         }
       ],
       "seats": {
@@ -18654,6 +18673,23 @@ pub const SQLITE: &str = r#"{
           "title": "title",
           "payload": [
             "title",
+            "status"
+          ]
+        },
+        {
+          "kind": "issue.led",
+          "urgency": "normal",
+          "title": "title",
+          "payload": [
+            "title",
+            "status"
+          ]
+        },
+        {
+          "kind": "issue.moved",
+          "urgency": "record",
+          "title": "title",
+          "payload": [
             "status"
           ]
         }

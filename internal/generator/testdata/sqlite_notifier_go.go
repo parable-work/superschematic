@@ -515,6 +515,53 @@ func notifierCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
 		answers["relation"] = map[string]any{"sms": sms, "ben": len(w.notices(w.ben)), "ann": len(w.notices(w.ann)), "cal": len(w.notices(w.cal))}
 	})
 
+	t.Run("an @event's raise raises it at a change of its row whatever wrote it, once when its step runs again, and not at a write its fields and conditions leave out", func(t *testing.T) {
+		w := newWorld(t, open)
+		// Naming an issue's lead reaches the lead (#824).
+		w.exec(`INSERT INTO notice_route (name, event_kind, subject_table, recipients) VALUES ($1, $2, $3, $4::jsonb)`, "Issues you lead", "issue.led", "Issue", `[{"path":"lead"}]`)
+		led := func(who string) []notify.Notice {
+			var out []notify.Notice
+			for _, notice := range w.notices(who) {
+				if notice.EventKind == "issue.led" {
+					out = append(out, notice)
+				}
+			}
+			return out
+		}
+		issues := w.db.GetIssueRepository()
+		issue := must(issues.CreateOne(system, &orm.IssueCreate{Title: "Pump vibration", Status: "open", Owner: w.id(w.ann), Lead: ptr(w.id(w.ben)), Audience: "everyone", AgentAccess: "followRole"}))
+		w.drain()
+		ben := led(w.ben)
+		if len(ben) != 1 || fmt.Sprint(ben[0].Payload) != "map[status:open title:Pump vibration]" {
+			t.Fatalf("ben's issue.led notices: %+v", ben)
+		}
+		// An update that changes no lead, and one that leaves none, raise
+		// nothing.
+		title := "Pump vibration at night"
+		must(issues.UpdateOne(system, *issue.Id, &orm.IssueUpdate{Title: &title}))
+		must(issues.UpdateOne(system, *issue.Id, &orm.IssueUpdate{LeadSetNull: true}))
+		if n := w.drain(); n != 0 {
+			t.Fatalf("writes that change no lead put %d steps on the queue", n)
+		}
+		// A write in SQL that makes Ann the lead raises it; its step run
+		// twice raises it once.
+		w.exec(`UPDATE issue SET lead = owner WHERE title = $1`, title)
+		queue := w.notifier.WorkerQueue()
+		ctx := context.Background()
+		claims := must(queue.Claim(ctx, 20, 30*time.Second))
+		if len(claims) != 1 {
+			t.Fatalf("the SQL write put %d steps on the queue", len(claims))
+		}
+		check(t, claims[0].Handle(ctx))
+		check(t, claims[0].Handle(ctx))
+		check(t, queue.Complete(ctx, claims[0].ID, claims[0].Token))
+		w.drain()
+		if len(led(w.ann)) != 1 || len(led(w.ben)) != 1 {
+			t.Fatalf("ann heard %d, ben %d", len(led(w.ann)), len(led(w.ben)))
+		}
+		answers["raise"] = map[string]any{"payload": ben[0].Payload, "ann": len(led(w.ann)), "ben": len(led(w.ben)), "sms": to(w.relays.smsSent())}
+	})
+
 	return answers
 }
 
