@@ -154,7 +154,7 @@ func generateFixtureDB(t *testing.T) *ORMOutput {
 	return generateFixture(t, "fixture-db")
 }
 
-func generateFixture(t *testing.T, svc string) *ORMOutput {
+func generateFixture(t *testing.T, svc string, configure ...func(*Options)) *ORMOutput {
 	t.Helper()
 
 	// fixture-workflow-db's tables' fields are behaviors (D103), which the
@@ -172,7 +172,7 @@ func generateFixture(t *testing.T, svc string) *ORMOutput {
 		t.Fatalf("load %s: %v", svc, err)
 	}
 
-	output, err := Generate(schema, Options{
+	opts := Options{
 		SchemaName:  svc,
 		ModulePath:  "example.com/schemas/orm/" + svc,
 		TypesModule: "example.com/schemas/types/go/" + svc,
@@ -183,7 +183,11 @@ func generateFixture(t *testing.T, svc string) *ORMOutput {
 		SQLite:   svc == queueFixture || svc == tableParityFixture || svc == workflowFixture || svc == sqliteReferencesFixture,
 		Registry: reg,
 		Clock:    codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
-	})
+	}
+	for _, set := range configure {
+		set(&opts)
+	}
+	output, err := Generate(schema, opts)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}

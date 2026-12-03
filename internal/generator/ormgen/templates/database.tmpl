@@ -444,12 +444,40 @@ func (db *Database) PingReadReplica(ctx context.Context) error {
 func (db *Database) Stats() *pgxpool.Stat {
 	return db.pool.Stat()
 }
+{{- if .FindWithTotal }}
+
+// DefaultFindLimit is the most rows FindMany reads when the caller sets no
+// Limit. A read with WithTotal returns this many rows as its first page. A
+// read without WithTotal returns every matching row when no more than this
+// many match, and ErrDefaultLimitExceeded when more match.
+const DefaultFindLimit = 100
+{{- if .HasVersionedRepositories }}
+
+// historyReadLimit returns the rows a history list read may return and the
+// LIMIT it sends. With no Limit it reads one row past DefaultFindLimit, so the
+// read can refuse more rows than that instead of cutting them with no error.
+func historyReadLimit(limit int) (int, int) {
+	if limit > 0 {
+		return limit, limit
+	}
+	return DefaultFindLimit, DefaultFindLimit + 1
+}
+{{- end }}
+{{- end }}
 
 // Common errors
 var (
 	ErrNotFound        = fmt.Errorf("record not found")
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
+{{- if .FindWithTotal }}
+
+	// ErrDefaultLimitExceeded is returned by FindMany when the caller sets no
+	// Limit and no WithTotal, and more than DefaultFindLimit rows match. The
+	// read returns no rows, so it never returns part of the set as if it
+	// were all of it. Set Limit and page, or read the total with WithTotal.
+	ErrDefaultLimitExceeded = fmt.Errorf("more than %d rows match a read with no Limit", DefaultFindLimit)
+{{- end }}
 {{- if or .HasVersionFences .HasFences }}
 {{- if and .HasVersionFences .HasFences }}
 

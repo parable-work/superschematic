@@ -242,6 +242,12 @@ type ORMOutput struct {
 	// repository sqlite_<table>.go writes (D116).
 	SQLite bool
 
+	// FindWithTotal is go.orm_find_total = "with_total": database.go
+	// exports DefaultFindLimit and ErrDefaultLimitExceeded, each
+	// <Type>FindOptions of a table and a projection has WithTotal, and a
+	// FindMany counts only when it is set (Repository.FindWithTotal).
+	FindWithTotal bool
+
 	// Access is the database's per-record access (D156, D180), nil for a
 	// database with no @audience, @accessGrants or @accessLog table: it
 	// writes access.go, and go.mod requires the schema runtime, whose
@@ -365,6 +371,12 @@ type Repository struct {
 	// Fields has Own, and a relation selected without a nested selection
 	// hydrates with the target's Own, not its All.
 	OwnSelection bool
+
+	// FindWithTotal is go.orm_find_total = "with_total": FindMany counts
+	// only when its options set WithTotal, and a read with no Limit and no
+	// WithTotal, or a history list read with no Limit, refuses more than
+	// DefaultFindLimit rows with ErrDefaultLimitExceeded.
+	FindWithTotal bool
 
 	Name                   string // e.g. "OrderRepository"
 	TypeName               string // e.g. "Order"
@@ -1373,6 +1385,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			repo.PathRelations[j].GoField += opts.Naming.Go.ORMRelationFilterSuffix
 		}
 		repo.OwnSelection = opts.Naming.Go.ReadsOwnByDefault()
+		repo.FindWithTotal = opts.Naming.Go.CountsOnlyWithTotal()
 		var searchQueue string
 		if typeDef.Searchable != nil && typeDef.Searchable.Queue != "" {
 			searchQueue = typeDef.Searchable.Queue
@@ -1631,6 +1644,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		CrossTables:              crossTables,
 		Notifications:            notifier,
 		SQLite:                   opts.SQLite,
+		FindWithTotal:            opts.Naming.Go.CountsOnlyWithTotal(),
 	}
 	if opts.SQLite {
 		// Each table's repository on SQLite (D116), whose relations name

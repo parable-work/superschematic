@@ -59,6 +59,20 @@ type GoConfig struct {
 	// the target's Own, so a default read is one level deep.
 	ORMDefaultSelection string `toml:"orm_default_selection"`
 
+	// ORMFindTotal is "unless_skipped" (default) or "with_total": when the
+	// Go ORM's FindMany counts the rows it matches, and what it does with
+	// no Limit. "unless_skipped" is the core's rule (D89): FindMany sends a
+	// SELECT COUNT(*) unless the options set SkipCount, whose total is then
+	// -1, and a read with no Limit reads the first 100 rows. "with_total"
+	// gives each <Type>FindOptions WithTotal: FindMany counts only when it
+	// is set, SkipCount has no effect, and a read without it sends one
+	// statement whose total is the number of rows it returns. A read with
+	// no Limit and no WithTotal reads DefaultFindLimit + 1 rows and returns
+	// ErrDefaultLimitExceeded and no rows when more than DefaultFindLimit
+	// match; with WithTotal it returns the first DefaultFindLimit rows and
+	// the total. A history list read with no Limit refuses the same way.
+	ORMFindTotal string `toml:"orm_find_total"`
+
 	// EnumTextMethods is "off" (default) or "on" (D165). "on" gives a Go
 	// enum whose members' comments carry a `title:` or an `action:` line
 	// the methods Title() and Action(), which return the member's line, or
@@ -148,6 +162,9 @@ const (
 	GoEnvStrconv   = "strconv"
 	GoSelectAll    = "all"
 	GoSelectOwn    = "own"
+
+	GoFindTotalUnlessSkipped = "unless_skipped"
+	GoFindTotalWithTotal     = "with_total"
 )
 
 func defaultGoConfig() GoConfig {
@@ -156,6 +173,7 @@ func defaultGoConfig() GoConfig {
 		OptionalZero:        GoOptionalOmit,
 		EnvNumberScalars:    GoEnvParse,
 		ORMDefaultSelection: GoSelectAll,
+		ORMFindTotal:        GoFindTotalUnlessSkipped,
 		EnumTextMethods:     GoOff,
 		EnumsPackage:        GoOff,
 	}
@@ -167,6 +185,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.OptionalZero, d.OptionalZero)
 	fill(&c.EnvNumberScalars, d.EnvNumberScalars)
 	fill(&c.ORMDefaultSelection, d.ORMDefaultSelection)
+	fill(&c.ORMFindTotal, d.ORMFindTotal)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
 	fill(&c.EnumsPackage, d.EnumsPackage)
 }
@@ -187,6 +206,9 @@ func (c GoConfig) check() error {
 	if c.ORMDefaultSelection != "" && c.ORMDefaultSelection != GoSelectAll && c.ORMDefaultSelection != GoSelectOwn {
 		return fmt.Errorf("go.orm_default_selection is %q: use %q or %q", c.ORMDefaultSelection, GoSelectAll, GoSelectOwn)
 	}
+	if c.ORMFindTotal != "" && c.ORMFindTotal != GoFindTotalUnlessSkipped && c.ORMFindTotal != GoFindTotalWithTotal {
+		return fmt.Errorf("go.orm_find_total is %q: use %q or %q", c.ORMFindTotal, GoFindTotalUnlessSkipped, GoFindTotalWithTotal)
+	}
 	if c.ORMRelationFilterSuffix != "" && !goSuffixRE.MatchString(c.ORMRelationFilterSuffix) {
 		return fmt.Errorf("go.orm_relation_filter_suffix is %q: use ASCII letters and digits, starting with an upper-case letter, or leave it out", c.ORMRelationFilterSuffix)
 	}
@@ -205,6 +227,9 @@ func (c GoConfig) ParsesEnvNumbersWithStrconv() bool { return c.EnvNumberScalars
 
 // ReadsOwnByDefault reports whether orm_default_selection is "own".
 func (c GoConfig) ReadsOwnByDefault() bool { return c.ORMDefaultSelection == GoSelectOwn }
+
+// CountsOnlyWithTotal reports whether orm_find_total is "with_total".
+func (c GoConfig) CountsOnlyWithTotal() bool { return c.ORMFindTotal == GoFindTotalWithTotal }
 
 // WritesEnumTextMethods reports whether enum_text_methods is "on".
 func (c GoConfig) WritesEnumTextMethods() bool { return c.EnumTextMethods == GoOn }

@@ -978,7 +978,12 @@ func (r *{{ .Name }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}
 		opts = &{{ .TypeName }}HistoryOptions{}
 	}
 	query := `SELECT _version, {{ .HistoryOperationCol }}, {{ .HistoryRecordedAtCol }}, {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = $1 ORDER BY _version ASC`
+	{{- if .FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	{{- else }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	{{- end }}
 
 	var rows pgx.Rows
 	var err error
@@ -1009,6 +1014,11 @@ func (r *{{ .Name }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating {{ .TypeName }} history versions: %w", err)
 	}
+	{{- if .FindWithTotal }}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ .TypeName }}.ListVersions: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	{{- end }}
 
 	return records, nil
 }
@@ -1133,7 +1143,12 @@ SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $
 FROM latest
 WHERE {{ $.HistoryOperationCol }} <> 'DELETE'{{ if $.HasSoftDelete }} AND ({{ $.HistoryDataCol }}->>'{{ $.DeletedAtCol }}') IS NULL{{ end }} AND {{ $.HistoryDataCol }}->>'{{ .DBColumnName }}' = $2
 ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
+	{{- if $.FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	{{- else }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	{{- end }}
 
 	var rows pgx.Rows
 	var err error
@@ -1164,6 +1179,11 @@ ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating {{ $.TypeName }} history as-of values by {{ .DBColumnName }}: %w", err)
 	}
+	{{- if $.FindWithTotal }}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ $.TypeName }}.ListAsOfBy{{ toGoName .FieldName }}ID: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	{{- end }}
 
 	return records, nil
 }
@@ -2050,8 +2070,16 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	{{- end }}
 }
 
+{{- if .FindWithTotal }}
+
+// FindMany retrieves multiple {{ .TypeName }} records matching the filter. With
+// WithTotal it counts first and returns how many it matches in all; without
+// it, it sends one statement and returns the number of rows it reads.
+{{- else }}
+
 // FindMany retrieves multiple {{ .TypeName }} records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
+{{- end }}
 func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
@@ -2088,6 +2116,52 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 
 	// Build ORDER BY clause
 	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
+	{{- if .FindWithTotal }}
+
+	// Build LIMIT/OFFSET clause. A read with no Limit and no total reads one
+	// row past DefaultFindLimit, so it can tell "every row" from "the first
+	// rows" and refuse the second.
+	limit := opts.Limit
+	refuseOverDefault := limit <= 0 && !opts.WithTotal
+	if limit <= 0 {
+		limit = DefaultFindLimit
+	}
+	queryLimit := limit
+	refuseOver := 0
+	if refuseOverDefault {
+		queryLimit = limit + 1
+		refuseOver = limit
+	}
+	limitOffsetClause := buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+
+	// Build query
+	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, whereClause, orderByClause, limitOffsetClause)
+
+	// Count all matching rows only when the caller reads the total.
+	totalCount := 0
+	if opts.WithTotal {
+		countQuery := fmt.Sprintf({{ goRawString .SQL.Count }}, whereClause)
+
+		var countRow pgx.Row
+		if r.tx != nil {
+			countRow = r.tx.QueryRow(ctx, countQuery, args...)
+		} else {
+			countRow = r.db.pool.QueryRow(ctx, countQuery, args...)
+		}
+		if err := countRow.Scan(&totalCount); err != nil {
+			return nil, 0, fmt.Errorf("failed to get count: %w", err)
+		}
+	}
+
+	results, err := r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, refuseOver{{ if .VectorFields }}, nil{{ end }})
+	if err != nil {
+		return nil, 0, err
+	}
+	if !opts.WithTotal {
+		totalCount = len(results)
+	}
+	return results, totalCount, nil
+	{{- else }}
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
@@ -2116,6 +2190,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 		return nil, 0, err
 	}
 	return results, totalCount, nil
+	{{- end }}
 }
 
 // findRelated reads the rows filter finds as FindMany reads them, with no
@@ -2148,7 +2223,7 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .VectorFields }}, nil{{ end }})
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
 }
 
 // {{ lowerFirst .TypeName }}FieldStrings are the columns fields selects, in OrderedMembers
@@ -2194,11 +2269,15 @@ func {{ lowerFirst .TypeName }}FieldStrings(fields {{ .TypeName }}Fields) []stri
 // findRows runs query, a select of the columns fieldStrings names, in turn,
 // with args, scans its rows, and hydrates the relations fields selects, as
 // FindMany and FindPage read them. method names the caller in an error.
+{{- if .FindWithTotal }}
+// With refuseOver above zero, a read of more rows than refuseOver returns
+// ErrDefaultLimitExceeded and no rows before it hydrates any relation.
+{{- end }}
 {{- if .VectorFields }}
 // With distances, the select ends with the distance Nearest orders by,
 // which it appends, row by row (D84).
 {{- end }}
-func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields {{ .TypeName }}Fields{{ if .VectorFields }}, distances *[]float64{{ end }}) ([]*types.{{ .TypeName }}, error) {
+func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields {{ .TypeName }}Fields{{ if .FindWithTotal }}, refuseOver int{{ end }}{{ if .VectorFields }}, distances *[]float64{{ end }}) ([]*types.{{ .TypeName }}, error) {
 	// Execute query
 	var rows pgx.Rows
 	var err error
@@ -2301,6 +2380,11 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating rows: %w", err)
 	}
+	{{- if .FindWithTotal }}
+	if refuseOver > 0 && len(results) > refuseOver {
+		return nil, fmt.Errorf("{{ .TypeName }}.%s: %w: set Limit and page, or set WithTotal", method, ErrDefaultLimitExceeded)
+	}
+	{{- end }}
 
 	// Batch hydrate relationships (outside the row loop for efficiency)
 	{{- range $i, $rel := .Relationships }}
@@ -2616,7 +2700,7 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	query := fmt.Sprintf({{ goRawString .SQL.Page }}, selectFields, whereClause, orderByClause, limit+1)
 
-	rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields{{ if .VectorFields }}, nil{{ end }})
+	rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
 	if err != nil {
 		return nil, err
 	}

@@ -588,6 +588,56 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	return rows[0], nil
 }
 
+{{- if .FindWithTotal }}
+
+// FindMany retrieves multiple {{ .TypeName }} records matching the filter. With
+// WithTotal it counts first and returns how many it matches in all; without
+// it, it sends one statement and returns the number of rows it reads.
+func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error) {
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	var args []any
+	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	// A read with no Limit and no total reads one row past DefaultFindLimit,
+	// so it can tell "every row" from "the first rows" and refuse the second.
+	limit := opts.Limit
+	refuseOverDefault := limit <= 0 && !opts.WithTotal
+	if limit <= 0 {
+		limit = DefaultFindLimit
+	}
+	queryLimit := limit
+	if refuseOverDefault {
+		queryLimit = limit + 1
+	}
+	records, total, err := {{ $v }}.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, queryLimit, opts.Offset, !opts.WithTotal)
+	if err != nil {
+		return nil, 0, err
+	}
+	if refuseOverDefault && len(records) > limit {
+		return nil, 0, fmt.Errorf("{{ .TypeName }}.FindMany: %w: set Limit and page, or set WithTotal", ErrDefaultLimitExceeded)
+	}
+	rows, err := r.decode(ctx, records, opts.Fields, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !opts.WithTotal {
+		total = len(rows)
+	}
+	return rows, total, nil
+}
+
+// findRelated reads the rows filter finds as FindMany reads them, with no
+// count: the read that loads a relation's rows for another table's read.
+// Its callers set a Limit, so it never refuses a read past DefaultFindLimit.
+func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, error) {
+	related := *opts
+	related.WithTotal = false
+	rows, _, err := r.FindMany(ctx, filter, &related)
+	return rows, err
+}
+{{- else }}
+
 // FindMany retrieves multiple {{ .TypeName }} records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
 func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error) {
@@ -615,6 +665,7 @@ func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	rows, _, err := r.FindMany(ctx, filter, &skip)
 	return rows, err
 }
+{{- end }}
 
 // FindPage reads a page of the {{ .TypeName }} rows filter finds, in the
 // sort's order, after the key of the page before (D60, amended).
@@ -856,8 +907,21 @@ func (r *{{ $repo }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}
 		opts = &{{ .TypeName }}HistoryOptions{}
 	}
 	query := `SELECT _version, {{ .HistoryOperationCol }}, {{ .HistoryRecordedAtCol }}, {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1 ORDER BY _version ASC`
+	{{- if .FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	records, err := sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ .TypeName }}.ListVersions: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	return records, nil
+	{{- else }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 	return sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key)
+	{{- end }}
 }
 
 // GetAsOf retrieves the latest historical {{ .TypeName }} value at or before ts.
@@ -910,8 +974,21 @@ SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $
 FROM latest
 WHERE rn = 1 AND {{ $.HistoryOperationCol }} <> 'DELETE'{{ if $.HasSoftDelete }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ .DBColumnName }}') = ?2
 ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
+	{{- if $.FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	records, err := sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, sqliteTimeText(ts), sqliteUUIDText({{ lowerFirst .FieldName }}ID))
+	if err != nil {
+		return nil, err
+	}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ $.TypeName }}.ListAsOfBy{{ toGoName .FieldName }}ID: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	return records, nil
+	{{- else }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 	return sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, sqliteTimeText(ts), sqliteUUIDText({{ lowerFirst .FieldName }}ID))
+	{{- end }}
 }
 {{- end }}
 {{- end }}

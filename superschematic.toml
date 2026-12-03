@@ -191,13 +191,19 @@ projection_timestamptz = "utc"
 
 # Shapes of the generated Go types and ORM beyond the core's. A project
 # whose Go code another compiler's output shaped sets them, so that code
-# compiles and behaves the same.
+# compiles and behaves the same. orm_find_total is when the ORM's FindMany
+# counts the rows it matches: "unless_skipped" counts unless SkipCount is
+# set, and a read with no Limit reads the first 100 rows; "with_total"
+# counts only when WithTotal is set, and a read with no Limit and no
+# WithTotal returns ErrDefaultLimitExceeded and no rows when more than
+# DefaultFindLimit (100) match.
 [go]
 limit_constants = "off"
 optional_zero = "omit"
 env_number_scalars = "parse"
 orm_relation_filter_suffix = ""
 orm_default_selection = "all"
+orm_find_total = "unless_skipped"
 enum_text_methods = "off"
 enums_package = "off"
 

@@ -458,7 +458,7 @@ func (r *{{ .Name }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorFi
 			}
 		}
 		var distances []float64
-		rows, err := repo.findRows(ctx, "Nearest", query, args, fieldStrings, fields, &distances)
+		rows, err := repo.findRows(ctx, "Nearest", query, args, fieldStrings, fields{{ if .FindWithTotal }}, 0{{ end }}, &distances)
 		if err != nil {
 			return nil, err
 		}

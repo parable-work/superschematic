@@ -1077,6 +1077,39 @@ An explicit nested selection keeps its depth under either value, and
 under `own` it always reads the target's id, which the read matches the
 rows by. Any other value fails the load.
 
+### `go.orm_find_total`
+
+Default: `unless_skipped`
+
+When the Go ORM's `FindMany` counts the rows it matches, and what it
+reads with no `Limit`. `unless_skipped` sends a `SELECT COUNT(*)` before
+the read unless the options set `SkipCount`, whose total is then `-1`. A
+read with no `Limit` reads the first 100 rows and reports nothing about
+the rest.
+
+`with_total` gives each `<Type>FindOptions`, a table's and a
+projection's, the member `WithTotal bool`:
+
+- `FindMany` sends the `COUNT(*)` only when `WithTotal` is set, with or
+  without `SkipCount`. Without it, `FindMany` sends one statement, and
+  its total is the number of rows it returns. `SkipCount` stays, so code
+  that sets it compiles, and has no effect.
+- A read with no `Limit` (zero or less) and no `WithTotal` reads
+  `DefaultFindLimit + 1` rows. When more than `DefaultFindLimit` (100)
+  match, it returns no rows and an error that wraps
+  `ErrDefaultLimitExceeded` and names the type, before it reads any
+  relation. A read that sets `Limit` reads that many. A read with
+  `WithTotal` and no `Limit` returns the first 100 rows and the total of
+  all of them.
+- `ListVersions` and `ListAsOfBy<Field>ID` of a versioned table refuse
+  the same way: with no `Limit`, more than 100 rows return
+  `ErrDefaultLimitExceeded`.
+
+The ORM package exports `DefaultFindLimit` and `ErrDefaultLimitExceeded`
+under `with_total` only. The reads the generated code makes itself set a
+`Limit` and do not read the total, so they behave the same under either
+value. Any other value fails the load.
+
 ### `go.enum_text_methods`
 
 Default: `off`

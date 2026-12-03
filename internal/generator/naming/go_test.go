@@ -1,6 +1,9 @@
 package naming
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -27,6 +30,7 @@ optional_zero = "keep"
 env_number_scalars = "strconv"
 orm_relation_filter_suffix = "Where"
 orm_default_selection = "own"
+orm_find_total = "with_total"
 enum_text_methods = "on"
 enums_package = "on"
 `), "test")
@@ -40,6 +44,7 @@ enums_package = "on"
 	want.EnvNumberScalars = GoEnvStrconv
 	want.ORMRelationFilterSuffix = "Where"
 	want.ORMDefaultSelection = GoSelectOwn
+	want.ORMFindTotal = GoFindTotalWithTotal
 	want.EnumTextMethods = GoOn
 	if n.Go != want {
 		t.Errorf("[go] = %+v, want %+v", n.Go, want)
@@ -80,6 +85,78 @@ func TestTheEnumsPackageKey(t *testing.T) {
 	}
 }
 
+// TestTheORMFindTotalKey: go.orm_find_total is "unless_skipped", the
+// core's count and limit, unless the file sets "with_total", and a file
+// that writes the default out reads as one that leaves the key out.
+func TestTheORMFindTotalKey(t *testing.T) {
+	for file, want := range map[string]string{
+		"npm_scope = \"@x\"\n":                        GoFindTotalUnlessSkipped,
+		"[go]\norm_default_selection = \"own\"\n":     GoFindTotalUnlessSkipped,
+		"[go]\norm_find_total = \"unless_skipped\"\n": GoFindTotalUnlessSkipped,
+		"[go]\norm_find_total = \"with_total\"\n":     GoFindTotalWithTotal,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.ORMFindTotal != want {
+			t.Errorf("%q: orm_find_total = %q, want %q", file, n.Go.ORMFindTotal, want)
+		}
+		if got := n.Go.CountsOnlyWithTotal(); got != (want == GoFindTotalWithTotal) {
+			t.Errorf("%q: CountsOnlyWithTotal() = %t, want %t", file, got, want == GoFindTotalWithTotal)
+		}
+	}
+	n, err := Parse([]byte("[go]\norm_find_total = \"unless_skipped\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Go != defaultGoConfig() {
+		t.Errorf("[go] with orm_find_total written at its default = %+v, want %+v", n.Go, defaultGoConfig())
+	}
+	if got := (Naming{}).OrDefault().Go.ORMFindTotal; got != GoFindTotalUnlessSkipped {
+		t.Errorf("a zero Naming filled by OrDefault has orm_find_total %q, want %q", got, GoFindTotalUnlessSkipped)
+	}
+}
+
+// TestTheDefaultFileListsEveryGoKey: the repository's own
+// superschematic.toml, the commented default file, sets each key of [go]
+// to its default, so the table it parses to is the core's output.
+func TestTheDefaultFileListsEveryGoKey(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, found := strings.Cut(string(data), "\n[go]\n")
+	if !found {
+		t.Fatalf("%s has no [go] table", FileName)
+	}
+	if next := strings.Index(table, "\n["); next >= 0 {
+		table = table[:next]
+	}
+	fields := reflect.TypeOf(GoConfig{})
+	for i := 0; i < fields.NumField(); i++ {
+		if fields.Field(i).Type.Kind() != reflect.String {
+			// [go.projection_capture] is unset by default; the file
+			// shows it commented out.
+			continue
+		}
+		key := fields.Field(i).Tag.Get("toml")
+		if !strings.Contains("\n"+table, "\n"+key+" = ") {
+			t.Errorf("%s does not list go.%s", FileName, key)
+		}
+	}
+	if !strings.Contains("\n"+table, "\norm_find_total = \"unless_skipped\"\n") {
+		t.Errorf("%s does not write go.orm_find_total at its default, \"unless_skipped\"", FileName)
+	}
+	n, err := Parse(data, FileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Go != defaultGoConfig() {
+		t.Errorf("%s: [go] = %+v, want %+v", FileName, n.Go, defaultGoConfig())
+	}
+}
+
 // TestParseRefusesAValueTheGoTableDoesNotTake names the key and the values
 // it takes.
 func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
@@ -90,6 +167,9 @@ func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
 		{"[go]\noptional_zero = \"pointers\"\n", `go.optional_zero is "pointers": use "omit" or "keep"`},
 		{"[go]\nenv_number_scalars = \"atoi\"\n", `go.env_number_scalars is "atoi": use "parse" or "strconv"`},
 		{"[go]\norm_default_selection = \"none\"\n", `go.orm_default_selection is "none": use "all" or "own"`},
+		{"[go]\norm_find_total = \"always\"\n", `go.orm_find_total is "always": use "unless_skipped" or "with_total"`},
+		{"[go]\norm_find_total = \"With_Total\"\n", `go.orm_find_total is "With_Total": use "unless_skipped" or "with_total"`},
+		{"[go]\norm_find_total = \"on\"\n", `go.orm_find_total is "on": use "unless_skipped" or "with_total"`},
 		{"[go]\norm_relation_filter_suffix = \"where\"\n", `go.orm_relation_filter_suffix is "where": use ASCII letters and digits`},
 		{"[go]\norm_relation_filter_suffix = \"_Where\"\n", `go.orm_relation_filter_suffix is "_Where"`},
 	} {

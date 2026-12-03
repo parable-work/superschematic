@@ -189,6 +189,23 @@ type {{ .TypeName }}OrderBy struct {
 type {{ .TypeName }}FindOptions struct {
 	// OrderBy specifies sorting order
 	OrderBy []{{ .TypeName }}OrderBy
+	{{- if $.FindWithTotal }}
+	// Limit is the most rows FindMany returns. With no Limit (zero or less),
+	// FindMany reads DefaultFindLimit rows. Then a read without WithTotal
+	// fails with ErrDefaultLimitExceeded when more rows match, and a read
+	// with WithTotal returns the first page and the total of all rows.
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// WithTotal makes FindMany send a SELECT COUNT(*) and return the number
+	// of all matching rows as its total, as a table's does. Without it,
+	// FindMany sends one statement and its total is the number of rows it
+	// returns.
+	WithTotal bool
+	// SkipCount has no effect: FindMany counts only when WithTotal is set.
+	// It stays so that callers that set it still compile.
+	SkipCount bool
+	{{- else }}
 	// Limit limits the number of results (default 100)
 	Limit int
 	// Offset skips the first N results (for pagination)
@@ -196,6 +213,7 @@ type {{ .TypeName }}FindOptions struct {
 	// SkipCount reads the rows without counting them first: FindMany's
 	// total is then -1, as a table's is (D89).
 	SkipCount bool
+	{{- end }}
 }
 
 // {{ .TypeName }}SortField is a field FindPage orders {{ .TypeName }} rows by: its key
@@ -349,17 +367,41 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	return rows[0], nil
 }
 
+{{- if $.FindWithTotal }}
+
+// FindMany reads the rows filter finds, in opts' order, a limit of them
+// after an offset, and how many it finds in all, which it counts first
+// when opts set WithTotal; without it, the number of rows it reads.
+{{- else }}
+
 // FindMany reads the rows filter finds, in opts' order, a limit of them
 // after an offset, and how many it finds in all, which it counts first
 // unless opts skip the count: -1 then (D89).
+{{- end }}
 func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*{{ .TypeName }}, int, error) {
 	if opts == nil {
 		opts = &{{ .TypeName }}FindOptions{}
 	}
 	var args []interface{}
 	where := {{ lowerFirst .TypeName }}Where({{ if $.HeldByAccess }}withAccess(ctx, {{ printf "%q" .TypeName }}, filter.conditions(&args, 0), &args){{ else }}filter.conditions(&args, 0){{ end }})
+	{{- if $.FindWithTotal }}
+	// A read with no Limit and no total reads one row past DefaultFindLimit,
+	// so it can tell "every row" from "the first rows" and refuse the second.
+	limit := opts.Limit
+	refuseOverDefault := limit <= 0 && !opts.WithTotal
+	if limit <= 0 {
+		limit = DefaultFindLimit
+	}
+	queryLimit := limit
+	if refuseOverDefault {
+		queryLimit = limit + 1
+	}
+	total := 0
+	if opts.WithTotal {
+	{{- else }}
 	total := -1
 	if !opts.SkipCount {
+	{{- end }}
 		counted, err := r.q.Query(ctx, fmt.Sprintf({{ goRawString .SQL.Count }}, where), args...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to get count: %w", err)
@@ -375,11 +417,25 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 			return nil, 0, fmt.Errorf("failed to get count: %w", err)
 		}
 	}
+	{{- if $.FindWithTotal }}
+	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(queryLimit, opts.Offset))
+	rows, err := r.read(ctx, query, args)
+	if err != nil {
+		return nil, 0, err
+	}
+	if refuseOverDefault && len(rows) > limit {
+		return nil, 0, fmt.Errorf("{{ .TypeName }}.FindMany: %w: set Limit and page, or set WithTotal", ErrDefaultLimitExceeded)
+	}
+	if !opts.WithTotal {
+		total = len(rows)
+	}
+	{{- else }}
 	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, 0, err
 	}
+	{{- end }}
 	return rows, total, nil
 }
 

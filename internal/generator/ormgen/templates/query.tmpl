@@ -656,6 +656,25 @@ type {{ $typeName }}FindOptions struct {
 	Fields {{ $typeName }}Fields
 	// OrderBy specifies sorting order
 	OrderBy []{{ $typeName }}OrderBy
+	{{- if .FindWithTotal }}
+	// Limit is the most rows FindMany returns. With no Limit (zero or less),
+	// FindMany reads DefaultFindLimit rows. Then a read without WithTotal
+	// fails with ErrDefaultLimitExceeded when more rows match, and a read
+	// with WithTotal returns the first page and the total of all rows.
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+	// WithTotal makes FindMany send a SELECT COUNT(*) and return the number
+	// of all matching rows as its total. Without it, FindMany sends one
+	// statement and its total is the number of rows it returns. Set it only
+	// when the caller reads the total.
+	WithTotal bool
+	// SkipCount has no effect: FindMany counts only when WithTotal is set.
+	// It stays so that callers that set it still compile.
+	SkipCount bool
+	{{- else }}
 	// Limit limits the number of results (default 100)
 	Limit int
 	// Offset skips the first N results (for pagination)
@@ -665,6 +684,7 @@ type {{ $typeName }}FindOptions struct {
 	// SkipCount reads the rows without counting them first: FindMany's
 	// total is then -1 (D89).
 	SkipCount bool
+	{{- end }}
 }
 {{- $pk := .PrimaryKeySortField }}
 
@@ -793,7 +813,13 @@ type {{ $typeName }}Page struct {
 
 // {{ $typeName }}HistoryOptions contains options for {{ $typeName }} version history reads.
 type {{ $typeName }}HistoryOptions struct {
+	{{- if .FindWithTotal }}
+	// Limit limits the number of results. With no Limit (zero or less) the
+	// read returns at most DefaultFindLimit rows, and returns
+	// ErrDefaultLimitExceeded when more rows match.
+	{{- else }}
 	// Limit limits the number of results (default 100)
+	{{- end }}
 	Limit int
 	// Offset skips the first N results (for pagination)
 	Offset int

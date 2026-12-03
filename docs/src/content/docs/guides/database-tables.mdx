@@ -2767,7 +2767,9 @@ and a page sorts by, the unique keys, and the repository
 and `hardDeleteOne` on a soft-deletable table. `findMany` counts the rows
 its filter finds before it reads a page of them, `total`; `{ count: false
 }` reads the page alone, and `total` is undefined (`SkipCount` in Go,
-whose total is then -1).
+whose total is then -1; under
+[`go.orm_find_total = "with_total"`](/superschematic/reference/naming/#goorm_find_total)
+Go's `FindMany` counts only when `WithTotal` is set).
 
 <Snippet file="testdata/generated/types/typescript/shop-db/orm.ts" symbol="ReviewFilter" />
 
