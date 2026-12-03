@@ -974,7 +974,7 @@ fn guard(view: &View<'_, PaymentsConfig>, request: &GuardRequest<'_>) -> Hook<Op
             let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
             guard_move(view, to)
         }
-        GuardRequest::Update { patch, after } => guard_update(view, patch, after),
+        GuardRequest::Update { patch, after, .. } => guard_update(view, patch, after),
         GuardRequest::Delete => {
             let flight = attempts(view)?
                 .into_iter()

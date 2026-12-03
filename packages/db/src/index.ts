@@ -148,6 +148,7 @@ export type {
   TimersOn,
   Workflow,
   WorkflowConfig,
+  WorkflowNamedOn,
   WorkflowTransitionOn,
 } from "./wrappers";
 export type {

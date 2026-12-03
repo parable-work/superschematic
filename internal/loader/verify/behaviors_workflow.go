@@ -55,6 +55,10 @@ func checkWorkflowConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
 		return
 	}
+	if reason := workflowNamedProblem(schema, td, ref.Config); reason != "" {
+		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
+		return
+	}
 	var config struct {
 		Transitions []struct {
 			From string   `json:"from"`

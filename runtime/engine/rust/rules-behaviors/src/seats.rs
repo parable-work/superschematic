@@ -529,7 +529,7 @@ impl Behavior for Seats {
         view: &View<'_, SeatsConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        if let GuardRequest::Update { patch, after } = request {
+        if let GuardRequest::Update { patch, after, .. } = request {
             return update_guard(view, patch, after);
         }
         let (operation, params) = match (

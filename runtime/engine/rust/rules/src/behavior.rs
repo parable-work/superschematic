@@ -804,6 +804,11 @@ pub enum GuardRequest<'a> {
         patch: &'a Map<String, Value>,
         /// The own fields after the patch.
         after: &'a Map<String, Value>,
+        /// The use whose operation's handler wrote the patch through
+        /// [`crate::Cx::update`]; `None` for a caller's update. What a guard
+        /// that lets its own handler write a field it refuses a caller
+        /// reads (Workflow's named state, #817).
+        writer: Option<&'a str>,
     },
     Delete,
     Operation {

@@ -53,6 +53,36 @@ interface WorkflowConfig {
    * an engine type refuses it.
    */
   repeat?: "unchanged";
+  /**
+   * A table of named states bound to the states (#817): field is a to-one
+   * relation of the table to that table, whose category field holds one of
+   * states. transition takes state, a named state's key, in place of to,
+   * and sets the relation in the same command; a move between two named
+   * states of one category leaves the status and when it was entered as
+   * they are. Only transition sets the relation: an update that names it
+   * is vetoed, and a create may name the state the row starts in. A
+   * table's alone: an engine type refuses it.
+   */
+  named?: WorkflowNamed;
+}
+
+/** The table of named states a Workflow binds (#817). */
+interface WorkflowNamed {
+  /** The to-one relation of the table to the table of named states. */
+  field: Named;
+  /** The field of the named states' table that holds one of states. */
+  category: Named;
+  /**
+   * A to-one relation both tables hold: a row takes a named state of its
+   * own parent alone. Absent, any row takes any named state.
+   */
+  within?: Named;
+  /**
+   * The field of the named states' table that orders a category's named
+   * states: a transition that names to alone takes the category's first.
+   * Absent, they are in key order.
+   */
+  order?: Named;
 }
 
 /** One move the status may make. */
@@ -79,8 +109,18 @@ interface WorkflowTransition {
 }
 
 interface TransitionParams {
-  /** The state to move to. */
-  to: Named;
+  /**
+   * The state to move to. Needed unless state is named; beside state, it is
+   * the named state's category. With a config's named and no state, the row
+   * takes the first named state of to's category, or none.
+   */
+  to?: Named;
+  /**
+   * The key of a named state to move to (#817): the row moves to its
+   * category and takes it. Only a config with named takes it. A table's
+   * alone: an engine type refuses it.
+   */
+  state?: Named;
   /**
    * The state the caller read the instance in. An instance in another state
    * refuses the move as the veto stale, before anything else is checked, so
@@ -95,6 +135,11 @@ interface TransitionResult {
   from: string;
   /** The state it is in now. */
   to: string;
+  /**
+   * The key of the named state it is in now, or null for none, with a
+   * config's named (#817); absent otherwise.
+   */
+  state?: string | null;
   /**
    * True when the instance was already in to and the config's repeat is
    * unchanged, so nothing was written; absent otherwise.
@@ -125,6 +170,16 @@ enum WorkflowVeto {
    * another.
    */
   stale,
+  /**
+   * An update names the field that holds the instance's named state, which
+   * only transition sets (#817).
+   */
+  named_state_owned,
+  /**
+   * The named state belongs to another parent than the instance's (the
+   * config's named.within) (#817).
+   */
+  named_state_foreign,
 }
 
 /**

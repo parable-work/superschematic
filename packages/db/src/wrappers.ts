@@ -77,6 +77,32 @@ export interface WorkflowConfig extends Omit<BehaviorConfigs["Workflow"], "trans
    * its project. A terminal state's outcome is outcomes' to name.
    */
   readonly finished?: Readonly<Record<string, WorkflowOutcome>>;
+  /**
+   * A table of named states bound to the states (#817):
+   * `named: { field: "state"; category: "category"; within: "team"; order: "position" }`
+   * beside `state: Nullable<Relation<TeamState, { onDelete: "RESTRICT" }>>`.
+   * transition takes state, a named state's key, in place of to: the row
+   * moves to its category, under every guard a move meets, and takes it in
+   * the same command. A move between two named states of one category
+   * sets the relation alone. transition with to alone takes the category's
+   * first named state by order, or none. An update may not set the
+   * relation; a create may name the state the row starts in. The build
+   * requires the named table to freeze category (Constants) and the
+   * relation to restrict a delete.
+   */
+  readonly named?: WorkflowNamedOn;
+}
+
+/** The table of named states a table's Workflow binds (#817). */
+export interface WorkflowNamedOn {
+  /** The to-one relation of the table to the table of named states. */
+  readonly field: string;
+  /** The field of the named states' table whose value is one of the Workflow's states. */
+  readonly category: string;
+  /** A to-one relation both tables hold: a row takes a named state of its own parent alone. */
+  readonly within?: string;
+  /** The field of the named states' table that orders a category's named states; key order when absent. */
+  readonly order?: string;
 }
 
 /**

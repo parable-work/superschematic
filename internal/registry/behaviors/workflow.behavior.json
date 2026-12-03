@@ -24,6 +24,37 @@
         "description": "The state a new instance starts in; the first of states when absent.",
         "type": "string"
       },
+      "named": {
+        "additionalProperties": false,
+        "description": "A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name the state the row starts in. A table's alone: an engine type refuses it.",
+        "properties": {
+          "category": {
+            "description": "The field of the named states' table that holds one of states.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "field": {
+            "description": "The to-one relation of the table to the table of named states.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "order": {
+            "description": "The field of the named states' table that orders a category's named states: a transition that names to alone takes the category's first. Absent, they are in key order.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "within": {
+            "description": "A to-one relation both tables hold: a row takes a named state of its own parent alone. Absent, any row takes any named state.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "category"
+        ],
+        "type": "object"
+      },
       "outcomes": {
         "additionalProperties": {
           "enum": [
@@ -131,15 +162,17 @@
             "minLength": 1,
             "type": "string"
           },
+          "state": {
+            "description": "The key of a named state to move to (#817): the row moves to its category and takes it. Only a config with named takes it. A table's alone: an engine type refuses it.",
+            "minLength": 1,
+            "type": "string"
+          },
           "to": {
-            "description": "The state to move to.",
+            "description": "The state to move to. Needed unless state is named; beside state, it is the named state's category. With a config's named and no state, the row takes the first named state of to's category, or none.",
             "minLength": 1,
             "type": "string"
           }
         },
-        "required": [
-          "to"
-        ],
         "type": "object"
       },
       "resultSchema": {
@@ -148,6 +181,13 @@
           "from": {
             "description": "The state the instance was in.",
             "type": "string"
+          },
+          "state": {
+            "description": "The key of the named state it is in now, or null for none, with a config's named (#817); absent otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "to": {
             "description": "The state it is in now.",
@@ -195,6 +235,14 @@
     {
       "code": "stale",
       "description": "The caller named the state it read (from), and the instance is in another."
+    },
+    {
+      "code": "named_state_owned",
+      "description": "An update names the field that holds the instance's named state, which only transition sets (#817)."
+    },
+    {
+      "code": "named_state_foreign",
+      "description": "The named state belongs to another parent than the instance's (the config's named.within) (#817)."
     }
   ]
 }

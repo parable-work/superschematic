@@ -500,6 +500,18 @@ Most are load errors; knowing them saves a build round-trip:
   that still counts as finished, a done task that may be reopened, goes
   in `finished: { done: "success" }` beside `{ from: "done"; to: "todo" }`
   (D113); `outcomes` keeps the states nothing leaves.
+- Per-team named states ("Ready for QA") bind to a Workflow's states, which
+  stay the categories every rule reads (#817): `named: { field: "state";
+  category: "category"; within: "team"; order: "position" }` beside
+  `state: Nullable<Relation<TeamState, { onDelete: "RESTRICT" }>>`, where
+  TeamState's `category` is an enum of the states frozen by `Constants`.
+  `transition` takes `{ state }`, a named state's key, in place of `to`:
+  the status moves to its category and the relation is set in one
+  command; two named states of one category move the relation alone, with
+  no transition's permission. `{ to }` alone takes the category's first
+  named state by `order`, or none. An update never sets the relation; a
+  create may name the named state the row starts in, reached through the
+  transition.
 - A field whose shape another field picks (a step's result by its kind)
   is a variant union, from `@superschematic/schema` (D149), declared as an
   exported alias and given to the field: `export type StepResult =

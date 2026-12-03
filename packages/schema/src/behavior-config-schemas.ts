@@ -749,6 +749,17 @@ export type WorkflowConfigSchema = {
   readonly finished?: { readonly [key: string]: 'success' | 'failure' | 'neutral' };
   /** The state a new instance starts in; the first of states when absent. */
   readonly initial?: string;
+  /** A table of named states bound to the states (#817): field is a to-one relation of the table to that table, whose category field holds one of states. transition takes state, a named state's key, in place of to, and sets the relation in the same command; a move between two named states of one category leaves the status and when it was entered as they are. Only transition sets the relation: an update that names it is vetoed, and a create may name the state the row starts in. A table's alone: an engine type refuses it. */
+  readonly named?: {
+    /** The field of the named states' table that holds one of states. */
+    readonly category: string;
+    /** The to-one relation of the table to the table of named states. */
+    readonly field: string;
+    /** The field of the named states' table that orders a category's named states: a transition that names to alone takes the category's first. Absent, they are in key order. */
+    readonly order?: string;
+    /** A to-one relation both tables hold: a row takes a named state of its own parent alone. Absent, any row takes any named state. */
+    readonly within?: string;
+  };
   /** The outcome of each terminal state it names: success, failure or neutral. A terminal state it does not name is a success. Each key is a terminal state of states. */
   readonly outcomes?: { readonly [key: string]: 'success' | 'failure' | 'neutral' };
   /** The permission that lets a caller make a transition its by does not name them for; the transition's own permission is still needed. A table's alone: an engine type refuses it. */

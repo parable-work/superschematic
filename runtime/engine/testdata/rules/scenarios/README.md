@@ -134,6 +134,20 @@ writes them, and `test/corpus.test.ts` does not list them.
   lease's expiry back to queued and a send. Assignment: one seat of one
   subject, a take refused while it is full, `seat:assignee` on the
   Workflow, and an assign of another. No engine implements a bundle.
+- `core-workflow-named.json` (#817): a Workflow bound to a table of named
+  states (`named`): an Issue's status and its relation `state` to a
+  TeamState, each a named state of one team whose `category` is one of the
+  Workflow's states. A transition to a named state moves the status to its
+  category, under the transition's permission, and sets the relation in
+  the same command; a move between two named states of one category sets
+  the relation alone, asking no permission and leaving the status and when
+  it was entered; `to` alone takes the category's first named state by
+  `order`, or none; another team's named state, a key no named state has
+  and a `to` that is not the state's category are refused; and a create
+  that names a named state starts in the initial state and moves there
+  through the transition, refused when no transition makes the move. The
+  relations are the engine's Links, which the replay reads as a table's
+  relations. No engine implements named states.
 - `core-declarative.json` (D103, step 5): the declarative vocabulary over
   test.Votes, a behavior whose declaration states its rules and which no
   Rust implements (`../declarations/test.Votes.behavior.json`): a vote that

@@ -1,0 +1,1477 @@
+{
+  "name": "core-workflow-named",
+  "description": "Workflow's named states (#817): an Issue whose status is a Workflow bound to a table of TeamStates, each a named state of one team whose category is one of the Workflow's states. transition takes state, a named state's key, in place of to and sets the relation in the same command; a move between two named states of one category sets the relation alone; to alone takes the category's first named state by order, or none; a named state of another team is refused, and a create may start in a named state. Cases written by hand in the recorded format, since the engine recorded none. The relations are the engine's Links, which the replay reads as a table's relations.",
+  "source": "written by hand (#817): runtime/engine/testdata/rules/scenarios/core-workflow-named.json",
+  "shared": {},
+  "scenarios": [
+    {
+      "name": "Workflow named states > a named state moves the status to its category and sets the relation; one of the same category sets the relation alone; to alone takes the category's first by order, or none",
+      "behaviors": [
+        "Workflow"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": [
+            "issues.start"
+          ]
+        },
+        "bob": {
+          "subject": "bob",
+          "permissions": []
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded"
+            }
+          ],
+          "now": 1000000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "TeamState",
+              "types": {
+                "TeamState": {
+                  "name": "TeamState",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "category",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "position",
+                      "typeRef": {
+                        "name": "Generic.Int64"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "team": {
+                            "schema": "Team"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "TeamState",
+            "version": null,
+            "instanceType": "TeamState"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "TeamState"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "TeamState",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Issue",
+              "types": {
+                "Issue": {
+                  "name": "Issue",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "team": {
+                            "schema": "Team"
+                          },
+                          "state": {
+                            "schema": "TeamState"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "field": "status",
+                      "config": {
+                        "states": [
+                          "backlog",
+                          "todo",
+                          "in_progress",
+                          "done",
+                          "canceled"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "backlog",
+                            "to": "todo"
+                          },
+                          {
+                            "from": "todo",
+                            "to": "in_progress",
+                            "permission": "issues.start"
+                          },
+                          {
+                            "from": "in_progress",
+                            "to": "todo"
+                          },
+                          {
+                            "from": "in_progress",
+                            "to": "done"
+                          },
+                          {
+                            "from": "todo",
+                            "to": "canceled"
+                          },
+                          {
+                            "from": "backlog",
+                            "to": "canceled"
+                          }
+                        ],
+                        "named": {
+                          "field": "state",
+                          "category": "category",
+                          "within": "team",
+                          "order": "position"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": null,
+            "instanceType": "Issue"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Issue"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "todo-later",
+              "category": "todo",
+              "position": 2
+            },
+            {
+              "id": "todo-later",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "todo-later",
+            "data": {
+              "name": "todo-later",
+              "category": "todo",
+              "position": 2
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "todo-first",
+              "category": "todo",
+              "position": 1
+            },
+            {
+              "id": "todo-first",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "todo-first",
+            "data": {
+              "name": "todo-first",
+              "category": "todo",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            {
+              "id": "doing",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "doing",
+            "data": {
+              "name": "doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "review",
+              "category": "in_progress",
+              "position": 2
+            },
+            {
+              "id": "review",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "review",
+            "data": {
+              "name": "review",
+              "category": "in_progress",
+              "position": 2
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "t2-doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            {
+              "id": "t2-doing",
+              "behaviors": {
+                "Links": {
+                  "team": "t2"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "t2-doing",
+            "data": {
+              "name": "t2-doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Fix it"
+            },
+            {
+              "id": "i1",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "backlog",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "todo-later"
+            }
+          ],
+          "now": 1001000,
+          "expect": {
+            "from": "backlog",
+            "to": "todo",
+            "state": "todo-later"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "todo",
+                "enteredAt": 1001000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  },
+                  "state": {
+                    "schema": "TeamState",
+                    "id": "todo-later"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "bob",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "doing"
+            }
+          ],
+          "error": {
+            "class": "EngineError",
+            "code": "forbidden",
+            "message": "bob may not move Issue i1's status from todo to in_progress: the transition needs permission issues.start"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "doing"
+            }
+          ],
+          "now": 1002000,
+          "expect": {
+            "from": "todo",
+            "to": "in_progress",
+            "state": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "bob",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "review"
+            }
+          ],
+          "now": 1003000,
+          "expect": {
+            "from": "in_progress",
+            "to": "in_progress",
+            "state": "review"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "in_progress",
+                "enteredAt": 1002000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  },
+                  "state": {
+                    "schema": "TeamState",
+                    "id": "review"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "bob",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "review"
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Workflow vetoes transition of Issue i1: Issue i1's status is already in_progress",
+            "details": {
+              "behavior": "Workflow",
+              "use": "status",
+              "action": "transition",
+              "reason": "Issue i1's status is already in_progress",
+              "vetoCode": "already_in_state",
+              "vetoDetails": {
+                "from": "in_progress",
+                "to": "in_progress",
+                "state": "review"
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "to": "todo"
+            }
+          ],
+          "now": 1004000,
+          "expect": {
+            "from": "in_progress",
+            "to": "todo",
+            "state": "todo-first"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "todo",
+                "enteredAt": 1004000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  },
+                  "state": {
+                    "schema": "TeamState",
+                    "id": "todo-first"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "to": "canceled"
+            }
+          ],
+          "now": 1005000,
+          "expect": {
+            "from": "todo",
+            "to": "canceled",
+            "state": null
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "canceled",
+                "enteredAt": 1005000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Workflow named states > another team's named state is refused, a state is held to the named states, and a create may start in one",
+      "behaviors": [
+        "Workflow"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": [
+            "issues.start"
+          ]
+        },
+        "bob": {
+          "subject": "bob",
+          "permissions": []
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded"
+            }
+          ],
+          "now": 1000000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "TeamState",
+              "types": {
+                "TeamState": {
+                  "name": "TeamState",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "category",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "position",
+                      "typeRef": {
+                        "name": "Generic.Int64"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "team": {
+                            "schema": "Team"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "TeamState",
+            "version": null,
+            "instanceType": "TeamState"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "TeamState"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "TeamState",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Issue",
+              "types": {
+                "Issue": {
+                  "name": "Issue",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "team": {
+                            "schema": "Team"
+                          },
+                          "state": {
+                            "schema": "TeamState"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "field": "status",
+                      "config": {
+                        "states": [
+                          "backlog",
+                          "todo",
+                          "in_progress",
+                          "done",
+                          "canceled"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "backlog",
+                            "to": "todo"
+                          },
+                          {
+                            "from": "todo",
+                            "to": "in_progress",
+                            "permission": "issues.start"
+                          },
+                          {
+                            "from": "in_progress",
+                            "to": "todo"
+                          },
+                          {
+                            "from": "in_progress",
+                            "to": "done"
+                          },
+                          {
+                            "from": "todo",
+                            "to": "canceled"
+                          },
+                          {
+                            "from": "backlog",
+                            "to": "canceled"
+                          }
+                        ],
+                        "named": {
+                          "field": "state",
+                          "category": "category",
+                          "within": "team",
+                          "order": "position"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": null,
+            "instanceType": "Issue"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Issue"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Issue",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "todo-later",
+              "category": "todo",
+              "position": 2
+            },
+            {
+              "id": "todo-later",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "todo-later",
+            "data": {
+              "name": "todo-later",
+              "category": "todo",
+              "position": 2
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "todo-first",
+              "category": "todo",
+              "position": 1
+            },
+            {
+              "id": "todo-first",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "todo-first",
+            "data": {
+              "name": "todo-first",
+              "category": "todo",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            {
+              "id": "doing",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "doing",
+            "data": {
+              "name": "doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "review",
+              "category": "in_progress",
+              "position": 2
+            },
+            {
+              "id": "review",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "review",
+            "data": {
+              "name": "review",
+              "category": "in_progress",
+              "position": 2
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "TeamState",
+            {
+              "name": "t2-doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            {
+              "id": "t2-doing",
+              "behaviors": {
+                "Links": {
+                  "team": "t2"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "TeamState",
+            "id": "t2-doing",
+            "data": {
+              "name": "t2-doing",
+              "category": "in_progress",
+              "position": 1
+            },
+            "behaviors": {
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Fix it"
+            },
+            {
+              "id": "i1",
+              "behaviors": {
+                "Links": {
+                  "team": "t1"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "backlog",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "t2-doing"
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Workflow vetoes transition of Issue i1: TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
+            "details": {
+              "behavior": "Workflow",
+              "use": "status",
+              "action": "transition",
+              "reason": "TeamState t2-doing is a named state of team t2, not of Issue i1's team t1",
+              "vetoCode": "named_state_foreign",
+              "vetoDetails": {
+                "state": "t2-doing",
+                "team": "t1"
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "lost"
+            }
+          ],
+          "error": {
+            "class": "OperationParamsError",
+            "code": "invalid_argument",
+            "message": "operation transition of behavior Workflow on field status: /state: \"lost\" is no TeamState (named.field)",
+            "details": {
+              "use": "status",
+              "issues": [
+                {
+                  "path": "/state",
+                  "message": "\"lost\" is no TeamState (named.field)"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1",
+            "transition",
+            {
+              "state": "doing",
+              "to": "todo"
+            }
+          ],
+          "error": {
+            "class": "OperationParamsError",
+            "code": "invalid_argument",
+            "message": "operation transition of behavior Workflow on field status: /to: \"todo\" is not the category of TeamState doing, which is in_progress",
+            "details": {
+              "use": "status",
+              "issues": [
+                {
+                  "path": "/to",
+                  "message": "\"todo\" is not the category of TeamState doing, which is in_progress"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i1",
+            "data": {
+              "title": "Fix it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "backlog",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Ship it"
+            },
+            {
+              "id": "i2",
+              "behaviors": {
+                "Links": {
+                  "team": "t1",
+                  "state": "todo-later"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Issue",
+            "id": "i2",
+            "data": {
+              "title": "Ship it"
+            },
+            "behaviors": {
+              "status": {
+                "status": "todo",
+                "enteredAt": 1000000
+              },
+              "Links": {
+                "targets": {
+                  "team": {
+                    "schema": "Team",
+                    "id": "t1"
+                  },
+                  "state": {
+                    "schema": "TeamState",
+                    "id": "todo-later"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i2",
+            "transition",
+            {
+              "to": "in_progress"
+            }
+          ],
+          "now": 1001000,
+          "expect": {
+            "from": "todo",
+            "to": "in_progress",
+            "state": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            "i2",
+            "transition",
+            {
+              "to": "done"
+            }
+          ],
+          "now": 1002000,
+          "expect": {
+            "from": "in_progress",
+            "to": "done",
+            "state": null
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Rush"
+            },
+            {
+              "id": "i4",
+              "behaviors": {
+                "Links": {
+                  "team": "t1",
+                  "state": "review"
+                }
+              }
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Workflow vetoes transition of Issue i4: no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
+            "details": {
+              "behavior": "Workflow",
+              "use": "status",
+              "action": "transition",
+              "reason": "no transition leads from backlog to in_progress; from backlog it can move to todo, canceled",
+              "vetoCode": "transition_not_allowed",
+              "vetoDetails": {
+                "from": "backlog",
+                "to": "in_progress",
+                "state": "review",
+                "allowed": [
+                  "todo",
+                  "canceled"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Issue",
+            {
+              "title": "Lost"
+            },
+            {
+              "id": "i3",
+              "behaviors": {
+                "Links": {
+                  "team": "t1",
+                  "state": "t2-doing"
+                }
+              }
+            }
+          ],
+          "error": {
+            "class": "BehaviorVetoError",
+            "code": "vetoed",
+            "message": "behavior Workflow vetoes create of Issue i3: TeamState t2-doing is a named state of team t2, not of Issue i3's team t1",
+            "details": {
+              "behavior": "Workflow",
+              "use": "status",
+              "action": "create",
+              "reason": "TeamState t2-doing is a named state of team t2, not of Issue i3's team t1",
+              "vetoCode": "named_state_foreign",
+              "vetoDetails": {
+                "state": "t2-doing",
+                "team": "t1"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

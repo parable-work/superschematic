@@ -299,7 +299,42 @@ func narrowWorkflow(n *Narrowing, config map[string]any, target Target) error {
 			return err
 		}
 	}
-	return setOperationProperty(n.Params, "transition", nil, "from", ref(state, ""))
+	if err := setOperationProperty(n.Params, "transition", nil, "from", ref(state, "")); err != nil {
+		return err
+	}
+	if _, named := config["named"]; named {
+		return nil
+	}
+	return withoutNamedStates(n)
+}
+
+// workflowNamedVetoes are the vetoes only a Workflow that binds named
+// states makes (#817).
+var workflowNamedVetoes = []string{"named_state_owned", "named_state_foreign"}
+
+// withoutNamedStates narrows a Workflow that binds no named states (#817)
+// to the transition it had before them: to, required, and no state, in its
+// params or its result, and none of the vetoes named states make.
+func withoutNamedStates(n *Narrowing) error {
+	params, err := at(n.Params["transition"])
+	if err != nil {
+		return fmt.Errorf("operation transition: %w", err)
+	}
+	properties, _ := params["properties"].(map[string]any)
+	delete(properties, "state")
+	if to, ok := properties["to"].(map[string]any); ok {
+		to["description"] = "The state to move to."
+	}
+	params["required"] = []any{"to"}
+	result, err := at(n.Results["transition"])
+	if err != nil {
+		return fmt.Errorf("operation transition: %w", err)
+	}
+	if properties, ok := result["properties"].(map[string]any); ok {
+		delete(properties, "state")
+	}
+	n.Vetoes = slices.DeleteFunc(n.Vetoes, func(code string) bool { return slices.Contains(workflowNamedVetoes, code) })
+	return nil
 }
 
 // commentsMessageResults are Comments' operations whose result is one

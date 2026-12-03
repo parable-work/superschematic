@@ -620,7 +620,7 @@ impl Behavior for Budget {
         view: &View<'_, BudgetConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        let GuardRequest::Update { patch, after } = request else {
+        let GuardRequest::Update { patch, after, .. } = request else {
             return Ok(None);
         };
         let config = view.config();

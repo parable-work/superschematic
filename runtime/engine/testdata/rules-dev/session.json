@@ -801,15 +801,17 @@
                         "minLength": 1,
                         "type": "string"
                       },
+                      "state": {
+                        "description": "The key of a named state to move to (#817): the row moves to its category and takes it. Only a config with named takes it. A table's alone: an engine type refuses it.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "to": {
-                        "description": "The state to move to.",
+                        "description": "The state to move to. Needed unless state is named; beside state, it is the named state's category. With a config's named and no state, the row takes the first named state of to's category, or none.",
                         "minLength": 1,
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "to"
-                    ],
                     "type": "object"
                   }
                 }

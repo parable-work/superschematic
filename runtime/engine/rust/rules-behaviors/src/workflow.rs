@@ -111,6 +111,32 @@
 //! would have no status, or lose it. The core asks about an added or a
 //! removed use only when the type has rows.
 //!
+//! A config's `named` binds a table of named states to the states (#817):
+//! `named.field` is a to-one relation of the type to that table, whose
+//! `named.category` field holds one of the states, and `named.within`, when
+//! given, a to-one relation both types hold, so a row takes a named state of
+//! its own parent alone (the veto `named_state_foreign`). `transition` then
+//! takes `state`, a named state's key, in place of `to`: the core reads that
+//! row ([`View::read_row`]), takes its category as `to`, makes the move
+//! under every guard a move meets, and sets the relation in the same
+//! command through [`Cx::update`]. A move between two named states of one
+//! category sets the relation alone, and leaves the status, its entry time
+//! and so every deadline that reads them as they are; it is no transition,
+//! so no transition's `by` or permission is asked. `transition` with `to`
+//! alone takes the first named state of `to`'s category by `named.order`
+//! (key order without it) among the row's parent's, or none, through a read
+//! across the table ([`View::read_rows`]), so a Reactions rule and a Timers
+//! deadline, which name a state, still move a row. An update that names the
+//! relation is the veto `named_state_owned`, as only `transition` sets it; a
+//! create may name the named state the row starts in: the row starts in
+//! the initial state, and one of another category moves it there through
+//! `transition`, as the create's caller (D109's start), so the move's `by`
+//! and permission hold for a create as for a caller who makes it. The
+//! result carries `state`, the named state
+//! the row is in after the move, or null. The build holds the named table's
+//! category frozen and the relation's delete restricted, which the core
+//! does not see.
+//!
 //! What the engine kept beside the behavior is the host's now: a row's
 //! sequence, version and timestamps, the filter on the status and its
 //! index (the layout's), and the guidance a describe gives, which the core
@@ -119,14 +145,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook, Refusal,
-    Row, SchemaIssue, Stop, Veto, View,
+    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Hook,
+    Refusal, Row, SchemaIssue, Stop, ValidationIssue, ValidationRequest, Veto, View,
 };
 
 use crate::declared;
 use crate::schema::{self, Issues};
 use crate::seats::{self, SeatRef};
-use crate::subjects::{holds_subject, names_subject};
+use crate::subjects::{canonical_subject, holds_subject, names_subject};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Workflow";
@@ -154,9 +180,10 @@ const STATE_PATTERN: &str = schema::NAME_PATTERN;
 const STATE_MAX_LENGTH: usize = schema::NAME_MAX_LENGTH;
 
 // The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 7] = [
+const CONFIG_KEYS: [&str; 8] = [
     "finished",
     "initial",
+    "named",
     "outcomes",
     "overridePermission",
     "repeat",
@@ -164,9 +191,10 @@ const CONFIG_KEYS: [&str; 7] = [
     "transitions",
 ];
 const TRANSITION_KEYS: [&str; 4] = ["by", "from", "permission", "to"];
+const NAMED_KEYS: [&str; 4] = ["category", "field", "order", "within"];
 
 // The members transition's closed paramsSchema takes.
-const PARAMS_KEYS: [&str; 2] = ["from", "to"];
+const PARAMS_KEYS: [&str; 3] = ["from", "state", "to"];
 
 // The value of repeat the configSchema's enum takes.
 const REPEAT_UNCHANGED: &str = "unchanged";
@@ -231,6 +259,40 @@ impl WorkflowOutcome {
     }
 }
 
+/// The table of named states a config binds to its states (#817), held to
+/// the type: the relation's own field and target, and the parent's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowNamed {
+    /// The to-one relation as the config names it (`state`).
+    pub field: String,
+    /// The own field that holds the named state's key (`stateId`).
+    pub key: String,
+    /// That field's IR type: a key of a numeric type is written as a number.
+    pub key_type: String,
+    /// The type of the named states (`TeamState`).
+    pub table: String,
+    /// The named states' field that holds one of the states.
+    pub category: String,
+    /// The to-one relation both types hold, as the config names it.
+    pub within: Option<String>,
+    /// The own field of this type that holds the parent's key (`teamId`).
+    pub within_key: Option<String>,
+    /// The named states' field that orders a category's.
+    pub order: Option<String>,
+}
+
+// What the configSchema lets through of named.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNamed {
+    field: String,
+    category: String,
+    #[serde(default)]
+    within: Option<String>,
+    #[serde(default)]
+    order: Option<String>,
+}
+
 /// Workflow's config, parsed: the initial state filled in, every terminal
 /// state's outcome, the outcome of each state `finished` names, and the
 /// type of each field a transition's `by` names.
@@ -259,6 +321,8 @@ pub struct WorkflowConfig {
     /// order the config first names it: what the guard asks Seats' rule
     /// whether the caller is seated in.
     pub seats: Vec<SeatRef>,
+    /// The table of named states bound to the states (#817).
+    pub named: Option<WorkflowNamed>,
 }
 
 // What the configSchema lets through.
@@ -277,6 +341,8 @@ struct RawConfig {
     override_permission: Option<String>,
     #[serde(default)]
     repeat: Option<String>,
+    #[serde(default)]
+    named: Option<RawNamed>,
 }
 
 impl WorkflowConfig {
@@ -341,6 +407,7 @@ impl WorkflowConfig {
             subject_types: Vec::new(),
             by_fields: Vec::new(),
             seats: Vec::new(),
+            named: None,
         };
         let declared = raw.outcomes.unwrap_or_default();
         for state in declared.keys() {
@@ -397,6 +464,9 @@ impl WorkflowConfig {
             .collect();
         (config.subject_types, config.by_fields, config.seats) =
             by_entries(&config.transitions, target)?;
+        if let Some(named) = raw.named {
+            config.named = Some(named_of(named, target)?);
+        }
         Ok(config)
     }
 
@@ -541,6 +611,75 @@ fn by_entries(
     Ok((found, backing, seated))
 }
 
+// relation_of finds a to-one relation of the type by its name, or by the
+// own field that holds its key.
+fn relation_of<'t>(fields: &'t [FieldSpec], name: &str) -> Option<&'t FieldSpec> {
+    fields.iter().find(|field| {
+        field
+            .relation
+            .as_ref()
+            .is_some_and(|relation| relation.name == name || field.name == name)
+    })
+}
+
+// named_of holds named to the type (#817): field and within each name a
+// to-one relation of it, two relations apart.
+fn named_of(raw: RawNamed, target: &ConfigTarget<'_>) -> Result<WorkflowNamed, ConfigError> {
+    let fields = target.fields();
+    let type_name = target.type_name();
+    let missing = |member: &str, name: &str| -> ConfigError {
+        let relations: Vec<&str> = fields
+            .iter()
+            .filter_map(|field| {
+                field
+                    .relation
+                    .as_ref()
+                    .map(|relation| relation.name.as_str())
+            })
+            .collect();
+        let relations = if relations.is_empty() {
+            "none".to_owned()
+        } else {
+            relations.join(", ")
+        };
+        format!(
+            "named.{member} names \"{name}\", which is not a to-one relation of {type_name} (its relations: {relations})"
+        )
+        .into()
+    };
+    let field = relation_of(fields, &raw.field).ok_or_else(|| missing("field", &raw.field))?;
+    let within_key = match &raw.within {
+        Some(within) => Some(
+            relation_of(fields, within)
+                .ok_or_else(|| missing("within", within))?
+                .name
+                .clone(),
+        ),
+        None => None,
+    };
+    if within_key.as_deref() == Some(field.name.as_str()) {
+        return Err(format!(
+            "named.within names \"{}\", the relation named.field names: a named state's parent is another relation",
+            raw.within.unwrap_or_default()
+        )
+        .into());
+    }
+    Ok(WorkflowNamed {
+        field: raw.field,
+        key: field.name.clone(),
+        key_type: field.type_name.clone(),
+        table: field
+            .relation
+            .as_ref()
+            .map(|relation| relation.type_name.clone())
+            .unwrap_or_default(),
+        category: raw.category,
+        within: raw.within,
+        within_key,
+        order: raw.order,
+    })
+}
+
 // The states and transitions of a config as a type holds it.
 fn listed<'c>(config: &'c Value, key: &str) -> impl Iterator<Item = &'c Value> {
     config
@@ -643,19 +782,76 @@ impl Behavior for Workflow {
 
     fn check_params(
         &self,
-        _config: &WorkflowConfig,
+        config: &WorkflowConfig,
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
         if operation != TRANSITION {
             return Vec::new();
         }
-        transition_issues(params).into_issues()
+        let mut issues = transition_issues(params).into_issues();
+        if issues.is_empty() && config.named.is_none() && params.get("state").is_some() {
+            issues.push(SchemaIssue::new(
+                "/state",
+                "state names a named state, and the config binds none (named)",
+            ));
+        }
+        issues
     }
 
+    // initialize starts the status in the initial state. A create that
+    // names a named state of another category (#817) then moves the row
+    // there through its own transition, as the create's caller, so the
+    // transition's by and permission and every other use's guard hold as
+    // they do for a caller who makes the move (D109's start); one of the
+    // initial state's category is where the row starts.
     fn initialize(&self, cx: &Cx<'_, WorkflowConfig>, _params: &Value) -> Hook<()> {
-        cx.set(STATUS, cx.config().initial.as_str())?;
-        cx.set(ENTERED_AT, cx.now())
+        let initial = cx.config().initial.clone();
+        cx.set(STATUS, initial.as_str())?;
+        cx.set(ENTERED_AT, cx.now())?;
+        let Some(named) = &cx.config().named else {
+            return Ok(());
+        };
+        let Some(key) = cx.own_field(&named.key) else {
+            return Ok(());
+        };
+        let key = key_text(&key);
+        match named_category(cx, named, &key)? {
+            Some(category) if category != initial => {
+                cx.call_as_caller(cx.use_id(), TRANSITION, &json!({ "state": key }))?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    // validate holds a create's named state to the table of them (#817): a
+    // key no named state has, or one whose category is not a state, is an
+    // issue at the field that holds it.
+    fn validate(
+        &self,
+        view: &View<'_, WorkflowConfig>,
+        request: &ValidationRequest<'_>,
+    ) -> Hook<Vec<ValidationIssue>> {
+        let (Some(named), ValidationRequest::Create { own }) = (&view.config().named, request)
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(key) = own.get(&named.key).filter(|key| !key.is_null()) else {
+            return Ok(Vec::new());
+        };
+        let key = key_text(key);
+        let Some(row) = view.read_row(&named.table, &key)? else {
+            return Ok(vec![ValidationIssue::new(
+                &named.key,
+                "named_state",
+                format!("\"{key}\" is no {} (named.field)", named.table),
+            )]);
+        };
+        Ok(category_issue(view, named, &key, row)
+            .map(|message| ValidationIssue::new(&named.key, "named_state", message))
+            .into_iter()
+            .collect())
     }
 
     // settle answers its use's transition before any use's guard is asked
@@ -675,7 +871,8 @@ impl Behavior for Workflow {
             return Ok(None);
         }
         let config = view.config();
-        let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
+        let to = target_state(view, params)?;
+        let to = to.as_str();
         if !config.has_state(to) {
             return Err(not_a_state(view, "/to", to));
         }
@@ -696,8 +893,15 @@ impl Behavior for Workflow {
                     .with_details(details),
             ));
         }
-        if config.repeat == WorkflowRepeat::Unchanged && to == status {
-            return Ok(Some(json!({ "from": status, "to": to, "unchanged": true })));
+        // A named state of the row's category that is not the row's is a
+        // move of the relation, no repeat (#817).
+        let named_move = named_state(params).is_some_and(|state| !is_current(view, state));
+        if config.repeat == WorkflowRepeat::Unchanged && to == status && !named_move {
+            let mut answer = json!({ "from": status, "to": to, "unchanged": true });
+            if config.named.is_some() {
+                answer["state"] = current_named(view).map_or(Value::Null, Value::from);
+            }
+            return Ok(Some(answer));
         }
         Ok(None)
     }
@@ -713,13 +917,44 @@ impl Behavior for Workflow {
         view: &View<'_, WorkflowConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
+        let config = view.config();
+        if let Some(named) = &config.named {
+            match request {
+                GuardRequest::Update { patch, writer, .. } if *writer != Some(view.use_id()) => {
+                    if patch.contains_key(&named.key) || patch.contains_key(&named.field) {
+                        return Ok(Some(
+                            Veto::new(format!(
+                                "{}'s {} is {}'s named state: only {TRANSITION} sets it",
+                                row(view),
+                                named.field,
+                                subject(view)
+                            ))
+                            .with_code("named_state_owned"),
+                        ));
+                    }
+                    return Ok(None);
+                }
+                GuardRequest::Create { own, .. } => {
+                    return match own.get(&named.key).filter(|key| !key.is_null()) {
+                        Some(key) => foreign(view, named, &key_text(key), own),
+                        None => Ok(None),
+                    };
+                }
+                _ => {}
+            }
+        }
         let Some(params) = request.operation_of(view.use_id(), TRANSITION) else {
             return Ok(None);
         };
-        let config = view.config();
-        let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
+        let to = target_state(view, params)?;
+        let to = to.as_str();
         if !config.has_state(to) {
             return Err(not_a_state(view, "/to", to));
+        }
+        if let (Some(named), Some(state)) = (&config.named, named_state(params)) {
+            if let Some(veto) = foreign(view, named, state, &view.own())? {
+                return Ok(Some(veto));
+            }
         }
         let Some(from) = status(view) else {
             let missing = view.field().unwrap_or(STATUS);
@@ -730,6 +965,15 @@ impl Behavior for Workflow {
         let mut details = Map::new();
         details.insert("from".into(), Value::from(from.as_str()));
         details.insert("to".into(), Value::from(to));
+        if let Some(state) = named_state(params) {
+            details.insert("state".into(), Value::from(state));
+            // A move to another named state of the row's category moves
+            // the relation alone: no transition, so no by and no
+            // permission (#817).
+            if from == to && !is_current(view, state) {
+                return Ok(None);
+            }
+        }
         if from == to {
             return Ok(Some(
                 Veto::new(format!("{} is already {to}", target(view)))
@@ -807,8 +1051,31 @@ impl Behavior for Workflow {
         if name != TRANSITION {
             return Err(cx.defect(format!("it declares no operation {name}")));
         }
-        let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
+        let to = target_state(cx, params)?;
+        let to = to.as_str();
         let from = status(cx).unwrap_or_else(|| "null".to_owned());
+        let state = named_state(params);
+        let Some(named) = &cx.config().named else {
+            if !cx
+                .config()
+                .moves(&from)
+                .iter()
+                .any(|transition| transition.to == to)
+            {
+                return Err(cx.defect(format!(
+                    "transition from {from} to {to} reached its handler without its guard"
+                )));
+            }
+            cx.set(STATUS, to)?;
+            cx.set(ENTERED_AT, cx.now())?;
+            return Ok(json!({ "from": from, "to": to }));
+        };
+        // A move between two named states of one category sets the
+        // relation alone (#817).
+        if from == to && state.is_some() {
+            set_named(cx, named, state)?;
+            return Ok(json!({ "from": from, "to": to, "state": state }));
+        }
         if !cx
             .config()
             .moves(&from)
@@ -821,8 +1088,281 @@ impl Behavior for Workflow {
         }
         cx.set(STATUS, to)?;
         cx.set(ENTERED_AT, cx.now())?;
-        Ok(json!({ "from": from, "to": to }))
+        let state = match state {
+            Some(state) => Some(state.to_owned()),
+            None => first_named(cx, named, to)?,
+        };
+        set_named(cx, named, state.as_deref())?;
+        Ok(json!({ "from": from, "to": to, "state": state }))
     }
+}
+
+// named_state is the named state transition's params name (#817).
+fn named_state(params: &Value) -> Option<&str> {
+    params.get("state").and_then(Value::as_str)
+}
+
+// key_text is a key as a read names it: a string as it is, any other value
+// as its JSON.
+fn key_text(key: &Value) -> String {
+    match key {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+// key_value is a key as the field that holds it takes it: a number for a
+// field of a numeric type, else the text.
+fn key_value(named: &WorkflowNamed, key: &str) -> Value {
+    let numeric = named.key_type.starts_with("Generic.Int")
+        || matches!(
+            named.key_type.as_str(),
+            "number" | "integer" | "int" | "Int64"
+        );
+    if numeric {
+        if let Ok(number) = key.parse::<i64>() {
+            return Value::from(number);
+        }
+    }
+    Value::from(key)
+}
+
+// current_named is the named state the row is in, as its relation holds it.
+fn current_named(view: &View<'_, WorkflowConfig>) -> Option<String> {
+    let named = view.config().named.as_ref()?;
+    view.own_field(&named.key).map(|key| key_text(&key))
+}
+
+// is_current says whether a named state's key is the one the row is in, a
+// UUID key in either of its forms (the adapters hand the core base62, a
+// caller may give it hyphenated).
+fn is_current(view: &View<'_, WorkflowConfig>, state: &str) -> bool {
+    current_named(view).is_some_and(|held| canonical_subject(&held) == canonical_subject(state))
+}
+
+// target_state is the state transition moves to: to, or the category of
+// the named state the params name (#817), which a to beside it must be.
+fn target_state(view: &View<'_, WorkflowConfig>, params: &Value) -> Hook<String> {
+    let to = params.get("to").and_then(Value::as_str);
+    let (Some(named), Some(state)) = (&view.config().named, named_state(params)) else {
+        return Ok(to.unwrap_or_default().to_owned());
+    };
+    let Some(row) = view.read_row(&named.table, state)? else {
+        return Err(bad_param(
+            view,
+            "/state",
+            format!("\"{state}\" is no {} (named.field)", named.table),
+        ));
+    };
+    if let Some(message) = category_issue(view, named, state, row) {
+        return Err(bad_param(view, "/state", message));
+    }
+    let category = row
+        .own
+        .get(&named.category)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if let Some(to) = to.filter(|to| *to != category) {
+        return Err(bad_param(
+            view,
+            "/to",
+            format!(
+                "\"{to}\" is not the category of {} {state}, which is {category}",
+                named.table
+            ),
+        ));
+    }
+    Ok(category.to_owned())
+}
+
+// category_issue is why a named state's category is no state of the
+// config, or None when it is one.
+fn category_issue(
+    view: &View<'_, WorkflowConfig>,
+    named: &WorkflowNamed,
+    key: &str,
+    row: &Row,
+) -> Option<String> {
+    let category = row.own.get(&named.category).and_then(Value::as_str);
+    match category {
+        Some(category) if view.config().has_state(category) => None,
+        Some(category) => Some(format!(
+            "{} {key}'s {} \"{category}\" is not a state of {} ({})",
+            named.table,
+            named.category,
+            subject(view),
+            view.config().states.join(", ")
+        )),
+        None => Some(format!(
+            "{} {key} has no {}: its category is no state of {}",
+            named.table,
+            named.category,
+            subject(view)
+        )),
+    }
+}
+
+// named_category is the category of a named state, read by its key; None
+// for a key no named state has.
+fn named_category(
+    view: &View<'_, WorkflowConfig>,
+    named: &WorkflowNamed,
+    key: &str,
+) -> Hook<Option<String>> {
+    Ok(view.read_row(&named.table, key)?.and_then(|row| {
+        row.own
+            .get(&named.category)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }))
+}
+
+// within_field is the named states' own field that holds the parent's key:
+// the field of its relation within, as its spec gives it, else
+// <within>Id.
+fn within_field(view: &View<'_, WorkflowConfig>, named: &WorkflowNamed) -> Hook<Option<String>> {
+    let Some(within) = &named.within else {
+        return Ok(None);
+    };
+    let spec = view.read_spec(&named.table)?;
+    Ok(Some(
+        spec.and_then(|spec| relation_of(&spec.fields, within))
+            .map_or_else(|| format!("{within}Id"), |field| field.name.clone()),
+    ))
+}
+
+// foreign vetoes a named state of another parent than the row's, as own
+// holds it (#817); None for one of its own, a key no named state has (the
+// relation's to refuse) and a config with no within.
+fn foreign(
+    view: &View<'_, WorkflowConfig>,
+    named: &WorkflowNamed,
+    key: &str,
+    own: &Map<String, Value>,
+) -> Hook<Option<Veto>> {
+    let (Some(within_key), Some(field)) = (&named.within_key, within_field(view, named)?) else {
+        return Ok(None);
+    };
+    let Some(found) = view.read_row(&named.table, key)? else {
+        return Ok(None);
+    };
+    let theirs = found
+        .own
+        .get(&field)
+        .filter(|value| !value.is_null())
+        .map(key_text);
+    let ours = own
+        .get(within_key)
+        .filter(|value| !value.is_null())
+        .map(key_text);
+    if theirs.as_deref().map(canonical_subject) == ours.as_deref().map(canonical_subject) {
+        return Ok(None);
+    }
+    let within = named.within.as_deref().unwrap_or_default();
+    let mut details = Map::new();
+    details.insert("state".into(), Value::from(key));
+    details.insert(within.into(), ours.clone().map_or(Value::Null, Value::from));
+    Ok(Some(
+        Veto::new(format!(
+            "{} {key} is a named state of {within} {}, not of {}'s {within} {}",
+            named.table,
+            theirs.as_deref().unwrap_or("none"),
+            row(view),
+            ours.as_deref().unwrap_or("none"),
+        ))
+        .with_code("named_state_foreign")
+        .with_details(details),
+    ))
+}
+
+// first_named is the first named state of a category among the row's
+// parent's, by named.order and then by key; None when it has none. It
+// pages the read across the named table to its end.
+fn first_named(
+    cx: &Cx<'_, WorkflowConfig>,
+    named: &WorkflowNamed,
+    category: &str,
+) -> Hook<Option<String>> {
+    let mut equal = Map::new();
+    equal.insert(named.category.clone(), Value::from(category));
+    if let (Some(within_key), Some(field)) = (&named.within_key, within_field(cx, named)?) {
+        equal.insert(field, cx.own_field(within_key).unwrap_or(Value::Null));
+    }
+    let mut best: Option<(Value, String)> = None;
+    let mut after: Option<String> = None;
+    loop {
+        let page = cx.read_rows(&named.table, &equal, &[], after.as_deref())?;
+        for keyed in &page.rows {
+            let rank = named
+                .order
+                .as_ref()
+                .and_then(|order| keyed.row.own.get(order))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let better = match &best {
+                None => true,
+                Some((held, key)) => match order_of(&rank, held) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => keyed.key < *key,
+                    std::cmp::Ordering::Greater => false,
+                },
+            };
+            if better {
+                best = Some((rank, keyed.key.clone()));
+            }
+        }
+        match (page.more, page.rows.last()) {
+            (true, Some(last)) => after = Some(last.key.clone()),
+            _ => break,
+        }
+    }
+    Ok(best.map(|(_, key)| key))
+}
+
+// order_of orders two values of a named state's order field: numbers by
+// value, then text by code point, then any other value, with no value last.
+fn order_of(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn rank(value: &Value) -> u8 {
+        match value {
+            Value::Number(_) => 0,
+            Value::String(_) => 1,
+            Value::Null => 3,
+            _ => 2,
+        }
+    }
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x
+            .as_f64()
+            .partial_cmp(&y.as_f64())
+            .unwrap_or(Ordering::Equal),
+        (Value::String(x), Value::String(y)) => x.cmp(y),
+        _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+// set_named sets the relation to a named state, or clears it, through the
+// row's update, which every use's guard is asked about (#817).
+fn set_named(cx: &Cx<'_, WorkflowConfig>, named: &WorkflowNamed, state: Option<&str>) -> Hook<()> {
+    let mut patch = Map::new();
+    patch.insert(
+        named.key.clone(),
+        state.map_or(Value::Null, |state| key_value(named, state)),
+    );
+    cx.update(&Value::Object(patch))?;
+    Ok(())
+}
+
+// bad_param refuses a transition parameter at its pointer, as an invalid
+// argument.
+fn bad_param(view: &View<'_, WorkflowConfig>, at: &str, message: String) -> Stop {
+    Refusal::operation_params(
+        view.behavior(),
+        view.use_id(),
+        TRANSITION,
+        vec![SchemaIssue::new(at, message)],
+    )
+    .into()
 }
 
 // is_principal says whether the caller may make a transition whose by names
@@ -955,6 +1495,9 @@ fn config_issues(raw: &Value) -> Issues {
     if let Some(permission) = config.get("overridePermission") {
         schema::text_issues("/overridePermission", permission, &mut issues);
     }
+    if let Some(named) = config.get("named") {
+        named_issues(named, &mut issues);
+    }
     if config
         .get("repeat")
         .is_some_and(|repeat| repeat.as_str() != Some(REPEAT_UNCHANGED))
@@ -966,6 +1509,39 @@ fn config_issues(raw: &Value) -> Issues {
         );
     }
     issues
+}
+
+// named_issues lists what named breaks of its schema: a closed object of
+// non-empty strings, field and category required.
+fn named_issues(named: &Value, issues: &mut Issues) {
+    let Some(members) = named.as_object() else {
+        issues.push("/named", "type", "must be object");
+        return;
+    };
+    for key in members
+        .keys()
+        .filter(|key| !NAMED_KEYS.contains(&key.as_str()))
+    {
+        issues.push(
+            "/named",
+            "additionalProperties",
+            format!("unknown key {}", schema::quoted(key)),
+        );
+    }
+    for key in ["field", "category"] {
+        if !members.contains_key(key) {
+            issues.push(
+                "/named",
+                "required",
+                format!("must have required property '{key}'"),
+            );
+        }
+    }
+    for key in NAMED_KEYS {
+        if let Some(value) = members.get(key) {
+            schema::text_issues(&format!("/named/{key}"), value, issues);
+        }
+    }
 }
 
 fn state_issues(states: &Value, issues: &mut Issues) {
@@ -1132,11 +1708,18 @@ fn transition_issues(params: &Value) -> Issues {
         );
     }
     match given.get("to") {
-        None => issues.push("", "required", "must have required property 'to'"),
+        // to is needed unless state names a named state (#817).
+        None if !given.contains_key("state") => {
+            issues.push("", "required", "must have required property 'to'")
+        }
+        None => {}
         Some(to) => schema::text_issues("/to", to, &mut issues),
     }
     if let Some(from) = given.get("from") {
         schema::text_issues("/from", from, &mut issues);
+    }
+    if let Some(state) = given.get("state") {
+        schema::text_issues("/state", state, &mut issues);
     }
     issues
 }
@@ -1484,6 +2067,17 @@ mod tests {
                         "type": "object"
                     },
                     "initial": {"type": "string"},
+                    "named": {
+                        "additionalProperties": false,
+                        "properties": {
+                            "category": {"minLength": 1, "type": "string"},
+                            "field": {"minLength": 1, "type": "string"},
+                            "order": {"minLength": 1, "type": "string"},
+                            "within": {"minLength": 1, "type": "string"}
+                        },
+                        "required": ["field", "category"],
+                        "type": "object"
+                    },
                     "outcomes": {
                         "additionalProperties": {"enum": OUTCOMES},
                         "minProperties": 1,
@@ -1537,6 +2131,13 @@ mod tests {
             .collect();
         members.sort();
         assert_eq!(members, TRANSITION_KEYS);
+        let mut named: Vec<&String> = file["configSchema"]["properties"]["named"]["properties"]
+            .as_object()
+            .expect("properties")
+            .keys()
+            .collect();
+        named.sort();
+        assert_eq!(named, NAMED_KEYS);
         let operations = file["operations"].as_array().expect("operations");
         assert_eq!(operations.len(), 1);
         assert_eq!(operations[0]["name"], json!(TRANSITION));
@@ -1546,9 +2147,9 @@ mod tests {
                 "additionalProperties": false,
                 "properties": {
                     "from": {"minLength": 1, "type": "string"},
+                    "state": {"minLength": 1, "type": "string"},
                     "to": {"minLength": 1, "type": "string"}
                 },
-                "required": ["to"],
                 "type": "object"
             })
         );
@@ -1559,14 +2160,16 @@ mod tests {
             .collect();
         params.sort();
         assert_eq!(params, PARAMS_KEYS);
-        // The result the handler and the settle answer: from and to, and
-        // unchanged only when a repeat wrote nothing.
+        // The result the handler and the settle answer: from and to,
+        // unchanged only when a repeat wrote nothing, and the named state
+        // with a config's named (#817).
         assert_eq!(
             undescribed(&operations[0]["resultSchema"]),
             json!({
                 "additionalProperties": false,
                 "properties": {
                     "from": {"type": "string"},
+                    "state": {"type": ["string", "null"]},
                     "to": {"type": "string"},
                     "unchanged": {"type": "boolean"}
                 },
@@ -1591,6 +2194,8 @@ mod tests {
                 .veto("no_status")
                 .veto("not_principal")
                 .veto("stale")
+                .veto("named_state_owned")
+                .veto("named_state_foreign")
         );
     }
 
@@ -1630,6 +2235,14 @@ mod tests {
             reason(json!({"to": "", "from": ""})),
             "/from: must NOT have fewer than 1 characters; /to: must NOT have fewer than 1 characters"
         );
+        // state, a named state's key, stands in for to (#817).
+        assert_eq!(reason(json!({"state": "s1"})), "");
+        assert_eq!(reason(json!({"state": "s1", "to": "open"})), "");
+        assert_eq!(
+            reason(json!({"state": ""})),
+            "/state: must NOT have fewer than 1 characters"
+        );
+        assert_eq!(reason(json!({"state": 5})), "/state: must be string");
     }
 
     #[test]

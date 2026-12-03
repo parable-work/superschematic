@@ -93,7 +93,7 @@ use common::{camel, column_types, p, snake, storage_key, Param};
 /// The transcripts every dialect replays, each with the steps it holds,
 /// the testkit's floor (`tests/transcript.rs`): each dialect replays every
 /// one, so a regression cannot pass by skipping.
-const TRANSCRIPTS: [(&str, usize); 41] = [
+const TRANSCRIPTS: [(&str, usize); 42] = [
     ("core-workflow", 96),
     ("core-timers", TIMERS_FLOOR),
     ("core-reactions", REACTIONS_FLOOR),
@@ -133,6 +133,7 @@ const TRANSCRIPTS: [(&str, usize); 41] = [
     ("core-aliased", ALIASED_FLOOR),
     ("core-bundles", BUNDLES_FLOOR),
     ("core-timers-write", TIMERS_WRITE_FLOOR),
+    ("core-workflow-named", WORKFLOW_NAMED_FLOOR),
     ("core-declarative", DECLARATIVE_FLOOR),
     ("acme-rating", ACME_RATING_FLOOR),
 ];
@@ -391,6 +392,14 @@ const BUNDLES_FLOOR: usize = 90;
 /// again, a raw write's change starting it from the write's time, and a
 /// post beside the row starting nothing, each command's version held.
 const TIMERS_WRITE_FLOOR: usize = 35;
+/// core-workflow-named's floor (#817): 35 steps of the scenarios written by
+/// hand, 27 commands and 8 checks: a transition to a named state, which
+/// moves the status to its category and sets the relation in one command,
+/// a move between two named states of one category, which sets the
+/// relation alone, to alone taking the category's first named state, or
+/// none, another team's named state refused, and a create that starts in a
+/// named state.
+const WORKFLOW_NAMED_FLOOR: usize = 35;
 /// core-declarative's floor (D103's step 5): the steps of the scenarios
 /// written by hand over test.Votes, a behavior whose declaration states its
 /// rules, which the transcript holds whole and the core is handed before

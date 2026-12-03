@@ -1524,7 +1524,7 @@ impl Behavior for Holds {
                 }
                 check(view, &items_now(view)?)
             }
-            GuardRequest::Update { patch, after } => {
+            GuardRequest::Update { patch, after, .. } => {
                 let before = view.own();
                 let changed: Vec<String> = config
                     .reads()

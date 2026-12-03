@@ -416,6 +416,32 @@ func TestACreateNamesTheStateItsRowStartsIn(t *testing.T) {
 	}
 }
 
+// TestAnUpdateSetsNoNamedState: an update's body may not hold the relation
+// a Workflow binds its named states through (#817), which the Workflow
+// vetoes an update of, and says where a row changes it; a create's body
+// may, as the named state the row starts in. The fixture's Issue binds its
+// assignee here, a stand-in for a table of named states.
+func TestAnUpdateSetsNoNamedState(t *testing.T) {
+	loaded, tracker := loadTracker(t)
+	db := copyOf(t, tracker)
+	issue := db.Types["Issue"]
+	issue.Behaviors = append(issue.Behaviors, ir.BehaviorRef{Name: "Workflow", Field: "status",
+		Config: json.RawMessage(`{"states":["open","started","done"],"transitions":[{"from":"open","to":"started"},{"from":"started","to":"done"}],"named":{"field":"assignee","category":"role"}}`)})
+	api := copyOf(t, loaded)
+	update := api.Types["UpdateIssueInput"]
+	update.Fields = slices.DeleteFunc(update.Fields, func(f *ir.FieldDef) bool { return f.Name == "status" })
+	create := api.Types["CreateIssueInput"]
+	create.Fields = append(create.Fields, &ir.FieldDef{Name: "assigneeId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}})
+	var got []string
+	for _, d := range verify.CheckTableOperations(api, verify.Input{Database: db}).Errors {
+		got = append(got, d.Error())
+	}
+	want := []string{"Issues.updateIssue: its body UpdateIssueInput sets assigneeId, the named state of the Workflow on Issue.status, which a row changes through its transition (issue.status.transition) and an update may not set; only a create's body names the state a row starts in; leave the field out of the view"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("errors:\n got %q\nwant %q", got, want)
+	}
+}
+
 // TestTableOperationsDocumentThemselves: a @tableOperation that declares
 // no @docs and no @mcp is given both from its declaration (D111): a title
 // from its method's name, a description from its comment, a capability

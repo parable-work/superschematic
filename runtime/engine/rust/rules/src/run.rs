@@ -1171,6 +1171,7 @@ impl<'a> Run<'a> {
             &GuardRequest::Update {
                 patch,
                 after: &after,
+                writer: Some(frame.uses[index].spec.id()),
             },
             false,
         )?;
@@ -1878,6 +1879,7 @@ impl<'a> Run<'a> {
             &GuardRequest::Update {
                 patch,
                 after: &after,
+                writer: None,
             },
         )?;
         {
