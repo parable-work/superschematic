@@ -45,12 +45,15 @@ type CatalogImplementation interface {
 	//
 	// The parts, in order of their names unless the caller sorts them by
 	// quantity, kept to the ones the caller's filters find (D106): a filter
-	// on a field of each kind, beside a page and a sort.
+	// on a field of each kind, beside a page and a sort, which takes groups
+	// of which one must hold (#816).
 	//
 	// This endpoint filters its list (FilterBy, D106): filter holds what the
 	// request filters by, a member per field, nil for a field it does not
 	// filter by, and each operator the request sent set on it. Every member
 	// set must hold at once.
+	// Its Or lists the groups the request sent (#816): keep an item when
+	// every member of one group holds, beside the members outside them.
 	//
 	// This endpoint pages its list (@paginated): page is the request's cursor,
 	// "" for the first page, and its limit, 1 to 5 (2 when the request
@@ -101,6 +104,10 @@ type CatalogListPartsFilter struct {
 	RetiredOn *filterparse.Ordered[types.TemporalDate]
 	// SupplierId filters by supplierId: eq, ne, in, notIn, isNull.
 	SupplierId *filterparse.Equals[types.IdentityUUID]
+	// Or are the groups the request sent (#816), in the order of their
+	// places, each the members of one with no Or of its own: one group
+	// must hold beside every member above. Empty when it sent none.
+	Or []CatalogListPartsFilter
 }
 
 // Implementations holds all namespace implementation interfaces.

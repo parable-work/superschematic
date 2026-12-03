@@ -215,6 +215,9 @@ pub struct TableRequest {
     /// A list's filter, as the repository reads it: each field's member
     /// the row's member of the same name.
     pub filter: Values,
+    /// A list's filter's groups (#816), each one as `filter` is: a row is
+    /// kept when every member of one of them holds, beside `filter`.
+    pub or: Vec<Values>,
     /// A list's page.
     pub page: Option<PageRequest>,
     /// The calling service, when the route verified one (D37). When no end-user
@@ -244,6 +247,12 @@ impl TableRequest {
             self.filter.insert(name.to_owned(), super::wire(&filter)?);
         }
         Ok(())
+    }
+
+    /// Adds a group of the filter (#816): `group`'s filter, which its
+    /// `filter_by` filled, as one of the groups a row must match.
+    pub fn or_group(&mut self, group: TableRequest) {
+        self.or.push(group.filter);
     }
 }
 
@@ -1150,6 +1159,22 @@ impl<C: Client> Routes<'_, C> {
             table,
             &request.filter,
         )?;
+        // The groups (#816): an anyOf of each one's fields and paths.
+        if !request.or.is_empty() {
+            let mut groups = Vec::with_capacity(request.or.len());
+            for group in &request.or {
+                let paths = path_filters(operation, self.runner.plan.definition, table, group)?;
+                let mut each = group.clone();
+                each.retain(|name, _| !operation.paths.contains_key(name));
+                if !paths.is_empty() {
+                    each.insert("allOf".to_owned(), Value::Array(paths));
+                }
+                groups.push(Value::Object(each));
+            }
+            let mut any = Values::new();
+            any.insert("anyOf".to_owned(), Value::Array(groups));
+            held.push(Value::Object(any));
+        }
         let parents = parents_of(operation, request);
         if !parents.is_empty() {
             held.push(Value::Object(parents));

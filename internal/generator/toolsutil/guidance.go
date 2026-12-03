@@ -113,6 +113,10 @@ func filterSentence(filter *apigen.FilterInfo, paged bool) string {
 	param := tsutil.ToCamelCase(filter.Argument)
 	sentence := "Filters: `" + param + "` keeps the items its members match, a member per field (" +
 		strings.Join(filter.FieldNames(), ", ") + "), each a value or an object of operators"
+	if filter.Or {
+		// The groups (#816).
+		sentence += ", and `or`, a list of such objects of which one must match"
+	}
 	if paged {
 		sentence += "; pass the same `" + param + "` with each `cursor`"
 	}

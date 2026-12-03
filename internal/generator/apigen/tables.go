@@ -1316,6 +1316,29 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 			}
 			body = append(body, lines...)
 		}
+		if filter.Or {
+			// The groups (#816): each one's members, paths among them, as
+			// a filter of its own, the same statements over a where and
+			// filters of the group's, and one of them must hold, the
+			// repository's AnyOf, beside every member above.
+			body = append(body,
+				"if len(filters.Or) > 0 {",
+				"groups := make([]orm."+typeName+"Filter, 0, len(filters.Or))",
+				"for _, filters := range filters.Or {",
+				"where := &orm."+typeName+"Filter{}")
+			for _, field := range filter.Fields {
+				lines, err := b.filterMember(owner, result, field, false)
+				if err != nil {
+					return err
+				}
+				body = append(body, lines...)
+			}
+			body = append(body,
+				"groups = append(groups, *where)",
+				"}",
+				"where.AllOf = append(where.AllOf, orm."+typeName+"Filter{AnyOf: groups})",
+				"}")
+		}
 	}
 
 	// A row rule (D108) holds beside the parents and whatever the filter

@@ -155,7 +155,8 @@ func publicAPIRoutes(cfg Config) []runtimerouting.Route {
 		},
 		// The parts, in order of their names unless the caller sorts them by
 		// quantity, kept to the ones the caller's filters find (D106): a filter
-		// on a field of each kind, beside a page and a sort.
+		// on a field of each kind, beside a page and a sort, which takes groups
+		// of which one must hold (#816).
 		{
 			Method:  "GET",
 			Path:    "/parts",
@@ -343,7 +344,8 @@ func createCatalogGetItemHandler(impl CatalogImplementation) gohttp.HandlerFunc 
 //
 // The parts, in order of their names unless the caller sorts them by
 // quantity, kept to the ones the caller's filters find (D106): a filter
-// on a field of each kind, beside a page and a sort.
+// on a field of each kind, beside a page and a sort, which takes groups
+// of which one must hold (#816).
 func createCatalogListPartsHandler(impl CatalogImplementation) gohttp.HandlerFunc {
 	// A filter's values (D106): each field's value as an item of a query
 	// list of its type, its error recorded at filter[field].
@@ -363,22 +365,30 @@ func createCatalogListPartsHandler(impl CatalogImplementation) gohttp.HandlerFun
 		// whose refusal is the 400 every server answers at filter[field].
 		// Each value is then decoded as an item of a query list of its
 		// field's type.
-		filterRequest, ok := filterparse.Read(w, r, filterparse.Spec{Fields: []filterparse.FieldSpec{{Name: "id", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "name", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "kind", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "quantity", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "weight", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "price", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "discontinued", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "madeAt", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "retiredOn", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "supplierId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}}})
+		filterRequest, ok := filterparse.Read(w, r, filterparse.Spec{Fields: []filterparse.FieldSpec{{Name: "id", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "name", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "kind", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "quantity", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "weight", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "price", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "discontinued", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "madeAt", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "retiredOn", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "supplierId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}}, Or: true})
 		if !ok {
 			return
 		}
 		filterErrors := types.NewValidationErrors()
-		filters := CatalogListPartsFilter{
-			Id:           filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "id", filterIdArg),
-			Name:         filterparse.DecodeText[string](filterErrors, filterRequest, "name", filterNameArg),
-			Kind:         filterparse.DecodeEquals[types.PartKind](filterErrors, filterRequest, "kind", filterKindArg),
-			Quantity:     filterparse.DecodeOrdered[int64](filterErrors, filterRequest, "quantity", filterQuantityArg),
-			Weight:       filterparse.DecodeOrdered[float64](filterErrors, filterRequest, "weight", filterWeightArg),
-			Price:        filterparse.DecodeOrdered[types.GenericDecimal](filterErrors, filterRequest, "price", filterPriceArg),
-			Discontinued: filterparse.DecodeEquals[bool](filterErrors, filterRequest, "discontinued", filterDiscontinuedArg),
-			MadeAt:       filterparse.DecodeOrdered[types.TemporalDateTime](filterErrors, filterRequest, "madeAt", filterMadeAtArg),
-			RetiredOn:    filterparse.DecodeOrdered[types.TemporalDate](filterErrors, filterRequest, "retiredOn", filterRetiredOnArg),
-			SupplierId:   filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "supplierId", filterSupplierIdArg),
+		// The filters outside the groups, then each group's (#816), a
+		// value's error recorded at filter[or][n][field].
+		decodeFilters := func(filterRequest filterparse.Request) CatalogListPartsFilter {
+			return CatalogListPartsFilter{
+				Id:           filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "id", filterIdArg),
+				Name:         filterparse.DecodeText[string](filterErrors, filterRequest, "name", filterNameArg),
+				Kind:         filterparse.DecodeEquals[types.PartKind](filterErrors, filterRequest, "kind", filterKindArg),
+				Quantity:     filterparse.DecodeOrdered[int64](filterErrors, filterRequest, "quantity", filterQuantityArg),
+				Weight:       filterparse.DecodeOrdered[float64](filterErrors, filterRequest, "weight", filterWeightArg),
+				Price:        filterparse.DecodeOrdered[types.GenericDecimal](filterErrors, filterRequest, "price", filterPriceArg),
+				Discontinued: filterparse.DecodeEquals[bool](filterErrors, filterRequest, "discontinued", filterDiscontinuedArg),
+				MadeAt:       filterparse.DecodeOrdered[types.TemporalDateTime](filterErrors, filterRequest, "madeAt", filterMadeAtArg),
+				RetiredOn:    filterparse.DecodeOrdered[types.TemporalDate](filterErrors, filterRequest, "retiredOn", filterRetiredOnArg),
+				SupplierId:   filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "supplierId", filterSupplierIdArg),
+			}
+		}
+		filters := decodeFilters(filterRequest)
+		for _, group := range filterRequest.Groups() {
+			filters.Or = append(filters.Or, decodeFilters(group))
 		}
 		if filterErrors.HasErrors() {
 			RespondValidationErrors(w, r, filterErrors)

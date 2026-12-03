@@ -77,7 +77,7 @@ describe('filter parity vectors', () => {
   for (const vector of corpus.queries) {
     test(`queries: ${vector.name}`, () => {
       // The pairs a writer sends read back, under a spec that names their
-      // fields, as the filters they were written from.
+      // fields and takes groups, as the filters they were written from.
       const fields: { name: string; operators: FilterOperator[] }[] = [];
       for (const filter of vector.filters) {
         let field = fields.find(candidate => candidate.name === filter.field);
@@ -88,14 +88,14 @@ describe('filter parity vectors', () => {
       for (const [name, value] of vector.pairs) query.append(name, value);
       // The reader answers them in the spec's order; the vector holds them
       // in the writer's.
-      expect(readFilters(query, { fields }).sort(byKey)).toEqual([...vector.filters].sort(byKey));
+      expect(readFilters(query, { fields, or: true }).sort(byKey)).toEqual([...vector.filters].sort(byKey));
     });
   }
 });
 
-/** Orders filters by their field and operator. */
+/** Orders filters by their group, their field and their operator. */
 function byKey(a: QueryFilter, b: QueryFilter): number {
-  const x = `${a.field} ${a.operator}`;
-  const y = `${b.field} ${b.operator}`;
+  const x = `${a.group ?? -1} ${a.field} ${a.operator}`;
+  const y = `${b.group ?? -1} ${b.field} ${b.operator}`;
   return x < y ? -1 : x > y ? 1 : 0;
 }

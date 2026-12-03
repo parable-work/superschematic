@@ -566,19 +566,68 @@ fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName
 /// its values decoded as items of a query list of the field's type.
 fn decode_{{ $endpoint.SnakeName }}_filter(query: &QueryValues) -> Result<{{ .TypeName }}, ApiError> {
     let filters = {{ $endpoint.ArgsName }}::FILTER.query(query)?;
+{{- if .Or }}
+    // The filters outside the groups, then each group's (#816), a value's
+    // refusal at filter[or][n][field].
+    let mut decoded = decode_{{ $endpoint.SnakeName }}_filters(&filters)?;
+    for (place, group) in filter::groups(&filters) {
+        decoded.or.push(filter::in_group(place, decode_{{ $endpoint.SnakeName }}_filters(&group))?);
+    }
+    Ok(decoded)
+}
+
+/// Decodes one set of a request's filters of {{ .Operation }}: the ones
+/// outside the groups, or one group's (#816).
+fn decode_{{ $endpoint.SnakeName }}_filters(filters: &[filter::Filter]) -> Result<{{ .TypeName }}, ApiError> {
+    Ok({{ .TypeName }} {
+{{- range .Fields }}
+        {{ .Field }}: filter::{{ .Decode }}(filters, {{ rustString .Name }}, &{{ .Value.Spec }})?,
+{{- end }}
+        or: Vec::new(),
+    })
+}
+{{- else }}
     Ok({{ .TypeName }} {
 {{- range .Fields }}
         {{ .Field }}: filter::{{ .Decode }}(&filters, {{ rustString .Name }}, &{{ .Value.Spec }})?,
 {{- end }}
     })
 }
+{{- end }}
 
 impl {{ .TypeName }} {
     /// Checks a filter a caller built, in-process rather than in a request,
     /// as the router checks a request's: each member by its field's
     /// operators, then its values by the field's type, a refusal the 400
     /// the router answers at `filter[field]`.
+{{- if .Or }}
+    /// Its groups (#816) are held to what a request can send, at most
+    /// five, none empty and none with groups of its own, and each one's
+    /// members as the filter's, a refusal at `filter[or][n][field]`.
+{{- end }}
     pub fn check(&self) -> Result<(), ApiError> {
+{{- if .Or }}
+        self.check_members()?;
+        filter::check_groups(
+            self.or
+                .iter()
+                .map(|group| (group.is_empty(), !group.or.is_empty())),
+        )?;
+        for (place, group) in self.or.iter().enumerate() {
+            filter::in_group(place, group.check_members())?;
+        }
+        Ok(())
+    }
+
+    /// Whether the filter sets no member: a group of it would hold for
+    /// every item.
+    fn is_empty(&self) -> bool {
+        true{{ range .Fields }} && self.{{ .Field }}.is_none(){{ end }} && self.or.is_empty()
+    }
+
+    /// Checks the filter's members, outside its groups.
+    fn check_members(&self) -> Result<(), ApiError> {
+{{- end }}
 {{- range .Fields }}
         if let Some(by) = &self.{{ .Field }} {
             by.check(&{{ $endpoint.ArgsName }}::FILTER, {{ rustString .Name }}, &{{ .Value.Spec }})?;
@@ -595,7 +644,7 @@ impl {{ .ArgsName }} {
     /// the operators each takes, by which the router reads the
     /// `filter[field]` and `filter[field][operator]` query parameters into
     /// `{{ .Field }}`, and `check` holds a caller's `{{ .Field }}`.
-    pub const FILTER: FilterSpec = FilterSpec::new(&[
+    pub const FILTER: FilterSpec = FilterSpec::{{ if .Or }}grouped{{ else }}new{{ end }}(&[
 {{- range .SpecFields }}
         {{ . }},
 {{- end }}

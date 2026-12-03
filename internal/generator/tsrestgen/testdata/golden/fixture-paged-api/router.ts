@@ -106,6 +106,7 @@ export const operationSpecs = {
         { name: 'retiredOn', kind: 'date', operators: ['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte', 'isNull'], value: { name: 'filter[retiredOn]', kind: 'string', required: false, scalar: { name: 'Temporal.Date', maxLength: 40 } } },
         { name: 'supplierId', kind: 'uuid', operators: ['eq', 'ne', 'in', 'notIn', 'isNull'], value: { name: 'filter[supplierId]', kind: 'uuid', required: false } },
       ],
+      or: true,
     },
     page: { defaultLimit: 2, maxLimit: 5, sort: { param: 'sort', fields: ['name', 'quantity'], default: 'name' } },
     auth: { public: false, required: false, permissions: [] },

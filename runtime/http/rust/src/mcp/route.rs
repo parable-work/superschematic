@@ -488,10 +488,42 @@ fn filter_query(
     name: &str,
     filter: &Value,
 ) -> Result<(), String> {
+    filter_query_of(query, name, filter, true)
+}
+
+/// The most groups a filter's `or` may list (#816), the routes' reader's
+/// limit.
+const MAX_FILTER_GROUPS: usize = 5;
+
+/// `filter_query`, which also writes a member `or` that holds a list as
+/// the filter's groups (#816), each a filter under `name[or][n]`; no
+/// field's member is a list. More than five groups, a group that is no
+/// object or holds no member, which would keep every item and is sent as
+/// nothing, and a group's own groups are refused. `groups` is false for a
+/// group's own filter.
+fn filter_query_of(
+    query: &mut Vec<(String, String)>,
+    name: &str,
+    filter: &Value,
+    groups: bool,
+) -> Result<(), String> {
     let Some(fields) = filter.as_object() else {
         return Err(" is an object with a member per field".to_owned());
     };
     for (field, member) in fields {
+        if let (true, "or", Value::Array(list)) = (groups, field.as_str(), member) {
+            if list.len() > MAX_FILTER_GROUPS {
+                return Err(format!(".or holds more than {MAX_FILTER_GROUPS} groups"));
+            }
+            for (place, group) in list.iter().enumerate() {
+                if group.as_object().is_some_and(|fields| fields.is_empty()) {
+                    return Err(format!(".or[{place}] must hold at least one filter"));
+                }
+                filter_query_of(query, &format!("{name}[or][{place}]"), group, false)
+                    .map_err(|wrong| format!(".or[{place}]{wrong}"))?;
+            }
+            continue;
+        }
         if let Some(text) = wire_value(member) {
             query.push((format!("{name}[{field}]"), text));
             continue;

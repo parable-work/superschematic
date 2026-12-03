@@ -98,6 +98,48 @@ func TestCheckRefusesWhatTheReaderWouldNotReadBack(t *testing.T) {
 			filters: fields(MaxFilters + 1),
 			want:    &CheckError{"filter", "max", "must hold at most 50 filters"},
 		},
+		// Groups (#816).
+		{name: "groups beside a filter outside them", filters: append(append(
+			[]Filter{{Field: "stateId", Operator: OperatorNe, Values: []string{"done"}}},
+			InGroup(0, []Filter{{Field: "assigneeId", Operator: OperatorEq, Values: []string{"u1"}}})...),
+			InGroup(1, []Filter{{Field: "title", Operator: OperatorIn, Values: []string{"a", "b"}}})...)},
+		{name: "every group", filters: append(append(append(append(
+			InGroup(0, fields(1)), InGroup(1, fields(1))...), InGroup(2, fields(1))...), InGroup(3, fields(1))...), InGroup(4, fields(1))...)},
+		{
+			name:    "a group past the last",
+			filters: InGroup(MaxGroups, fields(1)),
+			want:    &CheckError{"filter[or]", "max", "must hold at most 5 groups"},
+		},
+		{
+			name:    "a group of no filter",
+			filters: append(InGroup(0, fields(1)), InGroup(1, nil)...),
+			want:    &CheckError{"filter[or][1]", "minProperties", "must hold at least one filter"},
+		},
+		{
+			name:    "a group of groups",
+			filters: append(InGroup(0, fields(1)), GroupInGroup(0)),
+			want:    &CheckError{"filter[or][0][or]", "max", "must hold no groups of its own"},
+		},
+		{
+			name:    "a group of an empty in alone",
+			filters: InGroup(0, []Filter{{Field: "stateId", Operator: OperatorIn}}),
+			want:    &CheckError{"filter[or][0]", "minProperties", "must hold at least one filter"},
+		},
+		{
+			name:    "a group's in of too many values",
+			filters: InGroup(2, []Filter{{Field: "stateId", Operator: OperatorIn, Values: many(MaxInValues + 1)}}),
+			want:    &CheckError{"filter[or][2][stateId][in]", "max", "must hold at most 100 values"},
+		},
+		{
+			name:    "a group's in's value with a comma",
+			filters: InGroup(0, []Filter{{Field: "title", Operator: OperatorIn, Values: []string{"a,b"}}}),
+			want:    &CheckError{"filter[or][0][title][in][0]", "pattern", "must not contain a comma or surrounding space"},
+		},
+		{
+			name:    "too many filters, a group's among them",
+			filters: append(fields(MaxFilters), InGroup(0, fields(1))...),
+			want:    &CheckError{"filter", "max", "must hold at most 50 filters"},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := Check(test.filters)
@@ -107,7 +149,7 @@ func TestCheckRefusesWhatTheReaderWouldNotReadBack(t *testing.T) {
 				}
 				// What Check passes, the reader reads back as it was
 				// written.
-				spec := Spec{}
+				spec := Spec{Or: true}
 				var written Request
 				for _, filter := range test.filters {
 					if _, _, named := spec.field(filter.Field); !named {
@@ -127,7 +169,7 @@ func TestCheckRefusesWhatTheReaderWouldNotReadBack(t *testing.T) {
 				for _, filter := range written {
 					found := false
 					for _, got := range read {
-						if got.Field == filter.Field && got.Operator == filter.Operator {
+						if got.Field == filter.Field && got.Operator == filter.Operator && atIn(got.Group, "") == atIn(filter.Group, "") {
 							found = fmt.Sprint(got.Values) == fmt.Sprint(filter.Values)
 						}
 					}

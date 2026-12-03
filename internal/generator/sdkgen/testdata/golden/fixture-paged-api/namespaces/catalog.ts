@@ -44,6 +44,12 @@ export interface CatalogListPartsFilter {
   madeAt?: string | { eq?: string; ne?: string; in?: string[]; notIn?: string[]; gt?: string; gte?: string; lt?: string; lte?: string };
   retiredOn?: string | { eq?: string; ne?: string; in?: string[]; notIn?: string[]; gt?: string; gte?: string; lt?: string; lte?: string; isNull?: boolean };
   supplierId?: string | { eq?: string; ne?: string; in?: string[]; notIn?: string[]; isNull?: boolean };
+  /**
+   * Groups of which one must hold (#816), beside every member above: at
+   * most 5, each the members of one, every one holding, and at least
+   * one. Sent as filter[or][n][field]=value and filter[or][n][field][op]=value.
+   */
+  or?: Omit<CatalogListPartsFilter, 'or'>[];
 }
 
 /**
@@ -240,7 +246,8 @@ export class CatalogNamespace {
   /**
    * The parts, in order of their names unless the caller sorts them by
    * quantity, kept to the ones the caller's filters find (D106): a filter
-   * on a field of each kind, beside a page and a sort.
+   * on a field of each kind, beside a page and a sort, which takes groups
+   * of which one must hold (#816).
    * @param params - Optional query parameters, with the page: cursor, the next of the page before, absent for the first page, and limit, 1 to 5, 2 when absent
    * @param params.filter - Optional filter (CatalogListPartsFilter): the rows the list keeps
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward

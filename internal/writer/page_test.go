@@ -34,8 +34,10 @@ func TestTSWriterEmitsPaginated(t *testing.T) {
 		"  @rest(HttpMethod.GET, \"items\")\n  @paginated({ defaultLimit: 2, maxLimit: 5, defaultSort: \"name\" })\n  listItems(",
 		`sort: SortBy<ItemView, ["name", "sku"]>): ItemView[] {`,
 		"  @rest(HttpMethod.GET, \"tags\")\n  @paginated({ defaultLimit: 20, maxLimit: 100 })\n  listTags(",
-		// A filter is written as its argument, after the others (D106).
-		`listParts(sort: SortBy<PartView, ["name", "quantity"]>, filter: FilterBy<PartView, ["id", "name", "kind", "quantity", "weight", "price", "discontinued", "madeAt", "retiredOn", "supplierId"]>): PartView[] {`,
+		// A filter is written as its argument, after the others (D106),
+		// its groups as its options, after an empty object of paths
+		// (#816).
+		`listParts(sort: SortBy<PartView, ["name", "quantity"]>, filter: FilterBy<PartView, ["id", "name", "kind", "quantity", "weight", "price", "discontinued", "madeAt", "retiredOn", "supplierId"], {}, { or: true }>): PartView[] {`,
 	} {
 		if !strings.Contains(string(got), want) {
 			t.Fatalf("TS output missing\n%s\n\ngot:\n%s", want, got)

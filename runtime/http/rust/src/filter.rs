@@ -23,6 +23,7 @@ use std::fmt;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::page::refuse;
 use crate::{ApiError, ParamLocation, ParamSpec, QueryValues};
@@ -35,6 +36,12 @@ pub const MAX_FILTERS: usize = 50;
 
 /// The most values an `in` or a `notIn` may list.
 pub const MAX_IN_VALUES: usize = 100;
+
+/// The most groups a filter's `or` may list (#816).
+pub const MAX_GROUPS: usize = 5;
+
+/// The member a filter's groups travel under (#816): `filter[or][n]`.
+pub const OR: &str = "or";
 
 /// The comparison a filter makes. It writes and reads as the wire names
 /// it: `eq`, `ne`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `contains`,
@@ -144,14 +151,14 @@ impl FieldSpec {
     }
 
     /// The 400 of an operator the field does not take, named as the
-    /// request named it.
-    fn refuse_operator(&self, operator: &str) -> ApiError {
+    /// request named it, in the field's group when it is in one.
+    fn refuse_operator(&self, group: Option<usize>, operator: &str) -> ApiError {
         let takes: Vec<&str> = self.operators.iter().map(|op| op.as_str()).collect();
         let reason = format!(
             "takes no operator {operator}; expected one of {}",
             takes.join(", ")
         );
-        refuse(&at(self.name), &reason, None)
+        refuse(&at_in(group, self.name), &reason, None)
     }
 }
 
@@ -162,16 +169,29 @@ impl FieldSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilterSpec {
     fields: &'static [FieldSpec],
+    or: bool,
 }
 
 impl FilterSpec {
     pub const fn new(fields: &'static [FieldSpec]) -> Self {
-        Self { fields }
+        Self { fields, or: false }
+    }
+
+    /// The spec of a filter that takes groups (#816), `FilterBy`'s
+    /// `{ or: true }`: [`FilterSpec::query`] also reads
+    /// `filter[or][n][field]` as a filter of group `n`.
+    pub const fn grouped(fields: &'static [FieldSpec]) -> Self {
+        Self { fields, or: true }
     }
 
     /// The fields a caller may filter by, in `FilterBy`'s order.
     pub const fn fields(&self) -> &'static [FieldSpec] {
         self.fields
+    }
+
+    /// Whether a request may send groups of the fields (#816).
+    pub const fn takes_groups(&self) -> bool {
+        self.or
     }
 
     /// The spec's field of a name, and its place in the spec.
@@ -184,20 +204,28 @@ impl FilterSpec {
 
     /// The router's reader: a request's filters, of its query. A key that
     /// is `filter`, or starts with `filter[`, is a filter parameter; every
-    /// other key is left alone. The filters come in the spec's field order
-    /// and, within a field, in the order of [`Operator::ALL`]. The keys are
-    /// read in ascending byte order, so a request with two faults is
-    /// refused for the same one whatever order it sent them in, and a
-    /// refusal is the 400 every runtime answers, in this order:
+    /// other key is left alone. The filters outside the groups come first,
+    /// then each group's in the order of their places (#816), each in the
+    /// spec's field order and, within a field, in the order of
+    /// [`Operator::ALL`]. The keys are read in ascending byte order, so a
+    /// request with two faults is refused for the same one whatever order
+    /// it sent them in, and a refusal is the 400 every runtime answers, in
+    /// this order:
     ///
     /// - more than [`MAX_FILTERS`] filter parameters, counting each
-    ///   occurrence, at `filter`;
+    ///   occurrence, at `filter`, a group's among them;
     /// - a key that is not `filter[field]` or `filter[field][operator]`,
-    ///   at the key;
+    ///   at the key; with a spec that takes groups (#816), one that starts
+    ///   `filter[or]` and is not `filter[or][n][field]` or
+    ///   `filter[or][n][field][operator]`, `n` a number written without a
+    ///   leading zero, also at the key;
+    /// - a group past the last, `n` of [`MAX_GROUPS`] or more, at
+    ///   `filter[or]`;
     /// - a field the spec does not name, an operator the field does not
     ///   take, and a field's operator sent twice (`filter[f]` and
-    ///   `filter[f][eq]` are one), each at `filter[field]`;
-    /// - a value the operator does not take, at `filter[field]`:
+    ///   `filter[f][eq]` are one), each at `filter[field]`, or
+    ///   `filter[or][n][field]` in a group;
+    /// - a value the operator does not take, at the same parameter:
     ///   `isNull`'s is `true` or `false`, `in`'s and `notIn`'s is 1 to
     ///   [`MAX_IN_VALUES`] values, and `contains` needs text.
     ///
@@ -218,12 +246,11 @@ impl FilterSpec {
             return Err(refuse(PARAM, &reason, Some("max")));
         }
 
-        let mut found: BTreeMap<(usize, Operator), Filter> = BTreeMap::new();
+        // A filter's slot: its group, None outside the groups and so
+        // first, its field's place in the spec and its operator.
+        let mut found: BTreeMap<(Option<usize>, usize, Operator), Filter> = BTreeMap::new();
         for (key, values) in sent {
-            let Some((name, op)) = bracket_key(key) else {
-                let reason = "expected filter[field] or filter[field][operator]";
-                return Err(refuse(key, reason, None));
-            };
+            let (group, name, op) = bracket_key(key, self.or)?;
             let Some((index, field)) = self.field(name) else {
                 let mut reason = "is not a field this operation filters by".to_owned();
                 if !self.fields.is_empty() {
@@ -231,29 +258,33 @@ impl FilterSpec {
                     reason.push_str("; expected one of ");
                     reason.push_str(&names.join(", "));
                 }
-                return Err(refuse(&at(name), &reason, None));
+                return Err(refuse(&at_in(group, name), &reason, None));
             };
             let operator = match op {
                 None => Some(Operator::Eq),
                 Some(op) => Operator::parse(op),
             };
             let Some(operator) = operator.filter(|operator| field.takes(*operator)) else {
-                return Err(field.refuse_operator(op.unwrap_or(Operator::Eq.as_str())));
+                return Err(field.refuse_operator(group, op.unwrap_or(Operator::Eq.as_str())));
             };
-            let place = (index, operator);
+            let place = (group, index, operator);
             let &[value] = values.as_slice() else {
-                return Err(more_than_once(name, operator));
+                return Err(more_than_once(group, name, operator));
             };
             if found.contains_key(&place) {
-                return Err(more_than_once(name, operator));
+                return Err(more_than_once(group, name, operator));
             }
             let values = match operator {
                 Operator::IsNull if value != "true" && value != "false" => {
-                    return Err(refuse(&at(name), "isNull expects true or false", None));
+                    return Err(refuse(
+                        &at_in(group, name),
+                        "isNull expects true or false",
+                        None,
+                    ));
                 }
-                Operator::In | Operator::NotIn => list_values(name, operator, value)?,
+                Operator::In | Operator::NotIn => list_values(group, name, operator, value)?,
                 Operator::Contains if value.is_empty() => {
-                    return Err(refuse(&at(name), "contains needs text", None));
+                    return Err(refuse(&at_in(group, name), "contains needs text", None));
                 }
                 _ => vec![value.to_owned()],
             };
@@ -263,6 +294,7 @@ impl FilterSpec {
                     field: name.to_owned(),
                     operator,
                     values,
+                    group,
                 },
             );
         }
@@ -273,12 +305,16 @@ impl FilterSpec {
 /// One filter a request holds: the field, the operator and its values as
 /// the query sent them. Every operator but `in` and `notIn` holds one
 /// value; those two hold their list, split at commas, each value trimmed.
-/// `isNull`'s value is `true` or `false`.
+/// `isNull`'s value is `true` or `false`. `group` is the place of the
+/// group the filter is in (#816), `filter[or][n]`, from 0, and `None` for a
+/// filter outside the groups.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filter {
     pub field: String,
     pub operator: Operator,
     pub values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<usize>,
 }
 
 /// The parameter a field's refusal names: `filter[field]`.
@@ -286,16 +322,38 @@ fn at(field: &str) -> String {
     format!("{PARAM}[{field}]")
 }
 
+/// The parameter a refusal of a request's groups names: `filter[or]`.
+const OR_PARAM: &str = "filter[or]";
+
+/// The parameter a group's refusal names: `filter[or][n]`.
+fn in_group_at(place: usize) -> String {
+    format!("{OR_PARAM}[{place}]")
+}
+
+/// The parameter a field's refusal names, in its group when it is in one:
+/// `filter[field]`, or `filter[or][n][field]`.
+fn at_in(group: Option<usize>, field: &str) -> String {
+    match group {
+        None => at(field),
+        Some(place) => format!("{}[{field}]", in_group_at(place)),
+    }
+}
+
 /// The 400 of a field's operator sent twice.
-fn more_than_once(field: &str, operator: Operator) -> ApiError {
+fn more_than_once(group: Option<usize>, field: &str, operator: Operator) -> ApiError {
     let reason = format!("holds {operator} more than once");
-    refuse(&at(field), &reason, None)
+    refuse(&at_in(group, field), &reason, None)
 }
 
 /// The values of an `in` or a `notIn`: its text split at commas, each
 /// value trimmed and an empty one dropped, 1 to [`MAX_IN_VALUES`] of them.
 /// A refusal names the operator.
-fn list_values(field: &str, operator: Operator, text: &str) -> Result<Vec<String>, ApiError> {
+fn list_values(
+    group: Option<usize>,
+    field: &str,
+    operator: Operator,
+    text: &str,
+) -> Result<Vec<String>, ApiError> {
     let values: Vec<String> = text
         .split(',')
         .map(str::trim)
@@ -304,41 +362,139 @@ fn list_values(field: &str, operator: Operator, text: &str) -> Result<Vec<String
         .collect();
     if values.is_empty() {
         let reason = format!("{operator} names no value");
-        return Err(refuse(&at(field), &reason, None));
+        return Err(refuse(&at_in(group, field), &reason, None));
     }
-    check_list_length(field, operator, values.len())?;
+    check_list_length(&at_in(group, field), operator, values.len())?;
     Ok(values)
 }
 
-/// An `in` and a `notIn` hold at most [`MAX_IN_VALUES`] values.
-fn check_list_length(field: &str, operator: Operator, length: usize) -> Result<(), ApiError> {
+/// An `in` and a `notIn` hold at most [`MAX_IN_VALUES`] values; a refusal
+/// is at `parameter`.
+fn check_list_length(parameter: &str, operator: Operator, length: usize) -> Result<(), ApiError> {
     if length > MAX_IN_VALUES {
         let reason = format!("{operator} must hold at most {MAX_IN_VALUES} values");
-        return Err(refuse(&at(field), &reason, Some("max")));
+        return Err(refuse(parameter, &reason, Some("max")));
     }
     Ok(())
 }
 
-/// Reads `filter[field]` or `filter[field][op]`: the field, and the
-/// operator, `None` when the key names none. `None` for any other key:
-/// `filter` alone, an empty field or operator, a third bracket, or text
-/// outside the brackets. A field and an operator hold no bracket.
-fn bracket_key(key: &str) -> Option<(&str, Option<&str>)> {
+/// Reads `filter[field]` or `filter[field][op]`, and with groups (#816)
+/// `filter[or][n][field]` or `filter[or][n][field][op]`: the group, `None`
+/// outside the groups, the field, and the operator, `None` when the key
+/// names none. Any other key is refused at the key: `filter` alone, an
+/// empty field or operator, a bracket too many, or text outside the
+/// brackets. A field and an operator hold no bracket. A group is a number
+/// written without a leading zero, below [`MAX_GROUPS`]; one past the last
+/// is refused at `filter[or]`.
+fn bracket_key(key: &str, groups: bool) -> Result<(Option<usize>, &str, Option<&str>), ApiError> {
     let chain = key
-        .strip_prefix(PARAM)?
-        .strip_prefix('[')?
-        .strip_suffix(']')?;
-    let mut segments = chain.split("][");
-    let field = segments.next()?;
-    let op = segments.next();
-    if segments.next().is_some() {
-        return None;
+        .strip_prefix(PARAM)
+        .and_then(|chain| chain.strip_prefix('['))
+        .and_then(|chain| chain.strip_suffix(']'));
+    let mut segments: Vec<&str> = chain
+        .map(|chain| chain.split("][").collect())
+        .unwrap_or_default();
+    let named = chain.is_some()
+        && segments
+            .iter()
+            .all(|segment| !segment.is_empty() && !segment.contains(['[', ']']));
+    let mut group = None;
+    if groups && segments.first() == Some(&OR) {
+        let place = segments.get(1).copied().unwrap_or_default();
+        let number = !place.is_empty()
+            && place.bytes().all(|b| b.is_ascii_digit())
+            && (place.len() == 1 || !place.starts_with('0'));
+        if !named || (segments.len() != 3 && segments.len() != 4) || !number {
+            let reason = "expected filter[or][group][field] or filter[or][group][field][operator]";
+            return Err(refuse(key, reason, None));
+        }
+        let first = usize::from(place.as_bytes()[0] - b'0');
+        if place.len() > 1 || first >= MAX_GROUPS {
+            let reason = format!("must hold at most {MAX_GROUPS} groups");
+            return Err(refuse(OR_PARAM, &reason, Some("max")));
+        }
+        group = Some(first);
+        segments.drain(..2);
     }
-    let named = |segment: &str| !segment.is_empty() && !segment.contains(['[', ']']);
-    if !named(field) || !op.is_none_or(named) {
-        return None;
+    match (named, segments.as_slice()) {
+        (true, [field]) => Ok((group, field, None)),
+        (true, [field, op]) => Ok((group, field, Some(op))),
+        _ => Err(refuse(
+            key,
+            "expected filter[field] or filter[field][operator]",
+            None,
+        )),
     }
-    Some((field, op))
+}
+
+/// The request's groups (#816), in the order of their places: each place
+/// and its filters, with no group, which [`decode_equals`] and the rest
+/// read as they read the filters outside the groups. [`in_group`] then puts
+/// a refusal of one of its values at the group's place.
+pub fn groups(filters: &[Filter]) -> Vec<(usize, Vec<Filter>)> {
+    let mut out: Vec<(usize, Vec<Filter>)> = Vec::new();
+    for filter in filters {
+        let Some(place) = filter.group else {
+            continue;
+        };
+        let member = Filter {
+            group: None,
+            ..filter.clone()
+        };
+        match out.last_mut() {
+            Some((at, group)) if *at == place => group.push(member),
+            _ => out.push((place, vec![member])),
+        }
+    }
+    out
+}
+
+/// A group's decoding or check (#816), its refusal put at the group's
+/// place: `filter[field]` becomes `filter[or][n][field]`, in the detail and
+/// in the parameter the details name.
+pub fn in_group<T>(place: usize, result: Result<T, ApiError>) -> Result<T, ApiError> {
+    result.map_err(|mut err| {
+        let from = format!("{PARAM}[");
+        let to = format!("{}[", in_group_at(place));
+        let prefix = "Invalid query parameter ";
+        if let Some(rest) = err.message.strip_prefix(prefix) {
+            if let Some(rest) = rest.strip_prefix(&from) {
+                err.message = format!("{prefix}{to}{rest}");
+            }
+        }
+        if let Some(details) = err.details.as_deref_mut() {
+            if let Some(Value::String(parameter)) = details.get_mut("parameter") {
+                if let Some(rest) = parameter.strip_prefix(&from) {
+                    *parameter = format!("{to}{rest}");
+                }
+            }
+        }
+        err
+    })
+}
+
+/// Holds a filter's groups an in-process caller built (#816) to the
+/// route's rules: at most [`MAX_GROUPS`], refused at `filter[or]`, none of
+/// them empty, which would hold for every item and is sent as nothing, and
+/// none holding groups of its own, each refused at `filter[or][n]`. `empty`
+/// and `nested` say of each group whether it sets no member and whether it
+/// holds groups.
+pub fn check_groups(groups: impl ExactSizeIterator<Item = (bool, bool)>) -> Result<(), ApiError> {
+    if groups.len() > MAX_GROUPS {
+        let reason = format!("must hold at most {MAX_GROUPS} groups");
+        return Err(refuse(OR_PARAM, &reason, Some("max")));
+    }
+    for (place, (empty, nested)) in groups.enumerate() {
+        if nested {
+            let reason = "holds groups, and a group holds no or of its own";
+            return Err(refuse(&in_group_at(place), reason, None));
+        }
+        if empty {
+            let reason = "must hold at least one filter";
+            return Err(refuse(&in_group_at(place), reason, Some("minProperties")));
+        }
+    }
+    Ok(())
 }
 
 // A field's filter as an implementation takes it (D106): a member per
@@ -472,7 +628,11 @@ fn decode_field<T: DeserializeOwned>(
         texts.iter().map(|text| value.query_item(text)).collect()
     };
     let mut any = false;
-    for filter in filters.iter().filter(|filter| filter.field == field) {
+    // A group's filters are its own (#816): groups hands them over.
+    for filter in filters
+        .iter()
+        .filter(|filter| filter.field == field && filter.group.is_none())
+    {
         let Some(first) = filter.values.first() else {
             continue;
         };
@@ -588,11 +748,11 @@ fn check_members<T: Serialize>(
         set.push(Operator::IsNull);
     }
     if let Some(operator) = set.iter().find(|operator| !field_spec.takes(**operator)) {
-        return Err(field_spec.refuse_operator(operator.as_str()));
+        return Err(field_spec.refuse_operator(None, operator.as_str()));
     }
     for (operator, values) in &members.values {
         if operator.takes_list() {
-            check_list_length(field, *operator, values.len())?;
+            check_list_length(&at(field), *operator, values.len())?;
         }
     }
     if members.contains == Some("") {
@@ -836,6 +996,7 @@ mod tests {
             field: field.to_owned(),
             operator,
             values: values.iter().map(|value| (*value).to_owned()).collect(),
+            group: None,
         };
         assert_eq!(
             filters,
@@ -1369,5 +1530,88 @@ mod tests {
         );
         let unnamed = quantity.check(&SPEC, "color", &QUANTITY).unwrap_err();
         assert_eq!(unnamed.status.as_u16(), 500);
+    }
+
+    /// The groups of a spec that takes them (#816): each decoded as the
+    /// filters outside them are, a refusal of one of its values at its
+    /// place.
+    #[test]
+    fn groups_decode_as_the_filter_does_at_their_places() {
+        const GROUPED: FilterSpec = FilterSpec::grouped(SPEC.fields());
+        let pairs = vec![
+            ("filter[or][3][quantity][gt]".to_owned(), "2".to_owned()),
+            ("filter[kind]".to_owned(), "nut".to_owned()),
+            ("filter[or][1][kind]".to_owned(), "bolt".to_owned()),
+            ("filter[or][1][quantity]".to_owned(), "1".to_owned()),
+        ];
+        let filters = GROUPED
+            .query(&QueryValues::new(pairs))
+            .expect("the filters");
+        // The filters outside the groups are the field's own.
+        let kind: Option<Equals<String>> = decode_equals(&filters, "kind", &KIND).unwrap();
+        assert_eq!(kind.unwrap().eq.as_deref(), Some("nut"));
+        let quantity: Option<Ordered<i64>> =
+            decode_ordered(&filters, "quantity", &QUANTITY).unwrap();
+        assert!(quantity.is_none());
+        let found = groups(&filters);
+        assert_eq!(
+            found.iter().map(|(place, _)| *place).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        let (_, first) = &found[0];
+        let kind: Option<Equals<String>> = decode_equals(first, "kind", &KIND).unwrap();
+        assert_eq!(kind.unwrap().eq.as_deref(), Some("bolt"));
+        let (_, second) = &found[1];
+        let quantity: Option<Ordered<i64>> = decode_ordered(second, "quantity", &QUANTITY).unwrap();
+        assert_eq!(quantity.unwrap().gt, Some(2));
+
+        let pairs = vec![("filter[or][2][quantity]".to_owned(), "-1".to_owned())];
+        let filters = GROUPED
+            .query(&QueryValues::new(pairs))
+            .expect("the filters");
+        let (place, group) = &groups(&filters)[0];
+        let (detail, details) = refusal(in_group(
+            *place,
+            decode_ordered::<i64>(group, "quantity", &QUANTITY),
+        ));
+        assert!(
+            detail.starts_with("Invalid query parameter filter[or][2][quantity]: "),
+            "{detail}"
+        );
+        assert_eq!(details["parameter"], "filter[or][2][quantity]");
+    }
+
+    /// An in-process caller's groups are held to what a request can say
+    /// (#816).
+    #[test]
+    fn check_groups_holds_a_callers_groups_to_the_routes_rules() {
+        assert!(check_groups([(false, false); MAX_GROUPS].into_iter()).is_ok());
+        let (detail, details) = refusal(check_groups([(false, false); MAX_GROUPS + 1].into_iter()));
+        assert_eq!(
+            detail,
+            "Invalid query parameter filter[or]: must hold at most 5 groups"
+        );
+        assert_eq!(details["errors"][0]["validator"], "max");
+        let (detail, _) = refusal(check_groups([(false, false), (true, false)].into_iter()));
+        assert_eq!(
+            detail,
+            "Invalid query parameter filter[or][1]: must hold at least one filter"
+        );
+        let (detail, _) = refusal(check_groups([(false, true)].into_iter()));
+        assert_eq!(
+            detail,
+            "Invalid query parameter filter[or][0]: holds groups, and a group holds no or of its own"
+        );
+        // A check of a group's member is put at its place.
+        let blank = Text::<String> {
+            contains: Some(String::new()),
+            ..Default::default()
+        };
+        let (detail, details) = refusal(in_group(4, blank.check(&SPEC, "name", &NAME)));
+        assert_eq!(
+            detail,
+            "Invalid query parameter filter[or][4][name]: contains needs text"
+        );
+        assert_eq!(details["parameter"], "filter[or][4][name]");
     }
 }

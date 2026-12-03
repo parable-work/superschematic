@@ -6275,6 +6275,10 @@
             "$ref": "#/$defs/FilterField"
           },
           "type": "array"
+        },
+        "or": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

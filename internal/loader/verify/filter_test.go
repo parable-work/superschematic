@@ -171,3 +171,31 @@ func TestFiltersAreHeldToTheirListAndItem(t *testing.T) {
 		t.Errorf("an unread item:\n got %q\nwant %q", got, want)
 	}
 }
+
+// TestAFilterThatTakesGroupsNamesNoFieldOr: FilterBy's { or: true }
+// (#816) is a flag the loader keeps; its groups travel under or, so a
+// field or a path of that name is refused, and allowed without the flag.
+func TestAFilterThatTakesGroupsNamesNoFieldOr(t *testing.T) {
+	grouped := func(op *ir.FieldDef, _ *ir.TypeDef) { op.Filter.Or = true }
+	schema := filterSchema([]string{"status", "note"}, grouped)
+	if errs := filterFindings(schema, Input{}); len(errs) != 0 {
+		t.Fatalf("a filter that takes groups: errors %q", errs)
+	}
+	if filter := schema.OperationSets[0].Operations[0].Filter; !filter.Or || filter.Fields[0].Kind != ir.FilterKindEnum {
+		t.Errorf("filter = %+v, want its groups kept and its fields filled", filter)
+	}
+
+	named := func(or bool) func(op *ir.FieldDef, item *ir.TypeDef) {
+		return func(op *ir.FieldDef, item *ir.TypeDef) {
+			op.Filter.Or = or
+			item.Fields = append(item.Fields, &ir.FieldDef{Name: "or", TypeRef: ir.TypeRef{Name: "string"}, Required: true})
+		}
+	}
+	want := []string{"Orders.listOrders: filter argument filter names or, which is where its groups travel when FilterBy takes { or: true } (filter[or][0][field]); filter by it under another name, or leave the groups out"}
+	if got := filterFindings(filterSchema([]string{"status", "or"}, named(true)), Input{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("a field or beside groups:\n got %q\nwant %q", got, want)
+	}
+	if got := filterFindings(filterSchema([]string{"status", "or"}, named(false)), Input{}); len(got) != 0 {
+		t.Errorf("a field or without groups: errors %q", got)
+	}
+}

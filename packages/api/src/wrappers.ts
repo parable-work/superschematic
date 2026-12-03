@@ -62,16 +62,26 @@ export type SortBy<Item, Fields extends readonly (keyof Item & string)[]> =
  * the caller may read; `ne` and `notIn` keep the items no related row
  * matches `eq` and `in` on, and `isNull` asks whether any related row
  * holds a value.
+ *
+ * Options, `{ or: true }`, let a request send groups of filters of which
+ * one must hold (#816): `FilterBy<IssueView, ["assigneeId", "createdBy"],
+ * {}, { or: true }>`. The filter then takes `or`, a list of at most five
+ * groups, each a filter of the same fields whose members all hold; one
+ * group must hold, beside every filter outside the list. On the wire a
+ * group's filter is `filter[or][0][assigneeId]=…`, and its filters count
+ * toward the 50 a request may hold. A group holds no `or` of its own.
  */
 export type FilterBy<
   Item,
   Fields extends readonly (keyof Item & string)[],
-  Paths extends { readonly [Name: string]: string } = {}
+  Paths extends { readonly [Name: string]: string } = {},
+  Options extends { readonly or?: boolean } = {}
 > =
   | ({ readonly [Field in Fields[number] | (keyof Paths & string)]?: unknown } & {
       readonly __queryParam: true;
       readonly __filterBy: Fields;
       readonly __filterPaths: Paths;
+      readonly __filterOptions: Options;
     })
   | null;
 

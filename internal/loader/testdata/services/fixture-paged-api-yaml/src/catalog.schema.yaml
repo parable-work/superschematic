@@ -160,7 +160,8 @@ operationSets:
         restPath: tags
       # The parts, in order of their names unless the caller sorts them by
       # quantity, kept to the ones the caller's filters find (D106): a filter
-      # on a field of each kind, beside a page and a sort.
+      # on a field of each kind, beside a page and a sort, which takes groups
+      # of which one must hold (#816).
       - name: listParts
         typeRef: { name: PartView, isArray: true }
         required: true
@@ -182,6 +183,7 @@ operationSets:
             - name: madeAt
             - name: retiredOn
             - name: supplierId
+          or: true
         page: { defaultLimit: 2, maxLimit: 5, defaultSort: name }
         httpMethod: GET
         restPath: parts

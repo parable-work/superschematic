@@ -1406,6 +1406,9 @@ function isWireValue(value: unknown): value is string | number | boolean {
 /** The most values a filter's in or notIn may list, the routes' reader's limit (MAX_FILTER_IN_VALUES). */
 const MAX_FILTER_IN = 100;
 
+/** The most groups a filter's or may list (#816), the routes' reader's limit. */
+const MAX_FILTER_GROUPS = 5;
+
 /** The space the routes' reader trims an in's values of, at either end of one. */
 const OUTER_SPACE = /^[\s\u0085]|[\s\u0085]$/u;
 
@@ -1430,10 +1433,25 @@ function isListOperator(operator: string): boolean {
  * request: an in or a notIn of more than 100 values, a value of one that
  * is blank or holds a comma or a space at either end, which the route
  * would split, drop or trim, and a contains of no text.
+ *
+ * A member or that holds a list is the filter's groups (#816), each
+ * written as a filter under name[or][n]; no field's member is a list. More
+ * than five groups, a group that is no object or holds no member, which
+ * would keep every item and is sent as nothing, and a group's own groups
+ * are refused.
  */
-function filterQuery(query: URLSearchParams, name: string, filter: unknown): string | undefined {
+function filterQuery(query: URLSearchParams, name: string, filter: unknown, groups = true): string | undefined {
   if (!isObject(filter)) return ' is an object with a member per field';
   for (const [field, member] of Object.entries(filter)) {
+    if (groups && field === 'or' && Array.isArray(member)) {
+      if (member.length > MAX_FILTER_GROUPS) return `.or holds more than ${MAX_FILTER_GROUPS} groups`;
+      for (const [place, group] of member.entries()) {
+        if (isObject(group) && Object.keys(group).length === 0) return `.or[${place}] must hold at least one filter`;
+        const wrong = filterQuery(query, `${name}[or][${place}]`, group, false);
+        if (wrong !== undefined) return `.or[${place}]${wrong}`;
+      }
+      continue;
+    }
     if (isWireValue(member)) {
       query.append(`${name}[${field}]`, wireText(member));
       continue;

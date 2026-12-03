@@ -465,6 +465,10 @@ type IssuesListIssuesFilter struct {
 	AssigneeName *filterparse.Text[types.IdentityName]
 	// CommentBody filters by commentBody: eq, ne, in, notIn, contains, isNull.
 	CommentBody *filterparse.Text[string]
+	// Or are the groups the request sent (#816), in the order of their
+	// places, each the members of one with no Or of its own: one group
+	// must hold beside every member above. Empty when it sent none.
+	Or []IssuesListIssuesFilter
 }
 
 // asCommentView is row, a row of Comment, as CommentView shows it: each field the
@@ -1321,6 +1325,87 @@ func tableIssuesListIssues(ctx context.Context, db orm.DatabaseInterface, TeamId
 					where.AllOf = append(where.AllOf, held)
 				}
 			}
+		}
+		if len(filters.Or) > 0 {
+			groups := make([]orm.IssueFilter, 0, len(filters.Or))
+			for _, filters := range filters.Or {
+				where := &orm.IssueFilter{}
+				if filter := filters.Status; filter != nil {
+					where.Status = &orm.StringFilter{Eq: tableText(filter.Eq), Ne: tableText(filter.Ne), In: tableTexts(filter.In), NotIn: tableTexts(filter.NotIn)}
+				}
+				if filter := filters.Priority; filter != nil {
+					where.Priority = &orm.Int64Filter{Eq: filter.Eq, Ne: filter.Ne, In: filter.In, NotIn: filter.NotIn, Gt: filter.Gt, Gte: filter.Gte, Lt: filter.Lt, Lte: filter.Lte}
+				}
+				if filter := filters.Title; filter != nil {
+					where.Title = &orm.StringFilter{Eq: tableText(filter.Eq), Ne: tableText(filter.Ne), In: tableTexts(filter.In), NotIn: tableTexts(filter.NotIn), ILike: tableContains(filter.Contains)}
+				}
+				if filter := filters.Estimate; filter != nil {
+					where.Estimate = &orm.FloatFilter{Eq: filter.Eq, Ne: filter.Ne, In: filter.In, NotIn: filter.NotIn, Gt: filter.Gt, Gte: filter.Gte, Lt: filter.Lt, Lte: filter.Lte, IsNull: filter.IsNull}
+				}
+				if filter := filters.DueOn; filter != nil {
+					where.DueOn = &orm.DateFilter{Eq: tableText(filter.Eq), Ne: tableText(filter.Ne), In: tableTexts(filter.In), NotIn: tableTexts(filter.NotIn), Gt: tableText(filter.Gt), Gte: tableText(filter.Gte), Lt: tableText(filter.Lt), Lte: tableText(filter.Lte), IsNull: filter.IsNull}
+				}
+				if filter := filters.AssigneeId; filter != nil {
+					where.AssigneeID = &orm.UUIDFilter{Eq: filter.Eq, Ne: filter.Ne, In: filter.In, NotIn: filter.NotIn, IsNull: filter.IsNull}
+				}
+				if filter := filters.CreatedAt; filter != nil {
+					where.CreatedAt = &orm.DateTimeFilter{Eq: tableTime(filter.Eq), Ne: tableTime(filter.Ne), In: tableTimes(filter.In), NotIn: tableTimes(filter.NotIn), Gt: tableTime(filter.Gt), Gte: tableTime(filter.Gte), Lt: tableTime(filter.Lt), Lte: tableTime(filter.Lte)}
+				}
+				if filter := filters.CreatedBy; filter != nil {
+					where.CreatedBy = &orm.UUIDFilter{Eq: filter.Eq, Ne: filter.Ne, In: filter.In, NotIn: filter.NotIn}
+				}
+				if filter := filters.TeamKey; filter != nil {
+					if filter.Eq != nil || len(filter.In) > 0 || filter.Contains != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Team: &orm.TeamFilter{Key: &orm.StringFilter{Eq: tableText(filter.Eq), In: tableTexts(filter.In), ILike: tableContains(filter.Contains)}}})
+					}
+					if filter.Ne != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Team: &orm.TeamFilter{Key: &orm.StringFilter{Eq: tableText(filter.Ne)}}}})
+					}
+					if len(filter.NotIn) > 0 {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Team: &orm.TeamFilter{Key: &orm.StringFilter{In: tableTexts(filter.NotIn)}}}})
+					}
+				}
+				if filter := filters.AssigneeName; filter != nil {
+					if filter.Eq != nil || len(filter.In) > 0 || filter.Contains != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Assignee: &orm.MemberFilter{Name: &orm.StringFilter{Eq: tableText(filter.Eq), In: tableTexts(filter.In), ILike: tableContains(filter.Contains)}}})
+					}
+					if filter.Ne != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Assignee: &orm.MemberFilter{Name: &orm.StringFilter{Eq: tableText(filter.Ne)}}}})
+					}
+					if len(filter.NotIn) > 0 {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Assignee: &orm.MemberFilter{Name: &orm.StringFilter{In: tableTexts(filter.NotIn)}}}})
+					}
+					if filter.IsNull != nil {
+						held := orm.IssueFilter{Assignee: &orm.MemberFilter{}}
+						if *filter.IsNull {
+							where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &held})
+						} else {
+							where.AllOf = append(where.AllOf, held)
+						}
+					}
+				}
+				if filter := filters.CommentBody; filter != nil {
+					if filter.Eq != nil || len(filter.In) > 0 || filter.Contains != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Comments: &orm.CommentFilter{Body: &orm.StringFilter{Eq: tableText(filter.Eq), In: tableTexts(filter.In), ILike: tableContains(filter.Contains)}}})
+					}
+					if filter.Ne != nil {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Comments: &orm.CommentFilter{Body: &orm.StringFilter{Eq: tableText(filter.Ne)}}}})
+					}
+					if len(filter.NotIn) > 0 {
+						where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &orm.IssueFilter{Comments: &orm.CommentFilter{Body: &orm.StringFilter{In: tableTexts(filter.NotIn)}}}})
+					}
+					if filter.IsNull != nil {
+						held := orm.IssueFilter{Comments: &orm.CommentFilter{}}
+						if *filter.IsNull {
+							where.AllOf = append(where.AllOf, orm.IssueFilter{Not: &held})
+						} else {
+							where.AllOf = append(where.AllOf, held)
+						}
+					}
+				}
+				groups = append(groups, *where)
+			}
+			where.AllOf = append(where.AllOf, orm.IssueFilter{AnyOf: groups})
 		}
 		sorts := make([]orm.IssueSort, 0, len(page.Sort.All()))
 		for _, term := range page.Sort.All() {

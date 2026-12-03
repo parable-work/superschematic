@@ -783,22 +783,56 @@ with open(filter_vectors_path) as filter_vectors_file:
 assert len(filter_vectors["queries"]) >= 5, filter_vectors["queries"]
 written = set()
 for vector in filter_vectors["queries"]:
+    # A group's filters (#816) are its own filter's, under or at its place.
     typed = {}
+    groups = []
+    operators = {}
     for one in vector["filters"]:
-        member = typed.setdefault(one["field"], {})
-        if one["operator"] == "in":
-            member["in"] = one["values"]
-        elif one["operator"] == "notIn":
-            member["not_in"] = one["values"]
+        into = typed
+        if "group" in one:
+            while len(groups) <= one["group"]:
+                groups.append({})
+            into = groups[one["group"]]
+        member = into.setdefault(one["field"], {})
+        key = {"notIn": "not_in", "isNull": "is_null"}.get(one["operator"], one["operator"])
+        if one["operator"] in ("in", "notIn"):
+            member[key] = one["values"]
         elif one["operator"] == "isNull":
-            member["is_null"] = one["values"] == ["true"]
+            member[key] = one["values"] == ["true"]
         else:
-            member[one["operator"]] = one["values"][0]
+            member[key] = one["values"][0]
+        operators.setdefault(one["field"], {})[key] = None
         written.add(one["operator"])
-    fields = [FilterField(name, name, "str", tuple(member)) for name, member in typed.items()]
-    typed = {name: member["eq"] if list(member) == ["eq"] else member for name, member in typed.items()}
-    pairs = [list(pair) for pair in filter_query_params(typed, "filter", fields).items()]
+    fields = [FilterField(name, name, "str", tuple(keys)) for name, keys in operators.items()]
+    def plain(filter):
+        return {name: member["eq"] if list(member) == ["eq"] else member for name, member in filter.items()}
+    typed = plain(typed)
+    if groups:
+        typed["or"] = [plain(group) for group in groups]
+    pairs = [list(pair) for pair in filter_query_params(typed, "filter", fields, groups=True).items()]
     assert pairs == vector["pairs"], f"{vector['name']}: {pairs}"
+
+# A group (#816) that sends no filter, more groups than a filter may
+# list, and a group's own groups are refused before the request.
+one = [FilterField("name", "name", "str", ("eq",))]
+for typed, path, validator in [
+    ({"or": [{"name": "a"}, {}]}, "filter[or][1]", "minProperties"),
+    ({"or": [{"name": "a"}] * 6}, "filter[or]", "max"),
+    ({"or": [{"name": "a", "or": [{"name": "b"}]}]}, "filter[or][0][or]", "invalid"),
+]:
+    try:
+        filter_query_params(typed, "filter", one, groups=True)
+    except ValidationError as err:
+        assert {key: found[0]["validator"] for key, found in err.errors.items()} == {path: validator}, err.errors
+    else:
+        raise AssertionError(f"expected {typed} to be refused")
+# Without groups, or is no field of the filter.
+try:
+    filter_query_params({"or": [{"name": "a"}]}, "filter", one)
+except ValidationError as err:
+    assert list(err.errors) == ["filter[or]"], err.errors
+else:
+    raise AssertionError("expected or refused by a filter that takes no groups")
 assert written == {"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "contains", "isNull"}, written
 
 # More parameters than a request may hold are refused, as the route's

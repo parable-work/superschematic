@@ -457,6 +457,7 @@ var tableCases = []string{
 	"a list searches by its text",
 	"a list filters by each kind of field",
 	"a list filters by a related row's field, through its path (#811)",
+	"a list's filter takes groups of which one must hold (#816)",
 	"a list's contains matches % and _ as themselves",
 	"a list's filters, search, sort and cursor hold together",
 	"the routes' guards hold: no caller, no permission, a public route",

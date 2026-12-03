@@ -215,7 +215,8 @@ var partsSpec = filterparse.Spec{Fields: []filterparse.FieldSpec{
 	{Name: "nameB", Operators: textOps},
 	{Name: "quantityB", Operators: orderedOps},
 	{Name: "weightB", Operators: orderedOps},
-}}
+	// Each takes groups (#816).
+}, Or: true}
 
 var tags = []string{"blue", "green", "red"}
 
@@ -897,6 +898,56 @@ func TestFindPartsSendsAFilterAloneUnderAnotherName(t *testing.T) {
 	}
 }
 
+// asWhere is a filter of the parts as findParts takes it: the same
+// members, and its groups (#816) each the same, the two filters' Or being
+// lists of their own types.
+func asWhere(filter namespaces.CatalogListPartsFilter) namespaces.CatalogFindPartsFilter {
+	var where namespaces.CatalogFindPartsFilter
+	to, from := reflect.ValueOf(&where).Elem(), reflect.ValueOf(filter)
+	for i := range from.NumField() {
+		if from.Type().Field(i).Name != "Or" {
+			to.Field(i).Set(from.Field(i))
+		}
+	}
+	for _, group := range filter.Or {
+		where.Or = append(where.Or, asWhere(group))
+	}
+	return where
+}
+
+// The groups of a filter (#816) are sent each under filter[or][n], in
+// their order, beside the members outside them, and the route reads them
+// back as its groups.
+func TestListPartsSendsTheFiltersGroups(t *testing.T) {
+	client, pages := serve(t)
+	_, err := client.CatalogNamespace.ListParts(context.Background(), &namespaces.CatalogListPartsQueryParams{
+		Filter: &namespaces.CatalogListPartsFilter{
+			Discontinued: &filterparse.Equals[bool]{Eq: ptr(false)},
+			Or: []namespaces.CatalogListPartsFilter{
+				{Name: &filterparse.Text[string]{Contains: ptr("bolt")}, Quantity: &filterparse.Ordered[int64]{Gte: ptr(int64(2))}},
+				{SupplierId: &filterparse.Equals[types.IdentityUUID]{IsNull: ptr(true)}},
+			},
+		},
+	}, runtime.PageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := url.Values{
+		"filter[discontinued]":          {"false"},
+		"filter[or][0][name][contains]": {"bolt"},
+		"filter[or][0][quantity][gte]":  {"2"},
+		"filter[or][1][supplierId][isNull]": {"true"},
+	}
+	if requests := pages.requests(); len(requests) != 1 || !reflect.DeepEqual(requests[0], want) {
+		t.Fatalf("queries = %v, want %v", requests, want)
+	}
+	read := pages.read()
+	if len(read) != 1 || len(read[0].Of("discontinued")) != 1 || len(read[0].Groups()) != 2 ||
+		len(read[0].Groups()[0].Of("quantity")) != 1 || len(read[0].Groups()[1].Of("supplierId")) != 1 {
+		t.Fatalf("the route read %+v", read)
+	}
+}
+
 func TestTheRouteRefusesAFilterItsFieldDoesNotTake(t *testing.T) {
 	client, _ := serve(t)
 	// Equals holds IsNull for a field that may be null; id may not.
@@ -963,6 +1014,15 @@ func TestAFilterTheRouteWouldNotReadBackIsRefusedBeforeTheRequest(t *testing.T) 
 			"filter[quantity][notIn]", "max", "must hold at most 100 values"},
 		{"a contains of no text", namespaces.CatalogListPartsFilter{Name: &filterparse.Text[string]{Eq: ptr("axle"), Contains: ptr("")}},
 			"filter[name][contains]", "minLength", "needs text"},
+		// Groups (#816).
+		{"more groups than a filter may list", namespaces.CatalogListPartsFilter{Or: slices.Repeat([]namespaces.CatalogListPartsFilter{{Name: &filterparse.Text[string]{Eq: ptr("axle")}}}, 6)},
+			"filter[or]", "max", "must hold at most 5 groups"},
+		{"a group of no filter", namespaces.CatalogListPartsFilter{Or: []namespaces.CatalogListPartsFilter{{Name: &filterparse.Text[string]{Eq: ptr("axle")}}, {}}},
+			"filter[or][1]", "minProperties", "must hold at least one filter"},
+		{"a group of groups", namespaces.CatalogListPartsFilter{Or: []namespaces.CatalogListPartsFilter{{Name: &filterparse.Text[string]{Eq: ptr("axle")}, Or: []namespaces.CatalogListPartsFilter{{Kind: &filterparse.Equals[types.PartKind]{Eq: ptr(types.PartKind_Bolt)}}}}}},
+			"filter[or][0][or]", "max", "must hold no groups of its own"},
+		{"a group's in of more values than it may list", namespaces.CatalogListPartsFilter{Or: []namespaces.CatalogListPartsFilter{{Quantity: &filterparse.Ordered[int64]{In: many(101)}}}},
+			"filter[or][0][quantity][in]", "max", "must hold at most 100 values"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			query := &namespaces.CatalogListPartsQueryParams{Filter: &test.filter}
@@ -982,7 +1042,7 @@ func TestAFilterTheRouteWouldNotReadBackIsRefusedBeforeTheRequest(t *testing.T) 
 			if path, _, _ := refusal(t, failures[0]); path != test.path {
 				t.Errorf("the iterator refused at %s, want %s", path, test.path)
 			}
-			where := namespaces.CatalogFindPartsFilter(test.filter)
+			where := asWhere(test.filter)
 			_, err = client.CatalogNamespace.FindParts(ctx, &namespaces.CatalogFindPartsQueryParams{Where: &where})
 			if path, _, _ := refusal(t, err); path != test.path {
 				t.Errorf("findParts refused at %s, want %s", path, test.path)
@@ -1142,6 +1202,7 @@ func TestTheFilterWriterSendsTheParityQueries(t *testing.T) {
 			Filters []struct {
 				Field, Operator string
 				Values          []string
+				Group           *int
 			}
 			Pairs [][2]string
 		}
@@ -1152,12 +1213,21 @@ func TestTheFilterWriterSendsTheParityQueries(t *testing.T) {
 	for _, vector := range file.Queries {
 		t.Run(vector.Name, func(t *testing.T) {
 			// The vector's filters as a tool call's filter: a member per
-			// field, holding each of its operators.
+			// field, holding each of its operators, and a group's (#816)
+			// under or at its place.
 			members := map[string]map[string]any{}
+			var groups []map[string]map[string]any
 			for _, filter := range vector.Filters {
 				field, ok := parityFields[filter.Field]
 				if !ok {
 					t.Fatalf("no field of the parts stands in for %s", filter.Field)
+				}
+				members := members
+				if filter.Group != nil {
+					for len(groups) <= *filter.Group {
+						groups = append(groups, map[string]map[string]any{})
+					}
+					members = groups[*filter.Group]
 				}
 				value := func(text string) any {
 					if field != "quantity" {
@@ -1187,7 +1257,14 @@ func TestTheFilterWriterSendsTheParityQueries(t *testing.T) {
 					members[field][filter.Operator] = value(filter.Values[0])
 				}
 			}
-			encoded, err := json.Marshal(map[string]any{"filter": members})
+			filter := map[string]any{}
+			for field, operators := range members {
+				filter[field] = operators
+			}
+			if len(groups) > 0 {
+				filter["or"] = groups
+			}
+			encoded, err := json.Marshal(map[string]any{"filter": filter})
 			if err != nil {
 				t.Fatal(err)
 			}

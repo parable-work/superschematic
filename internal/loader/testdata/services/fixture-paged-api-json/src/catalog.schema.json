@@ -314,7 +314,7 @@
         },
         {
           "name": "listParts",
-          "comment": "The parts, in order of their names unless the caller sorts them by\nquantity, kept to the ones the caller's filters find (D106): a filter\non a field of each kind, beside a page and a sort.",
+          "comment": "The parts, in order of their names unless the caller sorts them by\nquantity, kept to the ones the caller's filters find (D106): a filter\non a field of each kind, beside a page and a sort, which takes groups\nof which one must hold (#816).",
           "typeRef": {
             "name": "PartView",
             "isArray": true
@@ -366,7 +366,8 @@
               {
                 "name": "supplierId"
               }
-            ]
+            ],
+            "or": true
           },
           "page": {
             "defaultLimit": 2,

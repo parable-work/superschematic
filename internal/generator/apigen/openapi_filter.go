@@ -67,17 +67,47 @@ func filterOpenAPIParameter(filter *FilterInfo, scalarExamples, scalarDescriptio
 				ir.FilterParam, field.Name, strings.Join(field.Operators, ", "), field.Described()),
 		}
 	}
+	description := FilterDescription(filter) + " " + FilterWireDescription()
+	properties := fields
+	if filter.Or {
+		// The groups (#816): a list of the filter's object, each group's
+		// members its fields alone, at least one.
+		properties = make(map[string]interface{}, len(fields)+1)
+		for name, field := range fields {
+			properties[name] = field
+		}
+		properties[ir.FilterOr] = map[string]interface{}{
+			"type":     "array",
+			"minItems": 1,
+			"maxItems": ir.FilterMaxGroups,
+			"items": map[string]interface{}{
+				"type":                 "object",
+				"additionalProperties": false,
+				"minProperties":        1,
+				"properties":           fields,
+			},
+			"description": FilterOrDescription() + " " + FilterOrWireDescription(),
+		}
+		description += " " + FilterOrWireDescription()
+	}
 	return map[string]interface{}{
 		"name":        ir.FilterParam,
 		"in":          "query",
 		"required":    false,
 		"style":       "deepObject",
 		"explode":     true,
-		"description": FilterDescription(filter) + " " + FilterWireDescription(),
+		"description": description,
 		"schema": map[string]interface{}{
 			"type":                 "object",
 			"additionalProperties": false,
-			"properties":           fields,
+			"properties":           properties,
 		},
 	}
+}
+
+// FilterOrWireDescription says how a filter's groups (#816) are written in
+// a query string.
+func FilterOrWireDescription() string {
+	return fmt.Sprintf("In the query string a group's filter is `%[1]s[%[2]s][n][field]=value` or `%[1]s[%[2]s][n][field][operator]=value`, n its place from 0 to %[3]d.",
+		ir.FilterParam, ir.FilterOr, ir.FilterMaxGroups-1)
 }

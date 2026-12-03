@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,13 +65,22 @@ func TestFilterToolParameter(t *testing.T) {
 
 	filter := parts.Properties["filter"]
 	wantDescription := "The rows the list keeps: each member is a field (id, name, kind, quantity, weight, price, discontinued, madeAt, retiredOn, supplierId) " +
-		"holding a value, for equality, or an object of operators, and all of them hold at once."
+		"holding a value, for equality, or an object of operators, and all of them hold at once. " + apigen.FilterOrDescription()
 	if filter.Type != "object" || filter.Description != wantDescription || filter.Nullable ||
 		!strings.HasPrefix(encode(t, filter), `{"additionalProperties":false,"type":"object","description":`) {
 		t.Errorf("filter = %s", encode(t, filter))
 	}
+	// The fixture's filter takes groups (#816): or is a list of 1 to 5
+	// closed objects of the same members.
+	fields := maps.Clone(filter.Properties)
+	or := fields["or"]
+	delete(fields, "or")
+	if or.Type != "array" || or.Description != apigen.FilterOrDescription() || or.Items == nil || *or.MinItems != 1 || *or.MaxItems != 5 ||
+		or.Items.Type != "object" || !strings.HasPrefix(encode(t, *or.Items), `{"additionalProperties":false,"type":"object"`) || !reflect.DeepEqual(or.Items.Properties, fields) {
+		t.Errorf("or = %s", encode(t, or))
+	}
 	operators := map[string]string{}
-	for name, field := range filter.Properties {
+	for name, field := range fields {
 		if field.Type != "" || len(field.OneOf) != 2 || field.OneOf[1].Type != "object" || strings.Contains(encode(t, field), `"type":""`) {
 			t.Errorf("%s is not a value or an object of operators: %s", name, encode(t, field))
 			continue

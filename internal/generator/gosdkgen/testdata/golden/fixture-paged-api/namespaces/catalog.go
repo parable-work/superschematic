@@ -18,7 +18,7 @@ import (
 // Endpoints:
 // - GetItem: One item.
 // - ListItems: The items, two to a page unless the caller asks for up to five, by their ids or their stock, in order of their names unless the caller sorts them by name or sku, either way.
-// - ListParts: The parts, in order of their names unless the caller sorts them by quantity, kept to the ones the caller's filters find (D106): a filter on a field of each kind, beside a page and a sort.
+// - ListParts: The parts, in order of their names unless the caller sorts them by quantity, kept to the ones the caller's filters find (D106): a filter on a field of each kind, beside a page and a sort, which takes groups of which one must hold (#816).
 // - ListTags: The tags items carry: a page of a primitive, with the default limits.
 // - PlaceBasket: Place a basket.
 type CatalogNamespace struct {
@@ -214,6 +214,11 @@ type CatalogListPartsFilter struct {
 	MadeAt       *filterparse.Ordered[types.TemporalDateTime] `json:"madeAt,omitempty"`
 	RetiredOn    *filterparse.Ordered[types.TemporalDate]     `json:"retiredOn,omitempty"`
 	SupplierId   *filterparse.Equals[types.IdentityUUID]      `json:"supplierId,omitempty"`
+	// Or are groups of which one must hold (#816), beside every member
+	// above: at most 5, each the members of one, every one holding, at
+	// least one and no Or of its own. The method sends a group's as
+	// filter[or][n][field]=value and filter[or][n][field][op]=value.
+	Or []CatalogListPartsFilter `json:"or,omitempty"`
 }
 
 // Filters are the filters the members set, field by field, which
@@ -233,6 +238,14 @@ func (f *CatalogListPartsFilter) Filters() []filterparse.Filter {
 	filters = append(filters, f.MadeAt.Filters("madeAt")...)
 	filters = append(filters, f.RetiredOn.Filters("retiredOn")...)
 	filters = append(filters, f.SupplierId.Filters("supplierId")...)
+	for place, group := range f.Or {
+		nested := len(group.Or) > 0
+		group.Or = nil
+		filters = append(filters, filterparse.InGroup(place, group.Filters())...)
+		if nested {
+			filters = append(filters, filterparse.GroupInGroup(place))
+		}
+	}
 	return filters
 }
 
@@ -269,6 +282,8 @@ func (f *CatalogListPartsFilter) UnmarshalJSON(data []byte) error {
 			filter.RetiredOn, err = filterMember(member, func(m *filterparse.Ordered[types.TemporalDate]) any { return &m.Eq })
 		case "supplierId":
 			filter.SupplierId, err = filterMember(member, func(m *filterparse.Equals[types.IdentityUUID]) any { return &m.Eq })
+		case "or":
+			err = json.Unmarshal(member, &filter.Or)
 		default:
 			err = fmt.Errorf("the filter has no such field")
 		}
@@ -334,7 +349,7 @@ type CatalogListPartsQueryParams struct {
 	Filter *CatalogListPartsFilter `json:"filter,omitempty"`
 }
 
-// ListParts The parts, in order of their names unless the caller sorts them by quantity, kept to the ones the caller's filters find (D106): a filter on a field of each kind, beside a page and a sort.
+// ListParts The parts, in order of their names unless the caller sorts them by quantity, kept to the ones the caller's filters find (D106): a filter on a field of each kind, beside a page and a sort, which takes groups of which one must hold (#816).
 //
 // It returns one page of the list (D60): page.Cursor is the Next of the
 // page before, "" for the first page, and page.Limit the most items the

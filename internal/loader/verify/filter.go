@@ -30,6 +30,9 @@ import (
 //     that holds one value a filter can compare (filterPathField). Its
 //     kind and its type are that field's, and it takes isNull when a row
 //     may reach no value through it.
+//   - a filter that takes groups (#816), FilterBy's fourth argument,
+//     names no field or (ir.FilterOr), the member its groups travel
+//     under. A group's members are the filter's fields, paths among them.
 //
 // Each field's Kind, Operators and TypeRef are then the item's field's
 // (ir.FilterOperators); a data form that writes another kind, other
@@ -107,6 +110,10 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 			continue
 		}
 		seen[field.Name] = true
+		if filter.Or && field.Name == ir.FilterOr {
+			r.errorf("", "%s: filter argument %s names %s, which is where its groups travel when FilterBy takes { or: true } (filter[or][0][field]); filter by it under another name, or leave the groups out", owner, name, field.Name)
+			continue
+		}
 		if field.Path != "" {
 			kind, operators, ref, problem := filterPathField(schema, in, paths, item, field)
 			if problem != "" {

@@ -434,9 +434,10 @@ func AddShelfItemsOperation(schema *ir.Schema) error {
 // AddFindPartsOperation adds Catalog.findParts to the loaded
 // fixture-paged-api schema: a GET of every part (parts/all) that does not
 // page and takes one argument, the filter of Catalog.listParts (D106)
-// under the name where. Its SDK methods take a filter and nothing else in
-// their query, which the fixture's own filtered operation does not, and
-// send it as filter[field], whatever the argument is called.
+// under the name where, its groups (#816) among it. Its SDK methods take a
+// filter and nothing else in their query, which the fixture's own filtered
+// operation does not, and send it as filter[field], whatever the argument
+// is called.
 func AddFindPartsOperation(schema *ir.Schema) error {
 	for _, set := range schema.OperationSets {
 		if set.Name != "Catalog" {
@@ -453,7 +454,7 @@ func AddFindPartsOperation(schema *ir.Schema) error {
 				Required:   true,
 				HTTPMethod: "GET",
 				RestPath:   "parts/all",
-				Filter:     &ir.OperationFilter{Argument: "where", Fields: op.Filter.Fields},
+				Filter:     &ir.OperationFilter{Argument: "where", Fields: op.Filter.Fields, Or: op.Filter.Or},
 			})
 			return nil
 		}
@@ -469,7 +470,8 @@ func AddFindPartsOperation(schema *ir.Schema) error {
 // are. Its fields take 58 operators between them, more than the 50
 // filters a request may hold, which the fixture's own filter cannot
 // reach, so an SDK is seen refusing a filter of too many; and nameB is a
-// second field of plain text, which the fixture's filter has one of.
+// second field of plain text, which the fixture's filter has one of. It
+// takes groups as listParts's does (#816).
 func AddAuditPartsOperation(schema *ir.Schema) error {
 	for _, set := range schema.OperationSets {
 		if set.Name != "Catalog" {
@@ -494,7 +496,7 @@ func AddAuditPartsOperation(schema *ir.Schema) error {
 				Required:   true,
 				HTTPMethod: "GET",
 				RestPath:   "parts/audit",
-				Filter:     &ir.OperationFilter{Argument: "filter", Fields: fields},
+				Filter:     &ir.OperationFilter{Argument: "filter", Fields: fields, Or: op.Filter.Or},
 			})
 			return nil
 		}

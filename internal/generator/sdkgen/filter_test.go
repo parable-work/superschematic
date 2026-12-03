@@ -126,21 +126,25 @@ func TestFilteredToolsTakeTheFilter(t *testing.T) {
 		tool, param, filterType string
 		query                   []string
 		invocation, sentence    string
+		groups                  bool
 	}{
 		{
 			tool: "catalog.listParts", param: "filter", filterType: "CatalogListPartsFilter",
 			query: []string{"sort", "filter", "cursor", "limit"},
 			invocation: "{ sort: (params as CatalogListPartsParams).sort, filter: (params as CatalogListPartsParams).filter, " +
 				"cursor: (params as CatalogListPartsParams).cursor, limit: (params as CatalogListPartsParams).limit }",
+			// Its filter takes groups (#816).
 			sentence: toolsutil.SortedPageSentence("sort") + " Filters: `filter` keeps the items its members match, a member per field (" + fields +
-				"), each a value or an object of operators; pass the same `filter` with each `cursor`.",
+				"), each a value or an object of operators, and `or`, a list of such objects of which one must match; pass the same `filter` with each `cursor`.",
+			groups: true,
 		},
 		{
 			tool: "catalog.findParts", param: "where", filterType: "CatalogFindPartsFilter",
 			query:      []string{"where"},
 			invocation: "{ where: (params as CatalogFindPartsParams).where }",
 			sentence: "Every part the caller's filters find. Filters: `where` keeps the items its members match, a member per field (" + fields +
-				"), each a value or an object of operators.",
+				"), each a value or an object of operators, and `or`, a list of such objects of which one must match.",
+			groups: true,
 		},
 	} {
 		t.Run(test.tool, func(t *testing.T) {
@@ -155,8 +159,15 @@ func TestFilteredToolsTakeTheFilter(t *testing.T) {
 				t.Errorf("description = %q", tool.Description)
 			}
 			property, ok := tool.Parameters.Properties[test.param]
-			if !ok || property.Type != "object" || len(property.Properties) != len(tool.Filter.Fields) {
+			members := len(tool.Filter.Fields)
+			if test.groups {
+				members++
+			}
+			if !ok || property.Type != "object" || len(property.Properties) != members {
 				t.Fatalf("parameters hold the filter as %+v", property)
+			}
+			if or, grouped := property.Properties["or"]; grouped != test.groups || (grouped && (or.Type != "array" || or.Items == nil || len(or.Items.Properties) != len(tool.Filter.Fields))) {
+				t.Errorf("the filter's groups are %+v", or)
 			}
 			for _, required := range tool.Parameters.Required {
 				if required == test.param {

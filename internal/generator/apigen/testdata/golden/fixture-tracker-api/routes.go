@@ -322,8 +322,10 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		// A team's issues, newest first unless the caller sorts them, searched
 		// by their text and filtered by their fields and by their related rows'
 		// (#811): their team's key, their assignee's name and their comments'
-		// bodies. An issue with no due date or no estimate comes last in a sort
-		// by either, in either direction.
+		// bodies, and by groups of those of which one must hold (#816), as a
+		// saved view's "assigned to me or filed by me" does. An issue with no
+		// due date or no estimate comes last in a sort by either, in either
+		// direction.
 		{
 			Method:  "GET",
 			Path:    "/teams/{teamId}/issues",
@@ -1473,8 +1475,10 @@ func createTeamsSummarizeTeamHandler(impl TeamsImplementation) gohttp.HandlerFun
 // A team's issues, newest first unless the caller sorts them, searched
 // by their text and filtered by their fields and by their related rows'
 // (#811): their team's key, their assignee's name and their comments'
-// bodies. An issue with no due date or no estimate comes last in a sort
-// by either, in either direction.
+// bodies, and by groups of those of which one must hold (#816), as a
+// saved view's "assigned to me or filed by me" does. An issue with no
+// due date or no estimate comes last in a sort by either, in either
+// direction.
 //
 // It serves the list of Issue, a table of fixture-tracker-db, from its
 // repository in one transaction (D106): no implementation method serves
@@ -1522,23 +1526,31 @@ func createIssuesListIssuesHandler(db orm.DatabaseInterface) gohttp.HandlerFunc 
 		// whose refusal is the 400 every server answers at filter[field].
 		// Each value is then decoded as an item of a query list of its
 		// field's type.
-		filterRequest, ok := filterparse.Read(w, r, filterparse.Spec{Fields: []filterparse.FieldSpec{{Name: "status", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "priority", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "title", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "estimate", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "dueOn", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "assigneeId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}, {Name: "createdAt", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "createdBy", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "teamKey", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "assigneeName", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains", "isNull"}}, {Name: "commentBody", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains", "isNull"}}}})
+		filterRequest, ok := filterparse.Read(w, r, filterparse.Spec{Fields: []filterparse.FieldSpec{{Name: "status", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "priority", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "title", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "estimate", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "dueOn", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte", "isNull"}}, {Name: "assigneeId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}, {Name: "createdAt", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "gt", "gte", "lt", "lte"}}, {Name: "createdBy", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "teamKey", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, {Name: "assigneeName", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains", "isNull"}}, {Name: "commentBody", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains", "isNull"}}}, Or: true})
 		if !ok {
 			return
 		}
 		filterErrors := types.NewValidationErrors()
-		filters := IssuesListIssuesFilter{
-			Status:       filterparse.DecodeEquals[types.IssueStatus](filterErrors, filterRequest, "status", filterStatusArg),
-			Priority:     filterparse.DecodeOrdered[int64](filterErrors, filterRequest, "priority", filterPriorityArg),
-			Title:        filterparse.DecodeText[string](filterErrors, filterRequest, "title", filterTitleArg),
-			Estimate:     filterparse.DecodeOrdered[float64](filterErrors, filterRequest, "estimate", filterEstimateArg),
-			DueOn:        filterparse.DecodeOrdered[types.TemporalDate](filterErrors, filterRequest, "dueOn", filterDueOnArg),
-			AssigneeId:   filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "assigneeId", filterAssigneeIdArg),
-			CreatedAt:    filterparse.DecodeOrdered[types.TemporalDateTime](filterErrors, filterRequest, "createdAt", filterCreatedAtArg),
-			CreatedBy:    filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "createdBy", filterCreatedByArg),
-			TeamKey:      filterparse.DecodeText[types.IdentitySlug](filterErrors, filterRequest, "teamKey", filterTeamKeyArg),
-			AssigneeName: filterparse.DecodeText[types.IdentityName](filterErrors, filterRequest, "assigneeName", filterAssigneeNameArg),
-			CommentBody:  filterparse.DecodeText[string](filterErrors, filterRequest, "commentBody", filterCommentBodyArg),
+		// The filters outside the groups, then each group's (#816), a
+		// value's error recorded at filter[or][n][field].
+		decodeFilters := func(filterRequest filterparse.Request) IssuesListIssuesFilter {
+			return IssuesListIssuesFilter{
+				Status:       filterparse.DecodeEquals[types.IssueStatus](filterErrors, filterRequest, "status", filterStatusArg),
+				Priority:     filterparse.DecodeOrdered[int64](filterErrors, filterRequest, "priority", filterPriorityArg),
+				Title:        filterparse.DecodeText[string](filterErrors, filterRequest, "title", filterTitleArg),
+				Estimate:     filterparse.DecodeOrdered[float64](filterErrors, filterRequest, "estimate", filterEstimateArg),
+				DueOn:        filterparse.DecodeOrdered[types.TemporalDate](filterErrors, filterRequest, "dueOn", filterDueOnArg),
+				AssigneeId:   filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "assigneeId", filterAssigneeIdArg),
+				CreatedAt:    filterparse.DecodeOrdered[types.TemporalDateTime](filterErrors, filterRequest, "createdAt", filterCreatedAtArg),
+				CreatedBy:    filterparse.DecodeEquals[types.IdentityUUID](filterErrors, filterRequest, "createdBy", filterCreatedByArg),
+				TeamKey:      filterparse.DecodeText[types.IdentitySlug](filterErrors, filterRequest, "teamKey", filterTeamKeyArg),
+				AssigneeName: filterparse.DecodeText[types.IdentityName](filterErrors, filterRequest, "assigneeName", filterAssigneeNameArg),
+				CommentBody:  filterparse.DecodeText[string](filterErrors, filterRequest, "commentBody", filterCommentBodyArg),
+			}
+		}
+		filters := decodeFilters(filterRequest)
+		for _, group := range filterRequest.Groups() {
+			filters.Or = append(filters.Or, decodeFilters(group))
 		}
 		if filterErrors.HasErrors() {
 			RespondValidationErrors(w, r, filterErrors)

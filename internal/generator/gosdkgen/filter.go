@@ -118,6 +118,9 @@ func (namespaceTemplateData) FilterMaxInValues() int { return ir.FilterMaxInValu
 
 func (namespaceTemplateData) FilterMaxFilters() int { return ir.FilterMaxFilters }
 
+// FilterMaxGroups is the most groups a filter's Or may list (#816).
+func (namespaceTemplateData) FilterMaxGroups() int { return ir.FilterMaxGroups }
+
 // FilterMaxInValues and FilterMaxFilters are the same limits, for the
 // README.
 func (*SDKOutput) FilterMaxInValues() int { return ir.FilterMaxInValues }

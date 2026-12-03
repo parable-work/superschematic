@@ -79,7 +79,7 @@
       "path": "/api/parts",
       "handle": "",
       "title": "",
-      "description": "The parts, in order of their names unless the caller sorts them by\nquantity, kept to the ones the caller's filters find (D106): a filter\non a field of each kind, beside a page and a sort. Pages: pass the result's `next` back as `cursor`, with the same `sort`, for the next page; `next` is null after the last. Filters: `filter` keeps the items its members match, a member per field (id, name, kind, quantity, weight, price, discontinued, madeAt, retiredOn, supplierId), each a value or an object of operators; pass the same `filter` with each `cursor`.",
+      "description": "The parts, in order of their names unless the caller sorts them by\nquantity, kept to the ones the caller's filters find (D106): a filter\non a field of each kind, beside a page and a sort, which takes groups\nof which one must hold (#816). Pages: pass the result's `next` back as `cursor`, with the same `sort`, for the next page; `next` is null after the last. Filters: `filter` keeps the items its members match, a member per field (id, name, kind, quantity, weight, price, discontinued, madeAt, retiredOn, supplierId), each a value or an object of operators, and `or`, a list of such objects of which one must match; pass the same `filter` with each `cursor`.",
       "icon": null,
       "hidden": true,
       "hiddenReason": "",
@@ -91,7 +91,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:21c9ec7440afa99503b471380ebbb131043a47df0123ae3efda65f56315b6567",
+      "inputSchemaDigest": "sha256:fefa9b7c7cb0c62171eacbdd88f85ea2611e70f37ef656149b7a97eacc61e9ba",
       "bindingStatus": "ready"
     },
     {

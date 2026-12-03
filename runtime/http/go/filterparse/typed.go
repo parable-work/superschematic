@@ -63,12 +63,14 @@ type decoded[T any] struct {
 
 // decodeField reads the request's filters of one field: each value as an
 // item of a query list of T (bodyargs.QueryItem), its error recorded at
-// arg's name, filter[field]; contains is its text, and isNull the boolean
-// Parse held it to.
+// arg's name, filter[field], or for a group's (Request.Groups, #816) at
+// filter[or][n][field]; contains is its text, and isNull the boolean Parse
+// held it to.
 func decodeField[T any](errs validate.ValidationErrors, request Request, field string, arg *bodyargs.Arg) decoded[T] {
 	var out decoded[T]
+	name := arg.Name()
 	value := func(text string) *T {
-		v := bodyargs.QueryItem[T](errs, arg, arg.Name(), text)
+		v := bodyargs.QueryItem[T](errs, arg, name, text)
 		return &v
 	}
 	list := func(texts []string) []T {
@@ -81,6 +83,11 @@ func decodeField[T any](errs validate.ValidationErrors, request Request, field s
 	for _, filter := range request.Of(field) {
 		if len(filter.Values) == 0 {
 			continue
+		}
+		// A group's value's error is at its group's place (#816).
+		name = atIn(filter.place, field)
+		if filter.place == nil {
+			name = arg.Name()
 		}
 		out.any = true
 		first := filter.Values[0]

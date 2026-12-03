@@ -367,6 +367,20 @@ fn a_filter_reaches_the_route_as_the_bracket_form() {
     let raw = sent.uri().query().expect("a query");
     assert!(raw.contains("filter%5Bname%5D=Hex+bolt"), "{raw}");
 
+    // A filter's groups (#816) go each under filter[or][n].
+    let sent = filtered(json!({
+        "where": {"name": "x", "or": [{"quantity": 1}, {"name": {"ne": "y"}}]},
+    }))
+    .expect("a request");
+    assert_eq!(
+        sorted(query(&sent)),
+        pairs(&[
+            ("filter[name]", "x"),
+            ("filter[or][0][quantity]", "1"),
+            ("filter[or][1][name][ne]", "y"),
+        ])
+    );
+
     let sent = filtered(json!({
         "where": {"name": {"contains": "a&b=c d", "eq": "x, y "}, "quantity": {"eq": 7}},
     }))
@@ -500,6 +514,27 @@ fn a_filter_with_no_bracket_form_is_a_refusal_that_names_the_member() {
         (
             json!({"quantity": {"notIn": hundred_and_one}}),
             "list_parts: where.quantity.notIn holds more than 100 values",
+        ),
+        // Groups (#816).
+        (
+            json!({"or": [{}, {"name": "x"}]}),
+            "list_parts: where.or[0] must hold at least one filter",
+        ),
+        (
+            json!({"or": [{"name": "x"}, {"name": {"in": ["a,b"]}}]}),
+            "list_parts: where.or[1].name.in[0] must not be blank or hold a comma or a space at either end",
+        ),
+        (
+            json!({"or": [{"or": [{"name": "x"}]}]}),
+            "list_parts: where.or[0].or is a value, for equality, or an object of operators",
+        ),
+        (
+            json!({"or": [1]}),
+            "list_parts: where.or[0] is an object with a member per field",
+        ),
+        (
+            json!({"or": [{"a": 1}, {"a": 1}, {"a": 1}, {"a": 1}, {"a": 1}, {"a": 1}]}),
+            "list_parts: where.or holds more than 5 groups",
         ),
     ] {
         assert_eq!(detail_of(filtered(json!({"where": filter}))), detail, "{filter}");

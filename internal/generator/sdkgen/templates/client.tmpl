@@ -142,6 +142,9 @@ const filterListOperators = ['in', 'notIn'];
 const filterMaxInValues = {{.FilterMaxInValues}};
 const filterMaxFilters = {{.FilterMaxFilters}};
 
+/** The most groups a filter's or may list (#816). */
+const filterMaxGroups = {{.FilterMaxGroups}};
+
 /** A filter's value as the query carries it: its text, a Date as ISO 8601. */
 function filterText(value: unknown): string {
   return value instanceof Date ? value.toISOString() : String(value);
@@ -164,6 +167,12 @@ function filterText(value: unknown): string {
  * space, which the comma-separated value cannot carry as it is, at
  * filter[field][in][i] or filter[field][notIn][i]; a contains of no
  * text, at filter[field][contains]; and more than {{.FilterMaxFilters}} filters, at filter.
+ *
+ * A member or that holds a list is the filter's groups (#816), each
+ * written as a filter under filter[or][n], at filter[or][n][field] and
+ * filter[or][n][field][op]; no field's member is a list. More than {{.FilterMaxGroups}}
+ * groups are refused at filter[or], and a group that sends no filter,
+ * which would keep every row and is sent as nothing, at filter[or][n].
  */
 export function filterParams(filter: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -174,12 +183,56 @@ export function filterParams(filter: unknown): Record<string, string> {
   const refuse = (path: string, validator: string, reason: string): void => {
     errors[path] = [{ validator, message: `${path} ${reason}.` }];
   };
+  writeFilter(out, refuse, 'filter', filter, true);
+  if (Object.keys(out).length > filterMaxFilters) {
+    refuse('filter', 'max', `must hold at most ${filterMaxFilters} filters`);
+  }
+  if (Object.keys(errors).length > 0) {
+    throw new ValidationError(errors);
+  }
+  return out;
+}
+
+/**
+ * Writes one filter's members into out under prefix, filter or a group's
+ * filter[or][n], refusing what the reader would not read back; groups is
+ * false for a group's own, which holds no groups.
+ */
+function writeFilter(
+  out: Record<string, string>,
+  refuse: (path: string, validator: string, reason: string) => void,
+  prefix: string,
+  filter: object,
+  groups: boolean
+): void {
   for (const [field, member] of Object.entries(filter)) {
     if (member === undefined || member === null) {
       continue;
     }
+    if (groups && field === 'or' && Array.isArray(member)) {
+      if (member.length > filterMaxGroups) {
+        refuse(`${prefix}[or]`, 'max', `must hold at most ${filterMaxGroups} groups`);
+        continue;
+      }
+      member.forEach((group: unknown, place: number) => {
+        const at = `${prefix}[or][${place}]`;
+        const before = Object.keys(out).length;
+        let refused = false;
+        if (typeof group === 'object' && group !== null) {
+          const refuseIn = (path: string, validator: string, reason: string): void => {
+            refused = true;
+            refuse(path, validator, reason);
+          };
+          writeFilter(out, refuseIn, at, group, false);
+        }
+        if (!refused && Object.keys(out).length === before) {
+          refuse(at, 'minProperties', 'must hold at least one filter');
+        }
+      });
+      continue;
+    }
     if (typeof member !== 'object' || member instanceof Date) {
-      out[`filter[${field}]`] = filterText(member);
+      out[`${prefix}[${field}]`] = filterText(member);
       continue;
     }
     const operators = [
@@ -191,7 +244,7 @@ export function filterParams(filter: unknown): Record<string, string> {
       if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
         continue;
       }
-      const name = op === 'eq' ? `filter[${field}]` : `filter[${field}][${op}]`;
+      const name = op === 'eq' ? `${prefix}[${field}]` : `${prefix}[${field}][${op}]`;
       if (filterListOperators.includes(op) && Array.isArray(value)) {
         if (value.length > filterMaxInValues) {
           refuse(name, 'listMax', `must contain at most ${filterMaxInValues} items`);
@@ -213,13 +266,6 @@ export function filterParams(filter: unknown): Record<string, string> {
       }
     }
   }
-  if (Object.keys(out).length > filterMaxFilters) {
-    refuse('filter', 'max', `must hold at most ${filterMaxFilters} filters`);
-  }
-  if (Object.keys(errors).length > 0) {
-    throw new ValidationError(errors);
-  }
-  return out;
 }
 
 /**

@@ -122,12 +122,34 @@ class {{.FilesTypeName}}(TypedDict, total=False):
 {{- end}}
 
 
+{{- if .Filter.Or}}
+class {{.FilterTypeName}}Group(TypedDict, total=False):
+    """A group of {{.FilterTypeName}} (#816): a member per field a caller may
+    filter by, a value, for equality, or the field's operators, all of
+    them holding, and at least one."""
+{{range .FilterFields}}
+    {{.PyName}}: {{.PyType}} | {{.OperatorsTypeName}}
+{{- end}}
+
+
+# The groups of {{.FilterTypeName}} (#816), a member named or, which a
+# class cannot name.
+{{.FilterTypeName}}Or = TypedDict("{{.FilterTypeName}}Or", {"or": "list[{{.FilterTypeName}}Group]"}, total=False)
+
+
+class {{.FilterTypeName}}({{.FilterTypeName}}Group, {{.FilterTypeName}}Or, total=False):
+    """The filter of {{.MethodName}} (D106): a member per field a caller may
+    filter by, a value, for equality, or the field's operators, and all of
+    them hold at once; and or, at most {{$.FilterMaxGroups}} groups of the same members, of
+    which one must hold (#816)."""
+{{- else}}
 class {{.FilterTypeName}}(TypedDict, total=False):
     """The filter of {{.MethodName}} (D106): a member per field a caller may
     filter by, a value, for equality, or the field's operators, and all of
     them hold at once."""
 {{range .FilterFields}}
     {{.PyName}}: {{.PyType}} | {{.OperatorsTypeName}}
+{{- end}}
 {{- end}}
 
 
@@ -837,7 +859,7 @@ class {{.ClassName}}:
             # The filter is written in the bracket form (D106):
             # filter[field]=value, or filter[field][op]=value.
             query_params.update(
-                filter_query_params({{.PyName}}, "{{.PyName}}", {{.FilterFieldsName}}, self._validate_scalar_argument),
+                filter_query_params({{.PyName}}, "{{.PyName}}", {{.FilterFieldsName}}, self._validate_scalar_argument{{if .FilterGroups}}, groups=True{{end}}),
             )
 {{- else if .IsSort}}
         if {{.PyName}} is not None:
@@ -1159,7 +1181,7 @@ class {{.ClassName}}:
 {{- if .FilterFieldsName}}
         if {{.PyName}} is not None:
             query_params.update(
-                filter_query_params({{.PyName}}, "{{.PyName}}", {{.FilterFieldsName}}, self._validate_scalar_argument),
+                filter_query_params({{.PyName}}, "{{.PyName}}", {{.FilterFieldsName}}, self._validate_scalar_argument{{if .FilterGroups}}, groups=True{{end}}),
             )
 {{- else if .IsSort}}
         if {{.PyName}} is not None:

@@ -117,7 +117,17 @@ function keeps(part, field, op, text) {
 // refuses an operator no filter has, as a route does.
 function partsResponse(url) {
   let kept = parts;
+  // A group's filters (#816), by its place: a part is kept when every
+  // filter of one group keeps it.
+  const groups = new Map();
   for (const [key, text] of url.searchParams) {
+    const grouped = /^filter\[or\]\[(\d)\]\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(key);
+    if (grouped !== null) {
+      const [, place, field, op = "eq"] = grouped;
+      if (!groups.has(place)) groups.set(place, []);
+      groups.get(place).push([field, op, text]);
+      continue;
+    }
     const match = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(key);
     if (match === null) {
       continue;
@@ -130,6 +140,9 @@ function partsResponse(url) {
       );
     }
     kept = kept.filter((part) => keeps(part, field, op, text));
+  }
+  if (groups.size > 0) {
+    kept = kept.filter((part) => [...groups.values()].some((filters) => filters.every(([field, op, text]) => keeps(part, field, op, text))));
   }
   if (url.pathname === "/api/parts/all") {
     return Response.json({ data: kept, meta: { requestId: "req-1" } });
@@ -799,6 +812,44 @@ describe("TypeScript SDK paged lists", () => {
     ]);
   });
 
+  test("a filter's groups keep the parts one of them matches, beside its other members", async () => {
+    const client = sdk();
+    // Not discontinued, and a bolt or one of more than 3 (#816).
+    const found = await client.catalog.findParts({
+      where: { discontinued: false, or: [{ kind: "bolt" }, { quantity: { gt: 3 } }] },
+    });
+    expect(found.map((part) => part.name)).toEqual(["axle", "eyelet"]);
+    const page = await invokeTool(client, "catalog.listParts", {
+      filter: { or: [{ name: { contains: "ax" } }, { kind: "washer", supplierId: { isNull: false } }] },
+    });
+    expect(page.items.map((part) => part.name)).toEqual(["axle", "clamp"]);
+    expect(queries()).toEqual([
+      [
+        ["filter[discontinued]", "false"],
+        ["filter[or][0][kind]", "bolt"],
+        ["filter[or][1][quantity][gt]", "3"],
+      ],
+      [
+        ["filter[or][0][name][contains]", "ax"],
+        ["filter[or][1][kind]", "washer"],
+        ["filter[or][1][supplierId][isNull]", "false"],
+      ],
+    ]);
+
+    // What the route would refuse is refused before the request.
+    const groupErrors = (path, validator, message) => ({ [path]: [{ validator, message: `${path} ${message}.` }] });
+    expect(await validationErrors(client.catalog.findParts({ where: { or: [{ kind: "nut" }, {}] } }))).toEqual(
+      groupErrors("filter[or][1]", "minProperties", "must hold at least one filter")
+    );
+    expect(await validationErrors(client.catalog.findParts({ where: { or: Array.from({ length: 6 }, () => ({ kind: "nut" })) } }))).toEqual(
+      groupErrors("filter[or]", "max", "must hold at most 5 groups")
+    );
+    expect(await validationErrors(client.catalog.listParts({ filter: { or: [{ name: { in: ["a,b"] } }] } }))).toEqual({
+      "filter[or][0][name][in][0]": [{ validator: "pattern", message: "filter[or][0][name][in][0] must not contain a comma or surrounding space." }],
+    });
+    expect(state.requests).toHaveLength(2);
+  });
+
   test("invokeTool passes the filter", async () => {
     const client = sdk();
     const page = await invokeTool(client, "catalog.listParts", {
@@ -832,13 +883,21 @@ describe("TypeScript SDK paged lists", () => {
     expect(vectors.length).toBeGreaterThan(0);
     for (const vector of vectors) {
       // The typed filter the vector's filters make: a member per field,
-      // holding each of its operators.
+      // holding each of its operators, and a group's (#816) under or at
+      // its place.
       const filter = {};
-      for (const { field, operator, values } of vector.filters) {
-        filter[field] ??= {};
+      const groups = [];
+      for (const { field, operator, values, group } of vector.filters) {
+        let into = filter;
+        if (group !== undefined) {
+          while (groups.length <= group) groups.push({});
+          into = groups[group];
+        }
+        into[field] ??= {};
         const list = operator === "in" || operator === "notIn";
-        filter[field][operator] = list ? values : operator === "isNull" ? values[0] === "true" : values[0];
+        into[field][operator] = list ? values : operator === "isNull" ? values[0] === "true" : values[0];
       }
+      if (groups.length > 0) filter.or = groups;
       expect([vector.name, Object.entries(filterParams(filter))]).toEqual([vector.name, vector.pairs]);
       // A request carries the same pairs.
       const client = sdk();

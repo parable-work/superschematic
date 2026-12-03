@@ -73,6 +73,10 @@ export interface {{ .Filter.TypeName }} {
   /** By {{ .Name }}: {{ join .Operators ", " }}. */
   readonly {{ .Name }}?: {{ .Type }};
 {{- end }}
+{{- if .Filter.Or }}
+  /** The groups the request sent (#816), in the order of their places, each the members of one: an item is kept when every member of one group holds, beside the members outside them. Absent when it sent none. */
+  readonly or?: readonly Omit<{{ .Filter.TypeName }}, 'or'>[];
+{{- end }}
 }
 {{- end }}
 

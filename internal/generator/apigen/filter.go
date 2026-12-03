@@ -29,6 +29,12 @@ type FilterInfo struct {
 	Operation string
 	// Fields are the fields a caller may filter by, in FilterBy's order.
 	Fields []FilterFieldInfo
+	// Or is set when the filter takes groups (#816), FilterBy's
+	// { or: true }: a request may send at most ir.FilterMaxGroups groups
+	// of the same fields under filter[or][n], one of which must hold, and
+	// each runtime's and SDK's typed filter has a member Or, a list of
+	// filters of the same type whose own Or is empty.
+	Or bool
 }
 
 // FilterFieldInfo is one field of a FilterInfo.
@@ -116,7 +122,11 @@ func (f *FilterInfo) GoSpec() string {
 		}
 		fields[i] = fmt.Sprintf("{Name: %s, Operators: []filterparse.Operator{%s}}", strconv.Quote(field.Name), strings.Join(operators, ", "))
 	}
-	return "filterparse.Spec{Fields: []filterparse.FieldSpec{" + strings.Join(fields, ", ") + "}}"
+	or := ""
+	if f.Or {
+		or = ", Or: true"
+	}
+	return "filterparse.Spec{Fields: []filterparse.FieldSpec{" + strings.Join(fields, ", ") + "}" + or + "}"
 }
 
 // FieldNames are the filter's fields, by their JSON names.
@@ -131,8 +141,20 @@ func (f *FilterInfo) FieldNames() []string {
 // FilterDescription describes an operation's filter in the OpenAPI
 // document and the tool documents: the fields a caller may filter by.
 func FilterDescription(filter *FilterInfo) string {
-	return "The rows the list keeps: each member is a field (" + strings.Join(filter.FieldNames(), ", ") +
+	description := "The rows the list keeps: each member is a field (" + strings.Join(filter.FieldNames(), ", ") +
 		") holding a value, for equality, or an object of operators, and all of them hold at once."
+	if filter.Or {
+		description += " " + FilterOrDescription()
+	}
+	return description
+}
+
+// FilterOrDescription describes a filter's or (#816) in the OpenAPI
+// document and the tool documents.
+func FilterOrDescription() string {
+	return fmt.Sprintf("or lists at most %d groups, each a filter of the same fields whose members all hold, "+
+		"and one of them must hold beside every member outside it; a group holds no or of its own, "+
+		"and its filters count toward the %d a request may hold.", ir.FilterMaxGroups, ir.FilterMaxFilters)
 }
 
 // FilterOperatorDescription describes one operator of a filter's field in
@@ -179,6 +201,7 @@ func (m *typeMapper) filterInfo(set *ir.OperationSet, op *ir.FieldDef) (*FilterI
 		GoName:    codegen.ToPascalCase(op.Filter.Argument),
 		TypeName:  codegen.ToPascalCase(op.Name) + "Filter",
 		Operation: owner,
+		Or:        op.Filter.Or,
 	}
 	for _, field := range op.Filter.Fields {
 		if field == nil || field.Name == "" {

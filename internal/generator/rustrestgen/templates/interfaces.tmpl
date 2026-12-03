@@ -94,6 +94,12 @@ pub struct {{ .TypeName }} {
     /// Filters by `{{ .Name }}`: {{ join .Operators ", " }}.
     pub {{ .Field }}: {{ .RustType }},
 {{- end }}
+{{- if .Or }}
+    /// The groups the request sent (#816), in the order of their places,
+    /// each the members of one with no `or` of its own: one group must
+    /// hold beside every member above. Empty when it sent none.
+    pub or: Vec<{{ .TypeName }}>,
+{{- end }}
 }
 {{- end }}
 {{- end }}

@@ -186,8 +186,12 @@ func TestFilteredEndpoint(t *testing.T) {
 		t.Errorf("FieldNames = %v", filter.FieldNames())
 	}
 	if spec := filter.GoSpec(); !strings.HasPrefix(spec, `filterparse.Spec{Fields: []filterparse.FieldSpec{{Name: "id", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn"}}, {Name: "name", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "contains"}}, `) ||
-		!strings.HasSuffix(spec, `{Name: "supplierId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}}}`) {
+		!strings.HasSuffix(spec, `{Name: "supplierId", Operators: []filterparse.Operator{"eq", "ne", "in", "notIn", "isNull"}}}, Or: true}`) {
 		t.Errorf("GoSpec = %s", spec)
+	}
+	// The fixture's filter takes groups (#816).
+	if !filter.Or {
+		t.Error("listParts's filter takes no groups")
 	}
 }
 

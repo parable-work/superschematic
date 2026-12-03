@@ -50,6 +50,9 @@ type TableInfo struct {
 	// field that holds them.
 	Filter      []FilterFieldInfo
 	FilterField string
+	// FilterOr is set when the filter takes groups (#816), which the
+	// handler hands the runtime with TableRequest::or_group.
+	FilterOr bool
 }
 
 // List reports whether the operation lists rows, and answers a page.
@@ -316,7 +319,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 			data.Search = param.Name
 		}
 		if info.Filter != nil {
-			table.Filter, table.FilterField = info.Filter.Fields, info.Filter.Field
+			table.Filter, table.FilterField, table.FilterOr = info.Filter.Fields, info.Filter.Field, info.Filter.Or
 		}
 		// A filter's paths (#811), which the handler reads through the
 		// table's relations.

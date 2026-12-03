@@ -1,6 +1,6 @@
 import { covers, type Principal } from './auth.js';
 import { behaviorCaller, behaviorOperation } from './behavior-routes.js';
-import type { FieldFilter, RequestFilter } from './filter.js';
+import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
 import type { MergeableRepository, PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
@@ -773,13 +773,14 @@ function likeText(text: string): string {
  * field's member the row's member of the same name, eq, ne, in, notIn, gt,
  * gte, lt, lte and isNull as they are, and contains the repository's
  * ilike, the text it holds in any case, with what a pattern reads
- * otherwise escaped. A field paths names (#811) is left to pathFilters.
+ * otherwise escaped. A field paths names (#811) is left to pathFilters,
+ * and the groups (#816), a list under or, to groupFilter.
  */
-export function tableFilter(filter: RequestFilter, paths: Readonly<Record<string, string>> = {}): Record<string, Record<string, unknown>> {
+export function tableFilter(filter: RequestFilter | FieldFilters, paths: Readonly<Record<string, string>> = {}): Record<string, Record<string, unknown>> {
   const out: [string, Record<string, unknown>][] = [];
-  for (const [field, member] of Object.entries(filter)) {
-    if (Object.hasOwn(paths, field)) continue;
-    const { contains, ...compared }: FieldFilter = member;
+  for (const [field, member] of Object.entries(filter) as [string, FieldFilter | readonly FieldFilters[]][]) {
+    if (Object.hasOwn(paths, field) || Array.isArray(member)) continue;
+    const { contains, ...compared }: FieldFilter = member as FieldFilter;
     out.push([field, contains === undefined ? compared : { ...compared, ilike: likeText(contains) }]);
   }
   return Object.fromEntries(out);
@@ -796,7 +797,7 @@ export function tableFilter(filter: RequestFilter, paths: Readonly<Record<string
  * value on, and true the others. A step or a field the repositories do not
  * know is the generator's error, thrown before anything is read.
  */
-export function pathFilters(operation: TableOperation, repository: RepositoryShape, filter: RequestFilter): Values[] {
+export function pathFilters(operation: TableOperation, repository: RepositoryShape, filter: RequestFilter | FieldFilters): Values[] {
   const out: Values[] = [];
   for (const [name, path] of Object.entries(operation.paths ?? {})) {
     const member = filter[name];
@@ -822,6 +823,24 @@ export function pathFilters(operation: TableOperation, repository: RepositorySha
     if (isNull === true) out.push({ not: held });
   }
   return out;
+}
+
+/**
+ * The repository's filter of a request's groups (#816), one condition an
+ * allOf holds: an anyOf of the groups, each the repository's filter of its
+ * fields (tableFilter) and of its paths (pathFilters), so a row is kept
+ * when every member of one group holds. Undefined for a request that sent
+ * no group.
+ */
+export function groupFilter(operation: TableOperation, repository: RepositoryShape, filter: RequestFilter): Values | undefined {
+  const groups = filter.or;
+  if (!Array.isArray(groups) || groups.length === 0) return undefined;
+  return {
+    anyOf: groups.map((group: FieldFilters) => {
+      const paths = pathFilters(operation, repository, group);
+      return { ...tableFilter(group, operation.paths), ...(paths.length > 0 ? { allOf: paths } : {}) };
+    }),
+  };
 }
 
 /**
@@ -852,8 +871,9 @@ function pathTo(operation: TableOperation, repository: RepositoryShape, name: st
 /**
  * A list (D106): a page of the live rows' views through the repository's
  * findPage. The rows are the ones under the path's parents that the
- * request's filter keeps (tableFilter, and pathFilters for a field of a
- * related row, #811) and, with a search argument that
+ * request's filter keeps (tableFilter, pathFilters for a field of a related
+ * row, #811, and groupFilter for its groups, #816) and, with a search
+ * argument that
  * holds text, whose search fields hold each of its words (D62); the page
  * holds the request's limit of them in its sort's order, the repository's
  * own, by key, without one, after the request's cursor. A cursor is the
@@ -876,9 +896,11 @@ export function tableList(
     // A caller the row rule names in no row lists none.
     if (reach === NO_ROW) return { items: [], next: null };
     // The parents and the row rule hold beside the filter, whatever it says
-    // of them, and so does each of its paths (#811).
+    // of them, and so does each of its paths (#811) and its groups (#816).
+    const groups = groupFilter(operation, repository, filter);
     const held = [
       ...pathFilters(operation, repository, filter),
+      ...(groups === undefined ? [] : [groups]),
       ...(Object.keys(parents).length > 0 ? [parents] : []),
       ...(reach === undefined ? [] : [reach]),
     ];

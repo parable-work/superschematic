@@ -282,6 +282,9 @@ export const operationSpecs = {
         {{ .FieldSpecLiteral }},
 {{- end }}
       ],
+{{- if .Filter.Or }}
+      or: true,
+{{- end }}
     },
 {{- end }}
 {{- if .Page }}

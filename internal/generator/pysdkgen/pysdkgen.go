@@ -192,6 +192,10 @@ type namespaceTemplateData struct {
 	Namespace NamespaceInfo
 }
 
+// FilterMaxGroups is the most groups a filter's or may list (#816), which
+// a filter's type that takes groups documents.
+func (namespaceTemplateData) FilterMaxGroups() int { return ir.FilterMaxGroups }
+
 // MemberData is the template's data for a member's class: the namespace
 // with the member's class and endpoints as its own, unscoped, since a
 // member takes no scope. It keeps the namespace's helpers, which its
@@ -362,6 +366,9 @@ type QueryParam struct {
 	// and this the module's tuple of its fields, by which the filter is
 	// written in the bracket form rather than as one value.
 	FilterFieldsName string
+	// FilterGroups is set when the filter takes groups (#816), which
+	// filter_query_params then writes under filter[or][n].
+	FilterGroups bool
 
 	// IsSort marks the operation's typed sort parameter (D60, amended):
 	// accepts a single sort term literal or a sequence of sort terms,
@@ -763,6 +770,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 			PyType:           filterTypeName,
 			Paging:           true,
 			FilterFieldsName: filterFieldsName,
+			FilterGroups:     endpoint.Filter.Or,
 		})
 	}
 	if endpoint.Page != nil {

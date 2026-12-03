@@ -189,6 +189,14 @@ export interface {{.FilterType}} {
   {{- range .FilterMembers}}
   {{.Key}}?: {{.Type}};
   {{- end}}
+  {{- if .Filter.Or}}
+  /**
+   * Groups of which one must hold (#816), beside every member above: at
+   * most {{$.FilterMaxGroups}}, each the members of one, every one holding, and at least
+   * one. Sent as filter[or][n][field]=value and filter[or][n][field][op]=value.
+   */
+  or?: Omit<{{.FilterType}}, 'or'>[];
+  {{- end}}
 }
 {{- end}}
 {{- range .Namespace.SortedEndpoints}}

@@ -367,6 +367,11 @@ func TestACallsRequestCarriesItsArgumentsWhereTheRouteReadsThem(t *testing.T) {
 	if query := fmt.Sprint(got["query"]); query != "filter%5Bname%5D=Hex+bolt&filter%5Bquantity%5D%5Bgte%5D=2&filter%5Bquantity%5D%5Bin%5D=3%2C4" {
 		t.Errorf("the filter went as %s", query)
 	}
+	// A filter's groups (#816) go each under filter[or][n].
+	grouped := structured(it.call(t, "ada", "get_item", `{"id":"g","where":{"name":"x","or":[{"quantity":1},{"name":{"ne":"y"}}]}}`))
+	if query := fmt.Sprint(grouped["query"]); query != "filter%5Bname%5D=x&filter%5Bor%5D%5B0%5D%5Bquantity%5D=1&filter%5Bor%5D%5B1%5D%5Bname%5D%5Bne%5D=y" {
+		t.Errorf("the groups went as %s", query)
+	}
 	if call := it.calls[0]; call.Header.Get("Authorization") != "Bearer ada" || call.Header.Get("Mcp-Protocol-Version") != "" {
 		t.Errorf("the call's request carried %v", call.Header)
 	}
@@ -374,7 +379,13 @@ func TestACallsRequestCarriesItsArgumentsWhereTheRouteReadsThem(t *testing.T) {
 		`{"where":{}}`:                         "get_item: id is required",
 		`{"id":"x","where":{"a":[1]}}`:         "get_item: where.a is a value, for equality, or an object of operators",
 		`{"id":"x","where":{"a":{"in":[""]}}}`: "get_item: where.a.in[0] must not be blank or hold a comma or a space at either end",
-		`{"id":"x","idempotencyKey":7}`:        "get_item: idempotencyKey is 1 to 255 printable ASCII characters",
+		// Groups (#816).
+		`{"id":"x","where":{"or":[{},{"a":1}]}}`:                                      "get_item: where.or[0] must hold at least one filter",
+		`{"id":"x","where":{"or":[{"a":1},{"b":{"in":["x,y"]}}]}}`:                    "get_item: where.or[1].b.in[0] must not be blank or hold a comma or a space at either end",
+		`{"id":"x","where":{"or":[{"or":[{"a":1}]}]}}`:                                "get_item: where.or[0].or is a value, for equality, or an object of operators",
+		`{"id":"x","where":{"or":[1]}}`:                                               "get_item: where.or[0] is an object with a member per field",
+		`{"id":"x","where":{"or":[{"a":1},{"a":1},{"a":1},{"a":1},{"a":1},{"a":1}]}}`: "get_item: where.or holds more than 5 groups",
+		`{"id":"x","idempotencyKey":7}`:                                               "get_item: idempotencyKey is 1 to 255 printable ASCII characters",
 	} {
 		if p := structured(it.call(t, "ada", "get_item", args)); p["detail"] != want {
 			t.Errorf("get_item %s answered %v, want %s", args, p, want)

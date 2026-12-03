@@ -285,6 +285,32 @@ describe('a list', () => {
         { limit: 2 },
       ],
     ]);
+    // A filter's groups (#816) are an anyOf of the allOf, each group its
+    // fields and its paths, beside the members outside them.
+    calls.length = 0;
+    await tableList(orm, withPaths, ctx, request({ teamId: 't1' }), { limit: 2 }, {
+      title: { eq: 'Crash' },
+      or: [{ assigneeId: { eq: 'm1' } }, { status: { ne: 'done' }, assigneeName: { ne: 'Lin' } }, { commentBody: { contains: 'x' } }],
+    });
+    expect(calls).toEqual([
+      [
+        'findPage',
+        {
+          title: { eq: 'Crash' },
+          allOf: [
+            {
+              anyOf: [
+                { assigneeId: { eq: 'm1' } },
+                { status: { ne: 'done' }, allOf: [{ not: { assignee: { name: { eq: 'Lin' } } } }] },
+                { allOf: [{ comments: { body: { ilike: 'x' } } }] },
+              ],
+            },
+            { teamId: { eq: 't1' } },
+          ],
+        },
+        { limit: 2 },
+      ],
+    ]);
     // A step the repositories do not reach is the generator's error.
     const broken: TableOperation = { ...withPaths, paths: { teamKey: 'squad.key' } };
     await expect(tableList(orm, broken, ctx, request({ teamId: 't1' }), { limit: 2 }, { teamKey: { eq: 'core' } })).rejects.toThrow(

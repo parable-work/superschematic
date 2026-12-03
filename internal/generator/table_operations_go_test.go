@@ -1024,6 +1024,55 @@ func TestTableOperations(t *testing.T) {
 		}
 	})
 
+	t.Run("a list's filter takes groups of which one must hold", func(t *testing.T) {
+		// After the comments above (#811): Fix typo has two, Slowxquery
+		// one. One group must hold beside every member outside them
+		// (#816).
+		linID := fmt.Sprint(lin["id"])
+		for _, tc := range []struct {
+			name, query string
+			want        []string
+		}{
+			{"assigned to Lin or to no one", "filter[or][0][assigneeId]=" + linID + "&filter[or][1][assigneeId][isNull]=true",
+				[]string{"Crash on save", "Fix typo", "Slowxquery at 50%"}},
+			{"a saved view: not done, and assigned to Lin or filed by alice",
+				"filter[status][ne]=done&filter[or][0][assigneeId]=" + linID + "&filter[or][1][createdBy]=" + alice, created},
+			{"a group of two members, both holding",
+				"filter[or][0][priority][gte]=2&filter[or][0][estimate][isNull]=false&filter[or][1][title]=Fix+typo",
+				[]string{"Crash on save", "Fix typo", "Slowxquery at 50%"}},
+			{"groups beside a member outside them",
+				"filter[priority][lte]=2&filter[or][0][assigneeId]=" + linID + "&filter[or][1][assigneeId][isNull]=true",
+				[]string{"Fix typo", "Slowxquery at 50%"}},
+			{"a path in a group", "filter[or][0][commentBody]=trivial&filter[or][1][assigneeName]=Max",
+				[]string{"Slow_query in list", "Slowxquery at 50%"}},
+			{"a path's ne beside a field in a group",
+				"filter[or][0][assigneeName][ne]=Lin&filter[or][0][priority][gte]=2&filter[or][1][title]=Crash+on+save",
+				[]string{"Crash on save", "Slowxquery at 50%"}},
+			{"groups beside a search", "q=slow&filter[or][0][priority]=1&filter[or][1][priority]=3", []string{"Slow_query in list"}},
+			{"groups out of order and with a gap", "filter[or][3][priority]=0&filter[or][1][priority]=3", []string{"Crash on save", "Fix typo"}},
+			{"every group", "filter[or][0][priority]=0&filter[or][1][priority]=1&filter[or][2][priority]=2&filter[or][3][priority]=3&filter[or][4][title]=x", created},
+			{"no group holds", "filter[or][0][priority]=9&filter[or][1][title]=nothing", nil},
+		} {
+			got := all(t, reader, coreIssues, tc.query+"&sort=createdAt", "title")
+			if len(got) == 0 && len(tc.want) == 0 {
+				continue
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s (%s): %v, want %v", tc.name, tc.query, got, tc.want)
+			}
+		}
+		// A group past the last, a group's own group, and a group's value
+		// its type refuses are each refused, the value at its group.
+		for _, query := range []string{"filter[or][5][priority]=1", "filter[or][0][or][0][priority]=1", "filter[or][2][priority]=high"} {
+			if got := reader.get(coreIssues + "?" + query); got.status != 400 {
+				t.Errorf("%s: %d %s, want 400", query, got.status, got.raw)
+			}
+		}
+		if got := reader.get(coreIssues + "?filter[or][2][priority]=high"); !strings.Contains(got.raw, "filter[or][2][priority]") {
+			t.Errorf("a group's value its type refuses: %s, want it named at filter[or][2][priority]", got.raw)
+		}
+	})
+
 	t.Run("a cursor that names no row is refused", func(t *testing.T) {
 		gone, err := types.ParseIdentityUUID(missing)
 		if err != nil {

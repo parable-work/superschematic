@@ -398,6 +398,12 @@ describe('the router endpoint', () => {
         [{ name: { notIn: { a: 1 } } }, 'list_parts: where.name.notIn is a list of values'],
         [{ name: { notIn: ['Hex nut', 'Smith, John'] } }, 'list_parts: where.name.notIn[1] must not be blank or hold a comma or a space at either end'],
         [{ quantity: { notIn: Array.from({ length: 101 }, (_, i) => i) } }, 'list_parts: where.quantity.notIn holds more than 100 values'],
+        // Groups (#816).
+        [{ or: [{}, { name: 'x' }] }, 'list_parts: where.or[0] must hold at least one filter'],
+        [{ or: [{ name: 'x' }, { name: { in: ['a,b'] } }] }, 'list_parts: where.or[1].name.in[0] must not be blank or hold a comma or a space at either end'],
+        [{ or: [{ or: [{ name: 'x' }] }] }, 'list_parts: where.or[0].or is a value, for equality, or an object of operators'],
+        [{ or: [1] }, 'list_parts: where.or[0] is an object with a member per field'],
+        [{ or: Array.from({ length: 6 }, () => ({ name: 'x' })) }, 'list_parts: where.or holds more than 5 groups'],
       ] as const) {
         const result = await list({ where });
         expect(result.isError).toBe(true);

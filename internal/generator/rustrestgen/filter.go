@@ -32,6 +32,10 @@ type FilterInfo struct {
 	Operation string
 	// Fields are the fields a caller may filter by, in FilterBy's order.
 	Fields []FilterFieldInfo
+	// Or is set when the filter takes groups (#816): FILTER is the
+	// runtime's FilterSpec::grouped, and TypeName has or, its groups, each
+	// a TypeName whose own or is empty.
+	Or bool
 }
 
 // FilterFieldInfo is one field of a FilterInfo: a member of the filter's
@@ -185,6 +189,7 @@ func (b *builder) filter(ep apigen.EndpointInfo, info *EndpointInfo, prefix stri
 		Field:     rustutil.Identifier(ep.Filter.Argument, "filter"),
 		TypeName:  info.HandlerName + "Filter",
 		Operation: ep.Filter.Operation,
+		Or:        ep.Filter.Or,
 	}
 	if other, taken := fields[filter.Field]; taken {
 		return fmt.Errorf("rustrestgen: operation %s arguments %s and %s are both the Rust field %s", owner, other, ep.Filter.Argument, filter.Field)
@@ -202,6 +207,9 @@ func (b *builder) filter(ep apigen.EndpointInfo, info *EndpointInfo, prefix stri
 			}
 		}
 		member := rustutil.Identifier(field.Name, "field")
+		if ep.Filter.Or && member == "or" {
+			return fmt.Errorf("rustrestgen: operation %s filter field %s is the Rust field or, which holds the filter's groups (#816)", owner, field.Name)
+		}
 		if other, taken := members[member]; taken {
 			return fmt.Errorf("rustrestgen: operation %s filter fields %s and %s are both the Rust field %s", owner, other, field.Name, member)
 		}

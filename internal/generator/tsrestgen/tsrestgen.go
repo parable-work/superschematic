@@ -615,6 +615,9 @@ type FilterInfo struct {
 	TypeName string
 	// Fields are the fields a caller may filter by, in FilterBy's order.
 	Fields []FilterFieldInfo
+	// Or is set when the filter takes groups (#816): the FilterSpec says
+	// so and the filter's type has or, its groups.
+	Or bool
 }
 
 // FilterFieldInfo is one field of a FilterInfo.
@@ -2192,6 +2195,7 @@ func (b *builder) filter(ep apigen.EndpointInfo) (*FilterInfo, error) {
 		Argument: ep.Filter.Argument,
 		TSName:   tsutil.ToCamelCase(ep.Filter.Argument),
 		TypeName: ep.Filter.TypeName,
+		Or:       ep.Filter.Or,
 	}
 	values := newBuilder(b.schema, b.opts)
 	for _, field := range ep.Filter.Fields {

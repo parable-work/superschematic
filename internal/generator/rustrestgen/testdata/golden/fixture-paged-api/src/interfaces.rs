@@ -96,6 +96,10 @@ pub struct CatalogListPartsFilter {
     pub retired_on: Option<runtime::filter::Ordered<types::TemporalDate>>,
     /// Filters by `supplierId`: eq, ne, in, notIn, isNull.
     pub supplier_id: Option<runtime::filter::Equals<types::IdentityUUID>>,
+    /// The groups the request sent (#816), in the order of their places,
+    /// each the members of one with no `or` of its own: one group must
+    /// hold beside every member above. Empty when it sent none.
+    pub or: Vec<CatalogListPartsFilter>,
 }
 
 /// The arguments of catalog.listTags (`GET /api/tags`),

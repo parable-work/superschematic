@@ -136,6 +136,10 @@ func TestTableOperationsAreFilledFromTheirDeclarations(t *testing.T) {
 			t.Errorf("listIssues filter %s: path %s has no type", field.Name, field.Path)
 		}
 	}
+	// It takes groups of which one must hold (#816).
+	if !filter.Or {
+		t.Error("listIssues filter takes no groups, want { or: true }")
+	}
 }
 
 // copyOf is a deep copy of a loaded schema, which a case may edit.

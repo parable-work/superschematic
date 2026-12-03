@@ -83,6 +83,9 @@ type typeInfo struct {
 	// filterPaths are FilterBy's third argument (#811), each a name and
 	// the path it filters a related row's field by, in their order.
 	filterPaths []ir.FilterField
+	// filterOr is FilterBy's fourth argument, { or: true } (#816): the
+	// filter takes groups of which one must hold.
+	filterOr bool
 
 	// fileUpload is set by FileUpload<C> and fileDownload by
 	// FileDownload<C> (D81): the constraints of a field that is a file, and
@@ -671,19 +674,25 @@ func (w *walker) sortByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo, 
 }
 
 // filterByUsage is how FilterBy is written, for its errors.
-const filterByUsage = `FilterBy<Item, Fields> needs the item type and a tuple of its field names: FilterBy<IssueView, ["assigneeId", "priority"]>, and optionally an object type of paths to related rows' fields: FilterBy<IssueView, ["status"], { teamKey: "team.key" }>`
+const filterByUsage = `FilterBy<Item, Fields> needs the item type and a tuple of its field names: FilterBy<IssueView, ["assigneeId", "priority"]>, and optionally an object type of paths to related rows' fields: FilterBy<IssueView, ["status"], { teamKey: "team.key" }>, and options: FilterBy<IssueView, ["status"], {}, { or: true }>`
+
+// filterOptionsUsage is how FilterBy's options are written, for its
+// errors.
+const filterOptionsUsage = `FilterBy's fourth argument is an object type of its options: { or: true } lets a request send groups of filters of which one must hold`
 
 // filterPathsUsage is how FilterBy's paths are written, for its errors.
 const filterPathsUsage = `FilterBy's third argument is an object type of string literals, each a name a caller filters by and the path to a related row's field: { teamKey: "team.key"; commentBody: "comments.body" }`
 
-// filterByFromTypeArgs reads FilterBy<Item, Fields, Paths> (D106, #811):
-// Item names an object type, the operation's item, Fields is a tuple of
-// string literals, the item's fields by their JSON names, and Paths, when
-// written, an object type whose members each name a path to a related
-// row's field by a string literal. The loader holds the fields and the
-// paths to the item and fills each one's kind and operators.
+// filterByFromTypeArgs reads FilterBy<Item, Fields, Paths, Options>
+// (D106, #811, #816): Item names an object type, the operation's item,
+// Fields is a tuple of string literals, the item's fields by their JSON
+// names, Paths, when written, an object type whose members each name a
+// path to a related row's field by a string literal, and Options, when
+// written, an object type whose or, true or false, says whether the
+// filter takes groups. The loader holds the fields and the paths to the
+// item and fills each one's kind and operators.
 func (w *walker) filterByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo, *SchemaError) {
-	if len(args) != 2 && len(args) != 3 {
+	if len(args) < 2 || len(args) > 4 {
 		return nil, errorAtNode(node, "%s", filterByUsage)
 	}
 	item, serr := w.resolveTypeNode(args[0])
@@ -714,7 +723,7 @@ func (w *walker) filterByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo
 		fields = append(fields, name)
 	}
 	var paths []ir.FilterField
-	if len(args) == 3 {
+	if len(args) >= 3 {
 		literal := args[2]
 		for literal.Kind == kindParenthesizedType {
 			literal = literal.AsParenthesizedTypeNode().Type
@@ -731,9 +740,32 @@ func (w *walker) filterByFromTypeArgs(node *astNode, args []*astNode) (*typeInfo
 			paths = append(paths, ir.FilterField{Name: member.key, Path: path})
 		}
 	}
+	or := false
+	if len(args) == 4 {
+		literal := args[3]
+		for literal.Kind == kindParenthesizedType {
+			literal = literal.AsParenthesizedTypeNode().Type
+		}
+		members, serr := w.fileConfigMembers(literal, filterOptionsUsage)
+		if serr != nil {
+			return nil, serr
+		}
+		for _, member := range members {
+			if member.key != ir.FilterOr || member.value.Kind != kindLiteralType {
+				return nil, errorAtNode(member.node, "%s", filterOptionsUsage)
+			}
+			switch member.value.AsLiteralTypeNode().Literal.Kind {
+			case kindTrueKeyword:
+				or = true
+			case kindFalseKeyword:
+			default:
+				return nil, errorAtNode(member.node, "%s", filterOptionsUsage)
+			}
+		}
+	}
 	return &typeInfo{
 		ref: ir.TypeRef{Name: "string"}, isPrimitive: true, queryParam: true, nullable: true,
-		filterBy: fields, filterItem: item.ref.Name, filterPaths: paths,
+		filterBy: fields, filterItem: item.ref.Name, filterPaths: paths, filterOr: or,
 	}, nil
 }
 

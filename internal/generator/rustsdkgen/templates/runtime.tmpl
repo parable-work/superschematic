@@ -292,6 +292,49 @@ pub fn check_filter_count(count: usize) -> Result<(), SDKError> {
     }
     Ok(())
 }
+{{- if .HasFilterGroups}}
+
+/// The most groups a filter's `or` may list (#816), as the route reads
+/// them.
+pub const FILTER_MAX_GROUPS: usize = 5;
+
+/// A group's field as `append_query` names it (#816): its parameters are
+/// `filter[or][n][field]` and `filter[or][n][field][op]`.
+pub fn filter_group_field(place: usize, field: &str) -> String {
+    format!("or][{}][{}", place, field)
+}
+
+/// Refuses a filter of more groups than a request may hold (#816), as the
+/// route's reader would.
+pub fn check_filter_groups(count: usize) -> Result<(), SDKError> {
+    if count > FILTER_MAX_GROUPS {
+        return Err(SDKError::config(format!(
+            "filter[or] must hold at most {} groups",
+            FILTER_MAX_GROUPS
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a group (#816) that holds groups of its own, which no request
+/// can send, or that wrote no parameter: it would keep every item, and
+/// sent as nothing it would not be there at all.
+pub fn check_filter_group(place: usize, written: usize, nested: bool) -> Result<(), SDKError> {
+    if nested {
+        return Err(SDKError::config(format!(
+            "filter[or][{}] must hold no groups of its own",
+            place
+        )));
+    }
+    if written == 0 {
+        return Err(SDKError::config(format!(
+            "filter[or][{}] must hold at least one filter",
+            place
+        )));
+    }
+    Ok(())
+}
+{{- end}}
 {{- end}}
 {{- if .HasPathParams}}
 

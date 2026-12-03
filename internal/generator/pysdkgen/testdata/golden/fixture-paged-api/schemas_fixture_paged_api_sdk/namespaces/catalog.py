@@ -104,12 +104,10 @@ ListPartsFilterSupplierId = TypedDict(
     {"eq": "str", "ne": "str", "in": "list[str]", "not_in": "list[str]", "is_null": "bool"},
     total=False,
 )
-
-
-class ListPartsFilter(TypedDict, total=False):
-    """The filter of list_parts (D106): a member per field a caller may
-    filter by, a value, for equality, or the field's operators, and all of
-    them hold at once."""
+class ListPartsFilterGroup(TypedDict, total=False):
+    """A group of ListPartsFilter (#816): a member per field a caller may
+    filter by, a value, for equality, or the field's operators, all of
+    them holding, and at least one."""
 
     id: str | ListPartsFilterId
     name: str | ListPartsFilterName
@@ -121,6 +119,18 @@ class ListPartsFilter(TypedDict, total=False):
     made_at: str | ListPartsFilterMadeAt
     retired_on: str | ListPartsFilterRetiredOn
     supplier_id: str | ListPartsFilterSupplierId
+
+
+# The groups of ListPartsFilter (#816), a member named or, which a
+# class cannot name.
+ListPartsFilterOr = TypedDict("ListPartsFilterOr", {"or": "list[ListPartsFilterGroup]"}, total=False)
+
+
+class ListPartsFilter(ListPartsFilterGroup, ListPartsFilterOr, total=False):
+    """The filter of list_parts (D106): a member per field a caller may
+    filter by, a value, for equality, or the field's operators, and all of
+    them hold at once; and or, at most 5 groups of the same members, of
+    which one must hold (#816)."""
 
 
 # The fields of ListPartsFilter: each member, the item's field as the
@@ -670,7 +680,7 @@ class CatalogNamespace:
             # The filter is written in the bracket form (D106):
             # filter[field]=value, or filter[field][op]=value.
             query_params.update(
-                filter_query_params(filter, "filter", _LIST_PARTS_FILTER_FIELDS, self._validate_scalar_argument),
+                filter_query_params(filter, "filter", _LIST_PARTS_FILTER_FIELDS, self._validate_scalar_argument, groups=True),
             )
         if cursor:
             self._validate_query_param_constraints(

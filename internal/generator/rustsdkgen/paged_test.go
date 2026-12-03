@@ -294,7 +294,8 @@ func TestFilteredMethodTakesATypedFilter(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if property.Type != "object" || len(property.Properties) != len(want) {
+		// A member per field, and or, its groups (#816).
+		if property.Type != "object" || len(property.Properties) != len(want)+1 || property.Properties["or"].Type != "array" {
 			t.Fatalf("the tool's filter = %+v", property)
 		}
 		quantity := property.Properties["quantity"]
@@ -1066,6 +1067,7 @@ fn every_kind() -> ListPartsFilter {
             is_null: Some(true),
             ..Default::default()
         }),
+        or: Vec::new(),
     }
 }
 
@@ -1297,6 +1299,38 @@ async fn a_filter_the_route_refuses_fails_before_the_request() {
         ),
         (without(vec!["  "]), "filter[name][notIn][0] is required"),
         (text(vec![], Some("")), "filter[name][contains] needs text"),
+        // Groups (#816).
+        (
+            ListPartsFilter {
+                or: vec![text(vec!["a"], None); 6],
+                ..Default::default()
+            },
+            "filter[or] must hold at most 5 groups",
+        ),
+        (
+            ListPartsFilter {
+                or: vec![text(vec!["a"], None), ListPartsFilter::default()],
+                ..Default::default()
+            },
+            "filter[or][1] must hold at least one filter",
+        ),
+        (
+            ListPartsFilter {
+                or: vec![ListPartsFilter {
+                    or: vec![text(vec!["a"], None)],
+                    ..text(vec!["b"], None)
+                }],
+                ..Default::default()
+            },
+            "filter[or][0] must hold no groups of its own",
+        ),
+        (
+            ListPartsFilter {
+                or: vec![without(vec!["a", "b,c"])],
+                ..Default::default()
+            },
+            "filter[or][0][name][notIn][1] must not contain a comma or surrounding space",
+        ),
     ] {
         let query = ListPartsQueryParams {
             filter: Some(filter),
@@ -1338,6 +1372,42 @@ async fn a_filter_the_route_refuses_fails_before_the_request() {
         )]
     );
 
+    // The groups (#816) are sent after the members outside them, each
+    // under filter[or][n].
+    let query = ListPartsQueryParams {
+        filter: Some(ListPartsFilter {
+            discontinued: Some(Equals {
+                eq: Some(false),
+                ..Default::default()
+            }),
+            or: vec![
+                text(vec!["Part 0"], Some("art")),
+                ListPartsFilter {
+                    quantity: Some(Ordered {
+                        gte: Some(int(2)),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    sdk.catalog.list_parts(Some(&query), None).await.unwrap();
+    assert_eq!(
+        stub.take(),
+        vec![(
+            "/api/parts".to_string(),
+            pairs(&[
+                ("filter[discontinued]", "false"),
+                ("filter[or][0][name][in]", "Part 0"),
+                ("filter[or][0][name][contains]", "art"),
+                ("filter[or][1][quantity][gte]", "2"),
+            ])
+        )]
+    );
+
     // A request holds at most 50 filters, as the route's reader counts.
     assert!(SDK_CRATE::runtime::check_filter_count(50).is_ok());
     match SDK_CRATE::runtime::check_filter_count(51) {
@@ -1346,10 +1416,30 @@ async fn a_filter_the_route_refuses_fails_before_the_request() {
     }
 }
 
-/// The pairs the SDK's writer sends for a vector's filters: each field's,
-/// in the order the vector first names it, as the shape its operators
-/// give, isNull as is_null, in as one_of and notIn as not_in.
+/// The pairs the SDK's writer sends for a vector's filters: the ones
+/// outside the groups, then each group's (#816) under filter[or][n], as
+/// the method writes them.
 fn written(filters: &[Value]) -> Vec<(String, String)> {
+    let mut places: Vec<Option<u64>> = Vec::new();
+    for filter in filters {
+        let place = filter["group"].as_u64();
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places.sort();
+    let mut pairs = Vec::new();
+    for place in places {
+        let of: Vec<Value> = filters.iter().filter(|filter| filter["group"].as_u64() == place).cloned().collect();
+        written_fields(&of, place.map(|place| place as usize), &mut pairs);
+    }
+    pairs
+}
+
+/// The pairs of one set of a vector's filters, of a group or of none:
+/// each field's, in the order the vector first names it, as the shape its
+/// operators give, isNull as is_null, in as one_of and notIn as not_in.
+fn written_fields(filters: &[Value], place: Option<usize>, pairs: &mut Vec<(String, String)>) {
     let mut fields: Vec<&str> = Vec::new();
     for filter in filters {
         let field = filter["field"].as_str().unwrap();
@@ -1357,8 +1447,11 @@ fn written(filters: &[Value]) -> Vec<(String, String)> {
             fields.push(field);
         }
     }
-    let mut pairs = Vec::new();
     for field in fields {
+        let name = match place {
+            Some(place) => SDK_CRATE::runtime::filter_group_field(place, field),
+            None => field.to_string(),
+        };
         let mut ordered = Ordered::<String>::default();
         let mut contains = None;
         let mut is_ordered = false;
@@ -1389,15 +1482,14 @@ fn written(filters: &[Value]) -> Vec<(String, String)> {
         let Ordered { eq, ne, one_of, not_in, is_null, .. } = ordered.clone();
         if contains.is_some() {
             let text = Text { eq, ne, one_of, not_in, contains, is_null };
-            text.append_query(field, true, &mut pairs).unwrap();
+            text.append_query(&name, true, pairs).unwrap();
         } else if is_ordered {
-            ordered.append_query(field, true, &mut pairs).unwrap();
+            ordered.append_query(&name, true, pairs).unwrap();
         } else {
             let equals = Equals { eq, ne, one_of, not_in, is_null };
-            equals.append_query(field, true, &mut pairs).unwrap();
+            equals.append_query(&name, true, pairs).unwrap();
         }
     }
-    pairs
 }
 
 #[test]

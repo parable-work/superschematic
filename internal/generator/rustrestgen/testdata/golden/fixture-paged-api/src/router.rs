@@ -478,17 +478,30 @@ fn decode_catalog_list_parts(query: &QueryValues) -> Result<CatalogListPartsArgs
 /// its values decoded as items of a query list of the field's type.
 fn decode_catalog_list_parts_filter(query: &QueryValues) -> Result<CatalogListPartsFilter, ApiError> {
     let filters = CatalogListPartsArgs::FILTER.query(query)?;
+    // The filters outside the groups, then each group's (#816), a value's
+    // refusal at filter[or][n][field].
+    let mut decoded = decode_catalog_list_parts_filters(&filters)?;
+    for (place, group) in filter::groups(&filters) {
+        decoded.or.push(filter::in_group(place, decode_catalog_list_parts_filters(&group))?);
+    }
+    Ok(decoded)
+}
+
+/// Decodes one set of a request's filters of Catalog.listParts: the ones
+/// outside the groups, or one group's (#816).
+fn decode_catalog_list_parts_filters(filters: &[filter::Filter]) -> Result<CatalogListPartsFilter, ApiError> {
     Ok(CatalogListPartsFilter {
-        id: filter::decode_equals(&filters, "id", &CATALOG_LIST_PARTS_FILTER_ID)?,
-        name: filter::decode_text(&filters, "name", &CATALOG_LIST_PARTS_FILTER_NAME)?,
-        kind: filter::decode_equals(&filters, "kind", &CATALOG_LIST_PARTS_FILTER_KIND)?,
-        quantity: filter::decode_ordered(&filters, "quantity", &CATALOG_LIST_PARTS_FILTER_QUANTITY)?,
-        weight: filter::decode_ordered(&filters, "weight", &CATALOG_LIST_PARTS_FILTER_WEIGHT)?,
-        price: filter::decode_ordered(&filters, "price", &CATALOG_LIST_PARTS_FILTER_PRICE)?,
-        discontinued: filter::decode_equals(&filters, "discontinued", &CATALOG_LIST_PARTS_FILTER_DISCONTINUED)?,
-        made_at: filter::decode_ordered(&filters, "madeAt", &CATALOG_LIST_PARTS_FILTER_MADE_AT)?,
-        retired_on: filter::decode_ordered(&filters, "retiredOn", &CATALOG_LIST_PARTS_FILTER_RETIRED_ON)?,
-        supplier_id: filter::decode_equals(&filters, "supplierId", &CATALOG_LIST_PARTS_FILTER_SUPPLIER_ID)?,
+        id: filter::decode_equals(filters, "id", &CATALOG_LIST_PARTS_FILTER_ID)?,
+        name: filter::decode_text(filters, "name", &CATALOG_LIST_PARTS_FILTER_NAME)?,
+        kind: filter::decode_equals(filters, "kind", &CATALOG_LIST_PARTS_FILTER_KIND)?,
+        quantity: filter::decode_ordered(filters, "quantity", &CATALOG_LIST_PARTS_FILTER_QUANTITY)?,
+        weight: filter::decode_ordered(filters, "weight", &CATALOG_LIST_PARTS_FILTER_WEIGHT)?,
+        price: filter::decode_ordered(filters, "price", &CATALOG_LIST_PARTS_FILTER_PRICE)?,
+        discontinued: filter::decode_equals(filters, "discontinued", &CATALOG_LIST_PARTS_FILTER_DISCONTINUED)?,
+        made_at: filter::decode_ordered(filters, "madeAt", &CATALOG_LIST_PARTS_FILTER_MADE_AT)?,
+        retired_on: filter::decode_ordered(filters, "retiredOn", &CATALOG_LIST_PARTS_FILTER_RETIRED_ON)?,
+        supplier_id: filter::decode_equals(filters, "supplierId", &CATALOG_LIST_PARTS_FILTER_SUPPLIER_ID)?,
+        or: Vec::new(),
     })
 }
 
@@ -497,7 +510,30 @@ impl CatalogListPartsFilter {
     /// as the router checks a request's: each member by its field's
     /// operators, then its values by the field's type, a refusal the 400
     /// the router answers at `filter[field]`.
+    /// Its groups (#816) are held to what a request can send, at most
+    /// five, none empty and none with groups of its own, and each one's
+    /// members as the filter's, a refusal at `filter[or][n][field]`.
     pub fn check(&self) -> Result<(), ApiError> {
+        self.check_members()?;
+        filter::check_groups(
+            self.or
+                .iter()
+                .map(|group| (group.is_empty(), !group.or.is_empty())),
+        )?;
+        for (place, group) in self.or.iter().enumerate() {
+            filter::in_group(place, group.check_members())?;
+        }
+        Ok(())
+    }
+
+    /// Whether the filter sets no member: a group of it would hold for
+    /// every item.
+    fn is_empty(&self) -> bool {
+        true && self.id.is_none() && self.name.is_none() && self.kind.is_none() && self.quantity.is_none() && self.weight.is_none() && self.price.is_none() && self.discontinued.is_none() && self.made_at.is_none() && self.retired_on.is_none() && self.supplier_id.is_none() && self.or.is_empty()
+    }
+
+    /// Checks the filter's members, outside its groups.
+    fn check_members(&self) -> Result<(), ApiError> {
         if let Some(by) = &self.id {
             by.check(&CatalogListPartsArgs::FILTER, "id", &CATALOG_LIST_PARTS_FILTER_ID)?;
         }
@@ -537,7 +573,7 @@ impl CatalogListPartsArgs {
     /// the operators each takes, by which the router reads the
     /// `filter[field]` and `filter[field][operator]` query parameters into
     /// `filter`, and `check` holds a caller's `filter`.
-    pub const FILTER: FilterSpec = FilterSpec::new(&[
+    pub const FILTER: FilterSpec = FilterSpec::grouped(&[
         FieldSpec::new("id", &[Operator::Eq, Operator::Ne, Operator::In, Operator::NotIn]),
         FieldSpec::new("name", &[Operator::Eq, Operator::Ne, Operator::In, Operator::NotIn, Operator::Contains]),
         FieldSpec::new("kind", &[Operator::Eq, Operator::Ne, Operator::In, Operator::NotIn]),

@@ -24,7 +24,8 @@ import (
 //
 // The parts, in order of their names unless the caller sorts them by
 // quantity, kept to the ones the caller's filters find (D106): a filter
-// on a field of each kind, beside a page and a sort.
+// on a field of each kind, beside a page and a sort, which takes groups
+// of which one must hold (#816).
 //
 // Filter (FilterBy):
 //   - filter (api.CatalogListPartsFilter): what the request filters by, a member per field, nil for a field it does not filter by

@@ -66,10 +66,10 @@ func TestTheRustServerRendersPages(t *testing.T) {
 	}
 	for _, want := range []string{
 		`pub const PAGE: PageSpec = PageSpec::new(2, 5).sorted(SortSpec::new("sort", &["name", "sku"], "name"));`,
-		"    pub const FILTER: FilterSpec = FilterSpec::new(&[\n",
+		"    pub const FILTER: FilterSpec = FilterSpec::grouped(&[\n",
 		`        FieldSpec::new("supplierId", &[Operator::Eq, Operator::Ne, Operator::In, Operator::NotIn, Operator::IsNull]),` + "\n",
 		"        filter: decode_catalog_list_parts_filter(query)?,\n",
-		`        made_at: filter::decode_ordered(&filters, "madeAt", &CATALOG_LIST_PARTS_FILTER_MADE_AT)?,` + "\n",
+		`        made_at: filter::decode_ordered(filters, "madeAt", &CATALOG_LIST_PARTS_FILTER_MADE_AT)?,` + "\n",
 	} {
 		if !strings.Contains(string(router), want) {
 			t.Errorf("router.rs does not contain %q", want)

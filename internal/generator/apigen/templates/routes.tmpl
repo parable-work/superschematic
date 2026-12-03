@@ -1332,11 +1332,27 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			return
 		}
 		filterErrors := types.NewValidationErrors()
+		{{- if .Or }}
+		// The filters outside the groups, then each group's (#816), a
+		// value's error recorded at filter[or][n][field].
+		decodeFilters := func(filterRequest filterparse.Request) {{ $endpoint.GoFilterTypeName }} {
+			return {{ $endpoint.GoFilterTypeName }}{
+				{{- range .Fields }}
+				{{ .GoName }}: {{ .GoDecode }}(filterErrors, filterRequest, {{ printf "%q" .Name }}, filter{{ .GoName }}Arg),
+				{{- end }}
+			}
+		}
+		filters := decodeFilters(filterRequest)
+		for _, group := range filterRequest.Groups() {
+			filters.Or = append(filters.Or, decodeFilters(group))
+		}
+		{{- else }}
 		filters := {{ $endpoint.GoFilterTypeName }}{
 			{{- range .Fields }}
 			{{ .GoName }}: {{ .GoDecode }}(filterErrors, filterRequest, {{ printf "%q" .Name }}, filter{{ .GoName }}Arg),
 			{{- end }}
 		}
+		{{- end }}
 		if filterErrors.HasErrors() {
 			RespondValidationErrors(w, r, filterErrors)
 			return

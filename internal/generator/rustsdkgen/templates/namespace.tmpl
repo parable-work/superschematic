@@ -114,6 +114,12 @@ pub struct {{.FilterStructName}} {
 {{- range .FilterFields}}
     pub {{.RustName}}: Option<{{.RustType}}>,
 {{- end}}
+{{- if .Filter.Or}}
+    /// Groups of which one must hold (#816), beside every member above:
+    /// at most five, each the members of one, every one holding, at least
+    /// one and no `or` of its own. Sent as `filter[or][n][field]=value`.
+    pub or: Vec<{{.FilterStructName}}>,
+{{- end}}
 }
 
 {{end}}
@@ -930,6 +936,19 @@ that is never null, and more filters than a request may hold. */}}
 {{- range .FilterFields}}
                 if let Some(query_filter_field) = &query_filter.{{.RustName}} {
                     query_filter_field.append_query("{{.Name}}", {{.Nullable}}, &mut query_params)?;
+                }
+{{- end}}
+{{- if .FilterGroups}}
+                // Its groups (#816), each under filter[or][n].
+                runtime::check_filter_groups(query_filter.or.len())?;
+                for (place, query_filter_group) in query_filter.or.iter().enumerate() {
+                    let query_filter_group_start = query_params.len();
+{{- range .FilterFields}}
+                    if let Some(query_filter_field) = &query_filter_group.{{.RustName}} {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "{{.Name}}"), {{.Nullable}}, &mut query_params)?;
+                    }
+{{- end}}
+                    runtime::check_filter_group(place, query_params.len() - query_filter_group_start, !query_filter_group.or.is_empty())?;
                 }
 {{- end}}
                 runtime::check_filter_count(query_params.len() - query_filter_start)?;

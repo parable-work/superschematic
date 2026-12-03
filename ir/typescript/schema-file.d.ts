@@ -658,6 +658,7 @@ export interface OperationDocsError {
 export interface OperationFilter {
   argument: string;
   fields: FilterField[];
+  or?: boolean;
 }
 
 export interface OperationMCP {

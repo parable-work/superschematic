@@ -367,3 +367,44 @@ describe('readFilters', () => {
     expect(FILTER_OPERATORS).toEqual(['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte', 'contains', 'isNull']);
   });
 });
+
+describe('readFilter with groups (#816)', () => {
+  const grouped = { ...spec, or: true } as const satisfies FilterSpec;
+  const readGrouped = (query: string) => readFilter(new URLSearchParams(query), grouped);
+  const detailsOf = (query: string): unknown => {
+    try {
+      readGrouped(query);
+    } catch (err) {
+      return problemBody(err as HttpProblem, 'req-1').details;
+    }
+    throw new Error(`expected ${query} refused`);
+  };
+
+  test('answers the groups under or, in their places’ order, beside the fields outside them', () => {
+    const filter = readGrouped(`filter[or][3][quantity][gt]=2&filter[kind]=nut&filter[or][1][id]=${HYPHENATED}&filter[or][1][kind][ne]=bolt`);
+    expect(filter).toEqual({ kind: { eq: 'nut' }, or: [{ id: { eq: UUID }, kind: { ne: 'bolt' } }, { quantity: { gt: 2 } }] });
+    expect(Object.keys(filter)).toEqual(['kind', 'or']);
+  });
+
+  test('holds no or when the request sends no group', () => {
+    expect(readGrouped('filter[kind]=nut')).toEqual({ kind: { eq: 'nut' } });
+  });
+
+  test('refuses a group’s value its type refuses at the group’s place', () => {
+    expect(detailsOf('filter[or][2][quantity]=many')).toEqual({
+      location: 'query',
+      parameter: 'filter[or][2][quantity]',
+      reason: 'expected an integer',
+      errors: [{ validator: 'type', message: 'expected an integer' }],
+    });
+    expect((detailsOf('filter[or][0][retiredOn]=yesterday') as { parameter: string }).parameter).toBe('filter[or][0][retiredOn]');
+  });
+
+  test('a spec that takes no groups refuses them as any key of three brackets', () => {
+    expect(problemOf('filter[or][0][kind]=nut').details).toEqual({
+      location: 'query',
+      parameter: 'filter[or][0][kind]',
+      reason: 'expected filter[field] or filter[field][operator]',
+    });
+  });
+});

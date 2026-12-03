@@ -369,6 +369,7 @@ export const operationSpecs = {
         { name: 'assigneeName', kind: 'string', operators: ['eq', 'ne', 'in', 'notIn', 'contains', 'isNull'], value: { name: 'filter[assigneeName]', kind: 'string', required: false, scalar: { name: 'Identity.Name', minLength: 2, maxLength: 80 } } },
         { name: 'commentBody', kind: 'string', operators: ['eq', 'ne', 'in', 'notIn', 'contains', 'isNull'], value: { name: 'filter[commentBody]', kind: 'string', required: false } },
       ],
+      or: true,
     },
     page: { defaultLimit: 2, maxLimit: 5, sort: { param: 'sort', fields: ['createdAt', 'priority', 'title', 'dueOn', 'estimate'], default: '-createdAt' } },
     auth: { public: false, required: true, permissions: ['issues.read'] },

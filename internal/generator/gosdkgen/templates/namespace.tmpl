@@ -124,6 +124,13 @@ type {{.FilterStructName}} struct {
 	{{- range .FilterFields}}
 	{{.GoName}} *{{.GoType}} `json:"{{.Name}},omitempty"`
 	{{- end}}
+	{{- if .Filter.Or}}
+	// Or are groups of which one must hold (#816), beside every member
+	// above: at most {{$.FilterMaxGroups}}, each the members of one, every one holding, at
+	// least one and no Or of its own. The method sends a group's as
+	// filter[or][n][field]=value and filter[or][n][field][op]=value.
+	Or []{{.FilterStructName}} `json:"or,omitempty"`
+	{{- end}}
 }
 
 // Filters are the filters the members set, field by field, which
@@ -135,6 +142,16 @@ func (f *{{.FilterStructName}}) Filters() []filterparse.Filter {
 	var filters []filterparse.Filter
 	{{- range .FilterFields}}
 	filters = append(filters, f.{{.GoName}}.Filters("{{.Name}}")...)
+	{{- end}}
+	{{- if .Filter.Or}}
+	for place, group := range f.Or {
+		nested := len(group.Or) > 0
+		group.Or = nil
+		filters = append(filters, filterparse.InGroup(place, group.Filters())...)
+		if nested {
+			filters = append(filters, filterparse.GroupInGroup(place))
+		}
+	}
 	{{- end}}
 	return filters
 }
@@ -155,6 +172,10 @@ func (f *{{.FilterStructName}}) UnmarshalJSON(data []byte) error {
 		{{- range .FilterFields}}
 		case "{{.Name}}":
 			filter.{{.GoName}}, err = filterMember(member, func(m *{{.GoType}}) any { return &m.Eq })
+		{{- end}}
+		{{- if .Filter.Or}}
+		case "or":
+			err = json.Unmarshal(member, &filter.Or)
 		{{- end}}
 		default:
 			err = fmt.Errorf("the filter has no such field")

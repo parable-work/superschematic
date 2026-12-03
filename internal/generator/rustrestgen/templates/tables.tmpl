@@ -136,6 +136,16 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- range .Table.Filter }}
     request.filter_by("{{ .Name }}", args.{{ $filter }}.{{ .Field }}.map({{ .Shape }}::from))?;
 {{- end }}
+{{- if .Table.FilterOr }}
+    // The groups (#816), each one's members as the filter's.
+    for group in args.{{ $filter }}.or {
+        let mut each = TableRequest::default();
+{{- range .Table.Filter }}
+        each.filter_by("{{ .Name }}", group.{{ .Field }}.map({{ .Shape }}::from))?;
+{{- end }}
+        request.or_group(each);
+    }
+{{- end }}
     let outcome = tables.serve(operation, principal, request).await?;
     outcome.{{ if .Table.List }}page{{ else }}row{{ end }}()
 }

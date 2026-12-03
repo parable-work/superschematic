@@ -34,6 +34,8 @@ struct ParityFile {
 #[serde(deny_unknown_fields)]
 struct Spec {
     fields: Vec<Field>,
+    #[serde(default)]
+    or: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +59,12 @@ impl Spec {
                 FieldSpec::new(name, operators)
             })
             .collect();
-        FilterSpec::new(Box::leak(fields.into_boxed_slice()))
+        let fields = Box::leak(fields.into_boxed_slice());
+        if self.or {
+            FilterSpec::grouped(fields)
+        } else {
+            FilterSpec::new(fields)
+        }
     }
 }
 
@@ -141,7 +148,8 @@ fn reads() {
 #[test]
 fn written_pairs_read_back() {
     for vector in corpus().queries {
-        // A spec that names the filters' fields, each with every operator.
+        // A spec that names the filters' fields, each with every operator,
+        // and takes groups.
         let mut names: Vec<&str> = Vec::new();
         for filter in &vector.filters {
             if !names.contains(&filter.field.as_str()) {
@@ -156,18 +164,20 @@ fn written_pairs_read_back() {
                     operators: Operator::ALL.to_vec(),
                 })
                 .collect(),
+            or: true,
         };
         let read = spec
             .filter_spec()
             .query(&QueryValues::new(vector.pairs.clone()))
             .unwrap_or_else(|err| panic!("{}: refused: {err:?}", vector.name));
-        // The reader answers them in the spec's field order, then the
-        // operators'; the vector's are in the order they were written.
+        // The reader answers them outside the groups first, then by
+        // group, each in the spec's field order, then the operators'; the
+        // vector's are in the order they were written.
         let mut want = vector.filters.clone();
         want.retain(|filter| !filter.values.is_empty());
         want.sort_by_key(|filter| {
             let field = names.iter().position(|name| *name == filter.field);
-            (field, filter.operator)
+            (filter.group, field, filter.operator)
         });
         assert_eq!(read, want, "{}", vector.name);
     }

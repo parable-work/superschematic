@@ -203,6 +203,8 @@ _FILTER_LIST_OPERATORS = ("in", "not_in")
 # parameters a request may hold, as the route reads them.
 _FILTER_MAX_IN_VALUES = 100
 _FILTER_MAX_PARAMETERS = 50
+# The most groups a filter's or may list (#816).
+_FILTER_MAX_GROUPS = 5
 
 
 def _filter_text(value: Any) -> str:
@@ -220,6 +222,7 @@ def filter_query_params(
     argument: str,
     fields: Sequence[FilterField],
     validate: Callable[[Any, str, str], Any] | None = None,
+    groups: bool = False,
 ) -> dict[str, str]:
     """Write a typed filter (D106) as the bracket form's query parameters.
 
@@ -229,16 +232,20 @@ def filter_query_params(
     filter[field]=value for eq and filter[field][op]=value for any other,
     an in's and a not_in's values joined by commas, not_in as notIn and
     is_null as isNull. A member or an operator that is None, and an in or
-    a not_in of no value, is left out.
+    a not_in of no value, is left out. With groups, a filter that takes
+    them (#816), its member or is a list of at most 5 groups, each a
+    mapping of the same fields written under filter[or][n].
 
     What the route would refuse is refused before the request, every
     failure raised at once at argument[member] or argument[member][op]: a
     member that is no field of the filter, an operator its field does not
     take, an in or a not_in of more than 100 values or of one the
     comma-separated value cannot carry as it is, a contains of no text, an
-    is_null that is not a bool, and more than 50 parameters. validate
-    checks one value as the field's type at its path and returns it as it
-    is sent.
+    is_null that is not a bool, and more than 50 parameters; and of the
+    groups, more than 5, at argument[or], and one that is no mapping or
+    sends no filter, which would keep every item and is sent as nothing,
+    at argument[or][n]. validate checks one value as the field's type at
+    its path and returns it as it is sent.
     """
     if not isinstance(value, Mapping):
         raise ValidationError(
@@ -265,67 +272,90 @@ def filter_query_params(
         return _filter_text(item)
 
     known = {field.key for field in fields}
-    for key in value:
-        if key not in known:
-            refuse(f"{argument}[{key}]", "invalid", "is not a field this operation filters by")
 
-    for field in fields:
-        member = value.get(field.key)
-        if member is None:
-            continue
-        member_path = f"{argument}[{field.key}]"
-        name = f"filter[{field.name}]"
-        if not isinstance(member, Mapping):
-            text = text_of(member, field.type_name, member_path)
-            if text is not None:
-                params[name] = text
-            continue
-        for operator in member:
-            if operator not in field.operators:
-                refuse(member_path, "invalid", f"takes no operator {operator}")
-        for operator, wire in _FILTER_OPERATORS:
-            operand = member.get(operator) if operator in field.operators else None
-            if operand is None:
+    def write(value: Mapping[str, Any], argument: str, prefix: str, grouped: bool) -> None:
+        for key in value:
+            if key not in known and not (grouped and key == "or"):
+                refuse(f"{argument}[{key}]", "invalid", "is not a field this operation filters by")
+
+        for field in fields:
+            member = value.get(field.key)
+            if member is None:
                 continue
-            path = f"{member_path}[{operator}]"
-            if operator in _FILTER_LIST_OPERATORS:
-                if isinstance(operand, (str, bytes)) or not isinstance(operand, Sequence):
-                    refuse(path, "type", "must be a list")
-                    continue
-                if len(operand) > _FILTER_MAX_IN_VALUES:
-                    refuse(path, "listMax", f"must contain at most {_FILTER_MAX_IN_VALUES} items")
-                    continue
-                items: list[str] = []
-                for index, item in enumerate(operand):
-                    item_path = f"{path}[{index}]"
-                    text = text_of(item, field.type_name, item_path)
-                    if text is None:
-                        continue
-                    if text.strip() == "":
-                        refuse(item_path, "required", "is required")
-                    elif "," in text or text.strip() != text:
-                        refuse(item_path, "pattern", "must not contain a comma or surrounding space")
-                    else:
-                        items.append(text)
-                if items:
-                    params[f"{name}[{wire}]"] = ",".join(items)
-            elif operator == "contains":
-                if not isinstance(operand, str):
-                    refuse(path, "type", "must be text")
-                elif operand == "":
-                    refuse(path, "minLength", "needs text")
-                else:
-                    params[f"{name}[contains]"] = operand
-            elif operator == "is_null":
-                if not isinstance(operand, bool):
-                    refuse(path, "type", "must be true or false")
-                else:
-                    params[f"{name}[isNull]"] = _filter_text(operand)
-            else:
-                text = text_of(operand, field.type_name, path)
+            member_path = f"{argument}[{field.key}]"
+            name = f"{prefix}[{field.name}]"
+            if not isinstance(member, Mapping):
+                text = text_of(member, field.type_name, member_path)
                 if text is not None:
-                    params[name if operator == "eq" else f"{name}[{wire}]"] = text
+                    params[name] = text
+                continue
+            for operator in member:
+                if operator not in field.operators:
+                    refuse(member_path, "invalid", f"takes no operator {operator}")
+            for operator, wire in _FILTER_OPERATORS:
+                operand = member.get(operator) if operator in field.operators else None
+                if operand is None:
+                    continue
+                path = f"{member_path}[{operator}]"
+                if operator in _FILTER_LIST_OPERATORS:
+                    if isinstance(operand, (str, bytes)) or not isinstance(operand, Sequence):
+                        refuse(path, "type", "must be a list")
+                        continue
+                    if len(operand) > _FILTER_MAX_IN_VALUES:
+                        refuse(path, "listMax", f"must contain at most {_FILTER_MAX_IN_VALUES} items")
+                        continue
+                    items: list[str] = []
+                    for index, item in enumerate(operand):
+                        item_path = f"{path}[{index}]"
+                        text = text_of(item, field.type_name, item_path)
+                        if text is None:
+                            continue
+                        if text.strip() == "":
+                            refuse(item_path, "required", "is required")
+                        elif "," in text or text.strip() != text:
+                            refuse(item_path, "pattern", "must not contain a comma or surrounding space")
+                        else:
+                            items.append(text)
+                    if items:
+                        params[f"{name}[{wire}]"] = ",".join(items)
+                elif operator == "contains":
+                    if not isinstance(operand, str):
+                        refuse(path, "type", "must be text")
+                    elif operand == "":
+                        refuse(path, "minLength", "needs text")
+                    else:
+                        params[f"{name}[contains]"] = operand
+                elif operator == "is_null":
+                    if not isinstance(operand, bool):
+                        refuse(path, "type", "must be true or false")
+                    else:
+                        params[f"{name}[isNull]"] = _filter_text(operand)
+                else:
+                    text = text_of(operand, field.type_name, path)
+                    if text is not None:
+                        params[name if operator == "eq" else f"{name}[{wire}]"] = text
 
+        found = value.get("or") if grouped else None
+        if found is None:
+            return
+        or_path = f"{argument}[or]"
+        if isinstance(found, (str, bytes)) or not isinstance(found, Sequence):
+            refuse(or_path, "type", "must be a list of groups")
+            return
+        if len(found) > _FILTER_MAX_GROUPS:
+            refuse(or_path, "max", f"must hold at most {_FILTER_MAX_GROUPS} groups")
+            return
+        for place, group in enumerate(found):
+            group_path = f"{or_path}[{place}]"
+            if not isinstance(group, Mapping):
+                refuse(group_path, "type", "must be a mapping of its fields")
+                continue
+            sent, refused = len(params), len(errors)
+            write(group, group_path, f"filter[or][{place}]", False)
+            if len(params) == sent and len(errors) == refused:
+                refuse(group_path, "minProperties", "must hold at least one filter")
+
+    write(value, argument, "filter", groups)
     if len(params) > _FILTER_MAX_PARAMETERS:
         refuse(argument, "max", f"must hold at most {_FILTER_MAX_PARAMETERS} filters")
     if errors:

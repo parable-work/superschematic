@@ -351,7 +351,8 @@ called, so no other argument of the operation is named `filter`, and a
 paged operation's filter is not named `cursor`, `limit` or `page`. The
 JSON and YAML forms write `filter: { argument, fields: [{ name }] }` on
 the operation, and `{ name, path }` for a
-[path to a related row](#filters-through-relations).
+[path to a related row](#filters-through-relations), with `or: true` for
+a filter that takes [groups](#groups-of-which-one-holds).
 
 Each of `Fields` names a field of the item, once, that holds one value a
 filter can compare. The loader refuses:
@@ -597,6 +598,49 @@ filter's `not`
 ([Relations](/superschematic/guides/database-tables/#relations)). A list you
 implement takes the member typed, as it takes any field's, and reads it
 or not.
+
+#### Groups of which one holds
+
+Every filter of a request holds at once, so a saved view cannot say
+"assigned to me or filed by me" with them alone. A filter that opts in
+takes groups (#816): `FilterBy`'s fourth argument is `{ or: true }`,
+after its paths, `{}` when it has none.
+
+```ts
+listIssues(
+  teamId: Identity.UUID,
+  filter: FilterBy<IssueView, ["status", "assigneeId", "createdBy"], {}, { or: true }>
+): IssueView[]
+```
+
+```
+GET /api/teams/<team>/issues?filter[status][ne]=done&filter[or][0][assigneeId]=<me>&filter[or][1][createdBy]=<me>
+```
+
+The filter then takes `or`, a list of at most 5 groups. A group is a
+filter of the same fields, paths among them, whose members all hold, and
+it holds no `or` of its own. One group must hold, beside every filter
+outside the list. On the wire a group's filter is
+`filter[or][n][field]=value` or `filter[or][n][field][op]=value`, `n` its
+place from 0 to 4, written without a leading zero; places may come in any
+order and leave gaps. A group's filters count toward the 50 a request may
+hold. A group past the last is a 400 at `filter[or]`, and a malformed
+group key a 400 at the key; a field, an operator or a value a group's
+filter does not take is the 400 a filter outside the groups gets, at
+`filter[or][n][field]`. A filter that takes groups names no field `or`,
+and without `{ or: true }` a `filter[or][n][field]` key is refused as any
+key of three brackets is.
+
+The implementation's typed filter has a member `or` (Go: `Or`), the
+groups the request sent in the order of their places, each the same type
+with no groups of its own. An SDK's typed filter has the same member, and
+refuses before the request more than 5 groups and a group that sends no
+filter, which would keep every item and on the wire would not be there
+at all. The OpenAPI parameter gives `or` as an array of the filter's
+object, and an MCP tool takes it as a list of the same objects. A list
+the build serves turns the groups into the repositories' `anyOf`, one
+filter of each group's fields and paths, held beside the rest of the
+filter.
 
 `FilterBy` is the only way to declare a list's filters. Earlier IR held a
 `Filterable` flag on an operation, which the Go routes and the SDKs read,
@@ -1587,7 +1631,9 @@ parents:
   case-insensitive `LIKE` of the text with `\`, `%` and `_` escaped
   ([Filters](#filters)), and a path through the table's relations,
   the repository's filter of the related rows the caller sees
-  ([Filters through relations](#filters-through-relations)).
+  ([Filters through relations](#filters-through-relations)), and its
+  groups, the repository's `anyOf`
+  ([Groups of which one holds](#groups-of-which-one-holds)).
 
 A `QueryParam` on a generated list fails the load, since nothing says
 what it compares: filter by the field with `FilterBy`, or write the list

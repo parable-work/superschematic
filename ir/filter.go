@@ -31,6 +31,17 @@ import (
 // item matches when some related row matches; ne and notIn keep the items
 // no related row matches eq and in on, and isNull asks whether a related
 // row holds a value at all.
+//
+// A fourth argument opts the list into groups (#816):
+//
+//	listIssues(filter: FilterBy<IssueView, ["status", "assigneeId", "createdBy"], {}, { or: true }>): IssueView[]
+//
+// The filter then takes or, a list of at most [FilterMaxGroups] groups,
+// each a filter of the same fields whose members all hold. One group must
+// hold, beside every filter outside the list. On the wire a group's filter
+// is filter[or][n][field]=value and filter[or][n][field][op]=value, n its
+// place from 0; a group holds no or of its own. Its filters count toward
+// [FilterMaxFilters]. A path may be a group's member as it is the filter's.
 
 // FilterParam is the query parameter every filter travels under:
 // filter[field] and filter[field][op].
@@ -42,7 +53,14 @@ const (
 	FilterMaxFilters = 50
 	// FilterMaxInValues is the most values an in may list.
 	FilterMaxInValues = 100
+	// FilterMaxGroups is the most groups a filter's or may list (#816).
+	FilterMaxGroups = 5
 )
+
+// FilterOr is the member a filter's groups travel under (#816):
+// filter[or][n][field]. A filter that takes groups has no field of this
+// name.
+const FilterOr = "or"
 
 // The kinds of a filter's field, which decide its operators
 // ([FilterOperators]) and how a server reads its values.
@@ -122,6 +140,13 @@ type OperationFilter struct {
 	// Fields are the fields a caller may filter by, each a field of the
 	// operation's item, in the order FilterBy names them.
 	Fields []*FilterField `json:"fields" yaml:"fields"`
+
+	// Or, set by FilterBy's fourth argument, { or: true } (#816), lets a
+	// request send groups under [FilterOr], at most [FilterMaxGroups]: one
+	// of them must hold, beside every filter outside them. A group is a
+	// filter of the same Fields, its members all holding, and holds no
+	// group of its own.
+	Or bool `json:"or,omitempty" yaml:"or,omitempty"`
 }
 
 // FilterField is one field of an [OperationFilter].

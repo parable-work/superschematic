@@ -76,6 +76,8 @@ export interface ListPartsFilter {
   readonly retiredOn?: OrderedFilter<TemporalDate>;
   /** By supplierId: eq, ne, in, notIn, isNull. */
   readonly supplierId?: EqualsFilter<IdentityUUID>;
+  /** The groups the request sent (#816), in the order of their places, each the members of one: an item is kept when every member of one group holds, beside the members outside them. Absent when it sent none. */
+  readonly or?: readonly Omit<ListPartsFilter, 'or'>[];
 }
 
 /** Arguments of catalog.listParts (GET /api/parts). */
@@ -117,7 +119,8 @@ export interface CatalogImplementation {
   /**
    * The parts, in order of their names unless the caller sorts them by
    * quantity, kept to the ones the caller's filters find (D106): a filter
-   * on a field of each kind, beside a page and a sort.
+   * on a field of each kind, beside a page and a sort, which takes groups
+   * of which one must hold (#816).
    *
    * GET /api/parts
    * Filtered (FilterBy): args.filter holds a member for each of id, name, kind, quantity, weight, price, discontinued, madeAt, retiredOn, supplierId the request filters by, and an item is kept when it matches them all; {} for a request that filters by none.

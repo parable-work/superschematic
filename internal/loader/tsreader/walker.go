@@ -2050,8 +2050,8 @@ func (w *walker) operationFromMethod(setName string, m *astNode) (*ir.FieldDef, 
 }
 
 // filterFromParameter reads a parameter declared FilterBy<Item, Fields>
-// (D106), or FilterBy<Item, Fields, Paths> (#811), as the operation's
-// filter, its paths after its fields, or returns nil for any other
+// (D106), or FilterBy<Item, Fields, Paths, Options> (#811, #816), as the
+// operation's filter, its paths after its fields, or returns nil for any other
 // parameter. Only this form names the item a filter filters, so the check
 // that the operation lists it is the reader's; the loader holds the fields
 // to the item.
@@ -2081,6 +2081,7 @@ func (w *walker) filterFromParameter(setName string, op *ir.FieldDef, p *astNode
 	for _, path := range info.filterPaths {
 		filter.Fields = append(filter.Fields, &ir.FilterField{Name: path.Name, Path: path.Path})
 	}
+	filter.Or = info.filterOr
 	return filter, nil
 }
 

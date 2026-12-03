@@ -133,3 +133,95 @@ func TestTypedFiltersWriteTheBracketForm(t *testing.T) {
 		t.Error("a filter of no value wrote a parameter")
 	}
 }
+
+// A route decodes each group (#816) as it decodes the filter: Of reads
+// the filters outside the groups alone, each of Groups reads its own, and
+// a value its type refuses is an error at the group's place.
+func TestDecodeReadsEachGroupTyped(t *testing.T) {
+	spec := Spec{Or: true, Fields: []FieldSpec{
+		{Name: "status", Operators: []Operator{OperatorEq, OperatorNe, OperatorIn, OperatorNotIn}},
+		{Name: "priority", Operators: []Operator{OperatorEq, OperatorGT}},
+	}}
+	query, err := url.ParseQuery("filter[status][ne]=done&filter[or][3][priority][gt]=2&filter[or][1][status]=open&filter[or][1][priority]=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, refusal := Parse(query, spec)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	errs := validate.NewValidationErrors()
+	statusArg, priorityArg := bodyargs.NewArg("filter[status]", bodyargs.String), bodyargs.NewArg("filter[priority]", bodyargs.Integer)
+	if got, want := DecodeEquals[status](errs, request, "status", statusArg), (&Equals[status]{Ne: ptr(status("done"))}); !reflect.DeepEqual(got, want) {
+		t.Errorf("status outside the groups = %+v, want %+v", got, want)
+	}
+	if got := DecodeOrdered[int64](errs, request, "priority", priorityArg); got != nil {
+		t.Errorf("priority outside the groups = %+v, want nil", got)
+	}
+	groups := request.Groups()
+	if len(groups) != 2 {
+		t.Fatalf("groups = %v, want two", groups)
+	}
+	if got, want := DecodeEquals[status](errs, groups[0], "status", statusArg), (&Equals[status]{Eq: ptr(status("open"))}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the first group's status = %+v, want %+v", got, want)
+	}
+	if got, want := DecodeOrdered[int64](errs, groups[0], "priority", priorityArg), (&Ordered[int64]{Eq: ptr(int64(1))}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the first group's priority = %+v, want %+v", got, want)
+	}
+	if got, want := DecodeOrdered[int64](errs, groups[1], "priority", priorityArg), (&Ordered[int64]{Gt: ptr(int64(2))}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the second group's priority = %+v, want %+v", got, want)
+	}
+	if errs.HasErrors() {
+		t.Fatalf("errors: %v", errs)
+	}
+
+	query, err = url.ParseQuery("filter[priority]=1&filter[or][2][priority][gt]=high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, refusal = Parse(query, spec)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	DecodeOrdered[int64](errs, request, "priority", priorityArg)
+	for _, group := range request.Groups() {
+		DecodeOrdered[int64](errs, group, "priority", priorityArg)
+	}
+	data, err := json.Marshal(errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string][]validate.ValidationError
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if at := got["filter[or][2][priority]"]; len(got) != 1 || len(at) != 1 || at[0].Validator != "type" {
+		t.Errorf("errors %s, want one at filter[or][2][priority]", data)
+	}
+}
+
+// A typed filter's groups (#816) write under filter[or][n], and a group
+// that sets nothing is a marker Query leaves out and Check refuses.
+func TestTypedGroupsWriteTheBracketForm(t *testing.T) {
+	filters := (&Equals[status]{Ne: ptr(status("done"))}).Filters("status")
+	filters = append(filters, InGroup(0, (&Equals[status]{Eq: ptr(status("open"))}).Filters("status"))...)
+	filters = append(filters, InGroup(1, (&Ordered[int64]{In: []int64{1, 2}}).Filters("priority"))...)
+	want := url.Values{
+		"filter[status][ne]":          {"done"},
+		"filter[or][0][status]":       {"open"},
+		"filter[or][1][priority][in]": {"1,2"},
+	}
+	if got := Query(filters); !reflect.DeepEqual(got, want) {
+		t.Errorf("query = %v, want %v", got, want)
+	}
+	if err := Check(filters); err != nil {
+		t.Errorf("Check = %v", err)
+	}
+	empty := InGroup(2, (*Equals[status])(nil).Filters("status"))
+	if len(empty) != 1 || empty[0].Field != "" || len(Query(empty)) != 0 {
+		t.Errorf("an empty group = %v, want one marker Query leaves out", empty)
+	}
+	if err := Check(append(filters, empty...)); err == nil || err.Error() != "filter[or][2] must hold at least one filter" {
+		t.Errorf("Check of an empty group = %v", err)
+	}
+}

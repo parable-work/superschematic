@@ -198,6 +198,10 @@ pub struct ListPartsFilter {
     pub made_at: Option<runtime::Ordered<types::TemporalDateTime>>,
     pub retired_on: Option<runtime::Ordered<types::TemporalDate>>,
     pub supplier_id: Option<runtime::Equals<types::IdentityUUID>>,
+    /// Groups of which one must hold (#816), beside every member above:
+    /// at most five, each the members of one, every one holding, at least
+    /// one and no `or` of its own. Sent as `filter[or][n][field]=value`.
+    pub or: Vec<ListPartsFilter>,
 }
 
 
@@ -497,7 +501,8 @@ impl CatalogNamespace {
     }
     /// The parts, in order of their names unless the caller sorts them by
     /// quantity, kept to the ones the caller's filters find (D106): a filter
-    /// on a field of each kind, beside a page and a sort.
+    /// on a field of each kind, beside a page and a sort, which takes groups
+    /// of which one must hold (#816).
     ///
     /// - `query`: optional query parameters for this request.
     ///
@@ -559,6 +564,42 @@ impl CatalogNamespace {
                 }
                 if let Some(query_filter_field) = &query_filter.supplier_id {
                     query_filter_field.append_query("supplierId", true, &mut query_params)?;
+                }
+                // Its groups (#816), each under filter[or][n].
+                runtime::check_filter_groups(query_filter.or.len())?;
+                for (place, query_filter_group) in query_filter.or.iter().enumerate() {
+                    let query_filter_group_start = query_params.len();
+                    if let Some(query_filter_field) = &query_filter_group.id {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "id"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.name {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "name"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.kind {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "kind"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.quantity {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "quantity"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.weight {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "weight"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.price {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "price"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.discontinued {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "discontinued"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.made_at {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "madeAt"), false, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.retired_on {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "retiredOn"), true, &mut query_params)?;
+                    }
+                    if let Some(query_filter_field) = &query_filter_group.supplier_id {
+                        query_filter_field.append_query(&runtime::filter_group_field(place, "supplierId"), true, &mut query_params)?;
+                    }
+                    runtime::check_filter_group(place, query_params.len() - query_filter_group_start, !query_filter_group.or.is_empty())?;
                 }
                 runtime::check_filter_count(query_params.len() - query_filter_start)?;
             }

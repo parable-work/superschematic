@@ -70,7 +70,8 @@ func TestOpenAPIFilterParameter(t *testing.T) {
 		}
 	}
 	description, _ := filter["description"].(string)
-	if description != apigen.FilterDescription(info)+" "+apigen.FilterWireDescription() ||
+	if description != apigen.FilterDescription(info)+" "+apigen.FilterWireDescription()+" "+apigen.FilterOrWireDescription() ||
+		!strings.Contains(description, "or lists at most 5 groups") || !strings.Contains(description, "`filter[or][n][field]=value`") ||
 		!strings.Contains(description, "(id, name, kind, quantity, weight, price, discontinued, madeAt, retiredOn, supplierId)") ||
 		!strings.Contains(description, "`filter[field]=value` is equality") || !strings.Contains(description, "`filter[field][operator]=value`") ||
 		!strings.Contains(description, "at most 50 filters") {
@@ -80,7 +81,18 @@ func TestOpenAPIFilterParameter(t *testing.T) {
 	if schema["type"] != "object" || schema["additionalProperties"] != false || len(schema) != 3 {
 		t.Errorf("filter's schema = %v", schema)
 	}
-	fields := schema["properties"].(map[string]any)
+	fields := maps.Clone(schema["properties"].(map[string]any))
+	// The groups (#816): a list of 1 to 5 closed objects of the same
+	// fields, each holding at least one.
+	or, _ := fields[ir.FilterOr].(map[string]any)
+	delete(fields, ir.FilterOr)
+	if or == nil || or["type"] != "array" || or["minItems"] != float64(1) || or["maxItems"] != float64(ir.FilterMaxGroups) ||
+		or["description"] != apigen.FilterOrDescription()+" "+apigen.FilterOrWireDescription() {
+		t.Errorf("filter's or = %v", or)
+	} else if group := or["items"].(map[string]any); group["type"] != "object" || group["additionalProperties"] != false ||
+		group["minProperties"] != float64(1) || !reflect.DeepEqual(group["properties"], fields) {
+		t.Errorf("a group = %v", group)
+	}
 	if got := slices.Sorted(maps.Keys(fields)); !reflect.DeepEqual(got, slices.Sorted(slices.Values(info.FieldNames()))) {
 		t.Fatalf("filter's fields = %v, want %v", got, info.FieldNames())
 	}

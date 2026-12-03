@@ -78,12 +78,18 @@ export class Catalog {
 
   // The parts, in order of their names unless the caller sorts them by
   // quantity, kept to the ones the caller's filters find (D106): a filter
-  // on a field of each kind, beside a page and a sort.
+  // on a field of each kind, beside a page and a sort, which takes groups
+  // of which one must hold (#816).
   @rest(HttpMethod.GET, "parts")
   @paginated({ defaultLimit: 2, maxLimit: 5, defaultSort: "name" })
   listParts(
     sort: SortBy<PartView, ["name", "quantity"]>,
-    filter: FilterBy<PartView, ["id", "name", "kind", "quantity", "weight", "price", "discontinued", "madeAt", "retiredOn", "supplierId"]>
+    filter: FilterBy<
+      PartView,
+      ["id", "name", "kind", "quantity", "weight", "price", "discontinued", "madeAt", "retiredOn", "supplierId"],
+      {},
+      { or: true }
+    >
   ): PartView[] {
     throw new Error("schema declaration only");
   }

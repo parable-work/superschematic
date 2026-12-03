@@ -223,13 +223,43 @@ func outerSpace(s string) bool {
 // as the bracket form the route's reader reads, under name, the parameter
 // the brackets follow; it returns what is wrong with a filter that has no
 // bracket form, after the argument's name, as the SDKs refuse it.
+//
+// A member or that holds a list is the filter's groups (#816), each
+// written as a filter under name[or][n]; no field's member is a list. More
+// than maxFilterGroups groups, a group that is no object or holds no
+// member, which would keep every item and is sent as nothing, and a
+// group's own groups are refused.
 func filterQuery(query *[]string, name string, filter any) string {
+	return filterQueryOf(query, name, filter, true)
+}
+
+// maxFilterGroups is the most groups a filter's or may list (#816), the
+// routes' reader's limit.
+const maxFilterGroups = 5
+
+// filterQueryOf is filterQuery; groups is false for a group's own filter,
+// which holds no groups.
+func filterQueryOf(query *[]string, name string, filter any, groups bool) string {
 	object, ok := filter.(map[string]any)
 	if !ok {
 		return " is an object with a member per field"
 	}
 	for _, field := range slices.Sorted(mapKeys(object)) {
 		member := object[field]
+		if list, isList := member.([]any); groups && field == "or" && isList {
+			if len(list) > maxFilterGroups {
+				return fmt.Sprintf(".or holds more than %d groups", maxFilterGroups)
+			}
+			for place, group := range list {
+				if fields, isObject := group.(map[string]any); isObject && len(fields) == 0 {
+					return fmt.Sprintf(".or[%d] must hold at least one filter", place)
+				}
+				if wrong := filterQueryOf(query, fmt.Sprintf("%s[or][%d]", name, place), group, false); wrong != "" {
+					return fmt.Sprintf(".or[%d]%s", place, wrong)
+				}
+			}
+			continue
+		}
 		if isWireValue(member) {
 			*query = append(*query, url.QueryEscape(name+"["+field+"]")+"="+url.QueryEscape(wireText(member)))
 			continue

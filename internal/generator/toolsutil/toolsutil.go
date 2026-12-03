@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -882,7 +883,8 @@ func PageParameters(page *apigen.PageInfo) map[string]JSONSchemaProperty {
 // each a value of the field's type, for equality, or a closed object of the
 // field's operators: eq, ne and the comparisons a value, in and notIn a
 // list of 1 to ir.FilterMaxInValues values, contains text and isNull a
-// boolean. A tool's
+// boolean. A filter that takes groups (#816) also has or, a list of 1 to
+// ir.FilterMaxGroups objects of the same members. A tool's
 // caller sends the object; the SDK that invokes the tool writes it as the
 // bracket form.
 func FilterProperty(filter *apigen.FilterInfo, scalars map[string]apigen.ScalarJSONSchemaInfo, enums map[string]apigen.ToolEnumInfo) JSONSchemaProperty {
@@ -920,6 +922,24 @@ func FilterProperty(filter *apigen.FilterInfo, scalars map[string]apigen.ScalarJ
 		property.Properties[field.Name] = JSONSchemaProperty{
 			Description: "Filters by " + field.Described() + ": a value it equals, or its operators (" + strings.Join(field.Operators, ", ") + ").",
 			OneOf:       []JSONSchemaProperty{value, operators},
+		}
+	}
+	if filter.Or {
+		// The groups (#816): a list of the filter's object, each group's
+		// members its fields alone.
+		group := JSONSchemaProperty{
+			Type:                 "object",
+			Description:          "A group: every member holds, and it holds at least one.",
+			AdditionalProperties: closedObject(),
+			Properties:           maps.Clone(property.Properties),
+		}
+		groups := ir.FilterMaxGroups
+		property.Properties[ir.FilterOr] = JSONSchemaProperty{
+			Type:        "array",
+			Description: apigen.FilterOrDescription(),
+			Items:       &group,
+			MinItems:    &one,
+			MaxItems:    &groups,
 		}
 	}
 	return property

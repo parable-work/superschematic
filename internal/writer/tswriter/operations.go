@@ -590,8 +590,15 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 		}
 		item := e.renderTypeName(op.TypeRef.Name, owner)
 		typeArgs := fmt.Sprintf("%s, [%s]", item, strings.Join(fields, ", "))
-		if len(paths) > 0 {
+		switch {
+		case len(paths) > 0:
 			typeArgs += ", { " + strings.Join(paths, "; ") + " }"
+		case op.Filter.Or:
+			typeArgs += ", {}"
+		}
+		if op.Filter.Or {
+			// The groups of which one must hold (#816).
+			typeArgs += ", { " + ir.FilterOr + ": true }"
 		}
 		params = append(params, fmt.Sprintf("%s: %s<%s>", e.ident(op.Filter.Argument, "argument"), e.use("FilterBy"), typeArgs))
 	}

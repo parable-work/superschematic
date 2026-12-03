@@ -685,6 +685,58 @@ describe('the table operations of fixture-tracker-api', () => {
     }
   });
 
+  test("a list's filter takes groups of which one must hold (#816)", async () => {
+    const kept = async (query: string) => titles((await walk(`/api/teams/${core.id}/issues?limit=5&${query}`)).items).sort();
+    const where = (keep: (issue: any) => boolean) => titles(issues.filter(keep)).sort();
+    await ok('POST', `/api/issues/${issues[3].id}/comments`, { body: 'group: seen' });
+
+    // Assigned to Ada or to no one.
+    expect(await kept(`filter[or][0][assigneeId]=${ada.id}&filter[or][1][assigneeId][isNull]=true`)).toEqual(
+      where(issue => issue.assigneeId === ada.id || issue.assigneeId === null)
+    );
+    // A saved view: not done, and assigned to Bob or filed by the caller.
+    expect(await kept(`filter[status][ne]=done&filter[or][0][assigneeId]=${bob.id}&filter[or][1][createdBy]=${SAM_ID}`)).toEqual(
+      where(issue => issue.status !== 'done')
+    );
+    expect(await kept(`filter[status][ne]=done&filter[or][0][assigneeId]=${bob.id}&filter[or][1][createdBy]=${KIM_ID}`)).toEqual(
+      where(issue => issue.status !== 'done' && issue.assigneeId === bob.id)
+    );
+    // A group's members all hold, beside the members outside the groups.
+    expect(await kept('filter[priority][lte]=5&filter[or][0][priority][gte]=4&filter[or][0][estimate][isNull]=false&filter[or][1][title]=Slow+search')).toEqual(
+      where(issue => issue.priority <= 5 && ((issue.priority >= 4 && issue.estimate !== null) || issue.title === 'Slow search'))
+    );
+    // A path in a group (#811), its ne among them.
+    expect(await kept(`filter[or][0][commentBody]=group:+seen&filter[or][1][assigneeName]=Bob`)).toEqual(
+      where(issue => issue.id === issues[3].id || issue.assigneeId === bob.id)
+    );
+    expect(await kept('filter[or][0][assigneeName][ne]=Ada&filter[or][0][priority][gte]=9&filter[or][1][title]=Slow+search')).toEqual(
+      where(issue => (issue.assigneeId !== ada.id && issue.priority >= 9) || issue.title === 'Slow search')
+    );
+    // Groups out of order and with a gap, every group, none holding, and
+    // beside a search.
+    expect(await kept('filter[or][3][priority]=5&filter[or][1][title]=Slow+search')).toEqual(
+      where(issue => issue.priority === 5 || issue.title === 'Slow search')
+    );
+    expect(await kept('filter[or][0][status]=open&filter[or][1][status]=done&filter[or][2][status]=started&filter[or][3][title]=x&filter[or][4][title]=y')).toEqual(
+      where(() => true)
+    );
+    expect(await kept('filter[or][0][priority]=99&filter[or][1][title]=nothing')).toEqual([]);
+    expect(await kept('q=snake&filter[or][0][priority]=9&filter[or][1][estimate][isNull]=false')).toEqual(
+      where(issue => issue.title.toLowerCase().includes('snake') && (issue.priority === 9 || issue.estimate !== null))
+    );
+    // A group past the last, a group's own group, a malformed group and a
+    // group's value its type refuses are the route's 400.
+    for (const [query, parameter] of [
+      ['filter[or][5][priority]=1', 'filter[or]'],
+      ['filter[or][0][or][0][priority]=1', 'filter[or][0][or][0][priority]'],
+      ['filter[or][01][priority]=1', 'filter[or][01][priority]'],
+      ['filter[or][2][priority]=high', 'filter[or][2][priority]'],
+      ['filter[or][1][body]=x', 'filter[or][1][body]'],
+    ] as const) {
+      expect(await refused('GET', `/api/teams/${core.id}/issues?${query}`)).toMatchObject({ status: 400, code: 'bad_request', details: { location: 'query', parameter } });
+    }
+  });
+
   test("a list's contains matches % and _ as themselves", async () => {
     const kept = async (text: string) =>
       titles((await walk(`/api/teams/${core.id}/issues?limit=5&filter[title][contains]=${encodeURIComponent(text)}`)).items).sort();

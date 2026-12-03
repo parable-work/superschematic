@@ -164,6 +164,12 @@ func (NamespaceTemplateData) FilterMaxInValues() int {
 	return ir.FilterMaxInValues
 }
 
+// FilterMaxGroups is the most groups a filter's or may list (#816), which
+// a filter's type that takes groups documents.
+func (NamespaceTemplateData) FilterMaxGroups() int {
+	return ir.FilterMaxGroups
+}
+
 // FilterExample is a filter of the endpoint as the README writes one: a
 // TypeScript object with the first field that is no enum held to a value
 // and, when another takes one, a field under gte or contains. It is "" for
@@ -229,3 +235,7 @@ func (e EndpointInfo) FilterExample() string {
 func (*SDKOutput) FilterMaxInValues() int { return ir.FilterMaxInValues }
 
 func (*SDKOutput) FilterMaxFilters() int { return ir.FilterMaxFilters }
+
+// FilterMaxGroups is the most groups a filter's or may list (#816), which
+// filterParams refuses a filter beyond.
+func (*SDKOutput) FilterMaxGroups() int { return ir.FilterMaxGroups }

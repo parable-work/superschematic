@@ -43,6 +43,9 @@ type SDKOutput struct {
 	// shapes of a field's filter, with check_query_list_item for an in's
 	// and a notIn's values, and src/lib.rs exports the shapes.
 	HasFilteredEndpoints bool
+	// HasFilterGroups reports whether a filter takes groups (#816);
+	// src/runtime.rs then carries the checks of its groups.
+	HasFilterGroups bool
 	// ChecksQueryListItems reports whether a list query parameter's items
 	// are sent as text; src/runtime.rs then carries check_query_list_item.
 	ChecksQueryListItems bool
@@ -322,6 +325,9 @@ type QueryParam struct {
 	// struct, and these are its members, each written in the bracket form
 	// rather than as one value.
 	FilterFields []FilterField
+	// FilterGroups is set when the filter takes groups (#816), which the
+	// method writes under filter[or][n].
+	FilterGroups bool
 	// IsSort marks the operation's typed sort parameter (D60, amended):
 	// RustType is the sort struct, omitted when empty and serialized via
 	// Display as comma-separated wire terms.
@@ -565,6 +571,7 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.Filter != nil {
 			output.HasFilteredEndpoints = true
+			output.HasFilterGroups = output.HasFilterGroups || converted.Filter.Or
 		}
 		if converted.HasEncryptedBody {
 			output.HasEncryptedEndpoints = true
@@ -885,6 +892,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 			RustName:     toRustFieldName(ep.Filter.Argument),
 			RustType:     methodPrefix + "Filter",
 			FilterFields: filterFields,
+			FilterGroups: ep.Filter.Or,
 		})
 	}
 	if ep.Page != nil {

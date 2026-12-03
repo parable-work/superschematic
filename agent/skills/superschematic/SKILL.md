@@ -196,8 +196,11 @@ path for when the store is unavailable.
   into the repository's filter. To filter by a related row's field
   (issues labelled bug), give `FilterBy` a third argument of paths,
   `{ label: "labels.labelId" }`, on a list of a `@source` view; don't
-  list the join's rows. `superschematic catalog decorators` has each
-  one's rules.
+  list the join's rows. For "this or that" (assigned to me or filed by
+  me), give it a fourth argument, `{ or: true }`, and send groups
+  `filter[or][0][assigneeId]=…&filter[or][1][createdBy]=…`; don't add a
+  second list or merge two pages. `superschematic catalog decorators`
+  has each one's rules.
 - **Permissions on the operation.** `extends Authenticated`, `@auth`,
   `@requirePermission([...])`, `@publicRoute`. For users and sign-in, turn
   on the user model (`implements User<{ login }>` on a DB table,
