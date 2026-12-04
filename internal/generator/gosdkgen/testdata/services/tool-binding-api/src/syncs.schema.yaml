@@ -1,0 +1,150 @@
+# One operation of each argument shape a Go SDK method takes: a GET with
+# one query parameter, a GET with one argument, a path parameter alone, a
+# path parameter and a query parameter, no argument, a POST with one body
+# argument, a POST whose one argument is an input type, a path parameter
+# and a body argument, a path parameter and an input type, and an
+# encrypted PUT with a path parameter and two body arguments. gosdkgen's
+# tool binding test loads it.
+name: tool-binding-api
+kind: API
+types:
+  # A sync and its state.
+  SyncView:
+    name: SyncView
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: state
+        typeRef: { name: string }
+        required: true
+  # A sync to start.
+  StartSyncInput:
+    name: StartSyncInput
+    role: APIInput
+    fields:
+      - name: source
+        typeRef: { name: string }
+        required: true
+      - name: note
+        typeRef: { name: string }
+operationSets:
+  - name: SyncQueries
+    operations:
+      # List the syncs in a state.
+      - name: listSyncs
+        typeRef: { name: SyncView, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "syncs"
+        arguments:
+          - name: state
+            typeRef: { name: string }
+            isQuery: true
+      # Read a sync's detail.
+      - name: readSyncDetail
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: GET
+        restPath: "sync-detail"
+        arguments:
+          - name: syncId
+            typeRef: { name: string }
+            required: true
+      # Read a sync.
+      - name: readSync
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: GET
+        restPath: "syncs/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+      # Read a sync's step.
+      - name: readSyncStep
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: GET
+        restPath: "syncs/{id}/step"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: step
+            typeRef: { name: number }
+            isQuery: true
+      # Count the syncs.
+      - name: countSyncs
+        typeRef: { name: number }
+        required: true
+        httpMethod: GET
+        restPath: "syncs/count"
+  - name: SyncMutations
+    operations:
+      # Verify a sync token.
+      - name: verifyToken
+        typeRef: { name: boolean }
+        required: true
+        httpMethod: POST
+        restPath: "tokens/verify"
+        arguments:
+          - name: token
+            typeRef: { name: string }
+            required: true
+      # Start a sync.
+      - name: startSync
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: POST
+        restPath: "syncs"
+        arguments:
+          - name: input
+            typeRef: { name: StartSyncInput }
+            required: true
+      # Rename a sync.
+      - name: renameSync
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: POST
+        restPath: "syncs/{id}/name"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: name
+            typeRef: { name: string }
+            required: true
+      # Restart a sync.
+      - name: restartSync
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: POST
+        restPath: "syncs/{id}/restart"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: input
+            typeRef: { name: StartSyncInput }
+            required: true
+  - name: SyncSecrets
+    encrypted: true
+    operations:
+      # Set a sync's credentials.
+      - name: setSyncCredentials
+        typeRef: { name: SyncView }
+        required: true
+        httpMethod: PUT
+        restPath: "syncs/{id}/credentials"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: user
+            typeRef: { name: string }
+            required: true
+          - name: secret
+            typeRef: { name: string }
+            required: true

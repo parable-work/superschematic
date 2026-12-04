@@ -402,7 +402,7 @@
       "methodArgs": [
         {
           "position": 0,
-          "kind": "scalar",
+          "kind": "input",
           "target": "input",
           "sources": ["pending"]
         }

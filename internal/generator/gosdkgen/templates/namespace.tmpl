@@ -1007,10 +1007,8 @@ func (n *{{$.Namespace.StructName}}) {{.SubscribeMethodName}}(
 	{{- range .PathParams}}
 	{{.GoName}} {{.GoType}},
 	{{- end}}
-	{{- if .HasInput}}
-	input {{.InputType}},
-	{{- else if .HasScalarArgs}}
-	input {{.ScalarInputStructName}},
+	{{- with .InputGoType}}
+	input {{.}},
 	{{- end}}
 	{{- if .HasFileUpload}}
 	files {{.FilesStructName}},

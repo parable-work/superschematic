@@ -133,7 +133,7 @@
         },
         {
           "position": 1,
-          "kind": "scalar",
+          "kind": "input",
           "target": "input",
           "sources": ["labels"]
         }

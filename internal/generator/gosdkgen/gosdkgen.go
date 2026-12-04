@@ -277,6 +277,9 @@ func (d namespaceTemplateData) MemberData(member MemberInfo) namespaceTemplateDa
 
 // EndpointInfo represents a single API endpoint for the Go SDK.
 type EndpointInfo struct {
+	// OperationID is the API endpoint's handler name, the operation id the
+	// tool documents name the operation by.
+	OperationID              string
 	MethodName               string
 	HTTPMethod               string
 	PathFormat               string
@@ -356,6 +359,20 @@ type EndpointInfo struct {
 	// and SubscribeMethodName is the generated Subscribe<Method> iterator name.
 	Subscribable        *ir.SubscribableConfig
 	SubscribeMethodName string
+}
+
+// InputGoType is the type of the method's input parameter: the input
+// type, else the struct that holds the scalar arguments, else "" when the
+// method takes no input. The method's parameter list and the tools'
+// method-argument binding both read it.
+func (e EndpointInfo) InputGoType() string {
+	switch {
+	case e.HasInput:
+		return e.InputType
+	case e.HasScalarArgs:
+		return e.ScalarInputStructName
+	}
+	return ""
 }
 
 // PathParam represents a path parameter.
@@ -890,6 +907,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	}
 
 	return EndpointInfo{
+		OperationID:             ep.HandlerName,
 		MethodName:              methodName,
 		HTTPMethod:              strings.ToUpper(sdkHTTPMethod),
 		PathFormat:              pathFormat,
@@ -1174,6 +1192,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 		if toolsOutput != nil && len(toolsOutput.Tools) > 0 {
 			toolsOutput.SchemaName = output.SchemaName
 			toolsOutput.SDKClassName = output.SDKStructName
+			fitToolBindingsToGoMethods(toolsOutput, output)
 
 			if err := toolsutil.WriteDocuments(
 				filepath.Join(outputDir, "tools"),
@@ -1194,6 +1213,45 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	}
 
 	return nil
+}
+
+// fitToolBindingsToGoMethods fits the method-argument binding, which
+// sdkgen builds from the TypeScript SDK, to the Go SDK's methods. A
+// TypeScript method takes an operation's scalar arguments one by one, and
+// its binding names them kind "scalar". A Go method takes them in one
+// struct, the type InputGoType names, so the Go binding names that method
+// argument kind "input", and positions it, and every method argument after
+// it, by the Go method's parameter order: one position per method
+// argument.
+func fitToolBindingsToGoMethods(tools *sdkgen.ToolsOutput, output *SDKOutput) {
+	inputs := map[string]bool{}
+	for _, ns := range output.Namespaces {
+		for _, ep := range ns.AllEndpoints() {
+			inputs[ep.OperationID] = ep.InputGoType() != ""
+		}
+	}
+	fit := func(tool *sdkgen.ToolDefinition) {
+		methodArgs := make([]sdkgen.MCPMethodArgumentBinding, len(tool.MCPBinding.MethodArgs))
+		for i, methodArg := range tool.MCPBinding.MethodArgs {
+			methodArg.Position = i
+			if methodArg.Target == "input" && inputs[tool.OperationID] {
+				methodArg.Kind = "input"
+			}
+			methodArgs[i] = methodArg
+		}
+		tool.MCPBinding.MethodArgs = methodArgs
+	}
+	for i := range tools.Tools {
+		fit(&tools.Tools[i])
+	}
+	for i := range tools.VisibleTools {
+		fit(&tools.VisibleTools[i])
+	}
+	for n := range tools.Namespaces {
+		for i := range tools.Namespaces[n].Tools {
+			fit(&tools.Namespaces[n].Tools[i])
+		}
+	}
 }
 
 func suffixProfilePrefixes(phasePrefixes []string, suffix string) []string {
