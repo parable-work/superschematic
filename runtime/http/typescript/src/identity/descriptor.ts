@@ -175,6 +175,7 @@ export interface IdentityDescriptor {
       readonly verifiedAt: string;
       readonly createdAt: string;
       readonly revokedAt: string;
+      readonly loginOwned?: string;
     };
   };
 }
@@ -227,7 +228,10 @@ const SHAPE: Record<string, Shape> = {
   },
   channelIdentity: {
     table: 'name',
-    columns: columns('id', 'kind', 'address', 'principalKind', 'principal', 'trust', 'verifiedAt', 'createdAt', 'revokedAt'),
+    columns: {
+      ...columns('id', 'kind', 'address', 'principalKind', 'principal', 'trust', 'verifiedAt', 'createdAt', 'revokedAt'),
+      loginOwned: 'optionalName',
+    },
   },
 };
 

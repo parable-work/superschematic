@@ -7801,6 +7801,18 @@
           "default": "",
           "type": "string"
         },
+        "max": {
+          "default": 0,
+          "type": "integer"
+        },
+        "member": {
+          "default": "",
+          "type": "string"
+        },
+        "of": {
+          "default": "",
+          "type": "string"
+        },
         "overridePermission": {
           "default": "",
           "type": "string"

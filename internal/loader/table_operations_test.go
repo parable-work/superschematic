@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -82,6 +84,11 @@ func TestTableOperationsAreFilledFromTheirDeclarations(t *testing.T) {
 		"createWatchedIssue":  {Kind: "create", Database: db, Type: "Issue", Parents: team, Input: "input", By: []string{"watchers"}},
 		"updateWatchedIssue":  {Kind: "update", Database: db, Type: "Issue", Key: "id", Input: "input", By: []string{"watchers"}},
 		"listWatchedComments": {Kind: "list", Database: db, Type: "Comment", By: []string{"issue.watchers"}},
+		// Member-list add and remove (#814): both of: "caller" and {member}.
+		"watchIssue":         {Kind: "add", Database: db, Type: "Issue", Key: "id", Member: "watchers", Of: "caller"},
+		"unwatchIssue":       {Kind: "remove", Database: db, Type: "Issue", Key: "id", Member: "watchers", Of: "caller"},
+		"addIssueWatcher":    {Kind: "add", Database: db, Type: "Issue", Key: "id", Member: "watchers", Max: 5, By: []string{"watchers"}, OverridePermission: "issues.write"},
+		"removeIssueWatcher": {Kind: "remove", Database: db, Type: "Issue", Key: "id", Member: "watchers", By: []string{"watchers"}, OverridePermission: "issues.write"},
 	}
 	seen := 0
 	for _, set := range api.OperationSets {
@@ -513,16 +520,20 @@ func TestTableOperationsDocumentThemselves(t *testing.T) {
 
 	// A method with no comment says what its kind does to its table.
 	schema := bare(func(_ *ir.Schema, op func(string) *ir.FieldDef) {
-		for _, name := range []string{"listTeams", "getTeam", "createTeam", "updateIssue", "deleteIssue"} {
+		for _, name := range []string{"listTeams", "getTeam", "createTeam", "updateIssue", "deleteIssue", "watchIssue", "unwatchIssue", "addIssueWatcher", "removeIssueWatcher"} {
 			op(name).Comment = ""
 		}
 	})
 	for name, want := range map[string]string{
-		"listTeams":   "Lists the Team rows, a page at a time.",
-		"getTeam":     "Reads the Team its key names.",
-		"createTeam":  "Creates a Team.",
-		"updateIssue": "Updates the Issue its key names: a member left out stays as it is.",
-		"deleteIssue": "Deletes the Issue its key names.",
+		"listTeams":          "Lists the Team rows, a page at a time.",
+		"getTeam":            "Reads the Team its key names.",
+		"createTeam":         "Creates a Team.",
+		"updateIssue":        "Updates the Issue its key names: a member left out stays as it is.",
+		"deleteIssue":        "Deletes the Issue its key names.",
+		"watchIssue":         "Adds the caller to watchers on the Issue its key names.",
+		"unwatchIssue":       "Removes the caller from watchers on the Issue its key names.",
+		"addIssueWatcher":    "Adds a member to watchers on the Issue its key names.",
+		"removeIssueWatcher": "Removes a member from watchers on the Issue its key names.",
 	} {
 		if got := of(schema, name).description; got != want {
 			t.Errorf("%s with no comment: %q, want %q", name, got, want)
@@ -793,5 +804,657 @@ func TestRowRulesBySeatAndOverProjections(t *testing.T) {
 	res = checkProjectionBy([]string{"seat:owner"})
 	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0].Error(), "a seat of Seats, which TransactionListRow does not implement") {
 		t.Errorf("projection with seat errors = %v, want Seats error", res.Errors)
+	}
+}
+
+// TestTableOperationMemberLists covers #814 member-list add (PUT) and remove
+// (DELETE) table operations: IR helpers, MCP policy inheritance, decorator
+// parsing, kind inference, of: "caller", {member} path parameter typing, max
+// bounds, column eligibility (including effectiveAudience refusal vs
+// audienceNamed acceptance), body refusal, and row rules with parents.
+func TestTableOperationMemberLists(t *testing.T) {
+	// 1. IR helpers: Writes(), EffectiveMax(), OperationSetMCP.PolicyForKind.
+	if !(&ir.TableOperation{Kind: ir.TableOperationAdd}).Writes() {
+		t.Error("TableOperationAdd.Writes() = false, want true")
+	}
+	if !(&ir.TableOperation{Kind: ir.TableOperationRemove}).Writes() {
+		t.Error("TableOperationRemove.Writes() = false, want true")
+	}
+	if got := (*ir.TableOperation)(nil).EffectiveMax(); got != ir.DefaultTableOperationMax {
+		t.Errorf("nil.EffectiveMax() = %d, want %d", got, ir.DefaultTableOperationMax)
+	}
+	if got := (&ir.TableOperation{}).EffectiveMax(); got != ir.DefaultTableOperationMax {
+		t.Errorf("zero.EffectiveMax() = %d, want %d", got, ir.DefaultTableOperationMax)
+	}
+	if got := (&ir.TableOperation{Max: 25}).EffectiveMax(); got != 25 {
+		t.Errorf("Max=25 EffectiveMax() = %d, want 25", got)
+	}
+	setMCP := &ir.OperationSetMCP{Default: "auto", Writes: "ask"}
+	for _, kind := range []string{ir.TableOperationAdd, ir.TableOperationRemove} {
+		if got := setMCP.PolicyForKind(kind); got != "ask" {
+			t.Errorf("PolicyForKind(%q) = %q, want ask", kind, got)
+		}
+	}
+	setMCPDefaultOnly := &ir.OperationSetMCP{Default: "auto"}
+	for _, kind := range []string{ir.TableOperationAdd, ir.TableOperationRemove} {
+		if got := setMCPDefaultOnly.PolicyForKind(kind); got != "auto" {
+			t.Errorf("PolicyForKind(%q) without Writes = %q, want auto", kind, got)
+		}
+	}
+
+	// 2. Decorator parsing via registry.
+	reg := registry.New(naming.Naming{})
+	dec, ok := reg.Decorator("tableOperation", registry.TargetOperation)
+	if !ok {
+		t.Fatal("tableOperation decorator not registered")
+	}
+	for _, tc := range []struct {
+		name string
+		arg  map[string]any
+		want *ir.TableOperation
+		err  string
+	}{
+		{
+			name: "member with of caller and max",
+			arg:  map[string]any{"member": "watchers", "of": "caller", "max": float64(50)},
+			want: &ir.TableOperation{Member: "watchers", Of: "caller", Max: 50},
+		},
+		{
+			name: "member with by and overridePermission",
+			arg:  map[string]any{"member": "watchers", "by": []any{"watchers"}, "overridePermission": "issues.admin", "max": 10},
+			want: &ir.TableOperation{Member: "watchers", Max: 10, By: []string{"watchers"}, OverridePermission: "issues.admin"},
+		},
+		{name: "empty member", arg: map[string]any{"member": ""}, err: "member names the table's ID-list column"},
+		{name: "blank member", arg: map[string]any{"member": "  "}, err: "member names the table's ID-list column"},
+		{name: "non-string member", arg: map[string]any{"member": 42}, err: "member names the table's ID-list column"},
+		{name: "invalid of", arg: map[string]any{"member": "watchers", "of": "other"}, err: `of must be "caller"`},
+		{name: "of without member", arg: map[string]any{"of": "caller"}, err: "of applies to a member-list operation, and member is not set"},
+		{name: "max zero", arg: map[string]any{"member": "watchers", "max": float64(0)}, err: "max must be a positive whole number"},
+		{name: "max negative", arg: map[string]any{"member": "watchers", "max": float64(-5)}, err: "max must be a positive whole number"},
+		{name: "max fractional", arg: map[string]any{"member": "watchers", "max": float64(1.5)}, err: "max must be a positive whole number"},
+		{name: "max string", arg: map[string]any{"member": "watchers", "max": "10"}, err: "max must be a positive whole number"},
+		{name: "max without member", arg: map[string]any{"max": float64(10)}, err: "max applies to a member-list operation, and member is not set"},
+		{name: "overridePermission without by even with member", arg: map[string]any{"member": "watchers", "overridePermission": "issues.admin"}, err: "overridePermission lifts a row rule"},
+		{name: "unknown key", arg: map[string]any{"member": "watchers", "extra": true}, err: "takes by, overridePermission, member, of and max, not extra"},
+	} {
+		t.Run("decorator/"+tc.name, func(t *testing.T) {
+			op := &ir.FieldDef{Name: "testOp"}
+			err := dec.Apply(registry.Node{Field: op}, []any{tc.arg}, registry.Site{})
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("Apply() error = %v, want substring %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Apply() unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(op.TableOperation, tc.want) {
+				t.Errorf("TableOperation = %+v, want %+v", op.TableOperation, tc.want)
+			}
+		})
+	}
+
+	// 3. Verifier checks over fixture-tracker-db / fixture-tracker-api.
+	loaded, trackerDB := loadTracker(t)
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+
+	checkMemberOp := func(
+		dbEdit func(db *ir.Schema),
+		op *ir.FieldDef,
+	) (*ir.FieldDef, []string) {
+		db := copyOf(t, trackerDB)
+		if dbEdit != nil {
+			dbEdit(db)
+		}
+		api := copyOf(t, loaded)
+		api.OperationSets[0].Operations = append(api.OperationSets[0].Operations, op)
+		res := verify.CheckTableOperations(api, verify.Input{Database: db})
+		var errs []string
+		for _, d := range res.Errors {
+			errs = append(errs, d.Error())
+		}
+		return op, errs
+	}
+
+	// Valid PUT + parents + of: "caller" + by + max.
+	op, errs := checkMemberOp(nil, &ir.FieldDef{
+		Name:       "watchTeamIssue",
+		HTTPMethod: "PUT",
+		RestPath:   "teams/{teamId}/issues/{id}/watch",
+		Auth:       true,
+		Required:   true,
+		Arguments: []*ir.ArgumentDef{
+			{Name: "teamId", TypeRef: uuid, Required: true},
+			{Name: "id", TypeRef: uuid, Required: true},
+		},
+		TypeRef: ir.TypeRef{Name: "WatchedIssueView"},
+		TableOperation: &ir.TableOperation{
+			Member:             "watchers",
+			Of:                 ir.TableOperationOfCaller,
+			Max:                20,
+			By:                 []string{"createdBy"},
+			OverridePermission: "issues.write",
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("valid PUT with parent + of:caller + by + max: %v", errs)
+	}
+	wantParentOp := &ir.TableOperation{
+		Kind:               ir.TableOperationAdd,
+		Database:           "fixture-tracker-db",
+		Type:               "Issue",
+		Key:                "id",
+		Parents:            []ir.TableOperationParent{{Param: "teamId", Relation: "team"}},
+		Member:             "watchers",
+		Of:                 ir.TableOperationOfCaller,
+		Max:                20,
+		By:                 []string{"createdBy"},
+		OverridePermission: "issues.write",
+	}
+	if !reflect.DeepEqual(op.TableOperation, wantParentOp) {
+		t.Errorf("filled PUT op = %+v, want %+v", op.TableOperation, wantParentOp)
+	}
+
+	// Valid DELETE + parents + {member} + by.
+	op, errs = checkMemberOp(nil, &ir.FieldDef{
+		Name:       "removeTeamIssueWatcher",
+		HTTPMethod: "DELETE",
+		RestPath:   "teams/{teamId}/issues/{id}/watchers/{member}",
+		Auth:       true,
+		Required:   true,
+		Arguments: []*ir.ArgumentDef{
+			{Name: "teamId", TypeRef: uuid, Required: true},
+			{Name: "id", TypeRef: uuid, Required: true},
+			{Name: "member", TypeRef: uuid, Required: true},
+		},
+		TypeRef: ir.TypeRef{Name: "WatchedIssueView"},
+		TableOperation: &ir.TableOperation{
+			Member: "watchers",
+			By:     []string{"watchers"},
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("valid DELETE with parent + {member} + by: %v", errs)
+	}
+	wantRemoveOp := &ir.TableOperation{
+		Kind:     ir.TableOperationRemove,
+		Database: "fixture-tracker-db",
+		Type:     "Issue",
+		Key:      "id",
+		Parents:  []ir.TableOperationParent{{Param: "teamId", Relation: "team"}},
+		Member:   "watchers",
+		By:       []string{"watchers"},
+	}
+	if !reflect.DeepEqual(op.TableOperation, wantRemoveOp) {
+		t.Errorf("filled DELETE op = %+v, want %+v", op.TableOperation, wantRemoveOp)
+	}
+
+	// Negative verifier cases.
+	for _, tc := range []struct {
+		name   string
+		dbEdit func(db *ir.Schema)
+		op     *ir.FieldDef
+		want   string
+	}{
+		{
+			name: "GET with member refused",
+			op: &ir.FieldDef{
+				Name: "badGet", HTTPMethod: "GET", RestPath: "issues/{id}/watchers", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `adds or removes a member of an ID list on PUT or DELETE, not GET`,
+		},
+		{
+			name: "POST with member refused",
+			op: &ir.FieldDef{
+				Name: "badPost", HTTPMethod: "POST", RestPath: "issues/{id}/watchers", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `adds or removes a member of an ID list on PUT or DELETE, not POST`,
+		},
+		{
+			name: "PATCH with member refused",
+			op: &ir.FieldDef{
+				Name: "badPatch", HTTPMethod: "PATCH", RestPath: "issues/{id}/watchers", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `adds or removes a member of an ID list on PUT or DELETE, not PATCH`,
+		},
+		{
+			name: "PUT with list result refused",
+			op: &ir.FieldDef{
+				Name: "badPutList", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView", IsArray: true},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `adds to Issue.watchers and answers its view, not a list`,
+		},
+		{
+			name: "PUT without key refused",
+			op: &ir.FieldDef{
+				Name: "badPutNoKey", HTTPMethod: "PUT", RestPath: "issues/watch", Auth: true, Required: true,
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `its path holds no {id}, the table's key`,
+		},
+		{
+			name: "DELETE with member and list result refused",
+			op: &ir.FieldDef{
+				Name: "badDelList", HTTPMethod: "DELETE", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView", IsArray: true},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `removes from Issue.watchers and answers its view, not a list`,
+		},
+		{
+			name: "DELETE with member without key refused",
+			op: &ir.FieldDef{
+				Name: "badDelNoKey", HTTPMethod: "DELETE", RestPath: "issues/watch", Auth: true, Required: true,
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `its path holds no {id}, the table's key`,
+		},
+		{
+			name: "max on DELETE refused",
+			op: &ir.FieldDef{
+				Name: "badMaxOnDelete", HTTPMethod: "DELETE", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller", Max: 10},
+			},
+			want: `max applies only to an add (PUT) @tableOperation, not a remove (DELETE)`,
+		},
+		{
+			name: "negative max refused",
+			op: &ir.FieldDef{
+				Name: "badNegMax", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller", Max: -1},
+			},
+			want: `max must be a positive whole number`,
+		},
+		{
+			name: "invalid of refused",
+			op: &ir.FieldDef{
+				Name: "badOf", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "other"},
+			},
+			want: `of must be "caller"`,
+		},
+		{
+			name: "of without member refused",
+			op: &ir.FieldDef{
+				Name: "badOfNoMember", HTTPMethod: "GET", RestPath: "issues/{id}", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Of: "caller"},
+			},
+			want: `names of "caller" without member`,
+		},
+		{
+			name: "max without member refused",
+			op: &ir.FieldDef{
+				Name: "badMaxNoMember", HTTPMethod: "GET", RestPath: "issues/{id}", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Max: 10},
+			},
+			want: `names max 10 without member`,
+		},
+		{
+			name: "of:caller forbids {member} path param",
+			op: &ir.FieldDef{
+				Name: "badCallerWithMember", HTTPMethod: "PUT", RestPath: "issues/{id}/watchers/{member}", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: uuid, Required: true},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `must not hold {member}`,
+		},
+		{
+			name: "of:caller requires authenticated caller",
+			op: &ir.FieldDef{
+				Name: "badCallerNoAuth", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: false, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `operates on the caller's subject, and the route admits a request with none`,
+		},
+		{
+			name: "missing {member} path param when of is empty",
+			op: &ir.FieldDef{
+				Name: "badMissingMember", HTTPMethod: "PUT", RestPath: "issues/{id}/watchers", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers"},
+			},
+			want: `requires path parameter {member}`,
+		},
+		{
+			name: "{member} wrong scalar type",
+			op: &ir.FieldDef{
+				Name: "badMemberType", HTTPMethod: "PUT", RestPath: "issues/{id}/watchers/{member}", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers"},
+			},
+			want: `path parameter member holds string, and Issue.watchers holds elements of Identity.UUID`,
+		},
+		{
+			name: "{member} array type refused",
+			op: &ir.FieldDef{
+				Name: "badMemberArray", HTTPMethod: "PUT", RestPath: "issues/{id}/watchers/{member}", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}, Required: true},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers"},
+			},
+			want: `path parameter member holds Identity.UUID[], and Issue.watchers holds elements of Identity.UUID`,
+		},
+		{
+			name: "{member} nullable type refused",
+			op: &ir.FieldDef{
+				Name: "badMemberNullable", HTTPMethod: "DELETE", RestPath: "issues/{id}/watchers/{member}", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: uuid, Required: false},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers"},
+			},
+			want: `path parameter member holds Nullable<Identity.UUID>, and Issue.watchers holds elements of Identity.UUID`,
+		},
+		{
+			name: "body argument refused on add",
+			op: &ir.FieldDef{
+				Name: "badAddBody", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "note", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `argument note is a body argument, and a add takes none`,
+		},
+		{
+			name: "body argument refused on remove",
+			op: &ir.FieldDef{
+				Name: "badRemoveBody", HTTPMethod: "DELETE", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "reason", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+				},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `argument reason is a body argument, and a remove takes none`,
+		},
+		{
+			name: "missing column refused",
+			op: &ir.FieldDef{
+				Name: "badUnknownCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "ghosts", Of: "caller"},
+			},
+			want: `member "ghosts" is no column of Issue`,
+		},
+		{
+			name: "relation column refused",
+			op: &ir.FieldDef{
+				Name: "badRelCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "assigneeId", Of: "caller"},
+			},
+			want: `member "assigneeId" names a relation of Issue`,
+		},
+		{
+			name: "non-list string column refused",
+			op: &ir.FieldDef{
+				Name: "badNonList", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "title", Of: "caller"},
+			},
+			want: `not a native UUID-like ID-list column`,
+		},
+		{
+			name: "string array (non-UUID) refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true},
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badStringArray", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "tags", Of: "caller"},
+			},
+			want: `not a native UUID-like ID-list column`,
+		},
+		{
+			name: "2D UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "matrix", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true, IsArrayOfArrays: true},
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "bad2DArray", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "matrix", Of: "caller"},
+			},
+			want: `not a native UUID-like ID-list column`,
+		},
+		{
+			name: "jsonField UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "jsonIds", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}, JsonField: true,
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badJsonIds", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "jsonIds", Of: "caller"},
+			},
+			want: `not a native UUID-like ID-list column`,
+		},
+		{
+			name: "key column refused",
+			op: &ir.FieldDef{
+				Name: "badKeyCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "id", Of: "caller"},
+			},
+			want: `member "id" is the key of Issue`,
+		},
+		{
+			name: "audit column refused",
+			op: &ir.FieldDef{
+				Name: "badAuditCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "createdBy", Of: "caller"},
+			},
+			want: `member "createdBy" is an audit field of Issue`,
+		},
+		{
+			name: "internal column refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "internalIds", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}, InternalMetadata: true,
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badInternalCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "internalIds", Of: "caller"},
+			},
+			want: `member "internalIds" is internal metadata of Issue`,
+		},
+		{
+			name: "secret UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "secretIds", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}, Secret: true,
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badSecretCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "secretIds", Of: "caller"},
+			},
+			want: `member "secretIds" is @secret`,
+		},
+		{
+			name: "encrypted UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name: "encryptedIds", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}, EncryptedAtRest: true,
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badEncryptedCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "encryptedIds", Of: "caller"},
+			},
+			want: `member "encryptedIds" is encrypted`,
+		},
+		{
+			name: "behavior-owned UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{
+					Name:     "ownedIds",
+					TypeRef:  ir.TypeRef{Name: "Identity.UUID", IsArray: true},
+					Behavior: &ir.FieldBehavior{Use: "seats", Behavior: "Seats", Field: "ownedIds"},
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badOwnedCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "ownedIds", Of: "caller"},
+			},
+			want: `member "ownedIds" is owned by a behavior of Issue`,
+		},
+		{
+			name: "behavior-anchored UUID array refused",
+			dbEdit: func(db *ir.Schema) {
+				db.Types["Issue"].Behaviors = append(db.Types["Issue"].Behaviors, ir.BehaviorRef{
+					Name:  "Seats",
+					Field: "watchers",
+				})
+			},
+			op: &ir.FieldDef{
+				Name: "badAnchoredCol", HTTPMethod: "PUT", RestPath: "issues/{id}/watch", Auth: true, Required: true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			want: `member "watchers" is owned by a behavior of Issue`,
+		},
+	} {
+		t.Run("verify/"+tc.name, func(t *testing.T) {
+			_, errs := checkMemberOp(tc.dbEdit, tc.op)
+			if len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), tc.want) {
+				t.Errorf("errors = %q, want substring %q", errs, tc.want)
+			}
+		})
+	}
+
+	// 4. @audience table: audienceNamed is allowed, effectiveAudience is refused!
+	services := filepath.Join("tsreader", "testdata", "services")
+	accessDB, err := LoadService(filepath.Join(services, "fixture-access-db"))
+	if err != nil {
+		t.Fatalf("load fixture-access-db: %v", err)
+	}
+	accessAPI, err := LoadService(filepath.Join(services, "fixture-access-api"))
+	if err != nil {
+		t.Fatalf("load fixture-access-api: %v", err)
+	}
+	checkAudienceMember := func(member string) []string {
+		api := copyOf(t, accessAPI)
+		api.OperationSets[0].Operations = append(api.OperationSets[0].Operations, &ir.FieldDef{
+			Name:       "shareFolder",
+			HTTPMethod: "PUT",
+			RestPath:   "folders/{id}/share/{member}",
+			Auth:       true,
+			Required:   true,
+			Arguments: []*ir.ArgumentDef{
+				{Name: "id", TypeRef: uuid, Required: true},
+				{Name: "member", TypeRef: uuid, Required: true},
+			},
+			TypeRef:        ir.TypeRef{Name: "FolderView"},
+			TableOperation: &ir.TableOperation{Member: member},
+		})
+		var errs []string
+		for _, d := range verify.CheckTableOperations(api, verify.Input{Database: accessDB}).Errors {
+			errs = append(errs, d.Error())
+		}
+		return errs
+	}
+	if errs := checkAudienceMember(ir.AudienceNamedField); len(errs) != 0 {
+		t.Errorf("audienceNamed should be allowed, got errors: %v", errs)
+	}
+	if errs := checkAudienceMember(ir.EffectiveAudienceField); len(errs) != 1 || !strings.Contains(errs[0], `trigger-maintained`) {
+		t.Errorf("effectiveAudience should be refused as trigger-maintained, got: %v", errs)
+	}
+
+	// 5. Projection refuses add/remove.
+	finDB, err := LoadService(filepath.Join(services, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	finAPI, err := LoadService(filepath.Join(services, "fixture-finances-api"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-api: %v", err)
+	}
+	projAPI := copyOf(t, finAPI)
+	projAPI.OperationSets[0].Operations = append(projAPI.OperationSets[0].Operations, &ir.FieldDef{
+		Name:           "addProjMember",
+		HTTPMethod:     "PUT",
+		RestPath:       "transactions/{id}/watch",
+		Auth:           true,
+		Required:       true,
+		Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+		TypeRef:        ir.TypeRef{Name: "TransactionView"},
+		TableOperation: &ir.TableOperation{Member: "id", Of: "caller"},
+	})
+	projRes := verify.CheckTableOperations(projAPI, verify.Input{Database: finDB})
+	if len(projRes.Errors) == 0 || !strings.Contains(projRes.Errors[0].Error(), "a projection, which is read-only; a add writes a table") {
+		t.Errorf("projection add errors = %v, want projection read-only error", projRes.Errors)
 	}
 }

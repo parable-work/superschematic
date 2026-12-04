@@ -1876,6 +1876,9 @@ func (r *ApiCredentialRepository) createBatch(ctx context.Context, batch [][]bat
 
 // UpdateOne updates a single ApiCredential record by ID
 func (r *ApiCredentialRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ApiCredentialUpdate) (*types.ApiCredential, error) {
+	if update == nil {
+		update = &ApiCredentialUpdate{}
+	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {

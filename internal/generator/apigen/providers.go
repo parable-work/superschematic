@@ -136,12 +136,13 @@ func ProvidersOf(schema *ir.Schema, env *envgen.ConfigOutput, principal bool) (*
 		}
 		aliases[alias] = true
 		manifest := struct {
-			Name       string                     `json:"name"`
-			Implements string                     `json:"implements"`
-			Operations []string                   `json:"operations,omitempty"`
-			Config     map[string]map[string]bool `json:"config,omitempty"`
-			Role       []string                   `json:"role,omitempty"`
-		}{Name: p.Name, Implements: p.Implements, Operations: p.Operations, Role: p.Role}
+			Name        string                     `json:"name"`
+			Implements  string                     `json:"implements"`
+			ChannelKind string                     `json:"channelKind,omitempty"`
+			Operations  []string                   `json:"operations,omitempty"`
+			Config      map[string]map[string]bool `json:"config,omitempty"`
+			Role        []string                   `json:"role,omitempty"`
+		}{Name: p.Name, Implements: p.Implements, ChannelKind: p.ChannelKind, Operations: p.Operations, Role: p.Role}
 		for _, c := range p.Config {
 			if manifest.Config == nil {
 				manifest.Config = map[string]map[string]bool{}

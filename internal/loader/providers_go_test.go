@@ -18,7 +18,7 @@ func TestAProviderDirectoryHoldsAGoModule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const declaration = `{"name": "relay-c", "implements": "channel", "config": {"URL": {}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}`
+	const declaration = `{"name": "relay-c", "implements": "channel", "channelKind": "email", "config": {"URL": {}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}`
 
 	goAlone := t.TempDir()
 	write(goAlone, "superschematic.json", `{"provider": `+declaration+`}`)
@@ -27,7 +27,7 @@ func TestAProviderDirectoryHoldsAGoModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Name != "relay-c" || p.Module != "example.com/providers/relay-c" || p.Package != "" || len(p.Operations) != 2 || p.Path != "" {
+	if p.Name != "relay-c" || p.ChannelKind != "email" || p.Module != "example.com/providers/relay-c" || p.Package != "" || len(p.Operations) != 2 || p.Path != "" {
 		t.Fatalf("a Go provider: %+v", p)
 	}
 
@@ -35,8 +35,12 @@ func TestAProviderDirectoryHoldsAGoModule(t *testing.T) {
 	write(both, "superschematic.json", `{"provider": `+declaration+`}`)
 	write(both, "package.json", `{"name": "@example/relay-c", "superschematic": {"provider": `+declaration+`}}`)
 	write(both, "go.mod", "module example.com/providers/relay-c\n")
-	if p, err = readProvider(both); err != nil || p.Package != "@example/relay-c" || p.Module != "example.com/providers/relay-c" {
+	if p, err = readProvider(both); err != nil || p.Package != "@example/relay-c" || p.Module != "example.com/providers/relay-c" || p.ChannelKind != "email" {
 		t.Fatalf("a package and a module: %+v, %v", p, err)
+	}
+	write(both, "package.json", `{"name": "@example/relay-c", "superschematic": {"provider": {"name": "relay-c", "implements": "channel", "channelKind": "sms", "config": {"URL": {}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}}}`)
+	if _, err := readProvider(both); err == nil || !strings.Contains(err.Error(), "declare different providers") {
+		t.Fatalf("channelKind mismatch between superschematic.json and package.json: %v", err)
 	}
 	write(both, "package.json", `{"name": "@example/relay-c", "superschematic": {"provider": {"name": "relay-c", "implements": "channel"}}}`)
 	if _, err := readProvider(both); err == nil || !strings.Contains(err.Error(), "declare different providers") {
@@ -53,6 +57,14 @@ func TestAProviderDirectoryHoldsAGoModule(t *testing.T) {
 	write(bad, "superschematic.json", `{"provider": {"name": "relay-c", "implements": "payments"}}`)
 	if _, err := readProvider(bad); err == nil || !strings.Contains(err.Error(), "no runtime interface") {
 		t.Fatalf("a declaration of no interface: %v", err)
+	}
+	write(bad, "superschematic.json", `{"provider": {"name": "relay-c", "implements": "sandbox", "channelKind": "email"}}`)
+	if _, err := readProvider(bad); err == nil || !strings.Contains(err.Error(), "channelKind is only valid on a channel provider") {
+		t.Fatalf("channelKind on non-channel in superschematic.json: %v", err)
+	}
+	write(bad, "superschematic.json", `{"provider": {"name": "relay-c", "implements": "channel", "channelKind": "inapp"}}`)
+	if _, err := readProvider(bad); err == nil || !strings.Contains(err.Error(), "inapp is the built-in inbox") {
+		t.Fatalf("channelKind inapp in superschematic.json: %v", err)
 	}
 	write(bad, "superschematic.json", `{"provider": `+declaration+`}`)
 	write(bad, "go.mod", "go 1.27.3\n")

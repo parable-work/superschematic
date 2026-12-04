@@ -2039,6 +2039,9 @@ func (r *UserCredentialRepository) createBatch(ctx context.Context, batch [][]ba
 
 // UpdateOne updates a single UserCredential record by ID
 func (r *UserCredentialRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *UserCredentialUpdate) (*types.UserCredential, error) {
+	if update == nil {
+		update = &UserCredentialUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

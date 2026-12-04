@@ -1712,6 +1712,9 @@ func (r *PurchaseRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single Purchase record by ID
 func (r *PurchaseRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *PurchaseUpdate) (*types.Purchase, error) {
+	if update == nil {
+		update = &PurchaseUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

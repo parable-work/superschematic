@@ -2284,6 +2284,9 @@ func (r *DeliveryRepository) fenceMiss(ctx context.Context, id types.IdentityUUI
 }
 
 func (r *DeliveryRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *DeliveryUpdate, fence *fenceCondition) (*types.Delivery, error) {
+	if update == nil {
+		update = &DeliveryUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

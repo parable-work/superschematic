@@ -657,7 +657,7 @@ func (r *ProductSQLiteRepository) updateOne(ctx context.Context, id types.Identi
 	if err != nil {
 		return nil, err
 	}
-	record, err := productSQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := productSQLite.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}

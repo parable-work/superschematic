@@ -1128,6 +1128,7 @@ impl<'a> Handler<'a> {
         let action = Action::Update {
             key: id.to_owned(),
             patch,
+            list_ops: Default::default(),
         };
         self.run_core(
             &live,

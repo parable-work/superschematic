@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -87,24 +86,10 @@ func readGoProviderDeclaration(dir string) (*ir.RuntimeProvider, error) {
 	dec.DisallowUnknownFields()
 	var m providerManifest
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("%s: superschematic.json: provider: %w; it takes name, implements, operations, config and role", dir, err)
+		return nil, fmt.Errorf("%s: superschematic.json: provider: %w; it takes name, implements, channelKind, operations, config and role", dir, err)
 	}
-	p := &ir.RuntimeProvider{
-		Name:       m.Name,
-		Implements: m.Implements,
-		Path:       filepath.ToSlash(dir),
-		Operations: append([]string(nil), m.Operations...),
-		Role:       append([]string(nil), m.Role...),
-	}
-	keys := make([]string, 0, len(m.Config))
-	for key := range m.Config {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		item := m.Config[key]
-		p.Config = append(p.Config, ir.ProviderConfigKey{Key: key, Secret: item.Secret, Optional: item.Optional})
-	}
+	p := m.provider()
+	p.Path = filepath.ToSlash(dir)
 	if err := p.Check(); err != nil {
 		return nil, err
 	}

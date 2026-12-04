@@ -963,6 +963,9 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		sets = append(sets, fmt.Sprintf(`audience = ?%d`, len(*args)))
 		compare, next = append(compare, `note.audience`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
+	if (len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0) && (update.AudienceNamed != nil || update.AudienceNamedSetNull) {
+		return nil, nil, nil, fmt.Errorf("audience_named cannot be updated with both replacement and Add/Remove list operations")
+	}
 	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
 		return nil, nil, nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
 	}
@@ -986,6 +989,9 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		*args = append(*args, value)
 		sets = append(sets, fmt.Sprintf(`agent_access = ?%d`, len(*args)))
 		compare, next = append(compare, `note.agent_access`), append(next, fmt.Sprintf("?%d", len(*args)))
+	}
+	if (len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0) && (update.EffectiveAudience != nil || update.EffectiveAudienceSetNull) {
+		return nil, nil, nil, fmt.Errorf("effective_audience cannot be updated with both replacement and Add/Remove list operations")
 	}
 	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
 		return nil, nil, nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
@@ -1031,6 +1037,127 @@ func (r *NoteSQLiteRepository) stamped(ctx context.Context, update *NoteUpdate, 
 	return sets, args, nil
 }
 
+type noteSQLiteListOps struct {
+	hasListOps              bool
+	changedGuards           []string
+	maxGuards               []string
+	addAudienceNamed        []types.IdentityUUID
+	removeAudienceNamed     []types.IdentityUUID
+	maxAudienceNamed        *int
+	addEffectiveAudience    []types.IdentityUUID
+	removeEffectiveAudience []types.IdentityUUID
+	maxEffectiveAudience    *int
+}
+
+func (r *NoteSQLiteRepository) listOps(update *NoteUpdate, sets *[]string, args *[]any) noteSQLiteListOps {
+	var ops noteSQLiteListOps
+	if update == nil {
+		return ops
+	}
+	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		ops.hasListOps = true
+		ops.addAudienceNamed, ops.removeAudienceNamed = dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
+		ops.maxAudienceNamed = update.AudienceNamedMax
+		var addIdx, rmIdx int
+		if len(ops.removeAudienceNamed) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.removeAudienceNamed))
+			rmIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))`, `audience_named`, rmIdx))
+		}
+		if len(ops.addAudienceNamed) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.addAudienceNamed))
+			addIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))`, addIdx, `audience_named`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
+			if ops.maxAudienceNamed != nil && *ops.maxAudienceNamed > 0 {
+				*args = append(*args, *ops.maxAudienceNamed)
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf(`(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, len(*args)))
+			}
+		case addIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`, `audience_named`, `audience_named`, addIdx, `audience_named`))
+			if ops.maxAudienceNamed != nil && *ops.maxAudienceNamed > 0 {
+				*args = append(*args, *ops.maxAudienceNamed)
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf(`(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`, `audience_named`, addIdx, `audience_named`, len(*args)))
+			}
+		case rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')`, `audience_named`, `audience_named`, rmIdx))
+		}
+	}
+	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		ops.hasListOps = true
+		ops.addEffectiveAudience, ops.removeEffectiveAudience = dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
+		ops.maxEffectiveAudience = update.EffectiveAudienceMax
+		var addIdx, rmIdx int
+		if len(ops.removeEffectiveAudience) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.removeEffectiveAudience))
+			rmIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))`, `effective_audience`, rmIdx))
+		}
+		if len(ops.addEffectiveAudience) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.addEffectiveAudience))
+			addIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))`, addIdx, `effective_audience`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
+			if ops.maxEffectiveAudience != nil && *ops.maxEffectiveAudience > 0 {
+				*args = append(*args, *ops.maxEffectiveAudience)
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf(`(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, len(*args)))
+			}
+		case addIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
+			if ops.maxEffectiveAudience != nil && *ops.maxEffectiveAudience > 0 {
+				*args = append(*args, *ops.maxEffectiveAudience)
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf(`(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`, `effective_audience`, addIdx, `effective_audience`, len(*args)))
+			}
+		case rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf(`%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')`, `effective_audience`, `effective_audience`, rmIdx))
+		}
+	}
+	return ops
+}
+
+func (ops noteSQLiteListOps) extraWhere(hasOrdinary bool) string {
+	if !ops.hasListOps {
+		return ""
+	}
+	var extra string
+	if !hasOrdinary && len(ops.changedGuards) > 0 {
+		extra += " AND (" + strings.Join(ops.changedGuards, " OR ") + ")"
+	}
+	for _, guard := range ops.maxGuards {
+		extra += " AND " + guard
+	}
+	return extra
+}
+
+func (ops noteSQLiteListOps) checkMiss(current *types.Note, hasOrdinary bool) (bool, error) {
+	anyChanged := false
+	if len(ops.addAudienceNamed) > 0 || len(ops.removeAudienceNamed) > 0 {
+		afterLen, _, changed := listOpDelta(current.AudienceNamed, ops.addAudienceNamed, ops.removeAudienceNamed)
+		if len(ops.addAudienceNamed) > 0 && ops.maxAudienceNamed != nil && *ops.maxAudienceNamed > 0 && (changed || hasOrdinary) && afterLen > *ops.maxAudienceNamed {
+			return false, &ListLimitError{Field: "audienceNamed", Max: *ops.maxAudienceNamed}
+		}
+		if changed {
+			anyChanged = true
+		}
+	}
+	if len(ops.addEffectiveAudience) > 0 || len(ops.removeEffectiveAudience) > 0 {
+		afterLen, _, changed := listOpDelta(current.EffectiveAudience, ops.addEffectiveAudience, ops.removeEffectiveAudience)
+		if len(ops.addEffectiveAudience) > 0 && ops.maxEffectiveAudience != nil && *ops.maxEffectiveAudience > 0 && (changed || hasOrdinary) && afterLen > *ops.maxEffectiveAudience {
+			return false, &ListLimitError{Field: "effectiveAudience", Max: *ops.maxEffectiveAudience}
+		}
+		if changed {
+			anyChanged = true
+		}
+	}
+	return !hasOrdinary && !anyChanged, nil
+}
+
 // UpdateOne sets the members update sets on the live row whose key is id.
 func (r *NoteSQLiteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate) (*types.Note, error) {
 	return r.updateOne(ctx, id, update, nil)
@@ -1042,6 +1169,8 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 	if err != nil {
 		return nil, err
 	}
+	hasOrdinary := len(sets) > 0
+	ops := r.listOps(update, &sets, &args)
 	if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
 		return nil, err
 	}
@@ -1055,8 +1184,20 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 	if err := r.requireReach(ctx, key, true); err != nil {
 		return nil, err
 	}
-	record, err := noteSQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := noteSQLite.update(ctx, r.q(), key, sets, args, version, ops.extraWhere(hasOrdinary))
 	if err != nil {
+		if ops.hasListOps && err == ErrNotFound {
+			current, getErr := r.GetOne(ctx, id, nil)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if unchanged, checkErr := ops.checkMiss(current, hasOrdinary); checkErr != nil {
+				return nil, checkErr
+			} else if unchanged {
+				return current, nil
+			}
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 	rows, err := r.decode(ctx, []sqliteRecord{record}, NoteFields{}, false)
@@ -1069,6 +1210,14 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *NoteSQLiteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error) {
+	if update != nil {
+		if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+			return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on audience_named; use UpdateOne")
+		}
+		if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+			return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on effective_audience; use UpdateOne")
+		}
+	}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {

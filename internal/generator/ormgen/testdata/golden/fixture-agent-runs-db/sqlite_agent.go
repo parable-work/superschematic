@@ -1841,7 +1841,7 @@ func (r *AgentSQLiteRepository) updateOne(ctx context.Context, id types.Identity
 	if err := r.requireReach(ctx, key, true); err != nil {
 		return nil, err
 	}
-	record, err := agentSQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := agentSQLite.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}

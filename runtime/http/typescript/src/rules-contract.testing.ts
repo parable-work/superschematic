@@ -165,7 +165,7 @@ export const CONTRACT = {
     { kind: 'define' },
     { kind: 'publish', from: typeSpec },
     { kind: 'create', id: 'o1', own: { title: 'Desk' }, params: { status: { to: 'draft' } } },
-    { kind: 'update', key: 'o1', patch: { title: 'Chair' } },
+    { kind: 'update', key: 'o1', patch: { title: 'Chair' }, listOps: { watchers: { add: ['u1'], remove: ['u2'], max: 500 } } },
     { kind: 'delete', key: 'o1' },
     { kind: 'operation', key: 'o1', useId: 'status', operation: 'transition', params: { to: 'paid' } },
     { kind: 'tableOperation', useId: 'Numbering', operation: 'reset', params: { from: 1 } },

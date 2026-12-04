@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
+import { HttpProblem } from '../problem';
 import {
   IdentityService,
   hashPassword,
@@ -238,7 +239,8 @@ CREATE TABLE "channel_identity" (
   "code_attempts" INTEGER DEFAULT 0 NOT NULL,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "revoked_at" TEXT,
-  "opted_out_at" TEXT
+  "opted_out_at" TEXT,
+  "login_owned" INTEGER DEFAULT 0 NOT NULL
 );`,
   postgres: `
 CREATE TABLE channel_identity (
@@ -256,11 +258,30 @@ CREATE TABLE channel_identity (
   code_attempts BIGINT DEFAULT 0 NOT NULL,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   revoked_at TIMESTAMPTZ,
-  opted_out_at TIMESTAMPTZ
+  opted_out_at TIMESTAMPTZ,
+  login_owned BOOLEAN DEFAULT false NOT NULL
 );`,
 };
 
 const withChannelIdentity = descriptorWith(d => {
+  d.channelIdentity = {
+    table: 'channel_identity',
+    columns: {
+      id: 'id',
+      kind: 'kind',
+      address: 'address',
+      principalKind: 'principal_kind',
+      principal: 'principal',
+      trust: 'trust',
+      verifiedAt: 'verified_at',
+      createdAt: 'created_at',
+      revokedAt: 'revoked_at',
+      loginOwned: 'login_owned',
+    },
+  };
+});
+
+const withLegacyChannelIdentity = descriptorWith(d => {
   d.channelIdentity = {
     table: 'channel_identity',
     columns: {
@@ -314,12 +335,29 @@ interface IdentityRow {
   trust: string;
   verified_at: unknown;
   revoked_at: unknown;
+  login_owned: unknown;
+}
+
+function isBoolTrue(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
 }
 
 async function identityRows(db: TestDatabase): Promise<IdentityRow[]> {
   return (await db.query(
-    'SELECT kind, address, principal_kind, CAST(principal AS TEXT) AS principal, trust, verified_at, revoked_at FROM channel_identity ORDER BY address'
+    'SELECT kind, address, principal_kind, CAST(principal AS TEXT) AS principal, trust, verified_at, revoked_at, login_owned FROM channel_identity ORDER BY address, created_at'
   )) as unknown as IdentityRow[];
+}
+
+async function expectProblem(promise: Promise<unknown>, status: number, code: string): Promise<HttpProblem> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(HttpProblem);
+    const problem = error as HttpProblem;
+    expect({ status: problem.status, code: problem.code }).toEqual({ status, code });
+    return problem;
+  }
+  throw new Error(`expected HttpProblem ${status} ${code}`);
 }
 
 for (const kind of databaseKinds) {
@@ -428,6 +466,145 @@ for (const kind of databaseKinds) {
       const other = (await plain.call('POST', '/auth/register', { login: 'gus@example.com', password: NEW_PASSWORD })).body.data.token as string;
       expect((await identityRows(db)).map(row => row.address)).toEqual(['fay@example.com']);
       expectReply(await plain.call('POST', '/auth/email/code', undefined, other), 404, 'not_found');
+    });
+
+    test('changeLogin updates login, revokes old login-owned identity, inserts new unverified/entered row, and leaves app-added rows untouched', async () => {
+      const db = await openWith();
+      const { verifier } = fakeVerifier(db);
+      const { service, call } = serve(db, db.store(withChannelIdentity), { emailConfirmation: true, verifier });
+      const reg = await call('POST', '/auth/register', { login: 'ada@example.com', password: NEW_PASSWORD });
+      expectReply(reg, 200);
+      const adaId = reg.body.data.user.id as string;
+      const token = reg.body.data.token as string;
+      expectReply(await call('POST', '/auth/email/code', undefined, token), 200);
+      expectReply(await call('POST', '/auth/email/confirm', { code: '123456' }, token), 200);
+
+      const initialRows = await identityRows(db);
+      expect(initialRows).toHaveLength(1);
+      expect(isBoolTrue(initialRows[0]!.login_owned)).toBe(true);
+      const principalDb = initialRows[0]!.principal;
+
+      // Insert a separate app-added (login_owned = false) verified email row.
+      await db.query(
+        `INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        ['email', 'alt@example.com', 'user', principalDb, 'verified', at().toISOString()]
+      );
+
+      const updated = await service.changeLogin(adaId, '  Ada2@Example.COM  ');
+      expect(updated.login).toBe('ada2@example.com');
+      expect((await service.store.getUser(adaId)).login).toBe('ada2@example.com');
+
+      const rows = await identityRows(db);
+      expect(rows.map(r => [r.address, r.trust, r.revoked_at !== null && r.revoked_at !== undefined, isBoolTrue(r.login_owned)])).toEqual([
+        ['ada2@example.com', 'unverified', false, true],
+        ['ada@example.com', 'verified', true, true],
+        ['alt@example.com', 'verified', false, false],
+      ]);
+
+      // Under trusted mode, changeLogin inserts an entered row with verified_at set.
+      const trusted = serve(db, db.store(withChannelIdentity), { emailConfirmation: 'trusted' });
+      const updatedTrusted = await trusted.service.changeLogin(adaId, 'ada3@example.com');
+      expect(updatedTrusted.login).toBe('ada3@example.com');
+      const trustedRows = await identityRows(db);
+      expect(
+        trustedRows.map(r => [
+          r.address,
+          r.trust,
+          r.verified_at !== null && r.verified_at !== undefined,
+          r.revoked_at !== null && r.revoked_at !== undefined,
+          isBoolTrue(r.login_owned),
+        ])
+      ).toEqual([
+        ['ada2@example.com', 'unverified', false, true, true],
+        ['ada3@example.com', 'entered', true, false, true],
+        ['ada@example.com', 'verified', false, true, true],
+        ['alt@example.com', 'verified', true, false, false],
+      ]);
+    });
+
+    test('direct DB edit of users.email followed by login() revokes stale login-owned row, inserts new unverified row, and preserves app-added rows', async () => {
+      const db = await openWith();
+      const { verifier } = fakeVerifier(db);
+      const { call } = serve(db, db.store(withChannelIdentity), { emailConfirmation: true, verifier });
+      const reg = await call('POST', '/auth/register', { login: 'ada@example.com', password: NEW_PASSWORD });
+      const token = reg.body.data.token as string;
+      expectReply(await call('POST', '/auth/email/code', undefined, token), 200);
+      expectReply(await call('POST', '/auth/email/confirm', { code: '123456' }, token), 200);
+
+      const principalDb = (await identityRows(db))[0]!.principal;
+      await db.query(
+        `INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        ['email', 'alt@example.com', 'user', principalDb, 'verified', at().toISOString()]
+      );
+
+      // Direct DB edit bypassing changeLogin.
+      await db.query(`UPDATE "user" SET "email" = ? WHERE "email" = ?`, ['direct@example.com', 'ada@example.com']);
+      expectReply(await call('POST', '/auth/login', { login: 'direct@example.com', password: NEW_PASSWORD }), 200);
+
+      const rows = await identityRows(db);
+      expect(rows.map(r => [r.address, r.trust, r.revoked_at !== null && r.revoked_at !== undefined, isBoolTrue(r.login_owned)])).toEqual([
+        ['ada@example.com', 'verified', true, true],
+        ['alt@example.com', 'verified', false, false],
+        ['direct@example.com', 'unverified', false, true],
+      ]);
+    });
+
+    test('changeLogin to same login is a no-op, conflict rolls back, and unknown user or invalid login fail cleanly', async () => {
+      const db = await openWith();
+      const { verifier } = fakeVerifier(db);
+      const { service, call } = serve(db, db.store(withChannelIdentity), { emailConfirmation: true, verifier });
+      const ada = await call('POST', '/auth/register', { login: 'ada@example.com', password: NEW_PASSWORD });
+      const adaId = ada.body.data.user.id as string;
+      const adaToken = ada.body.data.token as string;
+      expectReply(await call('POST', '/auth/email/code', undefined, adaToken), 200);
+      expectReply(await call('POST', '/auth/email/confirm', { code: '123456' }, adaToken), 200);
+
+      await call('POST', '/auth/register', { login: 'bob@example.com', password: NEW_PASSWORD });
+
+      // Same login (different casing/whitespace): idempotent no-op, verified trust stays intact.
+      const same = await service.changeLogin(adaId, '  ADA@example.com  ');
+      expect(same.login).toBe('ada@example.com');
+      const afterSame = (await identityRows(db)).filter(r => r.address === 'ada@example.com');
+      expect(afterSame).toHaveLength(1);
+      expect(afterSame[0]!.trust).toBe('verified');
+      expect(afterSame[0]!.revoked_at ?? null).toBeNull();
+
+      // Conflict with another user's login: fails with 409 conflict and rolls back everything.
+      await expectProblem(service.changeLogin(adaId, 'BOB@example.com'), 409, 'conflict');
+      expect((await service.store.getUser(adaId)).login).toBe('ada@example.com');
+      const afterConflict = (await identityRows(db)).filter(r => r.address === 'ada@example.com');
+      expect(afterConflict).toHaveLength(1);
+      expect(afterConflict[0]!.trust).toBe('verified');
+      expect(afterConflict[0]!.revoked_at ?? null).toBeNull();
+
+      // Unknown user: 404 not_found.
+      await expectProblem(service.changeLogin('1aB2cD3eF4gH5iJ6kL7mN8', 'nobody@example.com'), 404, 'not_found');
+
+      // Empty or invalid login: 400 bad_request.
+      await expectProblem(service.changeLogin(adaId, ''), 400, 'bad_request');
+      await expectProblem(service.changeLogin(adaId, 'not-an-email'), 400, 'bad_request');
+    });
+
+    test('legacy descriptor omitting loginOwned works gracefully across createUser, loginIdentity, and changeLogin', async () => {
+      const db = await openWith();
+      const { service, call } = serve(db, db.store(withLegacyChannelIdentity), {});
+      const reg = await call('POST', '/auth/register', { login: 'leg@example.com', password: NEW_PASSWORD });
+      expectReply(reg, 200);
+      const legId = reg.body.data.user.id as string;
+      const principalDb = (await identityRows(db))[0]!.principal;
+      await db.query(
+        `INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        ['email', 'alt@example.com', 'user', principalDb, 'verified', at().toISOString()]
+      );
+      expectReply(await call('POST', '/auth/login', { login: 'leg@example.com', password: NEW_PASSWORD }), 200);
+      const updated = await service.changeLogin(legId, 'leg2@example.com');
+      expect(updated.login).toBe('leg2@example.com');
+      const rows = await identityRows(db);
+      expect(rows.map(r => [r.address, r.trust, r.revoked_at !== null && r.revoked_at !== undefined])).toEqual([
+        ['alt@example.com', 'verified', false],
+        ['leg2@example.com', 'unverified', false],
+        ['leg@example.com', 'unverified', true],
+      ]);
     });
   });
 }

@@ -695,6 +695,7 @@ var (
 	ErrNotFound        = fmt.Errorf("record not found")
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
+	ErrListLimit       = errors.New("list limit exceeded")
 
 	// ErrVersionConflict is returned by UpdateOneIfVersion and
 	// DeleteOneIfVersion when the row exists at a version other than the
@@ -702,6 +703,88 @@ var (
 	// holds for callers written before the two were told apart.
 	ErrVersionConflict = fmt.Errorf("%w at the expected version", ErrNotFound)
 )
+
+// ListLimitError names the list field and maximum length that a list-add
+// update refused (#814). It wraps ErrListLimit so callers match with
+// errors.Is(err, ErrListLimit) or inspect fields with errors.As.
+type ListLimitError struct {
+	Field string
+	Max   int
+}
+
+func (e *ListLimitError) Error() string {
+	return fmt.Sprintf("%s holds at most %d entries", e.Field, e.Max)
+}
+
+func (e *ListLimitError) Unwrap() error {
+	return ErrListLimit
+}
+
+// dedupeListOp deduplicates add in order and drops any item present in add from
+// remove (and deduplicates remove), so add wins and the two slices are disjoint (#814).
+func dedupeListOp[T comparable](add, remove []T) ([]T, []T) {
+	var dedupAdd []T
+	addSet := make(map[T]struct{}, len(add))
+	for _, v := range add {
+		if _, ok := addSet[v]; ok {
+			continue
+		}
+		addSet[v] = struct{}{}
+		dedupAdd = append(dedupAdd, v)
+	}
+	var effRemove []T
+	removeSet := make(map[T]struct{}, len(remove))
+	for _, v := range remove {
+		if _, inAdd := addSet[v]; inAdd {
+			continue
+		}
+		if _, seen := removeSet[v]; seen {
+			continue
+		}
+		removeSet[v] = struct{}{}
+		effRemove = append(effRemove, v)
+	}
+	return dedupAdd, effRemove
+}
+
+// uuidListOpArgs converts a list of UUID scalars to the 16-byte values pgx
+// encodes for a Postgres UUID[] parameter (#814).
+func uuidListOpArgs(ids []types.IdentityUUID) [][16]byte {
+	out := make([][16]byte, len(ids))
+	for i, id := range ids {
+		out[i] = [16]byte(id.ToUUID())
+	}
+	return out
+}
+
+// listOpDelta evaluates a disjoint (dedupAdd, effRemove) delta against current,
+// returning the resulting length, number of newly added entries, and whether
+// the list changed (#814).
+func listOpDelta[T comparable](current, dedupAdd, effRemove []T) (afterLen, added int, changed bool) {
+	removeSet := make(map[T]struct{}, len(effRemove))
+	for _, v := range effRemove {
+		removeSet[v] = struct{}{}
+	}
+	keptSet := make(map[T]struct{}, len(current))
+	keptLen := 0
+	for _, v := range current {
+		if _, rm := removeSet[v]; rm {
+			changed = true
+			continue
+		}
+		keptSet[v] = struct{}{}
+		keptLen++
+	}
+	for _, v := range dedupAdd {
+		if _, exists := keptSet[v]; exists {
+			continue
+		}
+		keptSet[v] = struct{}{}
+		added++
+		changed = true
+	}
+	return keptLen + added, added, changed
+}
 
 // uniqueViolationCode is the Postgres SQLSTATE unique_violation: an insert or
 // an update broke a unique constraint or a unique index.

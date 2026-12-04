@@ -343,6 +343,8 @@ pub struct ChannelIdentityRow {
     pub revoked_at: Option<TemporalDateTime>,
     /// When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again.
     pub opted_out_at: Option<TemporalDateTime>,
+    /// Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately.
+    pub login_owned: bool,
 }
 
 impl Serialize for ChannelIdentityRow {
@@ -351,7 +353,7 @@ impl Serialize for ChannelIdentityRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("ChannelIdentityRow", 15)?;
+        let mut state = serializer.serialize_struct("ChannelIdentityRow", 16)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("kind", &self.kind)?;
         state.serialize_field("address", &self.address)?;
@@ -367,6 +369,7 @@ impl Serialize for ChannelIdentityRow {
         state.serialize_field("createdAt", &self.created_at)?;
         state.serialize_field("revokedAt", &self.revoked_at)?;
         state.serialize_field("optedOutAt", &self.opted_out_at)?;
+        state.serialize_field("loginOwned", &self.login_owned)?;
         state.end()
     }
 }
@@ -376,7 +379,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt"];
+        const FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt", "loginOwned"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -395,6 +398,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
             F12,
             F13,
             F14,
+            F15,
             Ignore,
         }
 
@@ -426,6 +430,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
                     "createdAt" => Ok(Field::F12),
                     "revokedAt" => Ok(Field::F13),
                     "optedOutAt" => Ok(Field::F14),
+                    "loginOwned" => Ok(Field::F15),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -468,6 +473,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
                 let mut f_12: Option<TemporalDateTime> = None;
                 let mut f_13: Option<Option<TemporalDateTime>> = None;
                 let mut f_14: Option<Option<TemporalDateTime>> = None;
+                let mut f_15: Option<bool> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -560,6 +566,12 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
                             }
                             f_14 = Some(map.next_value()?);
                         }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("loginOwned"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -580,6 +592,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
                 let f_12 = f_12.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
                 let f_13 = f_13.unwrap_or_default();
                 let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("loginOwned"))?;
                 Ok(ChannelIdentityRow {
                     id: f_0,
                     kind: f_1,
@@ -596,6 +609,7 @@ impl<'de> Deserialize<'de> for ChannelIdentityRow {
                     created_at: f_12,
                     revoked_at: f_13,
                     opted_out_at: f_14,
+                    login_owned: f_15,
                 })
             }
         }
@@ -635,6 +649,8 @@ pub struct ChannelIdentityCreate {
     pub revoked_at: Option<TemporalDateTime>,
     /// When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again.
     pub opted_out_at: Option<TemporalDateTime>,
+    /// Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately.
+    pub login_owned: Option<bool>,
 }
 
 impl Serialize for ChannelIdentityCreate {
@@ -677,6 +693,9 @@ impl Serialize for ChannelIdentityCreate {
         if self.opted_out_at.is_some() {
             len += 1;
         }
+        if self.login_owned.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("ChannelIdentityCreate", len)?;
         if let Some(ref value) = self.id {
             state.serialize_field("id", value)?;
@@ -714,6 +733,9 @@ impl Serialize for ChannelIdentityCreate {
         if let Some(ref value) = self.opted_out_at {
             state.serialize_field("optedOutAt", value)?;
         }
+        if let Some(ref value) = self.login_owned {
+            state.serialize_field("loginOwned", value)?;
+        }
         state.end()
     }
 }
@@ -747,6 +769,8 @@ pub struct ChannelIdentityUpdate {
     pub revoked_at: Option<Option<TemporalDateTime>>,
     /// When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again. `Some(None)` sets the column NULL.
     pub opted_out_at: Option<Option<TemporalDateTime>>,
+    /// Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately.
+    pub login_owned: Option<bool>,
 }
 
 impl Serialize for ChannelIdentityUpdate {
@@ -795,6 +819,9 @@ impl Serialize for ChannelIdentityUpdate {
         if self.opted_out_at.is_some() {
             len += 1;
         }
+        if self.login_owned.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("ChannelIdentityUpdate", len)?;
         if let Some(ref value) = self.kind {
             state.serialize_field("kind", value)?;
@@ -835,6 +862,9 @@ impl Serialize for ChannelIdentityUpdate {
         if let Some(ref value) = self.opted_out_at {
             state.serialize_field("optedOutAt", value)?;
         }
+        if let Some(ref value) = self.login_owned {
+            state.serialize_field("loginOwned", value)?;
+        }
         state.end()
     }
 }
@@ -858,6 +888,7 @@ pub struct ChannelIdentityFilter {
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     pub revoked_at: Option<orm::Ordered<TemporalDateTime>>,
     pub opted_out_at: Option<orm::Ordered<TemporalDateTime>>,
+    pub login_owned: Option<orm::Equals<bool>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     pub all_of: Vec<ChannelIdentityFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
@@ -918,6 +949,9 @@ impl Serialize for ChannelIdentityFilter {
         if self.opted_out_at.is_some() {
             len += 1;
         }
+        if self.login_owned.is_some() {
+            len += 1;
+        }
         if !self.all_of.is_empty() {
             len += 1;
         }
@@ -972,6 +1006,9 @@ impl Serialize for ChannelIdentityFilter {
         }
         if let Some(ref value) = self.opted_out_at {
             state.serialize_field("optedOutAt", value)?;
+        }
+        if let Some(ref value) = self.login_owned {
+            state.serialize_field("loginOwned", value)?;
         }
         if !self.all_of.is_empty() {
             state.serialize_field("allOf", &self.all_of)?;
@@ -11200,7 +11237,14 @@ pub const POSTGRES: &str = r#"{
     "never": "FALSE",
     "null": "NULL",
     "setExcluded": "%s = EXCLUDED.%s",
-    "excluded": "EXCLUDED.%s"
+    "excluded": "EXCLUDED.%s",
+    "listAddSet": "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listAddChanged": "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    "listAddWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    "listRemoveSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    "listRemoveChanged": "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    "listPatchSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listPatchWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d"
   },
   "defaultLimit": 100,
   "maxParameters": 65535,
@@ -11622,12 +11666,28 @@ pub const POSTGRES: &str = r#"{
             "isNull"
           ],
           "sortable": true
+        },
+        {
+          "name": "loginOwned",
+          "column": "login_owned",
+          "field": "loginOwned",
+          "qualified": "channel_identity.login_owned",
+          "boolean": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
-        "columns": "\"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\"",
-        "qualifiedColumns": "\"channel_identity\".\"id\", \"channel_identity\".\"kind\", \"channel_identity\".\"address\", \"channel_identity\".\"principal_kind\", \"channel_identity\".\"principal_table\", \"channel_identity\".\"principal\", \"channel_identity\".\"trust\", \"channel_identity\".\"verified_at\", \"channel_identity\".\"code_hash\", \"channel_identity\".\"code_purpose\", \"channel_identity\".\"code_expires_at\", \"channel_identity\".\"code_attempts\", \"channel_identity\".\"created_at\", \"channel_identity\".\"revoked_at\", \"channel_identity\".\"opted_out_at\"",
-        "getOne": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\" FROM channel_identity WHERE id = $1",
+        "columns": "\"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\"",
+        "qualifiedColumns": "\"channel_identity\".\"id\", \"channel_identity\".\"kind\", \"channel_identity\".\"address\", \"channel_identity\".\"principal_kind\", \"channel_identity\".\"principal_table\", \"channel_identity\".\"principal\", \"channel_identity\".\"trust\", \"channel_identity\".\"verified_at\", \"channel_identity\".\"code_hash\", \"channel_identity\".\"code_purpose\", \"channel_identity\".\"code_expires_at\", \"channel_identity\".\"code_attempts\", \"channel_identity\".\"created_at\", \"channel_identity\".\"revoked_at\", \"channel_identity\".\"opted_out_at\", \"channel_identity\".\"login_owned\"",
+        "getOne": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\" FROM channel_identity WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -11646,11 +11706,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO channel_identity (%s) VALUES %s RETURNING %s",
         "update": "UPDATE channel_identity SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\"",
+        "returning": " RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\"",
         "updateMany": "UPDATE channel_identity SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO channel_identity (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO channel_identity (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM channel_identity WHERE id = $1",
@@ -11661,7 +11721,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = channel_identity.id",
-          "rows": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\" FROM channel_identity WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\" FROM channel_identity WHERE (id) IN (%s)"
         }
       },
       "notifier": "channelIdentities"
@@ -16854,7 +16914,14 @@ pub const SQLITE: &str = r#"{
     "never": "FALSE",
     "null": "NULL",
     "setExcluded": "%s = EXCLUDED.%s",
-    "excluded": "EXCLUDED.%s"
+    "excluded": "EXCLUDED.%s",
+    "listAddSet": "%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))",
+    "listAddChanged": "EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))",
+    "listAddWithinMax": "(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d",
+    "listRemoveSet": "%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')",
+    "listRemoveChanged": "EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))",
+    "listPatchSet": "%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))",
+    "listPatchWithinMax": "(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d"
   },
   "jsonClauses": {
     "eq": "(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(%s)) = (SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))",
@@ -17283,12 +17350,28 @@ pub const SQLITE: &str = r#"{
             "isNull"
           ],
           "sortable": true
+        },
+        {
+          "name": "loginOwned",
+          "column": "login_owned",
+          "field": "loginOwned",
+          "qualified": "channel_identity.login_owned",
+          "boolean": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
-        "columns": "\"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\"",
-        "qualifiedColumns": "\"channel_identity\".\"id\", \"channel_identity\".\"kind\", \"channel_identity\".\"address\", \"channel_identity\".\"principal_kind\", \"channel_identity\".\"principal_table\", \"channel_identity\".\"principal\", \"channel_identity\".\"trust\", \"channel_identity\".\"verified_at\", \"channel_identity\".\"code_hash\", \"channel_identity\".\"code_purpose\", \"channel_identity\".\"code_expires_at\", \"channel_identity\".\"code_attempts\", \"channel_identity\".\"created_at\", \"channel_identity\".\"revoked_at\", \"channel_identity\".\"opted_out_at\"",
-        "getOne": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\" FROM channel_identity WHERE id = ?1",
+        "columns": "\"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\"",
+        "qualifiedColumns": "\"channel_identity\".\"id\", \"channel_identity\".\"kind\", \"channel_identity\".\"address\", \"channel_identity\".\"principal_kind\", \"channel_identity\".\"principal_table\", \"channel_identity\".\"principal\", \"channel_identity\".\"trust\", \"channel_identity\".\"verified_at\", \"channel_identity\".\"code_hash\", \"channel_identity\".\"code_purpose\", \"channel_identity\".\"code_expires_at\", \"channel_identity\".\"code_attempts\", \"channel_identity\".\"created_at\", \"channel_identity\".\"revoked_at\", \"channel_identity\".\"opted_out_at\", \"channel_identity\".\"login_owned\"",
+        "getOne": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\" FROM channel_identity WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -17307,11 +17390,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO channel_identity (%s) VALUES %s RETURNING %s",
         "update": "UPDATE channel_identity SET %s WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\"",
+        "returning": " RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\"",
         "updateMany": "UPDATE channel_identity SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO channel_identity (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\"",
+        "upsert": "INSERT INTO channel_identity (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM channel_identity WHERE id = ?1",
@@ -17322,7 +17405,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = channel_identity.id",
-          "rows": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\" FROM channel_identity WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"kind\", \"address\", \"principal_kind\", \"principal_table\", \"principal\", \"trust\", \"verified_at\", \"code_hash\", \"code_purpose\", \"code_expires_at\", \"code_attempts\", \"created_at\", \"revoked_at\", \"opted_out_at\", \"login_owned\" FROM channel_identity WHERE (id) IN (VALUES %s)"
         }
       },
       "notifier": "channelIdentities"

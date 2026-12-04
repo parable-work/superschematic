@@ -1677,6 +1677,9 @@ func (r *StepRepository) createBatch(ctx context.Context, batch [][]batchInsertC
 
 // UpdateOne updates a single Step record by ID
 func (r *StepRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *StepUpdate) (*types.Step, error) {
+	if update == nil {
+		update = &StepUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

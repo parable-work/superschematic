@@ -1898,6 +1898,9 @@ func (r *BoardRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Board record by ID
 func (r *BoardRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *BoardUpdate) (*types.Board, error) {
+	if update == nil {
+		update = &BoardUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

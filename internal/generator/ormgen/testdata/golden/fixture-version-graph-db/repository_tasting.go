@@ -2561,7 +2561,61 @@ func (r *TastingRepository) UpsertOneResult(ctx context.Context, input *types.Ta
 // null: UpdatedBy alone sets none, but stamps the row an update that sets
 // one changes.
 func tastingUpdateSetsField(update *TastingUpdate) bool {
-	return update != nil && *update != (TastingUpdate{UpdatedBy: update.UpdatedBy})
+	if update == nil {
+		return false
+	}
+	if update.Taster != nil {
+		return true
+	}
+	if update.Salty != nil {
+		return true
+	}
+	if update.Score != nil {
+		return true
+	}
+	if update.Servings != nil {
+		return true
+	}
+	if update.TastedOn != nil {
+		return true
+	}
+	if update.TastedAt != nil {
+		return true
+	}
+	if update.ServedAt != nil {
+		return true
+	}
+	if update.Rested != nil {
+		return true
+	}
+	if update.Verdict != nil {
+		return true
+	}
+	if update.Remarks != nil {
+		return true
+	}
+	if update.Tags != nil {
+		return true
+	}
+	if update.Helpers != nil || len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
+		return true
+	}
+	if update.Bites != nil {
+		return true
+	}
+	if update.EntityKey != nil {
+		return true
+	}
+	if update.DeletedOnRef != nil {
+		return true
+	}
+	if update.RecipeID != nil {
+		return true
+	}
+	if update.RefID != nil {
+		return true
+	}
+	return false
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -3615,46 +3669,61 @@ func (r *TastingRepository) versionMiss(ctx context.Context, id types.IdentityUU
 }
 
 func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *TastingUpdate, expectedVersion *int64) (*types.Tasting, error) {
+	if update == nil {
+		update = &TastingUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
 	paramNum := 0
+	hasOrdinary := false
+	hasListOps := false
+	var listChangedGuards []string
+	var listMaxGuards []string
 	if update.Taster != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`taster = $%d`, paramNum))
 		values = append(values, (*update.Taster).ToUUID())
 	}
 	if update.Salty != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`salty = $%d`, paramNum))
 		values = append(values, *update.Salty)
 	}
 	if update.Score != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`score = $%d`, paramNum))
 		values = append(values, *update.Score)
 	}
 	if update.Servings != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`servings = $%d`, paramNum))
 		values = append(values, *update.Servings)
 	}
 	if update.TastedOn != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`tasted_on = $%d`, paramNum))
 		values = append(values, *update.TastedOn)
 	}
 	if update.TastedAt != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`tasted_at = $%d`, paramNum))
 		values = append(values, time.Time(*update.TastedAt))
 	}
 	if update.ServedAt != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`served_at = $%d`, paramNum))
 		values = append(values, *update.ServedAt)
 	}
 	if update.Rested != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`rested = $%d`, paramNum))
 		// An INTERVAL goes as its microseconds, which pgx encodes from a
@@ -3662,11 +3731,13 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		values = append(values, time.Duration(*update.Rested))
 	}
 	if update.Verdict != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`verdict = $%d`, paramNum))
 		values = append(values, *update.Verdict)
 	}
 	if update.Remarks != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`remarks = $%d`, paramNum))
 		jsonValueRemarks, err := marshalJSONFieldValue(*update.Remarks)
@@ -3676,16 +3747,61 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		values = append(values, jsonValueRemarks)
 	}
 	if update.Tags != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
 		values = append(values, *update.Tags)
 	}
+	var (
+		listAddHelpers    []types.IdentityUUID
+		listRemoveHelpers []types.IdentityUUID
+	)
+	if len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
+		if update.Helpers != nil {
+			return nil, fmt.Errorf("helpers cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAddHelpers, listRemoveHelpers = dedupeListOp(update.HelpersAdd, update.HelpersRemove)
+		hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemoveHelpers) > 0 {
+			paramNum++
+			rmIdx = paramNum
+			values = append(values, uuidListOpArgs(listRemoveHelpers))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `helpers`, rmIdx))
+		}
+		if len(listAddHelpers) > 0 {
+			paramNum++
+			addIdx = paramNum
+			values = append(values, uuidListOpArgs(listAddHelpers))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `helpers`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`))
+			if update.HelpersMax != nil && *update.HelpersMax > 0 {
+				paramNum++
+				values = append(values, *update.HelpersMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`, paramNum))
+			}
+		case addIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, addIdx, `helpers`))
+			if update.HelpersMax != nil && *update.HelpersMax > 0 {
+				paramNum++
+				values = append(values, *update.HelpersMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, addIdx, `helpers`, paramNum))
+			}
+		case rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `helpers`, `helpers`, rmIdx))
+		}
+	}
 	if update.Helpers != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`helpers = $%d`, paramNum))
 		values = append(values, *update.Helpers)
 	}
 	if update.Bites != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`bites = $%d`, paramNum))
 		jsonValueBites, err := marshalArrayOfArraysFieldValue(*update.Bites)
@@ -3695,23 +3811,27 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		values = append(values, jsonValueBites)
 	}
 	if update.EntityKey != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
 		values = append(values, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
 		values = append(values, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
 		values = append(values, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
 		values = append(values, update.RefID.ToUUID())
@@ -3737,6 +3857,14 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		paramNum++
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
+	}
+	if hasListOps {
+		if !hasOrdinary && len(listChangedGuards) > 0 {
+			query += " AND (" + strings.Join(listChangedGuards, " OR ") + ")"
+		}
+		for _, guard := range listMaxGuards {
+			query += " AND " + guard
+		}
 	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
@@ -3806,6 +3934,28 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		&result.Version,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if hasListOps {
+				current, getErr := r.GetOne(ctx, id, nil)
+				if getErr != nil {
+					return nil, getErr
+				}
+				if expectedVersion != nil && current.Version != *expectedVersion {
+					return nil, ErrVersionConflict
+				}
+				anyChanged := false
+				if len(listAddHelpers) > 0 || len(listRemoveHelpers) > 0 {
+					afterLen, _, changed := listOpDelta(current.Helpers, listAddHelpers, listRemoveHelpers)
+					if len(listAddHelpers) > 0 && update.HelpersMax != nil && *update.HelpersMax > 0 && (changed || hasOrdinary) && afterLen > *update.HelpersMax {
+						return nil, &ListLimitError{Field: "helpers", Max: *update.HelpersMax}
+					}
+					if changed {
+						anyChanged = true
+					}
+				}
+				if !hasOrdinary && !anyChanged {
+					return current, nil
+				}
+			}
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
 			}
@@ -3913,6 +4063,9 @@ func (r *TastingRepository) UpdateMany(ctx context.Context, filter *TastingFilte
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
 		values = append(values, *update.Tags)
+	}
+	if len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
+		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on helpers; use UpdateOne")
 	}
 	if update.Helpers != nil {
 		paramNum++

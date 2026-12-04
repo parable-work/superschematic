@@ -43,6 +43,8 @@ var tableOperationCases = []string{
 	"a write that records its caller and has none is unauthorized",
 	"a row rule keeps each caller to the rows that name them",
 	"a row rule on a list of ids keeps out who is not in it",
+	"a list operation adds and removes the caller, idempotently",
+	"a list operation adds and removes a member with max, row rule and concurrency",
 	"the operation the project writes reaches its implementation",
 }
 
@@ -160,6 +162,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	orm "example.com/schemas/orm/fixture-tracker-db"
 )
 
 func TestTableRefusals(t *testing.T) {
@@ -203,6 +207,7 @@ func TestTableRefusals(t *testing.T) {
 		{"a delete a foreign key blocks", tableDeleteError(failed("23503", "Key (id)=(1) is still referenced from table \"issue\".", "fk_issue_team_id", ""), rowsOfTeam), "409 conflict Team is still referenced"},
 		{"any other refusal of a delete", tableDeleteError(failed("40001", "", "", ""), rowsOfTeam), "the error itself, 40001"},
 		{"any other refusal of a write", tableWriteError(failed("23514", "", "ck_issue_title", ""), rowsOfIssue), "the error itself, 23514"},
+		{"a list limit exceeded", tableWriteError(&orm.ListLimitError{Field: "watchers", Max: 5}, rowsOfIssue), "422 unprocessable_entity watchers holds at most 5 entries"},
 	} {
 		if got := problem(tc.got); got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
@@ -233,6 +238,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -497,6 +503,7 @@ func (c client) do(method, path string, body any) reply {
 
 func (c client) get(path string) reply                { return c.do(http.MethodGet, path, nil) }
 func (c client) post(path string, body any) reply     { return c.do(http.MethodPost, path, body) }
+func (c client) put(path string) reply                { return c.do(http.MethodPut, path, nil) }
 func (c client) patch(path string, body any) reply    { return c.do(http.MethodPatch, path, body) }
 func (c client) delete(path string) reply             { return c.do(http.MethodDelete, path, nil) }
 
@@ -1412,6 +1419,174 @@ func TestTableOperations(t *testing.T) {
 		}
 		refused(t, "an issue whose list no longer holds the caller", lee.get(path(kims)), 404, "not_found", "Issue not found")
 		refused(t, "a watched issue created by a caller that is no user", as("billing-worker").post(watching, map[string]any{"title": "x"}), 403, "forbidden", "Access denied")
+	})
+
+	watchersOf := func(t *testing.T, data map[string]any) []string {
+		t.Helper()
+		raw, ok := data["watchers"].([]any)
+		if !ok {
+			if data["watchers"] == nil {
+				return nil
+			}
+			t.Fatalf("watchers = %T (%v), want list", data["watchers"], data["watchers"])
+		}
+		out := make([]string, len(raw))
+		for i, item := range raw {
+			out[i] = uuid(t, item)
+		}
+		return out
+	}
+
+	t.Run("a list operation adds and removes the caller, idempotently", func(t *testing.T) {
+		kim, lee := as(alice), as(bob)
+		tracked := ada.post("/teams/"+fmt.Sprint(ops["id"])+"/issues", map[string]any{"title": "Track watchers"}).data(t)
+		watchPath := "/issues/" + fmt.Sprint(tracked["id"]) + "/watch"
+
+		// Unauthenticated and unnamed callers are refused.
+		refused(t, "watch with no caller", nobody.put(watchPath), 401, "", "Authentication required")
+		refused(t, "unwatch with no caller", nobody.delete(watchPath), 401, "", "Authentication required")
+		refused(t, "watch by caller with no UUID", as("billing-worker").put(watchPath), 403, "forbidden", "Access denied")
+		refused(t, "unwatch by caller with no UUID", as("billing-worker").delete(watchPath), 403, "forbidden", "Access denied")
+		refused(t, "watch on missing issue", kim.put("/issues/"+missing+"/watch"), 404, "not_found", "Issue not found")
+		refused(t, "unwatch on missing issue", kim.delete("/issues/"+missing+"/watch"), 404, "not_found", "Issue not found")
+
+		// Add caller to NULL watchers column.
+		got := kim.put(watchPath).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{alice}) {
+			t.Fatalf("after kim watches: watchers = %v, want [%s]", w, alice)
+		}
+		updatedAt1 := column(t, "issue", "updated_at", tracked["id"])
+		if updatedAt1 == "" {
+			t.Fatal("expected updated_at to be stamped on first watch")
+		}
+
+		// Idempotent re-add preserves updatedAt and avoids duplicates.
+		time.Sleep(5 * time.Millisecond)
+		got = kim.put(watchPath).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{alice}) {
+			t.Errorf("after idempotent watch: watchers = %v, want [%s]", w, alice)
+		}
+		if after := column(t, "issue", "updated_at", tracked["id"]); after != updatedAt1 {
+			t.Errorf("idempotent watch changed updated_at from %q to %q", updatedAt1, after)
+		}
+
+		// Second caller appends in order.
+		got = lee.put(watchPath).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{alice, bob}) {
+			t.Errorf("after lee watches: watchers = %v, want [%s %s]", w, alice, bob)
+		}
+
+		// Remove first caller.
+		got = kim.delete(watchPath).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{bob}) {
+			t.Errorf("after kim unwatches: watchers = %v, want [%s]", w, bob)
+		}
+		updatedAt2 := column(t, "issue", "updated_at", tracked["id"])
+
+		// Idempotent re-remove preserves updatedAt.
+		time.Sleep(5 * time.Millisecond)
+		got = kim.delete(watchPath).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{bob}) {
+			t.Errorf("after idempotent unwatch: watchers = %v, want [%s]", w, bob)
+		}
+		if after := column(t, "issue", "updated_at", tracked["id"]); after != updatedAt2 {
+			t.Errorf("idempotent unwatch changed updated_at from %q to %q", updatedAt2, after)
+		}
+
+		// Removing the last watcher leaves an empty list.
+		got = lee.delete(watchPath).data(t)
+		if w := watchersOf(t, got); len(w) != 0 {
+			t.Errorf("after lee unwatches: watchers = %v, want empty", w)
+		}
+	})
+
+	t.Run("a list operation adds and removes a member with max, row rule and concurrency", func(t *testing.T) {
+		const (
+			dave  = "44444444-4444-4444-8444-444444444444"
+			erin  = "55555555-5555-4555-8555-555555555555"
+			frank = "66666666-6666-4666-8666-666666666666"
+		)
+		kim, lee, sam, writer := as(alice), as(bob), as(carol), as(carol+":issues.write")
+		bounded := ada.post("/teams/"+fmt.Sprint(ops["id"])+"/issues", map[string]any{"title": "Bounded watchers"}).data(t)
+		idStr := fmt.Sprint(bounded["id"])
+		watchersBase := "/issues/" + idStr + "/watchers/"
+
+		// Start with alice watching.
+		kim.put("/issues/" + idStr + "/watch").data(t)
+
+		// Row rule keeps non-watchers without overridePermission out (404).
+		refused(t, "add watcher by non-watcher", sam.put(watchersBase+bob), 404, "not_found", "Issue not found")
+		refused(t, "remove watcher by non-watcher", sam.delete(watchersBase+alice), 404, "not_found", "Issue not found")
+
+		// overridePermission ("issues.write") lifts the row rule.
+		got := writer.put(watchersBase + bob).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{alice, bob}) {
+			t.Fatalf("after override add: watchers = %v, want [%s %s]", w, alice, bob)
+		}
+
+		// Existing watcher can add another member without issues.write.
+		got = kim.put(watchersBase + carol).data(t)
+		if w := watchersOf(t, got); !slices.Equal(w, []string{alice, bob, carol}) {
+			t.Fatalf("after watcher add: watchers = %v, want [%s %s %s]", w, alice, bob, carol)
+		}
+
+		// Two concurrent adds where BOTH stay.
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		replies := make([]reply, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			replies[0] = kim.put(watchersBase + dave)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			replies[1] = lee.put(watchersBase + erin)
+		}()
+		close(start)
+		wg.Wait()
+		for i, r := range replies {
+			if r.status != http.StatusOK {
+				t.Fatalf("concurrent add %d: status %d body %s, want 200", i, r.status, r.raw)
+			}
+		}
+		current := kim.get("/watching/issues/" + idStr).data(t)
+		gotWatchers := watchersOf(t, current)
+		sortedWatchers := slices.Clone(gotWatchers)
+		slices.Sort(sortedWatchers)
+		wantAll := []string{alice, bob, carol, dave, erin}
+		if !slices.Equal(sortedWatchers, wantAll) {
+			t.Fatalf("after concurrent adds: watchers = %v, want all of %v", gotWatchers, wantAll)
+		}
+
+		// Re-adding an existing member when at max (5) still succeeds as a no-op!
+		updatedAtAtMax := column(t, "issue", "updated_at", bounded["id"])
+		time.Sleep(5 * time.Millisecond)
+		got = kim.put(watchersBase + alice).data(t)
+		if w := watchersOf(t, got); len(w) != 5 {
+			t.Errorf("re-add existing at max: len(watchers) = %d, want 5", len(w))
+		}
+		if after := column(t, "issue", "updated_at", bounded["id"]); after != updatedAtAtMax {
+			t.Errorf("re-add existing at max changed updated_at from %q to %q", updatedAtAtMax, after)
+		}
+
+		// Adding a 6th distinct member is refused with HTTP 422 (max: 5).
+		refused(t, "6th watcher past max 5", kim.put(watchersBase+frank), 422, "unprocessable_entity", "watchers holds at most 5 entries")
+		if after := column(t, "issue", "updated_at", bounded["id"]); after != updatedAtAtMax {
+			t.Errorf("refused 6th add changed updated_at from %q to %q", updatedAtAtMax, after)
+		}
+
+		// Removing one member frees a slot so the 6th member can now be added.
+		got = kim.delete(watchersBase + erin).data(t)
+		if w := watchersOf(t, got); len(w) != 4 || slices.Contains(w, erin) {
+			t.Fatalf("after removing erin: watchers = %v", w)
+		}
+		got = kim.put(watchersBase + frank).data(t)
+		if w := watchersOf(t, got); len(w) != 5 || !slices.Contains(w, frank) {
+			t.Fatalf("after adding frank: watchers = %v, want 5 containing %s", w, frank)
+		}
 	})
 
 	t.Run("the operation the project writes reaches its implementation", func(t *testing.T) {

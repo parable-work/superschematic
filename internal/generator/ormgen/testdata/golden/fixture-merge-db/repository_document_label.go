@@ -1942,6 +1942,9 @@ func (r *DocumentLabelRepository) createBatch(ctx context.Context, batch [][]bat
 
 // UpdateOne updates a single DocumentLabel record by ID
 func (r *DocumentLabelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DocumentLabelUpdate) (*types.DocumentLabel, error) {
+	if update == nil {
+		update = &DocumentLabelUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

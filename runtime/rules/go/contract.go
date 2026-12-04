@@ -166,6 +166,15 @@ const (
 	ActionNamespaceOperation ActionKind = "namespaceOperation"
 )
 
+// ListOp is a concurrent-safe list delta for one own list field on an
+// update command (superschematic_rules::ListOp, #814): ids to add, ids to
+// remove, and an optional ceiling on the resulting length.
+type ListOp struct {
+	Add    []string `json:"add,omitempty"`
+	Remove []string `json:"remove,omitempty"`
+	Max    *int     `json:"max,omitempty"`
+}
+
 // Action is what a command does. MarshalJSON writes exactly its kind's
 // members; UnmarshalJSON reads them.
 type Action struct {
@@ -180,10 +189,12 @@ type Action struct {
 	// Params are a create's parameters, an object by use id, or an
 	// operation's parameters; {} when nil.
 	Params json.RawMessage
-	// Key is the row of an update {"kind","key","patch"} (patch {} when
-	// nil), a delete {"kind","key"}, an operation or a deadline.
-	Key   string
-	Patch map[string]json.RawMessage
+	// Key is the row of an update {"kind","key","patch","listOps"?} (patch
+	// {} when nil, listOps omitted when empty), a delete {"kind","key"}, an
+	// operation or a deadline.
+	Key     string
+	Patch   map[string]json.RawMessage
+	ListOps map[string]ListOp
 	// UseID and Operation name an operation:
 	// {"kind","key","useId","operation","params"}, or an operation of the
 	// table as a whole, which names no key:
@@ -295,10 +306,11 @@ func (a Action) MarshalJSON() ([]byte, error) {
 		}{a.Kind, id, objectOf(a.Own), rawOr(a.Params, emptyObject)})
 	case ActionUpdate:
 		return json.Marshal(struct {
-			Kind  ActionKind                 `json:"kind"`
-			Key   string                     `json:"key"`
-			Patch map[string]json.RawMessage `json:"patch"`
-		}{a.Kind, a.Key, objectOf(a.Patch)})
+			Kind    ActionKind                 `json:"kind"`
+			Key     string                     `json:"key"`
+			Patch   map[string]json.RawMessage `json:"patch"`
+			ListOps map[string]ListOp          `json:"listOps,omitempty"`
+		}{a.Kind, a.Key, objectOf(a.Patch), a.ListOps})
 	case ActionDelete, ActionRead:
 		return json.Marshal(struct {
 			Kind ActionKind `json:"kind"`
@@ -367,6 +379,7 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 		Params    json.RawMessage            `json:"params"`
 		Key       string                     `json:"key"`
 		Patch     map[string]json.RawMessage `json:"patch"`
+		ListOps   map[string]ListOp          `json:"listOps"`
 		UseID     string                     `json:"useId"`
 		Operation string                     `json:"operation"`
 		Name      string                     `json:"name"`
@@ -390,7 +403,7 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 		}
 		out.Own, out.Params = wire.Own, wire.Params
 	case ActionUpdate:
-		out.Key, out.Patch = wire.Key, wire.Patch
+		out.Key, out.Patch, out.ListOps = wire.Key, wire.Patch, wire.ListOps
 	case ActionDelete, ActionRead:
 		out.Key = wire.Key
 	case ActionOperation:

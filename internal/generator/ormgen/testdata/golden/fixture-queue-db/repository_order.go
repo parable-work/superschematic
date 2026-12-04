@@ -1422,6 +1422,9 @@ func (r *OrderRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Order record by ID
 func (r *OrderRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *OrderUpdate) (*types.Order, error) {
+	if update == nil {
+		update = &OrderUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

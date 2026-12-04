@@ -102,6 +102,14 @@ type RuntimeProvider struct {
 	// Implements is the runtime interface the provider implements.
 	Implements string `json:"implements"`
 
+	// ChannelKind is the kind of channel a channel adapter sends on
+	// ("email", "sms", "chat", ...), optional (#815). Only valid when
+	// Implements is RuntimeChannel, and never "inapp" (the built-in inbox).
+	// Features that need a specific channel kind (such as @userSessions
+	// emailConfirmation needing "email") require a configured channel
+	// provider whose ChannelKind matches.
+	ChannelKind string `json:"channelKind,omitempty"`
+
 	// Package is the package's name in its package.json, empty for a
 	// directory that holds a Rust crate of the provider alone.
 	Package string `json:"package"`
@@ -216,6 +224,17 @@ func (p *RuntimeProvider) Check() error {
 	contract, ok := RuntimeContractOf(p.Implements)
 	if !ok {
 		return fmt.Errorf("%s: implements %q, which is no runtime interface; it is one of %s (D159)", where, p.Implements, strings.Join(RuntimeInterfaceNames(), ", "))
+	}
+	if p.ChannelKind != "" {
+		if p.Implements != RuntimeChannel {
+			return fmt.Errorf("%s: channelKind is only valid on a channel provider, not a %s (got %q) (#815)", where, contract.Title, p.ChannelKind)
+		}
+		if p.ChannelKind == "inapp" {
+			return fmt.Errorf("%s: channelKind %q is invalid; inapp is the built-in inbox, not an external channel provider (#815)", where, p.ChannelKind)
+		}
+		if !providerName.MatchString(p.ChannelKind) {
+			return fmt.Errorf("%s: channelKind %q is lower-case letters and digits in words joined by hyphens (#815)", where, p.ChannelKind)
+		}
 	}
 	seen := map[string]bool{}
 	for _, op := range p.Operations {
@@ -344,4 +363,7 @@ type RuntimeFeatureUse struct {
 	Feature string `json:"feature"`
 	// Interface is the runtime interface it needs.
 	Interface string `json:"interface"`
+	// ChannelKind, when set on a RuntimeChannel feature, narrows coverage to
+	// a configured channel adapter whose ChannelKind matches (#815).
+	ChannelKind string `json:"channelKind,omitempty"`
 }

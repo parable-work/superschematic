@@ -531,20 +531,28 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 	}
 	if op.TableOperation != nil {
 		// The loader fills what the decorator leaves unsaid (D106); the
-		// row rule is the author's (D108).
-		rule := ""
+		// row rule (D108) and member-list options (#814) are the author's.
+		var parts []string
+		if op.TableOperation.Member != "" {
+			parts = append(parts, "member: "+quote(op.TableOperation.Member))
+		}
+		if op.TableOperation.Of != "" {
+			parts = append(parts, "of: "+quote(op.TableOperation.Of))
+		}
+		if op.TableOperation.Max > 0 {
+			parts = append(parts, fmt.Sprintf("max: %d", op.TableOperation.Max))
+		}
 		if len(op.TableOperation.By) > 0 {
 			by := make([]string, len(op.TableOperation.By))
 			for i, member := range op.TableOperation.By {
 				by[i] = quote(member)
 			}
-			rule = "{ by: [" + strings.Join(by, ", ") + "]"
+			parts = append(parts, "by: ["+strings.Join(by, ", ")+"]")
 			if op.TableOperation.OverridePermission != "" {
-				rule += ", overridePermission: " + quote(op.TableOperation.OverridePermission)
+				parts = append(parts, "overridePermission: "+quote(op.TableOperation.OverridePermission))
 			}
-			rule += " }"
 		}
-		fmt.Fprintf(&e.body, "  @%s(%s)\n", e.use("tableOperation"), rule)
+		fmt.Fprintf(&e.body, "  @%s(%s)\n", e.use("tableOperation"), optionalObjectLiteral(parts))
 	}
 	if op.Page != nil {
 		// Both limits, as the loader filled them in (D60), and the order of

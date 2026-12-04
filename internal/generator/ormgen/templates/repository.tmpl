@@ -3271,7 +3271,28 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *types.{{ .Type
 // null: UpdatedBy alone sets none, but stamps the row an update that sets
 // one changes.
 func {{ lowerFirst .TypeName }}UpdateSetsField(update *{{ .TypeName }}Update) bool {
+{{- if .HasUpdatableIDLists }}
+	if update == nil {
+		return false
+	}
+	{{- range .Fields }}
+	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
+	if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }}{{ if .IsIDList }} || len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0{{ end }} {
+		return true
+	}
+	{{- end }}
+	{{- end }}
+	{{- range .Relationships }}
+	{{- if not .IsArray }}
+	if update.{{ toGoName .FieldName }}ID != nil{{ if not .IsRequired }} || update.{{ toGoName .FieldName }}IDSetNull{{ end }} {
+		return true
+	}
+	{{- end }}
+	{{- end }}
+	return false
+{{- else }}
 	return update != nil && *update != ({{ .TypeName }}Update{UpdatedBy: update.UpdatedBy})
+{{- end }}
 }
 {{- end }}
 {{- if .UpsertsThroughCore }}
@@ -4903,6 +4924,9 @@ func (r *{{ .Name }}) fenceMiss(ctx context.Context, id {{ .PrimaryKeyType }}) e
 
 func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update{{ if .HasVersion }}, expectedVersion *int64{{ end }}{{ if .FenceCAS }}, fence *fenceCondition{{ end }}) (*types.{{ .TypeName }}, error) {
 	{{- end }}
+	if update == nil {
+		update = &{{ .TypeName }}Update{}
+	}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
 		return nil, err
@@ -4925,19 +4949,75 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	var setClauses []string
 	var values []interface{}
 	paramNum := 0
+	{{- if .HasUpdatableIDLists }}
+	hasOrdinary := false
+	hasListOps := false
+	var listChangedGuards []string
+	var listMaxGuards []string
+	{{- end }}
 
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) }}
+	{{- if .IsIDList }}
+	var (
+		listAdd{{ toGoName .Name }}    []{{ .GoType }}
+		listRemove{{ toGoName .Name }} []{{ .GoType }}
+	)
+	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
+		if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }} {
+			return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }} = dedupeListOp(update.{{ toGoName .Name }}Add, update.{{ toGoName .Name }}Remove)
+		hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemove{{ toGoName .Name }}) > 0 {
+			paramNum++
+			rmIdx = paramNum
+			values = append(values, uuidListOpArgs(listRemove{{ toGoName .Name }}))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveChanged }}, {{ goRawString .QuotedDBName }}, rmIdx))
+		}
+		if len(listAdd{{ toGoName .Name }}) > 0 {
+			paramNum++
+			addIdx = paramNum
+			values = append(values, uuidListOpArgs(listAdd{{ toGoName .Name }}))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddChanged }}, addIdx, {{ goRawString .QuotedDBName }}))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListPatchSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}))
+			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
+				paramNum++
+				values = append(values, *update.{{ toGoName .Name }}Max)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListPatchWithinMax }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}, paramNum))
+			}
+		case addIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListAddSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}))
+			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
+				paramNum++
+				values = append(values, *update.{{ toGoName .Name }}Max)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddWithinMax }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}, paramNum))
+			}
+		case rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx))
+		}
+	}
+	{{- end }}
 	{{- if not .IsRequired }}
 	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
 		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
 	}
 	if update.{{ toGoName .Name }}SetNull {
+		{{- if $.HasUpdatableIDLists }}
+		hasOrdinary = true
+		{{- end }}
 		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
 	} else if update.{{ toGoName .Name }} != nil {
 	{{- else }}
 	if update.{{ toGoName .Name }} != nil {
 	{{- end }}
+		{{- if $.HasUpdatableIDLists }}
+		hasOrdinary = true
+		{{- end }}
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
 		{{- if .IsJSONField }}
@@ -4979,11 +5059,17 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		return nil, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
 	}
 	if update.{{ toGoName .FieldName }}IDSetNull {
+		{{- if $.HasUpdatableIDLists }}
+		hasOrdinary = true
+		{{- end }}
 		setClauses = append(setClauses, {{ printf "%q" .SQL.SetNull }})
 	} else if update.{{ toGoName .FieldName }}ID != nil {
 	{{- else }}
 	if update.{{ toGoName .FieldName }}ID != nil {
 	{{- end }}
+		{{- if $.HasUpdatableIDLists }}
+		hasOrdinary = true
+		{{- end }}
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" .SQL.Set }}, paramNum))
 		values = append(values, update.{{ toGoName .FieldName }}ID.ToUUID())
@@ -5062,6 +5148,16 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- if .HasSoftDelete }}
 	query += {{ printf "%q" .SQL.Live }}
 	{{- end }}
+	{{- if .HasUpdatableIDLists }}
+	if hasListOps {
+		if !hasOrdinary && len(listChangedGuards) > 0 {
+			query += " AND (" + strings.Join(listChangedGuards, " OR ") + ")"
+		}
+		for _, guard := range listMaxGuards {
+			query += " AND " + guard
+		}
+	}
+	{{- end }}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += {{ goRawString .SQL.Returning }}
@@ -5099,6 +5195,46 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		{{- end }}
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			{{- if .HasUpdatableIDLists }}
+			if hasListOps {
+				current, getErr := r.GetOne(ctx, id, nil)
+				if getErr != nil {
+					return nil, getErr
+				}
+				{{- if .HasVersion }}
+				if expectedVersion != nil && current.Version != *expectedVersion {
+					return nil, ErrVersionConflict
+				}
+				{{- end }}
+				{{- if .FenceCAS }}
+				if fence != nil {
+					switch fence.column {
+					{{- range .FenceCAS }}
+					case {{ goRawString .Column }}:
+						if current.{{ .GoField }} != fence.value {
+							return nil, ErrVersionConflict
+						}
+					{{- end }}
+					}
+				}
+				{{- end }}
+				anyChanged := false
+				{{- range .UpdatableIDListFields }}
+				if len(listAdd{{ toGoName .Name }}) > 0 || len(listRemove{{ toGoName .Name }}) > 0 {
+					afterLen, _, changed := listOpDelta(current.{{ toGoName .Name }}, listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }})
+					if len(listAdd{{ toGoName .Name }}) > 0 && update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 && (changed || hasOrdinary) && afterLen > *update.{{ toGoName .Name }}Max {
+						return nil, &ListLimitError{Field: {{ printf "%q" .Name }}, Max: *update.{{ toGoName .Name }}Max}
+					}
+					if changed {
+						anyChanged = true
+					}
+				}
+				{{- end }}
+				if !hasOrdinary && !anyChanged {
+					return current, nil
+				}
+			}
+			{{- end }}
 			{{- if .HasVersion }}
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
@@ -5172,6 +5308,11 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
+	{{- if .IsIDList }}
+	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
+		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .DBName }}; use UpdateOne")
+	}
+	{{- end }}
 	{{- if not .IsRequired }}
 	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
 		return 0, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
@@ -6142,12 +6283,42 @@ func (r *{{ .Name }}) corePatch(update *{{ .TypeName }}Update) map[string]any {
 	{{- end }}
 	return patch
 }
+{{- if .HasCoreIDLists }}
+
+// coreListOps returns update's concurrent-safe list deltas for the behaviors'
+// core (#814), keyed by the layout's field name, with UUIDs encoded in their
+// wire string form matching corePatch.
+func (r *{{ .Name }}) coreListOps(update *{{ .TypeName }}Update) map[string]rules.ListOp {
+	var ops map[string]rules.ListOp
+	{{- range .CoreIDListColumns }}
+	{{- $member := toGoName .Column.Name }}
+	if len(update.{{ $member }}Add) > 0 || len(update.{{ $member }}Remove) > 0 {
+		if ops == nil {
+			ops = map[string]rules.ListOp{}
+		}
+		add, rm := dedupeListOp(uuidWireStrings(update.{{ $member }}Add), uuidWireStrings(update.{{ $member }}Remove))
+		op := rules.ListOp{Add: add, Remove: rm}
+		if update.{{ $member }}Max != nil && *update.{{ $member }}Max > 0 {
+			maxVal := *update.{{ $member }}Max
+			op.Max = &maxVal
+		}
+		ops[{{ printf "%q" .Field }}] = op
+	}
+	{{- end }}
+	return ops
+}
+{{- end }}
 
 {{ docComment "" (printf "updateColumns are the columns UpdateOne sets of update, by column, each bound as its statement binds it, with updatedBy; updatedAt takes the database's clock (nowColumns). A column the behaviors own is the core's to refuse, and %sUpdate holds none." .TypeName) }}
 func (r *{{ .Name }}) updateColumns(ctx context.Context, update *{{ .TypeName }}Update) (map[string]any, error) {
 	columns := map[string]any{}
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
+	{{- if .IsIDList }}
+	if (len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0) && (update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }}) {
+		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both replacement and Add/Remove list operations")
+	}
+	{{- end }}
 	{{- if not .IsRequired }}
 	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
 		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
@@ -6580,12 +6751,15 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		update := sealedUpdate
 		{{- end }}
 		patch := repo.corePatch(update)
+		{{- if .HasCoreIDLists }}
+		listOps := repo.coreListOps(update)
+		{{- end }}
 		columns, err := repo.updateColumns(ctx, update)
 		if err != nil {
 			return nil, err
 		}
 		{{- if not (.HasField "updatedAt") }}
-		if len(patch) == 0 && len(columns) == 0 {
+		if len(patch) == 0 && len(columns) == 0{{ if .HasCoreIDLists }} && len(listOps) == 0{{ end }} {
 			return nil, fmt.Errorf("no fields to update")
 		}
 		{{- end }}
@@ -6597,7 +6771,7 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 			columns[fenceCol] = expectedFence + 1
 		}
 		{{- end }}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}{{ if .HasIfVersion }}, ExpectedVersion: expectedVersion{{ end }}}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .HasCoreIDLists }}, ListOps: listOps{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}{{ if .HasIfVersion }}, ExpectedVersion: expectedVersion{{ end }}}); err != nil {
 			return nil, behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -6745,11 +6919,14 @@ func (r *{{ .Name }}) updateThroughCore(ctx context.Context, id {{ .PrimaryKeyTy
 	update = sealedUpdate
 	{{- end }}
 	patch := r.corePatch(update)
+	{{- if .HasCoreIDLists }}
+	listOps := r.coreListOps(update)
+	{{- end }}
 	columns, err := r.updateColumns(ctx, update)
 	if err != nil {
 		return nil, err
 	}
-	if err := rules.RunUpdate(ctx, rulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
+	if err := rules.RunUpdate(ctx, rulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .HasCoreIDLists }}, ListOps: listOps{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
 		return nil, behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
 	}
 	return r.GetOne(ctx, id, nil)

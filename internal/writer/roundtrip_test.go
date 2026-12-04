@@ -630,6 +630,7 @@ var fixtureDependencyKinds = map[string]ir.SchemaKind{
 	"fixture-db":           ir.SchemaKindDB,
 	"fixture-queue-db":     ir.SchemaKindDB,
 	"fixture-derived-db":   ir.SchemaKindDB,
+	"fixture-tracker-db":   ir.SchemaKindDB,
 	"web-db":               ir.SchemaKindDB,
 	"fixture-cache-common": ir.SchemaKindGeneral,
 }
@@ -829,6 +830,127 @@ func TestTSWriterRoundTripsVersionGraph(t *testing.T) {
 	for _, expanded := range []string{"RecipeRef", "RecipePatchOperation", "RecipeRelease", "RecipeSnapshotEntry", "entityKey", "deletedOnRef", "recipe_patch", "recipe_snapshot_entry", "entity_ref"} {
 		if strings.Contains(string(source), expanded) {
 			t.Errorf("written TypeScript carries the expanded %s:\n%s", expanded, source)
+		}
+	}
+}
+
+// TestTSWriterRoundTripsTableOperationMember verifies that @tableOperation's
+// member, of, max, by and overridePermission options (#814) emit in
+// deterministic TypeScript form and survive a full TS -> load round trip.
+func TestTSWriterRoundTripsTableOperationMember(t *testing.T) {
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+	schema := ir.NewSchema("fixture-member-api", ir.SchemaKindAPI)
+	schema.Dependencies = []ir.ServiceRef{{Name: "fixture-tracker-db", Kind: ir.SchemaKindDB}}
+	schema.Imports = []ir.Import{{Package: "@schemas/fixture-tracker-db", Types: []string{"Issue"}}}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	schema.Types["WatchedIssueView"] = &ir.TypeDef{
+		Name:   "WatchedIssueView",
+		Owner:  "src/watching.schema.ts",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: uuid, Required: true},
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "watchers", TypeRef: ir.TypeRef{Name: "Identity.UUID", IsArray: true}},
+		},
+	}
+	schema.OperationSets = []*ir.OperationSet{{
+		Name: "Watching",
+		Operations: []*ir.FieldDef{
+			{
+				Name:           "watchIssue",
+				HTTPMethod:     "PUT",
+				RestPath:       "issues/{id}/watch",
+				Auth:           true,
+				Required:       true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			{
+				Name:           "unwatchIssue",
+				HTTPMethod:     "DELETE",
+				RestPath:       "issues/{id}/watch",
+				Auth:           true,
+				Required:       true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+				TypeRef:        ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{Member: "watchers", Of: "caller"},
+			},
+			{
+				Name:       "addIssueWatcher",
+				HTTPMethod: "PUT",
+				RestPath:   "issues/{id}/watchers/{member}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: uuid, Required: true},
+				},
+				TypeRef: ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{
+					Member:             "watchers",
+					Max:                5,
+					By:                 []string{"watchers"},
+					OverridePermission: "issues.write",
+				},
+			},
+			{
+				Name:       "removeIssueWatcher",
+				HTTPMethod: "DELETE",
+				RestPath:   "issues/{id}/watchers/{member}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", TypeRef: uuid, Required: true},
+					{Name: "member", TypeRef: uuid, Required: true},
+				},
+				TypeRef: ir.TypeRef{Name: "WatchedIssueView"},
+				TableOperation: &ir.TableOperation{
+					Member:             "watchers",
+					By:                 []string{"watchers"},
+					OverridePermission: "issues.write",
+				},
+			},
+		},
+	}}
+
+	dir := t.TempDir()
+	if _, err := WriteService(schema, FormatTS, dir); err != nil {
+		t.Fatalf("WriteService: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "src", "watching.schema.ts"))
+	if err != nil {
+		t.Fatalf("reading TS output: %v", err)
+	}
+	for _, want := range []string{
+		`@tableOperation({ member: "watchers", of: "caller" })`,
+		`@tableOperation({ member: "watchers", max: 5, by: ["watchers"], overridePermission: "issues.write" })`,
+		`@tableOperation({ member: "watchers", by: ["watchers"], overridePermission: "issues.write" })`,
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("written TypeScript lacks %q:\n%s", want, got)
+		}
+	}
+
+	deps := loader.WithDependencyLoader(func(name string) (*ir.Schema, error) {
+		return loader.LoadService(filepath.Join(tsFixtures, name))
+	})
+	reloaded := writeAndReloadWith(t, schema, FormatTS, deps)
+	ops := map[string]*ir.TableOperation{}
+	for _, op := range reloaded.OperationSets[0].Operations {
+		ops[op.Name] = op.TableOperation
+	}
+	wantOps := map[string]*ir.TableOperation{
+		"watchIssue":         {Kind: ir.TableOperationAdd, Database: "fixture-tracker-db", Type: "Issue", Key: "id", Member: "watchers", Of: "caller"},
+		"unwatchIssue":       {Kind: ir.TableOperationRemove, Database: "fixture-tracker-db", Type: "Issue", Key: "id", Member: "watchers", Of: "caller"},
+		"addIssueWatcher":    {Kind: ir.TableOperationAdd, Database: "fixture-tracker-db", Type: "Issue", Key: "id", Member: "watchers", Max: 5, By: []string{"watchers"}, OverridePermission: "issues.write"},
+		"removeIssueWatcher": {Kind: ir.TableOperationRemove, Database: "fixture-tracker-db", Type: "Issue", Key: "id", Member: "watchers", By: []string{"watchers"}, OverridePermission: "issues.write"},
+	}
+	for name, want := range wantOps {
+		gotOp := ops[name]
+		if gotOp == nil || fmt.Sprintf("%+v", *gotOp) != fmt.Sprintf("%+v", *want) {
+			t.Errorf("%s: reloaded TableOperation = %+v, want %+v", name, gotOp, want)
 		}
 	}
 }

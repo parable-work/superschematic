@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, ListFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, QueryDefinition, QueryPageOptions, ReadRepository, ReferencedByFilter, Related, Repository, RowPage, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, IdListUpdate, ListFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, QueryDefinition, QueryPageOptions, ReadRepository, ReferencedByFilter, Related, Repository, RowPage, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -66,9 +66,9 @@ export interface DocumentUpdate {
   folderId?: T.IdentityUUID | null;
   title?: string;
   audience?: string;
-  audienceNamed?: T.IdentityUUID[] | null;
+  audienceNamed?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
   agentAccess?: string;
-  effectiveAudience?: T.IdentityUUID[] | null;
+  effectiveAudience?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
   effectiveAgents?: string;
 }
 
@@ -220,9 +220,9 @@ export interface FolderUpdate {
   name?: string;
   owner?: T.IdentityUUID;
   audience?: string;
-  audienceNamed?: T.IdentityUUID[] | null;
+  audienceNamed?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
   agentAccess?: string;
-  effectiveAudience?: T.IdentityUUID[] | null;
+  effectiveAudience?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
   effectiveAgents?: string;
 }
 
@@ -560,6 +560,13 @@ export const fixtureAudienceQueriesDbOrm: OrmDefinition = {
     never: "FALSE",
     null: "NULL",
     notIn: "%s NOT IN (%s)",
+    listAddSet: "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listAddChanged: "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    listAddWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    listRemoveSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    listRemoveChanged: "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    listPatchSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listPatchWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
   },
   defaultLimit: 100,
   manyLimit: 1000000,

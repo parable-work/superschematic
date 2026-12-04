@@ -12,6 +12,7 @@ license = "Apache-2.0"
 [package.metadata.superschematic.provider]
 name = "sms-relay-a"
 implements = "channel"
+channelKind = "sms"
 operations = ["send", "health", "status", "inbound"]
 role = ["messages.relay"]
 

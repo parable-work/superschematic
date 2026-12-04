@@ -17,6 +17,7 @@ const (
 	ErrCodeUnauthorized   = runtimeapperror.ErrCodeUnauthorized
 	ErrCodeForbidden      = runtimeapperror.ErrCodeForbidden
 	ErrCodeConflict       = runtimeapperror.ErrCodeConflict
+	ErrCodeUnprocessable  = runtimeapperror.ErrCodeUnprocessable
 	ErrCodeBadRequest     = runtimeapperror.ErrCodeBadRequest
 	ErrCodeInternal       = runtimeapperror.ErrCodeInternal
 	ErrCodeNotImplemented = runtimeapperror.ErrCodeNotImplemented
@@ -58,6 +59,11 @@ func ForbiddenError(err error) *AppError {
 // ConflictError creates an AppError for resource conflicts.
 func ConflictError(message string, err error) *AppError {
 	return runtimeapperror.ConflictError(message, err)
+}
+
+// UnprocessableEntityError creates an AppError for semantically invalid requests.
+func UnprocessableEntityError(message string, err error) *AppError {
+	return runtimeapperror.UnprocessableEntityError(message, err)
 }
 
 // BadRequestError creates an AppError for invalid client requests.

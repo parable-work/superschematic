@@ -188,13 +188,12 @@ func notificationsFeature() RuntimeFeature {
 // emailConfirmationFeature is @userSessions({ emailConfirmation }) as a
 // runtime feature (#815): its code goes out through an email channel, so
 // the stack refuses an environment that runs such an API with no channel
-// slot set. Which kind of channel a slot's adapter sends on is the
-// adapter's to say at run time; with none of kind email up, the route that
-// sends the code fails.
+// provider of channelKind "email" configured.
 func emailConfirmationFeature() RuntimeFeature {
 	return RuntimeFeature{
-		Name:      "email confirmation",
-		Interface: ir.RuntimeChannel,
+		Name:        "email confirmation",
+		Interface:   ir.RuntimeChannel,
+		ChannelKind: "email",
 		Uses: func(in RuntimeFeatureInput) bool {
 			for _, set := range in.API.OperationSets {
 				if set != nil && set.UserSessions != nil && set.UserSessions.EmailConfirmation != "" {

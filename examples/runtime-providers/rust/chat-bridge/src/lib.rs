@@ -325,6 +325,7 @@ pub fn definition_with(relay: Arc<dyn Relay>) -> ProviderDefinition {
             })))
         },
     )
+    .with_channel_kind("chat")
     .with_setting("URL", ProviderSettingSpec::plain())
     .with_setting("TOKEN", ProviderSettingSpec::secret())
     .with_setting(CALLER_KEY, ProviderSettingSpec::secret())

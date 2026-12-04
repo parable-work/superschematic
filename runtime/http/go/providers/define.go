@@ -58,6 +58,9 @@ type Definition struct {
 	// holds it.
 	Name       string
 	Implements Interface
+	// ChannelKind, for a Channel provider, is the kind of channel it sends
+	// on ("email", "sms", "chat", ...), never "inapp". Optional (#815).
+	ChannelKind string
 	// Config are the settings it reads, by key: slot SMS and key URL read
 	// SMS_URL.
 	Config map[string]SettingSpec
@@ -93,12 +96,24 @@ func Define(d Definition) (Definition, error) {
 	if !nameForm.MatchString(d.Name) {
 		return Definition{}, contractErrorf("%s: a name is lower-case letters and digits in words joined by hyphens", where)
 	}
-	if _, ok := ContractOf(d.Implements); !ok {
+	contract, ok := ContractOf(d.Implements)
+	if !ok {
 		names := make([]string, 0, len(Contracts()))
 		for _, c := range Contracts() {
 			names = append(names, c.Interface)
 		}
 		return Definition{}, contractErrorf("%s: implements %q, which is no runtime interface; it is one of %s", where, string(d.Implements), strings.Join(names, ", "))
+	}
+	if d.ChannelKind != "" {
+		if d.Implements != Channel {
+			return Definition{}, contractErrorf("%s: channelKind is only valid on a channel provider, not a %s", where, contract.Title)
+		}
+		if d.ChannelKind == "inapp" {
+			return Definition{}, contractErrorf("%s: channelKind %q is invalid; inapp is the built-in inbox, not an external channel provider", where, d.ChannelKind)
+		}
+		if !nameForm.MatchString(d.ChannelKind) {
+			return Definition{}, contractErrorf("%s: channelKind %q is lower-case letters and digits in words joined by hyphens", where, d.ChannelKind)
+		}
 	}
 	for key := range d.Config {
 		if !keyForm.MatchString(key) {
@@ -228,6 +243,11 @@ func CheckInstance(d Definition, instance any) ([]string, error) {
 	if len(missing) > 0 {
 		return nil, contractErrorf("%s: implements no %s, which every %s implements (a %T is no %s)", where, strings.Join(missing, ", "), contract.Title, instance, goInterfaceOf(d.Implements))
 	}
+	if d.Implements == Channel && d.ChannelKind != "" {
+		if ch, ok := instance.(ChannelAdapter); ok && ch.Kind() != d.ChannelKind {
+			return nil, contractErrorf("%s: declares channelKind %q, and the provider has kind %q", where, d.ChannelKind, ch.Kind())
+		}
+	}
 	out := slices.Clone(contract.Required)
 	for _, op := range contract.Optional {
 		if has(d.Implements, op, instance) {
@@ -241,11 +261,12 @@ func CheckInstance(d Definition, instance any) ([]string, error) {
 // "superschematic": {"provider": ...} object of a package.json, or the
 // "provider" object of a superschematic.json.
 type Manifest struct {
-	Name       string                  `json:"name"`
-	Implements string                  `json:"implements"`
-	Operations []string                `json:"operations,omitempty"`
-	Config     map[string]ManifestItem `json:"config,omitempty"`
-	Role       []string                `json:"role,omitempty"`
+	Name        string                  `json:"name"`
+	Implements  string                  `json:"implements"`
+	ChannelKind string                  `json:"channelKind,omitempty"`
+	Operations  []string                `json:"operations,omitempty"`
+	Config      map[string]ManifestItem `json:"config,omitempty"`
+	Role        []string                `json:"role,omitempty"`
 }
 
 // ManifestItem is one setting of a manifest's config.
@@ -329,6 +350,9 @@ func CheckManifest(manifest Manifest, d Definition, instance any) error {
 	}
 	if manifest.Implements != string(d.Implements) {
 		return contractErrorf("%s: its manifest implements %q, the definition %s", where, manifest.Implements, d.Implements)
+	}
+	if manifest.ChannelKind != d.ChannelKind {
+		return contractErrorf("%s: its manifest declares channelKind %q, the definition %q", where, manifest.ChannelKind, d.ChannelKind)
 	}
 	settings := func(keys map[string][2]bool) string {
 		names := make([]string, 0, len(keys))

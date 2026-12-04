@@ -1880,6 +1880,9 @@ func (r *LedgerLineRepository) createBatch(ctx context.Context, batch [][]batchI
 
 // UpdateOne updates a single LedgerLine record by ID
 func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LedgerLineUpdate) (*types.LedgerLine, error) {
+	if update == nil {
+		update = &LedgerLineUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

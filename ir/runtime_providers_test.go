@@ -60,6 +60,13 @@ func TestARuntimeProviderIsCheckedAgainstItsContract(t *testing.T) {
 	if err := good().Check(); err != nil {
 		t.Fatalf("a channel adapter with send, health and inbound: %v", err)
 	}
+	for _, kind := range []string{"email", "sms", "chat", "push", "web-push"} {
+		withKind := good()
+		withKind.ChannelKind = kind
+		if err := withKind.Check(); err != nil {
+			t.Fatalf("a channel adapter with channelKind %q: %v", kind, err)
+		}
+	}
 	if p := good(); p.CallsTheApp() {
 		t.Fatal("a provider whose config lists no CALLER_KEY calls the app")
 	}
@@ -118,6 +125,10 @@ func TestARuntimeProviderIsCheckedAgainstItsContract(t *testing.T) {
 		"a caller key that is no secret":        {func(p *RuntimeProvider) { p.Config = append(p.Config, ProviderConfigKey{Key: ProviderCallerKey}) }, "config key CALLER_KEY is the key the provider calls the app with"},
 		"a role over a whole area":              {func(p *RuntimeProvider) { p.Role = []string{"messages"} }, `role permission "messages" names an area`},
 		"a role that is no dotted path":         {func(p *RuntimeProvider) { p.Role = []string{"messages.*"} }, "is a dotted path of words"},
+		"channelKind on non-channel":            {func(p *RuntimeProvider) { p.Implements = RuntimeSandbox; p.Operations = nil; p.ChannelKind = "email" }, "channelKind is only valid on a channel provider"},
+		"channelKind inapp":                     {func(p *RuntimeProvider) { p.ChannelKind = "inapp" }, "inapp is the built-in inbox, not an external channel provider"},
+		"channelKind with capitals":             {func(p *RuntimeProvider) { p.ChannelKind = "Email" }, `channelKind "Email" is lower-case`},
+		"channelKind with underscore":           {func(p *RuntimeProvider) { p.ChannelKind = "web_push" }, `channelKind "web_push" is lower-case`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := good()

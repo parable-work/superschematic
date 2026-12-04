@@ -53,6 +53,10 @@ pub enum Kind {
     Update,
     /// One row deleted, or stamped deleted.
     Delete,
+    /// Adds one member id to an ID-list column (#814).
+    Add,
+    /// Removes one member id from an ID-list column (#814).
+    Remove,
 }
 
 /// The moves one state of a `@stateMachine` allows (D118).
@@ -186,6 +190,18 @@ pub struct TableOperation {
     /// the update writes.
     #[serde(default)]
     pub transitions: BTreeMap<String, StateMachineRule>,
+    /// The ID-list field modified by an `add` or `remove` operation (#814).
+    #[serde(default)]
+    pub member: Option<String>,
+    /// Whose id an `add` or `remove` operation modifies: `"caller"` for the
+    /// authenticated principal's subject, or `None` for the `{member}` path
+    /// parameter (#814).
+    #[serde(default)]
+    pub of: Option<String>,
+    /// The maximum number of entries allowed by an `add` operation (#814);
+    /// defaults to 500 when absent or zero.
+    #[serde(default)]
+    pub max: Option<usize>,
 }
 
 impl TableOperation {
@@ -490,6 +506,7 @@ impl From<Error> for ApiError {
             Error::NoUser => ApiError::unauthorized("Authentication required"),
             Error::PageKey(_) => refused_cursor(),
             Error::VersionConflict(message) => ApiError::conflict(message),
+            Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
             Error::Constraint(constraint) => ApiError::conflict(constraint.message),
             Error::Busy(_) => ApiError::service_unavailable("The database is busy; try again"),
@@ -899,6 +916,14 @@ impl<C: Client> Routes<'_, C> {
             Kind::Create => self.create(request).await.map(TableOutcome::Row),
             Kind::Update => self.update(request).await.map(TableOutcome::Row),
             Kind::Delete => self.delete(request).await.map(TableOutcome::Row),
+            Kind::Add => self
+                .mutate_member(request, true)
+                .await
+                .map(TableOutcome::Row),
+            Kind::Remove => self
+                .mutate_member(request, false)
+                .await
+                .map(TableOutcome::Row),
         }
     }
 
@@ -1433,6 +1458,86 @@ impl<C: Client> Routes<'_, C> {
             .await
             .map_err(|err| self.refused(err))?;
         Ok(view)
+    }
+
+    /// An `add` or `remove` member-list mutation (#814): reads the live row
+    /// under the path's key, parents, row rule (`by`/`overridePermission`), and
+    /// `@audience` (404 without one), resolves the target UUID (either the
+    /// caller's subject when `of == "caller"` or the `{member}` path
+    /// parameter), runs a concurrent-safe list delta via `update_one`, and
+    /// returns the updated row's view.
+    async fn mutate_member(&self, request: &TableRequest, add: bool) -> Result<Value, ApiError> {
+        const DEFAULT_LIST_OP_MAX: usize = 500;
+        const MEMBER_PARAM: &str = "member";
+
+        let operation = self.operation;
+        let member = operation
+            .member
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| {
+                ApiError::internal(format!(
+                    "table operation: a {:?} of {} names no member",
+                    operation.kind, operation.table
+                ))
+            })?;
+        let row = self.live_row(request).await?;
+        let target = match operation.of.as_deref() {
+            Some("caller") => {
+                let subject = self
+                    .principal
+                    .map(|principal| principal.subject.as_str())
+                    .filter(|subject| !subject.is_empty())
+                    .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
+                if parse_uuid(subject).is_none() {
+                    return Err(ApiError::forbidden("Access denied"));
+                }
+                Value::String(subject.to_owned())
+            }
+            None | Some("") => {
+                let value = request.path.get(MEMBER_PARAM).ok_or_else(|| {
+                    ApiError::internal(format!(
+                        "table operation: a {:?} of {} takes path parameter {MEMBER_PARAM}, and the route decoded none",
+                        operation.kind, operation.table
+                    ))
+                })?;
+                if !value.as_str().is_some_and(|s| parse_uuid(s).is_some()) {
+                    return Err(ApiError::bad_request(format!(
+                        "{MEMBER_PARAM} must be a valid UUID"
+                    )));
+                }
+                value.clone()
+            }
+            Some(other) => {
+                return Err(ApiError::internal(format!(
+                    "table operation: a {:?} of {} has unknown `of` {other:?}",
+                    operation.kind, operation.table
+                )));
+            }
+        };
+        let mut op_obj = Map::new();
+        if add {
+            op_obj.insert("add".to_owned(), Value::Array(vec![target]));
+            let max = operation
+                .max
+                .filter(|&m| m > 0)
+                .unwrap_or(DEFAULT_LIST_OP_MAX);
+            op_obj.insert("max".to_owned(), Value::from(max));
+        } else {
+            op_obj.insert("remove".to_owned(), Value::Array(vec![target]));
+        }
+        let mut update = Values::new();
+        update.insert(member.to_owned(), Value::Object(op_obj));
+        let key = row
+            .get(&self.runner.table.key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let updated = self
+            .runner
+            .update_one(&key, &update, &WriteOptions::default())
+            .await
+            .map_err(|err| self.refused(err))?;
+        self.view(&updated).await
     }
 }
 

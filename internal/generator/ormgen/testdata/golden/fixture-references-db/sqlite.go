@@ -1207,16 +1207,16 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 // binds as key, at _version version when it is not nil, and answers the row:
 // ErrNotFound when no row is set, or ErrVersionConflict when a live row at
 // another version holds the key.
-func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64) (sqliteRecord, error) {
+func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, extraWhere string) (sqliteRecord, error) {
 	args = append(args, key)
 	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
 	if version != nil {
 		args = append(args, *version)
 		query += fmt.Sprintf(t.st.versionFence, len(args))
 	}
-	query += t.st.live + t.st.returning
+	query += t.st.live + extraWhere + t.st.returning
 	record, err := t.one(ctx, q, query, args...)
-	if err == ErrNotFound && version != nil {
+	if err == ErrNotFound && extraWhere == "" && version != nil {
 		return nil, t.versionMiss(ctx, q, key)
 	}
 	if err != nil {

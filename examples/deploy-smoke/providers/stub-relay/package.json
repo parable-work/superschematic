@@ -10,6 +10,7 @@
     "provider": {
       "name": "stub-relay",
       "implements": "channel",
+      "channelKind": "sms",
       "operations": ["send", "health", "inbound"],
       "role": ["messages.relay"]
     }

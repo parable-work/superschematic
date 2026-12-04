@@ -1712,6 +1712,9 @@ func (r *ContactRepository) createBatch(ctx context.Context, batch [][]batchInse
 
 // UpdateOne updates a single Contact record by ID
 func (r *ContactRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ContactUpdate) (*types.Contact, error) {
+	if update == nil {
+		update = &ContactUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

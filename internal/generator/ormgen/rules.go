@@ -296,6 +296,24 @@ func (r Repository) CoreOwnDefaults() bool {
 	return false
 }
 
+// CoreIDListColumns returns the mutable ID-list own columns in the behaviors'
+// layout, which coreListOps translates into rules.ListOp entries (#814).
+func (r Repository) CoreIDListColumns() []CoreOwnColumn {
+	var out []CoreOwnColumn
+	for _, c := range r.CoreOwn {
+		if !c.Given && c.Column != nil && c.Column.IsIDList {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// HasCoreIDLists reports whether the behavior-composed repository has any
+// mutable ID-list own columns in the behaviors' layout (#814).
+func (r Repository) HasCoreIDLists() bool {
+	return len(r.CoreIDListColumns()) > 0
+}
+
 // EnumDefault is the default the core is handed for the column's field
 // when variable's member holds "", as createColumns binds it
 // (Field.EnumDefault): an enum's, or an @audience table's audience or

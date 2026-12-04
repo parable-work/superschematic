@@ -1217,6 +1217,27 @@ impl Service {
             .await
     }
 
+    /// Updates a user's login atomically and syncs their login-owned email
+    /// channel identity (#815). Changing to the same normalised login is a
+    /// no-op; a taken login is 409 `conflict`; an invalid login is 400
+    /// `bad_request`; an unknown user is 404 `not_found`.
+    pub async fn change_login(&self, user_id: &str, new_login: &str) -> Result<User, ApiError> {
+        let mut errors = FieldErrors::default();
+        check_login_field(&mut errors, new_login);
+        errors.check()?;
+        match self
+            .store
+            .change_login(user_id, new_login, self.identity_trust(), self.now())
+            .await
+        {
+            Ok(user) => Ok(user),
+            Err(StoreError::InvalidLogin { reason, .. }) => {
+                Err(field_refusal("login", "parse", reason))
+            }
+            Err(err) => Err(store_error(err, "User")),
+        }
+    }
+
     /// The caller's login identity for the email confirmation routes
     /// (#815): the caller is signed in with a session, not an API key or an
     /// OAuth token (403), and their login is an email address the store
@@ -1455,7 +1476,7 @@ impl Service {
         let credential = match extract_credential(headers, self.config.cookie_name()) {
             CredentialOutcome::None => return Ok(None),
             CredentialOutcome::Invalid(transport) => {
-                return Err(self.clearing(unauthenticated(), transport))
+                return Err(self.clearing(unauthenticated(), transport));
             }
             CredentialOutcome::Usable(credential) => credential,
         };

@@ -2470,6 +2470,9 @@ func (r *OAuthGrantRepository) createBatch(ctx context.Context, batch [][]batchI
 
 // UpdateOne updates a single OAuthGrant record by ID
 func (r *OAuthGrantRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *OAuthGrantUpdate) (*types.OAuthGrant, error) {
+	if update == nil {
+		update = &OAuthGrantUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

@@ -11602,21 +11602,24 @@ func TastingHoldingHelpers(id types.IdentityUUID) *TastingFilter {
 
 // TastingUpdate provides fields that can be updated
 type TastingUpdate struct {
-	Taster       *types.IdentityUserID
-	Salty        *bool
-	Score        *float64
-	Servings     *types.GenericInt64
-	TastedOn     *types.TemporalDate
-	TastedAt     *types.TemporalDateTime
-	ServedAt     *types.TemporalTime
-	Rested       *types.TemporalDuration
-	Verdict      *types.Verdict
-	Remarks      *types.GenericJSON
-	Tags         *[]string
-	Helpers      *[]types.IdentityUUID
-	Bites        *[][]types.GenericInt64
-	EntityKey    *types.IdentityUUID
-	DeletedOnRef *bool
+	Taster        *types.IdentityUserID
+	Salty         *bool
+	Score         *float64
+	Servings      *types.GenericInt64
+	TastedOn      *types.TemporalDate
+	TastedAt      *types.TemporalDateTime
+	ServedAt      *types.TemporalTime
+	Rested        *types.TemporalDuration
+	Verdict       *types.Verdict
+	Remarks       *types.GenericJSON
+	Tags          *[]string
+	Helpers       *[]types.IdentityUUID
+	HelpersAdd    []types.IdentityUUID
+	HelpersRemove []types.IdentityUUID
+	HelpersMax    *int
+	Bites         *[][]types.GenericInt64
+	EntityKey     *types.IdentityUUID
+	DeletedOnRef  *bool
 	// RecipeID allows updating the foreign key for recipe
 	RecipeID *types.IdentityUUID
 	// RefID allows updating the foreign key for ref

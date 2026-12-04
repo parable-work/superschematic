@@ -48,8 +48,9 @@ func Definition(client ...*http.Client) providers.Definition {
 		httpClient = client[0]
 	}
 	return providers.MustDefine(providers.Definition{
-		Name:       "chat-bridge",
-		Implements: providers.Channel,
+		Name:        "chat-bridge",
+		Implements:  providers.Channel,
+		ChannelKind: "chat",
 		Config: map[string]providers.SettingSpec{
 			"URL":   {Description: "The messaging network's API base URL."},
 			"TOKEN": {Secret: true, Description: "The network's API token, which sends."},

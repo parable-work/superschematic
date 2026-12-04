@@ -1558,7 +1558,7 @@ func (r *EntrySQLiteRepository) updateOne(ctx context.Context, id types.Identity
 	if err != nil {
 		return nil, err
 	}
-	record, err := entrySQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := entrySQLite.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}

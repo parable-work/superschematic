@@ -24,11 +24,12 @@ import (
 // [package.metadata.superschematic.provider] table of a provider crate's
 // Cargo.toml (D185).
 type providerManifest struct {
-	Name       string                          `json:"name" toml:"name"`
-	Implements string                          `json:"implements" toml:"implements"`
-	Operations []string                        `json:"operations" toml:"operations"`
-	Config     map[string]providerManifestItem `json:"config" toml:"config"`
-	Role       []string                        `json:"role" toml:"role"`
+	Name        string                          `json:"name" toml:"name"`
+	Implements  string                          `json:"implements" toml:"implements"`
+	ChannelKind string                          `json:"channelKind" toml:"channelKind"`
+	Operations  []string                        `json:"operations" toml:"operations"`
+	Config      map[string]providerManifestItem `json:"config" toml:"config"`
+	Role        []string                        `json:"role" toml:"role"`
 }
 
 // providerManifestItem is one setting of a provider's config.
@@ -159,7 +160,7 @@ func readPackageProvider(dir string) (*ir.RuntimeProvider, error) {
 	dec.DisallowUnknownFields()
 	var m providerManifest
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("package %s: superschematic.provider: %w; it takes name, implements, operations, config and role", pkg.Name, err)
+		return nil, fmt.Errorf("package %s: superschematic.provider: %w; it takes name, implements, channelKind, operations, config and role", pkg.Name, err)
 	}
 	p := m.provider()
 	p.Package = pkg.Name
@@ -206,7 +207,7 @@ func readCrateProvider(dir string) (*ir.RuntimeProvider, error) {
 	}
 	for _, key := range meta.Undecoded() {
 		if len(key) > 4 && key[0] == "package" && key[1] == "metadata" && key[2] == "superschematic" && key[3] == "provider" {
-			return nil, fmt.Errorf("crate %s: package.metadata.superschematic.provider: unknown key %s; it takes name, implements, operations, config and role", name, key)
+			return nil, fmt.Errorf("crate %s: package.metadata.superschematic.provider: unknown key %s; it takes name, implements, channelKind, operations, config and role", name, key)
 		}
 	}
 	p := m.provider()
@@ -222,10 +223,11 @@ func readCrateProvider(dir string) (*ir.RuntimeProvider, error) {
 // sorted by key.
 func (m providerManifest) provider() *ir.RuntimeProvider {
 	p := &ir.RuntimeProvider{
-		Name:       m.Name,
-		Implements: m.Implements,
-		Operations: append([]string(nil), m.Operations...),
-		Role:       append([]string(nil), m.Role...),
+		Name:        m.Name,
+		Implements:  m.Implements,
+		ChannelKind: m.ChannelKind,
+		Operations:  append([]string(nil), m.Operations...),
+		Role:        append([]string(nil), m.Role...),
 	}
 	keys := make([]string, 0, len(m.Config))
 	for key := range m.Config {

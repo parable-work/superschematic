@@ -117,6 +117,9 @@ pub struct ProviderDefinition {
     /// Lower-case words joined by hyphens; an environment's slot holds it.
     pub name: String,
     pub implements: RuntimeInterface,
+    /// For a channel adapter, the kind of channel it sends on (`email`,
+    /// `sms`, `chat`, ...), never `inapp`. Optional (#815).
+    pub channel_kind: Option<String>,
     /// The settings it reads, by key: slot `SMS` and key `URL` read
     /// `SMS_URL`.
     pub config: BTreeMap<String, ProviderSettingSpec>,
@@ -144,11 +147,45 @@ impl ProviderDefinition {
         Self {
             name: name.into(),
             implements,
+            channel_kind: None,
             config: BTreeMap::new(),
             role: Vec::new(),
             operations: Vec::new(),
             create: Arc::new(create),
         }
+    }
+
+    /// The definition of a channel adapter sending on `kind` (`email`, `sms`,
+    /// `chat`, ...), never `inapp` (#815).
+    #[must_use]
+    pub fn with_channel_kind(mut self, kind: impl Into<String>) -> Self {
+        self.channel_kind = Some(kind.into());
+        self
+    }
+
+    /// Checks that `instance` matches this definition's interface and, for a
+    /// channel adapter with a declared `channel_kind`, its runtime `kind()`.
+    pub fn check_instance(&self, instance: &ProviderInstance) -> Result<(), ProviderContractError> {
+        if instance.interface() != self.implements {
+            return Err(ProviderContractError(format!(
+                "{} {}: create made a {}",
+                self.implements.contract().title,
+                self.name,
+                instance.interface().contract().title
+            )));
+        }
+        if let (Some(expected), ProviderInstance::Channel(channel)) = (&self.channel_kind, instance)
+        {
+            if channel.kind() != expected {
+                return Err(ProviderContractError(format!(
+                    "{} {}: declares channelKind {expected:?}, and the provider has kind {:?}",
+                    self.implements.contract().title,
+                    self.name,
+                    channel.kind()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The definition reading the setting `key`.
@@ -198,6 +235,7 @@ impl fmt::Debug for ProviderDefinition {
         f.debug_struct("ProviderDefinition")
             .field("name", &self.name)
             .field("implements", &self.implements)
+            .field("channel_kind", &self.channel_kind)
             .field("config", &self.config)
             .field("role", &self.role)
             .field("operations", &self.operations)
@@ -262,6 +300,25 @@ pub fn define_provider(
     if !name_ok(&definition.name) {
         return fail("a name is lower-case letters and digits in words joined by hyphens".into());
     }
+    if let Some(kind) = &definition.channel_kind {
+        if definition.implements != RuntimeInterface::Channel {
+            return fail(format!(
+                "channelKind is only valid on a channel provider, not a {}",
+                definition.implements.contract().title
+            ));
+        }
+        if kind == "inapp" {
+            return fail(
+                "channelKind \"inapp\" is invalid; inapp is the built-in inbox, not an external channel provider"
+                    .into(),
+            );
+        }
+        if !name_ok(kind) {
+            return fail(format!(
+                "channelKind {kind:?} is lower-case letters and digits in words joined by hyphens"
+            ));
+        }
+    }
     for (key, spec) in &definition.config {
         if !key_ok(key) {
             return fail(format!(
@@ -315,6 +372,8 @@ pub fn define_provider(
 struct Manifest {
     name: String,
     implements: String,
+    #[serde(default, rename = "channelKind")]
+    channel_kind: Option<String>,
     #[serde(default)]
     operations: Option<Vec<String>>,
     #[serde(default)]
@@ -349,6 +408,12 @@ pub fn check_provider_manifest(
         return fail(format!(
             "its manifest implements {:?}, the definition {}",
             manifest.implements, definition.implements
+        ));
+    }
+    if manifest.channel_kind != definition.channel_kind {
+        return fail(format!(
+            "its manifest declares channelKind {:?}, the definition {:?}",
+            manifest.channel_kind, definition.channel_kind
         ));
     }
     let settings = |config: &BTreeMap<String, ProviderSettingSpec>| {
@@ -623,21 +688,31 @@ mod tests {
         .contains("none"));
         assert!(define_provider(
             base()
+                .with_channel_kind("email")
                 .with_role(["messages.relay"])
                 .with_operations(["inbound"])
         )
         .is_ok());
+        assert!(refused(
+            ProviderDefinition::new("box", RuntimeInterface::Sandbox, none)
+                .with_channel_kind("email")
+        )
+        .contains("channelKind is only valid on a channel provider"));
+        assert!(refused(base().with_channel_kind("inapp")).contains("inapp is the built-in inbox"));
+        assert!(refused(base().with_channel_kind("Email")).contains("lower-case"));
+        assert!(refused(base().with_channel_kind("")).contains("lower-case"));
     }
 
     #[test]
     fn a_manifest_is_held_to_the_definition() {
         let definition = ProviderDefinition::new("relay-a", RuntimeInterface::Channel, none)
+            .with_channel_kind("sms")
             .with_setting("URL", ProviderSettingSpec::plain())
             .with_setting("TOKEN", ProviderSettingSpec::secret())
             .with_setting("SENDER", ProviderSettingSpec::plain().optional())
             .with_role(["messages.relay"]);
         let manifest = serde_json::json!({
-            "name": "relay-a", "implements": "channel",
+            "name": "relay-a", "implements": "channel", "channelKind": "sms",
             "config": {"URL": {}, "TOKEN": {"secret": true}, "SENDER": {"optional": true, "description": "who it sends as"}},
             "role": ["messages.relay"]
         });
@@ -658,6 +733,32 @@ mod tests {
         assert!(with("config", serde_json::json!({"URL": {}, "TOKEN": {}}))
             .contains("manifest's config"));
         assert!(with("implements", serde_json::json!("model")).contains("implements"));
+        assert!(with("channelKind", serde_json::json!("email")).contains("channelKind"));
+
+        struct StubChannel(&'static str);
+        #[async_trait]
+        impl ChannelAdapter for StubChannel {
+            fn kind(&self) -> &str {
+                self.0
+            }
+            async fn send(
+                &self,
+                _: &super::super::OutboundMessage,
+            ) -> Result<super::super::SendResult, BoxError> {
+                unreachable!()
+            }
+            async fn health(&self) -> Result<super::super::ChannelHealth, BoxError> {
+                unreachable!()
+            }
+        }
+        assert!(definition
+            .check_instance(&ProviderInstance::Channel(Arc::new(StubChannel("sms"))))
+            .is_ok());
+        assert!(definition
+            .check_instance(&ProviderInstance::Channel(Arc::new(StubChannel("email"))))
+            .unwrap_err()
+            .0
+            .contains("declares channelKind \"sms\", and the provider has kind \"email\""));
     }
 
     #[test]

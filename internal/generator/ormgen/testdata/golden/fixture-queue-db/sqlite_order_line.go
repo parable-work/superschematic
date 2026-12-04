@@ -926,7 +926,7 @@ func (r *OrderLineSQLiteRepository) updateOne(ctx context.Context, id types.Iden
 	if err != nil {
 		return nil, err
 	}
-	record, err := orderLineSQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := orderLineSQLite.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}

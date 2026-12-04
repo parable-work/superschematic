@@ -1015,6 +1015,33 @@ export class IdentityService {
   }
 
   /**
+   * Updates a user's login atomically and syncs their login-owned email
+   * channel identity (#815). Changing to the same normalised login is a
+   * no-op; a taken login is 409 conflict; an invalid login is 400
+   * bad_request; an unknown user is 404 not_found.
+   */
+  async changeLogin(userId: string, newLogin: string): Promise<IdentityUser> {
+    const f = new FieldErrors();
+    if (newLogin === '') f.add('login', 'required', 'login is required');
+    f.throwIfAny();
+    if (!this.store.changeLogin) {
+      throw new Error('identity: the store does not support changeLogin');
+    }
+    try {
+      return identityUserOf(await this.store.changeLogin(userId, newLogin, this.identityTrust, this.now()));
+    } catch (error) {
+      if (isStoreError(error, 'invalid_login')) {
+        const f = new FieldErrors();
+        const cause = error.cause instanceof Error ? error.cause.message : error.message;
+        f.add('login', 'parse', cause);
+        f.throwIfAny();
+      }
+      if (isStoreError(error, 'login_taken')) throw identityConflict('The login is taken');
+      throw storeProblem(error, 'User');
+    }
+  }
+
+  /**
    * The caller's login identity for the email confirmation routes (#815):
    * the caller is signed in with a session, not an API key or an OAuth
    * token (403), and their login is an email address the store keeps an

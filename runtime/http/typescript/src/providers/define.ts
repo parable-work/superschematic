@@ -55,6 +55,8 @@ export interface ProviderDefinition<I extends RuntimeInterface = RuntimeInterfac
   /** Lower-case words joined by hyphens; an environment's slot holds it. */
   readonly name: string;
   readonly implements: I;
+  /** For a channel adapter, the kind of channel it sends on ("email", "sms", "chat", ...), never "inapp" (#815). */
+  readonly channelKind?: string;
   /** The settings it reads, by key: slot SMS and key URL read SMS_URL. */
   readonly config?: Readonly<Record<string, ProviderSettingSpec>>;
   /** The permissions its principal holds, each one capability, two dotted segments or more. */
@@ -78,8 +80,20 @@ const SEGMENT = /^[A-Za-z][A-Za-z0-9_]*$/u;
 export function defineProvider<I extends RuntimeInterface>(definition: ProviderDefinition<I>): ProviderDefinition<I> {
   const where = `provider ${JSON.stringify(definition.name)}`;
   if (!NAME.test(definition.name)) throw new ProviderContractError(`${where}: a name is lower-case letters and digits in words joined by hyphens`);
-  if (!contractOf(definition.implements)) {
+  const contract = contractOf(definition.implements);
+  if (!contract) {
     throw new ProviderContractError(`${where}: implements ${JSON.stringify(definition.implements)}, which is no runtime interface; it is one of ${RUNTIME_CONTRACTS.map(c => c.interface).join(', ')}`);
+  }
+  if (definition.channelKind !== undefined) {
+    if (definition.implements !== 'channel') {
+      throw new ProviderContractError(`${where}: channelKind is only valid on a channel provider, not a ${contract.title}`);
+    }
+    if (definition.channelKind === 'inapp') {
+      throw new ProviderContractError(`${where}: channelKind "inapp" is invalid; inapp is the built-in inbox, not an external channel provider`);
+    }
+    if (!NAME.test(definition.channelKind)) {
+      throw new ProviderContractError(`${where}: channelKind ${JSON.stringify(definition.channelKind)} is lower-case letters and digits in words joined by hyphens`);
+    }
   }
   for (const key of Object.keys(definition.config ?? {})) {
     if (!KEY.test(key)) throw new ProviderContractError(`${where}: config key ${JSON.stringify(key)} is upper-case letters, digits and underscores`);
@@ -104,6 +118,12 @@ export function checkProviderInstance(definition: ProviderDefinition, instance: 
   const has = (op: string) => typeof (instance as Record<string, unknown>)[op] === 'function';
   const missing = contract.required.filter(op => !has(op));
   if (missing.length > 0) throw new ProviderContractError(`${where}: implements no ${missing.join(', ')}, which every ${contract.title} implements`);
+  if (definition.implements === 'channel' && definition.channelKind !== undefined) {
+    const kind = (instance as { kind?: unknown }).kind;
+    if (kind !== definition.channelKind) {
+      throw new ProviderContractError(`${where}: declares channelKind ${JSON.stringify(definition.channelKind)}, and the provider has kind ${JSON.stringify(kind)}`);
+    }
+  }
   return [...contract.required, ...(contract.optional ?? []).filter(has)];
 }
 
@@ -116,12 +136,15 @@ export function checkProviderInstance(definition: ProviderDefinition, instance: 
  */
 export function checkProviderPackage(packageJson: unknown, definition: ProviderDefinition, instance?: unknown): void {
   const manifest = ((packageJson as { superschematic?: { provider?: Record<string, unknown> } })?.superschematic?.provider ?? undefined) as
-    | { name?: unknown; implements?: unknown; operations?: unknown; config?: Record<string, { secret?: boolean; optional?: boolean }>; role?: unknown }
+    | { name?: unknown; implements?: unknown; channelKind?: unknown; operations?: unknown; config?: Record<string, { secret?: boolean; optional?: boolean }>; role?: unknown }
     | undefined;
   const where = `package of provider ${definition.name}`;
   if (!manifest) throw new ProviderContractError(`${where}: its package.json declares no "superschematic": {"provider": ...}`);
   if (manifest.name !== definition.name) throw new ProviderContractError(`${where}: its manifest names ${JSON.stringify(manifest.name)}`);
   if (manifest.implements !== definition.implements) throw new ProviderContractError(`${where}: its manifest implements ${JSON.stringify(manifest.implements)}, the definition ${definition.implements}`);
+  if ((manifest.channelKind ?? undefined) !== (definition.channelKind ?? undefined)) {
+    throw new ProviderContractError(`${where}: its manifest declares channelKind ${JSON.stringify(manifest.channelKind)}, the definition ${JSON.stringify(definition.channelKind)}`);
+  }
   const settings = (spec: Readonly<Record<string, { secret?: boolean; optional?: boolean }>> | undefined) =>
     JSON.stringify(Object.keys(spec ?? {}).sort().map(key => [key, Boolean(spec![key]!.secret), Boolean(spec![key]!.optional)]));
   if (settings(manifest.config) !== settings(definition.config)) throw new ProviderContractError(`${where}: its manifest's config ${settings(manifest.config)} is not the definition's ${settings(definition.config)}`);

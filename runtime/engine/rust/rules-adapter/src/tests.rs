@@ -7,6 +7,7 @@
 //! scenarios.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,8 +24,8 @@ use crate::run::{self, Dialect, Statement, Store};
 use crate::{
     Action, Caller, ChangeRun, Changes, Claim, Code, Column, Command, Convert, Core, CreateOptions,
     Deadline, DeadlineRun, Deadlines, Error, EventRun, Events, ExecuteOptions, Executed, Host,
-    Layout, Live, Operation, OwnedField, QueuedEvent, Refusal, SubTable, Table, TableChange,
-    TypeSpec, Use, MAX_ATTEMPTS,
+    Layout, ListOp, Live, Operation, OwnedField, QueuedEvent, Refusal, SubTable, Table,
+    TableChange, TypeSpec, Use, MAX_ATTEMPTS,
 };
 
 /// A UUID key in its two forms: base62 on the wire and in the core,
@@ -3587,6 +3588,7 @@ fn the_callers_preconditions_reach_the_command_and_its_uses_guard_and_a_malforme
     let fenced = command(Action::Update {
         key: KEY.into(),
         patch: own(json!({"title": "Lamp"})),
+        list_ops: BTreeMap::new(),
     })
     .with_preconditions(own(json!({"Toy": {"stop": true}})));
     block(run::execute(
@@ -3902,4 +3904,84 @@ fn behavior_table_fences_advance_on_update_operation_and_soft_delete() {
     assert!(sql.contains(r#""deleted_at" = ?1"#), "{sql}");
     assert!(sql.contains(r#""revision" = "revision" + 1"#), "{sql}");
     assert!(sql.contains(r#""row_fence" = "row_fence" + 1"#), "{sql}");
+}
+
+#[test]
+fn run_update_forwards_list_ops_and_skips_sql_on_idempotent_noop() {
+    let core = toy();
+    let mut table = toy_table();
+    let mut watchers = Column::new("watchers", "watchers", "Identity.UUID");
+    watchers.list = true;
+    table.own.push(watchers);
+    let layout = Layout::new([table]);
+    let host = Host::new(&core, &layout).with_clock(|| 2000);
+    let erin = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+    let row = || {
+        vec![
+            Cell::Json(json!("Desk")),
+            Cell::Json(json!([KEY_COLUMN])),
+            Cell::Json(json!("draft")),
+            Cell::Int(1),
+        ]
+    };
+
+    // Idempotent no-op: adding KEY which is already in watchers applies 0 SQL statements.
+    let store = MemoryStore::new(Dialect::Postgres, Some(row()));
+    let mut list_ops = BTreeMap::new();
+    list_ops.insert(
+        "watchers".into(),
+        ListOp {
+            add: vec![KEY.into()],
+            remove: Vec::new(),
+            max: Some(1),
+        },
+    );
+    block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        Map::new(),
+        alice(),
+        &ExecuteOptions {
+            list_ops,
+            ..Default::default()
+        },
+    ))
+    .expect("idempotent list_op");
+    assert_eq!(store.applied(), vec![Vec::<Statement>::new()]);
+
+    // Changing list_op: adding a second UUID issues one fenced UPDATE with both UUIDs.
+    let store = MemoryStore::new(Dialect::Postgres, Some(row()));
+    let mut list_ops = BTreeMap::new();
+    list_ops.insert(
+        "watchers".into(),
+        ListOp {
+            add: vec![erin.into()],
+            remove: Vec::new(),
+            max: Some(2),
+        },
+    );
+    block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        Map::new(),
+        alice(),
+        &ExecuteOptions {
+            list_ops,
+            ..Default::default()
+        },
+    ))
+    .expect("changing list_op");
+    let applied = store.applied();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].len(), 1);
+    let stmt = &applied[0][0];
+    assert!(stmt.text.contains(r#""watchers" = $1"#), "{}", stmt.text);
+    assert_eq!(
+        stmt.values[0],
+        Bind::Uuids(vec![KEY_COLUMN.to_owned(), erin.to_owned()])
+    );
 }

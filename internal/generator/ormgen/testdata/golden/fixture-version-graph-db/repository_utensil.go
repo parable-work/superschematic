@@ -2558,6 +2558,9 @@ func (r *UtensilRepository) versionMiss(ctx context.Context, id types.IdentityUU
 }
 
 func (r *UtensilRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *UtensilUpdate, expectedVersion *int64) (*types.Utensil, error) {
+	if update == nil {
+		update = &UtensilUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

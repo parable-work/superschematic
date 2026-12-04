@@ -804,7 +804,6 @@
           "updatedBy",
           "deletedAt",
           "deletedBy",
-          "watchers",
           "comments"
         ]
       },
@@ -829,6 +828,13 @@
             "name": "string"
           },
           "required": true
+        },
+        {
+          "name": "watchers",
+          "typeRef": {
+            "name": "Identity.UUID",
+            "isArray": true
+          }
         }
       ]
     }
@@ -1509,6 +1515,123 @@
           },
           "httpMethod": "GET",
           "restPath": "watching/comments"
+        },
+        {
+          "name": "watchIssue",
+          "comment": "Adds the caller to the issue's watchers (#814).",
+          "typeRef": {
+            "name": "WatchedIssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "member": "watchers",
+            "of": "caller"
+          },
+          "httpMethod": "PUT",
+          "restPath": "issues/{id}/watch"
+        },
+        {
+          "name": "unwatchIssue",
+          "comment": "Removes the caller from the issue's watchers (#814).",
+          "typeRef": {
+            "name": "WatchedIssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "member": "watchers",
+            "of": "caller"
+          },
+          "httpMethod": "DELETE",
+          "restPath": "issues/{id}/watch"
+        },
+        {
+          "name": "addIssueWatcher",
+          "comment": "Adds a watcher to an issue the caller watches, or any issue with issues.write (#814).",
+          "typeRef": {
+            "name": "WatchedIssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "member",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "by": [
+              "watchers"
+            ],
+            "overridePermission": "issues.write",
+            "member": "watchers",
+            "max": 5
+          },
+          "httpMethod": "PUT",
+          "restPath": "issues/{id}/watchers/{member}"
+        },
+        {
+          "name": "removeIssueWatcher",
+          "comment": "Removes a watcher from an issue the caller watches, or any issue with issues.write (#814).",
+          "typeRef": {
+            "name": "WatchedIssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "member",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "by": [
+              "watchers"
+            ],
+            "overridePermission": "issues.write",
+            "member": "watchers"
+          },
+          "httpMethod": "DELETE",
+          "restPath": "issues/{id}/watchers/{member}"
         }
       ]
     },

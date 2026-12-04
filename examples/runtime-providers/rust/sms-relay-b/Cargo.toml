@@ -10,6 +10,7 @@ license = "Apache-2.0"
 [package.metadata.superschematic.provider]
 name = "sms-relay-b"
 implements = "channel"
+channelKind = "sms"
 
 [package.metadata.superschematic.provider.config]
 URL = { description = "The relay's base URL." }

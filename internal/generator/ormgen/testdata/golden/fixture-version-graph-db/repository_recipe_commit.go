@@ -2750,6 +2750,9 @@ func (r *RecipeCommitRepository) createBatch(ctx context.Context, batch [][]batc
 
 // UpdateOne updates a single RecipeCommit record by ID
 func (r *RecipeCommitRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RecipeCommitUpdate) (*types.RecipeCommit, error) {
+	if update == nil {
+		update = &RecipeCommitUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

@@ -2,11 +2,13 @@ package identity_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
 )
 
@@ -33,7 +35,8 @@ var channelIdentityDDL = map[identity.Dialect]string{
   code_attempts BIGINT DEFAULT 0 NOT NULL,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   revoked_at TIMESTAMPTZ,
-  opted_out_at TIMESTAMPTZ
+  opted_out_at TIMESTAMPTZ,
+  login_owned BOOLEAN DEFAULT false NOT NULL
 )`,
 	identity.SQLite: `CREATE TABLE "channel_identity" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
@@ -50,7 +53,8 @@ var channelIdentityDDL = map[identity.Dialect]string{
   "code_attempts" INTEGER DEFAULT 0 NOT NULL,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "revoked_at" TEXT,
-  "opted_out_at" TEXT
+  "opted_out_at" TEXT,
+  "login_owned" INTEGER DEFAULT 0 NOT NULL
 )`,
 }
 
@@ -68,6 +72,7 @@ func withChannelIdentities(t *testing.T, db testDB) []byte {
 			"columns": map[string]any{
 				"id": "id", "kind": "kind", "address": "address", "principalKind": "principal_kind", "principal": "principal",
 				"trust": "trust", "verifiedAt": "verified_at", "createdAt": "created_at", "revokedAt": "revoked_at",
+				"loginOwned": "login_owned",
 			},
 		}
 	})
@@ -76,13 +81,13 @@ func withChannelIdentities(t *testing.T, db testDB) []byte {
 // identityRow is a channel identity row as a test reads it.
 type identityRow struct {
 	kind, address, principalKind, trust string
-	verified, revoked                   bool
+	verified, revoked, loginOwned       bool
 }
 
 // identityRows are the live and revoked email identities of address.
 func identityRows(t *testing.T, db testDB, address string) []identityRow {
 	t.Helper()
-	query := `SELECT kind, address, principal_kind, trust, verified_at IS NOT NULL, revoked_at IS NOT NULL FROM channel_identity WHERE address = ? ORDER BY created_at`
+	query := `SELECT kind, address, principal_kind, trust, verified_at IS NOT NULL, revoked_at IS NOT NULL, login_owned FROM channel_identity WHERE address = ? ORDER BY created_at`
 	if db.dialect == identity.Postgres {
 		query = strings.Replace(query, "?", "$1", 1)
 	}
@@ -94,12 +99,26 @@ func identityRows(t *testing.T, db testDB, address string) []identityRow {
 	var out []identityRow
 	for rows.Next() {
 		var r identityRow
-		if err := rows.Scan(&r.kind, &r.address, &r.principalKind, &r.trust, &r.verified, &r.revoked); err != nil {
+		if err := rows.Scan(&r.kind, &r.address, &r.principalKind, &r.trust, &r.verified, &r.revoked, &r.loginOwned); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// principalDB returns the database-form principal UUID of the first identity row for address.
+func principalDB(t *testing.T, db testDB, address string) string {
+	t.Helper()
+	query := `SELECT CAST(principal AS TEXT) FROM channel_identity WHERE address = ? LIMIT 1`
+	if db.dialect == identity.Postgres {
+		query = strings.Replace(query, "?", "$1", 1)
+	}
+	var p string
+	if err := db.db.QueryRow(query, address).Scan(&p); err != nil {
+		t.Fatalf("principal of %s: %v", address, err)
+	}
+	return p
 }
 
 // execOn runs a statement written with ? placeholders on db.
@@ -148,7 +167,7 @@ func TestLoginIdentityStore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rows := identityRows(t, db, "erin@example.com"); len(rows) != 1 || rows[0] != (identityRow{kind: "email", address: "erin@example.com", principalKind: "user", trust: "unverified"}) {
+			if rows := identityRows(t, db, "erin@example.com"); len(rows) != 1 || rows[0] != (identityRow{kind: "email", address: "erin@example.com", principalKind: "user", trust: "unverified", loginOwned: true}) {
 				t.Fatalf("CreateUser wrote %+v", rows)
 			}
 			if _, err := store.CreateUser(ctx, identity.NewUser{Login: "fay@example.com", Name: "Fay", PasswordHash: "hash", At: at(0), IdentityTrust: identity.TrustEntered}); err != nil {
@@ -320,6 +339,7 @@ func TestDescriptorChannelIdentity(t *testing.T) {
 			columns := map[string]any{
 				"id": "id", "kind": "kind", "address": "address", "principalKind": "principal_kind", "principal": "principal",
 				"trust": "trust", "verifiedAt": "verified_at", "createdAt": "created_at", "revokedAt": "revoked_at",
+				"loginOwned": "login_owned",
 			}
 			ci := map[string]any{"table": "channel_identity", "columns": columns}
 			if edit != nil {
@@ -329,8 +349,15 @@ func TestDescriptorChannelIdentity(t *testing.T) {
 		}
 	}
 	d, err := identity.ParseDescriptor(descriptorJSON(t, member(nil)))
-	if err != nil || d.ChannelIdentity == nil || d.ChannelIdentity.Table != "channel_identity" || d.ChannelIdentity.Columns.PrincipalKind != "principal_kind" {
+	if err != nil || d.ChannelIdentity == nil || d.ChannelIdentity.Table != "channel_identity" || d.ChannelIdentity.Columns.PrincipalKind != "principal_kind" || d.ChannelIdentity.Columns.LoginOwned != "login_owned" {
 		t.Fatalf("ParseDescriptor = %+v, %v", d.ChannelIdentity, err)
+	}
+	// A legacy descriptor omitting loginOwned parses cleanly.
+	legacy, err := identity.ParseDescriptor(descriptorJSON(t, member(func(ci map[string]any) {
+		delete(ci["columns"].(map[string]any), "loginOwned")
+	})))
+	if err != nil || legacy.ChannelIdentity == nil || legacy.ChannelIdentity.Columns.LoginOwned != "" {
+		t.Fatalf("legacy ParseDescriptor = %+v, %v", legacy.ChannelIdentity, err)
 	}
 	if d, err := identity.ParseDescriptor(descriptorJSON(t, nil)); err != nil || d.ChannelIdentity != nil {
 		t.Fatalf("a descriptor before #815 = %+v, %v", d.ChannelIdentity, err)
@@ -339,12 +366,151 @@ func TestDescriptorChannelIdentity(t *testing.T) {
 		edit func(map[string]any)
 		want string
 	}{
-		"an empty table":    {func(ci map[string]any) { ci["table"] = "" }, "channelIdentity.table is empty"},
-		"a column left out": {func(ci map[string]any) { delete(ci["columns"].(map[string]any), "trust") }, "channelIdentity.columns.trust is empty"},
-		"an unknown member": {func(ci map[string]any) { ci["type"] = "ChannelIdentity" }, "unknown field"},
+		"an empty table":      {func(ci map[string]any) { ci["table"] = "" }, "channelIdentity.table is empty"},
+		"a column left out":   {func(ci map[string]any) { delete(ci["columns"].(map[string]any), "trust") }, "channelIdentity.columns.trust is empty"},
+		"an empty loginOwned": {func(ci map[string]any) { ci["columns"].(map[string]any)["loginOwned"] = "" }, "channelIdentity.columns.loginOwned is empty"},
+		"an unknown member":   {func(ci map[string]any) { ci["type"] = "ChannelIdentity" }, "unknown field"},
 	} {
 		if _, err := identity.ParseDescriptor(descriptorJSON(t, member(c.edit))); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: ParseDescriptor = %v, want an error saying %q", name, err, c.want)
 		}
+	}
+}
+
+// TestChangeLoginAndLoginOwned (#815): ChangeLogin updates login, revokes old
+// login-owned identity, inserts a new unverified (or entered under trusted)
+// login-owned row, and preserves app-added rows; direct DB edit + Login revokes
+// stale login-owned rows; same-login is a no-op; conflict rolls back; unknown
+// user returns not_found; and a legacy descriptor omitting loginOwned works.
+func TestChangeLoginAndLoginOwned(t *testing.T) {
+	ctx := context.Background()
+	expectAppErr := func(t *testing.T, err error, wantCode string) {
+		t.Helper()
+		var appErr *apperror.AppError
+		if !errors.As(err, &appErr) || appErr.ErrorCode != wantCode {
+			t.Fatalf("err = %v, want AppError %q", err, wantCode)
+		}
+	}
+
+	for _, db := range databases(t) {
+		t.Run(string(db.dialect), func(t *testing.T) {
+			descriptor := withChannelIdentities(t, db)
+			verifier := &fakeVerifier{db: db, t: t, address: "ada@example.com"}
+			h := newHarnessOver(t, db, descriptor, testConfig, false, identity.WithEmailConfirmation(identity.EmailConfirmationCode, verifier))
+
+			// 1. Register, confirm email, add app-added identity, then ChangeLogin.
+			reg := h.do("POST", "/auth/register", map[string]any{"login": "ada@example.com", "name": "Ada", "password": userPassword})
+			h.expect(reg, 200, "")
+			adaID := reg.data()["user"].(map[string]any)["id"].(string)
+			adaToken := bearer(reg.data()["token"].(string))
+			h.expectTrue(h.do("POST", "/auth/email/code", nil, adaToken...))
+			h.expectTrue(h.do("POST", "/auth/email/confirm", map[string]any{"code": "123456"}, adaToken...))
+
+			pDB := principalDB(t, db, "ada@example.com")
+			execOn(t, db, "INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)",
+				"email", "alt@example.com", "user", pDB, "verified", at(0).Format(identity.SQLiteTimeLayout))
+
+			updated, err := h.svc.ChangeLogin(ctx, adaID, "  Ada2@Example.COM  ")
+			if err != nil || updated == nil || updated.Login != "ada2@example.com" {
+				t.Fatalf("ChangeLogin = %+v, %v", updated, err)
+			}
+			if rows := identityRows(t, db, "ada@example.com"); len(rows) != 1 || !rows[0].revoked || !rows[0].loginOwned {
+				t.Fatalf("old login identity = %+v, want revoked loginOwned", rows)
+			}
+			if rows := identityRows(t, db, "ada2@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "unverified" || rows[0].verified || !rows[0].loginOwned {
+				t.Fatalf("new login identity = %+v, want live unverified loginOwned", rows)
+			}
+			if rows := identityRows(t, db, "alt@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" || rows[0].loginOwned {
+				t.Fatalf("app-added identity = %+v, want live verified non-loginOwned", rows)
+			}
+
+			// Under trusted mode, ChangeLogin inserts entered + verified_at.
+			trustedHarness := newHarnessOver(t, db, descriptor, testConfig, false, identity.WithEmailConfirmation(identity.EmailConfirmationTrusted, verifier))
+			updatedTrusted, err := trustedHarness.svc.ChangeLogin(ctx, adaID, "ada3@example.com")
+			if err != nil || updatedTrusted == nil || updatedTrusted.Login != "ada3@example.com" {
+				t.Fatalf("trusted ChangeLogin = %+v, %v", updatedTrusted, err)
+			}
+			if rows := identityRows(t, db, "ada3@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "entered" || !rows[0].verified || !rows[0].loginOwned {
+				t.Fatalf("trusted new login identity = %+v, want live entered verified loginOwned", rows)
+			}
+
+			// 2. Direct DB edit of users.email followed by Login() revokes stale login_owned row,
+			// inserts new unverified row, and leaves app-added row untouched.
+			execOn(t, db, `UPDATE "user" SET "email" = ? WHERE "email" = ?`, "direct@example.com", "ada3@example.com")
+			h.login("direct@example.com", userPassword)
+			if rows := identityRows(t, db, "ada3@example.com"); len(rows) != 1 || !rows[0].revoked || !rows[0].loginOwned {
+				t.Fatalf("stale login identity after direct edit + login = %+v, want revoked", rows)
+			}
+			if rows := identityRows(t, db, "direct@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "unverified" || !rows[0].loginOwned {
+				t.Fatalf("new login identity after direct edit + login = %+v, want live unverified loginOwned", rows)
+			}
+			if rows := identityRows(t, db, "alt@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" || rows[0].loginOwned {
+				t.Fatalf("app-added identity after direct edit + login = %+v, want untouched", rows)
+			}
+
+			// 3. Same login is an idempotent no-op keeping verified trust intact.
+			execOn(t, db, "UPDATE channel_identity SET trust = 'verified' WHERE address = ? AND revoked_at IS NULL", "direct@example.com")
+			same, err := h.svc.ChangeLogin(ctx, adaID, "  DIRECT@example.com ")
+			if err != nil || same == nil || same.Login != "direct@example.com" {
+				t.Fatalf("same-login ChangeLogin = %+v, %v", same, err)
+			}
+			if rows := identityRows(t, db, "direct@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" {
+				t.Fatalf("same-login left %+v, want single live verified row", rows)
+			}
+
+			// 4. Conflict with another user's email fails with conflict and rolls back.
+			bobReg := h.do("POST", "/auth/register", map[string]any{"login": "bob@example.com", "name": "Bob", "password": userPassword})
+			h.expect(bobReg, 200, "")
+			_, err = h.svc.ChangeLogin(ctx, adaID, "BOB@example.com")
+			expectAppErr(t, err, identity.CodeConflict)
+			if got, err := h.store.GetUser(ctx, adaID); err != nil || got.Login != "direct@example.com" {
+				t.Fatalf("after conflict user = %+v, %v; want login unchanged", got, err)
+			}
+			if rows := identityRows(t, db, "direct@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" {
+				t.Fatalf("after conflict identity = %+v, want verified row intact", rows)
+			}
+
+			// 5. Unknown user fails with not_found; empty/invalid login fails with validation error.
+			_, err = h.svc.ChangeLogin(ctx, "1aB2cD3eF4gH5iJ6kL7mN8", "nobody@example.com")
+			expectAppErr(t, err, identity.CodeNotFound)
+
+			for _, bad := range []string{"", "not-an-email"} {
+				_, err = h.svc.ChangeLogin(ctx, adaID, bad)
+				var valErr *apperror.ValidationAppError
+				if !errors.As(err, &valErr) {
+					t.Fatalf("ChangeLogin(%q) = %v, want ValidationAppError", bad, err)
+				}
+			}
+
+			// 6. Legacy descriptor omitting loginOwned works gracefully.
+			legacyDesc := descriptorJSON(t, func(d map[string]any) {
+				d["channelIdentity"] = map[string]any{
+					"table": "channel_identity",
+					"columns": map[string]any{
+						"id": "id", "kind": "kind", "address": "address", "principalKind": "principal_kind", "principal": "principal",
+						"trust": "trust", "verifiedAt": "verified_at", "createdAt": "created_at", "revokedAt": "revoked_at",
+					},
+				}
+			})
+			legacyHarness := newHarnessOver(t, db, legacyDesc, testConfig, false)
+			legReg := legacyHarness.do("POST", "/auth/register", map[string]any{"login": "leg@example.com", "name": "Leg", "password": userPassword})
+			legacyHarness.expect(legReg, 200, "")
+			legID := legReg.data()["user"].(map[string]any)["id"].(string)
+			legPDB := principalDB(t, db, "leg@example.com")
+			execOn(t, db, "INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)",
+				"email", "leg-alt@example.com", "user", legPDB, "verified", at(0).Format(identity.SQLiteTimeLayout))
+			if _, err := legacyHarness.svc.ChangeLogin(ctx, legID, "leg2@example.com"); err != nil {
+				t.Fatalf("legacy ChangeLogin: %v", err)
+			}
+			if rows := identityRows(t, db, "leg@example.com"); len(rows) != 1 || !rows[0].revoked {
+				t.Fatalf("legacy old identity = %+v, want revoked", rows)
+			}
+			if rows := identityRows(t, db, "leg2@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "unverified" {
+				t.Fatalf("legacy new identity = %+v, want live unverified", rows)
+			}
+			if rows := identityRows(t, db, "leg-alt@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" {
+				t.Fatalf("legacy app-added identity = %+v, want untouched", rows)
+			}
+		})
 	}
 }

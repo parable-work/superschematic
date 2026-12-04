@@ -3141,6 +3141,9 @@ func (r *OAuthCodeRepository) createBatch(ctx context.Context, batch [][]batchIn
 
 // UpdateOne updates a single OAuthCode record by ID
 func (r *OAuthCodeRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *OAuthCodeUpdate) (*types.OAuthCode, error) {
+	if update == nil {
+		update = &OAuthCodeUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

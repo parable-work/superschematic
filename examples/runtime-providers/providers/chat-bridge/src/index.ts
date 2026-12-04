@@ -54,6 +54,7 @@ export function chatBridge(options: ChatBridgeOptions = {}) {
   return defineProvider({
     name: 'chat-bridge',
     implements: 'channel',
+    channelKind: 'chat',
     config: {
       URL: { description: "The messaging network's API base URL." },
       TOKEN: { secret: true, description: "The network's API token, which sends." },

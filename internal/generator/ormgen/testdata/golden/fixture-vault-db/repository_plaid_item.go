@@ -2107,6 +2107,9 @@ func (r *PlaidItemRepository) createBatch(ctx context.Context, batch [][]batchIn
 
 // UpdateOne updates a single PlaidItem record by ID
 func (r *PlaidItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *PlaidItemUpdate) (*types.PlaidItem, error) {
+	if update == nil {
+		update = &PlaidItemUpdate{}
+	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {

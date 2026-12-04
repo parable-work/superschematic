@@ -36,7 +36,7 @@ delete, and the table no create, update or unique key type. A raw SQL
 write of its rows is never refused.
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, IdListUpdate, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -2031,7 +2031,7 @@ export interface TastingUpdate {
   verdict?: T.Verdict;
   remarks?: T.GenericJSON;
   tags?: string[];
-  helpers?: T.IdentityUUID[];
+  helpers?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID>;
   bites?: T.GenericInt64[][];
   entityKey?: T.IdentityUUID;
   refId?: T.IdentityUUID;
@@ -2384,6 +2384,13 @@ export const fixtureVersionGraphDbOrm: OrmDefinition = {
     never: "FALSE",
     null: "NULL",
     notIn: "%s NOT IN (%s)",
+    listAddSet: "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listAddChanged: "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    listAddWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    listRemoveSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    listRemoveChanged: "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    listPatchSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listPatchWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
   },
   defaultLimit: 100,
   manyLimit: 1000000,

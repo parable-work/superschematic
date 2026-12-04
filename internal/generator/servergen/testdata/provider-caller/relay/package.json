@@ -10,6 +10,7 @@
     "provider": {
       "name": "relay",
       "implements": "channel",
+      "channelKind": "relay",
       "config": {
         "CALLER_KEY": { "secret": true, "description": "The key the relay calls the app with." }
       },

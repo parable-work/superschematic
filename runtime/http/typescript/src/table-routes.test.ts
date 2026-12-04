@@ -2,11 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { SEAT } from './row-rule.js';
 import {
   HttpProblem,
+  ListLimitError,
   SecretValue,
   decodeCursor,
   encodeCursor,
   problemBody,
   refusedCursor,
+  tableAdd,
+  tableAddCheck,
   tableCreate,
   tableDelete,
   tableDeleteCheck,
@@ -14,12 +17,20 @@ import {
   tableList,
   tableMergeCheck,
   tableRead,
+  tableRemove,
+  tableRemoveCheck,
   tableUpdate,
   tableUpdateCheck,
   type RequestContext,
   type TableOperation,
   type TableRequest,
 } from './index';
+import { sqliteOrm } from './orm-sqlite';
+import { openSqlite } from './sqlite';
+import type { Clauses, OrmDefinition, TableStatements } from './orm';
+import { RulesRefusal } from './rules';
+import { bumpVersion } from './rules.testing';
+import { uuidFromDb } from './uuid';
 
 /*
 The handlers of a generated router's table operations (D106), over a fake
@@ -1457,5 +1468,352 @@ describe('table operation dry-run pre-checks (#675)', () => {
     await expect(tableMergeCheck(ok.orm, mergeOp, ctx, request({ id: 'i1', into: 'i2' }))).resolves.toBeUndefined();
     expect(ok.calls.map(c => c[0])).toEqual(['findOne', 'findOne']);
     expect(mergeCalls).toBe(0);
+  });
+});
+
+describe('member-list add and remove table operations (#814)', () => {
+  const U1 = '00000000-0000-4000-8000-000000000001';
+  const U2 = '00000000-0000-4000-8000-000000000002';
+  const U3 = '00000000-0000-4000-8000-000000000003';
+  const WIRE_1 = uuidFromDb(U1);
+  const WIRE_2 = uuidFromDb(U2);
+  const WIRE_3 = uuidFromDb(U3);
+
+  const watchedColumns = [
+    ...issueColumns,
+    { name: 'watchers', column: 'watchers', list: true, uuid: true },
+  ];
+  const watchedView = ['id', 'teamId', 'title', 'watchers'] as const;
+  const watchOp: TableOperation = {
+    kind: 'add',
+    type: 'Issue',
+    repository: 'issue',
+    key: 'id',
+    view: watchedView,
+    member: 'watchers',
+    of: 'caller',
+  };
+  const unwatchOp: TableOperation = {
+    kind: 'remove',
+    type: 'Issue',
+    repository: 'issue',
+    key: 'id',
+    view: watchedView,
+    member: 'watchers',
+    of: 'caller',
+  };
+  const addWatcherOp: TableOperation = {
+    kind: 'add',
+    type: 'Issue',
+    repository: 'issue',
+    key: 'id',
+    view: watchedView,
+    by: ['watchers'],
+    overridePermission: 'issues.write',
+    member: 'watchers',
+    max: 5,
+  };
+  const removeWatcherOp: TableOperation = {
+    kind: 'remove',
+    type: 'Issue',
+    repository: 'issue',
+    key: 'id',
+    view: watchedView,
+    by: ['watchers'],
+    overridePermission: 'issues.write',
+    member: 'watchers',
+  };
+
+  const userCtx = (subject: string, permissions: string[] = []): RequestContext =>
+    ({ principal: { subject, permissions }, serviceCaller: null }) as unknown as RequestContext;
+
+  test('tableAdd and tableRemove with of: caller resolve subject, default max to 500, and enforce caller auth', async () => {
+    const watchedRow = { ...row, watchers: [WIRE_1] };
+    const { orm, calls } = fake('issue', watchedColumns, {
+      findOne: () => ({ ...row, watchers: [] }),
+      updateOne: () => watchedRow,
+    });
+
+    // Add caller with default max 500.
+    const added = await tableAdd(orm, watchOp, userCtx(U1), request({ id: 'i1' }));
+    expect(added).toEqual({ id: 'i1', teamId: 't1', title: 'Crash on save', watchers: [WIRE_1] });
+    expect(calls).toEqual([
+      ['findOne', { id: { eq: 'i1' } }],
+      ['updateOne', 'i1', { watchers: { add: [U1], max: 500 } }],
+    ]);
+
+    // Remove caller.
+    const rem = fake('issue', watchedColumns, {
+      findOne: () => watchedRow,
+      updateOne: () => ({ ...row, watchers: [] }),
+    });
+    const removed = await tableRemove(rem.orm, unwatchOp, userCtx(U1), request({ id: 'i1' }));
+    expect(removed).toEqual({ id: 'i1', teamId: 't1', title: 'Crash on save', watchers: [] });
+    expect(rem.calls).toEqual([
+      ['findOne', { id: { eq: 'i1' } }],
+      ['updateOne', 'i1', { watchers: { remove: [U1] } }],
+    ]);
+
+    // Missing principal -> 401 unauthorized (before any DB read).
+    const noAuth = fake('issue', watchedColumns, {});
+    expect(await problemOf(tableAdd(noAuth.orm, watchOp, { principal: null, serviceCaller: null } as unknown as RequestContext, request({ id: 'i1' })))).toMatchObject({
+      status: 401,
+      code: 'unauthorized',
+    });
+    expect(noAuth.calls).toEqual([]);
+
+    // Non-UUID principal subject -> 403 forbidden.
+    const nonUuid = fake('issue', watchedColumns, {});
+    expect(await problemOf(tableAdd(nonUuid.orm, watchOp, userCtx('service-bot'), request({ id: 'i1' })))).toMatchObject({
+      status: 403,
+      code: 'forbidden',
+    });
+
+    // Standalone agent without actingFor -> 403 forbidden; agent with user actingFor -> succeeds using actingFor subject!
+    const agentNoUser = { principal: { kind: 'agent', subject: U2, permissions: [] }, serviceCaller: null } as unknown as RequestContext;
+    expect(await problemOf(tableAdd(nonUuid.orm, watchOp, agentNoUser, request({ id: 'i1' })))).toMatchObject({
+      status: 403,
+      code: 'forbidden',
+    });
+
+    const agentWithUser = {
+      principal: { kind: 'agent', subject: U2, permissions: [], actingFor: { kind: 'user', subject: U1 } },
+      serviceCaller: null,
+    } as unknown as RequestContext;
+    const onBehalf = fake('issue', watchedColumns, {
+      findOne: () => ({ ...row, watchers: [] }),
+      updateOne: () => watchedRow,
+    });
+    await tableAdd(onBehalf.orm, watchOp, agentWithUser, request({ id: 'i1' }));
+    expect(onBehalf.calls[1]).toEqual(['updateOne', 'i1', { watchers: { add: [U1], max: 500 } }]);
+  });
+
+  test('tableAdd and tableRemove with {member} enforce parents, row rules, overridePermission, and map ListLimitError / RulesRefusal to 422', async () => {
+    // Explicit max and {member} path param with override permission.
+    const withOverride = fake('issue', watchedColumns, {
+      findOne: () => ({ ...row, watchers: [WIRE_1] }),
+      updateOne: () => ({ ...row, watchers: [WIRE_1, WIRE_2] }),
+    });
+    const out = await tableAdd(withOverride.orm, addWatcherOp, userCtx(U3, ['issues.write']), request({ id: 'i1', member: U2 }));
+    expect(out).toEqual({ id: 'i1', teamId: 't1', title: 'Crash on save', watchers: [WIRE_1, WIRE_2] });
+    expect(withOverride.calls).toEqual([
+      ['findOne', { id: { eq: 'i1' } }],
+      ['updateOne', 'i1', { watchers: { add: [U2], max: 5 } }],
+    ]);
+
+    // ListLimitError maps to HTTP 422 unprocessable_entity.
+    const full = fake('issue', watchedColumns, {
+      findOne: () => ({ ...row, watchers: [WIRE_1] }),
+      updateOne: () => {
+        throw new ListLimitError('watchers', 5);
+      },
+    });
+    expect(await problemOf(tableAdd(full.orm, addWatcherOp, userCtx(U1, ['issues.write']), request({ id: 'i1', member: U2 })))).toEqual({
+      status: 422,
+      code: 'unprocessable_entity',
+      detail: 'watchers holds at most 5 entries',
+    });
+
+    // Behavior-table RulesRefusal(422) maps cleanly to HTTP 422.
+    const coreFull = fake('issue', watchedColumns, {
+      findOne: () => ({ ...row, watchers: [WIRE_1] }),
+      updateOne: () => {
+        throw new RulesRefusal({ code: 'invalid_instance', class: 'InstanceValidationError', status: 422, message: 'watchers holds at most 5 entries' });
+      },
+    });
+    expect(await problemOf(tableAdd(coreFull.orm, addWatcherOp, userCtx(U1, ['issues.write']), request({ id: 'i1', member: U2 })))).toEqual({
+      status: 422,
+      code: 'invalid_instance',
+      detail: 'watchers holds at most 5 entries',
+    });
+
+    // Missing/unreachable row -> 404 without calling updateOne.
+    const denied = fake('issue', watchedColumns, { findOne: () => null });
+    expect(await problemOf(tableRemove(denied.orm, removeWatcherOp, userCtx(U3), request({ id: 'i1', member: U2 })))).toEqual({
+      status: 404,
+      code: 'not_found',
+      detail: 'Issue not found',
+    });
+    expect(denied.calls.map(c => c[0])).toEqual(['findOne']);
+  });
+
+  test('tableAddCheck and tableRemoveCheck validate existence, caller auth, and max without writing', async () => {
+    const capped: TableOperation = { ...addWatcherOp, max: 2 };
+
+    // Full and absent -> 422 without calling updateOne.
+    const full = fake('issue', watchedColumns, { findOne: () => ({ ...row, watchers: [WIRE_1, WIRE_2] }) });
+    expect(await problemOf(tableAddCheck(full.orm, capped, userCtx(U1, ['issues.write']), request({ id: 'i1', member: U3 })))).toEqual({
+      status: 422,
+      code: 'unprocessable_entity',
+      detail: 'watchers holds at most 2 entries',
+    });
+    expect(full.calls.map(c => c[0])).toEqual(['findOne']);
+
+    // Already present at max (matching hyphenated U1 against stored base62 WIRE_1!) -> succeeds!
+    const idem = fake('issue', watchedColumns, { findOne: () => ({ ...row, watchers: [WIRE_1, WIRE_2] }) });
+    await expect(tableAddCheck(idem.orm, capped, userCtx(U1, ['issues.write']), request({ id: 'i1', member: U1 }))).resolves.toBeUndefined();
+    expect(idem.calls.map(c => c[0])).toEqual(['findOne']);
+
+    // Under max -> succeeds!
+    const room = fake('issue', watchedColumns, { findOne: () => ({ ...row, watchers: [WIRE_1] }) });
+    await expect(tableAddCheck(room.orm, capped, userCtx(U1, ['issues.write']), request({ id: 'i1', member: U2 }))).resolves.toBeUndefined();
+
+    // Missing row -> 404 on both checks.
+    const gone = fake('issue', watchedColumns, { findOne: () => null });
+    expect(await problemOf(tableAddCheck(gone.orm, watchOp, userCtx(U1), request({ id: 'missing' })))).toMatchObject({ status: 404, code: 'not_found' });
+    expect(await problemOf(tableRemoveCheck(gone.orm, unwatchOp, userCtx(U1), request({ id: 'missing' })))).toMatchObject({ status: 404, code: 'not_found' });
+
+    // Unauthenticated caller for of: caller -> 401 on both checks.
+    const noAuth = fake('issue', watchedColumns, {});
+    const anon = { principal: null, serviceCaller: null } as unknown as RequestContext;
+    expect(await problemOf(tableAddCheck(noAuth.orm, watchOp, anon, request({ id: 'i1' })))).toMatchObject({ status: 401 });
+    expect(await problemOf(tableRemoveCheck(noAuth.orm, unwatchOp, anon, request({ id: 'i1' })))).toMatchObject({ status: 401 });
+
+    // Valid remove check passes read-only.
+    const okRemove = fake('issue', watchedColumns, { findOne: () => ({ ...row, watchers: [WIRE_1] }) });
+    await expect(tableRemoveCheck(okRemove.orm, unwatchOp, userCtx(U1), request({ id: 'i1' }))).resolves.toBeUndefined();
+    expect(okRemove.calls.map(c => c[0])).toEqual(['findOne']);
+  });
+
+  test('end-to-end over real SQLite ORM: watch, idempotent repeat preserving _version/updatedAt, max 422, and unwatch', async () => {
+    const sqliteClauses: Clauses = {
+      eq: '%s = ?%d',
+      ne: '%s IS NOT ?%d',
+      gt: '%s > ?%d',
+      gte: '%s >= ?%d',
+      lt: '%s < ?%d',
+      lte: '%s <= ?%d',
+      ilike: "%s LIKE ?%d ESCAPE '\\'",
+      in: '%s IN (%s)',
+      noneOf: '(%s IN (%s)) IS NOT 1',
+      listContains: `EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`,
+      listOverlaps: `EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`,
+      listEq: `EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`,
+      isNull: '%s IS NULL',
+      isNotNull: '%s IS NOT NULL',
+      search: "%s LIKE ?%d ESCAPE '\\'",
+      exists: 'EXISTS (%s)',
+      notExists: 'NOT EXISTS (%s)',
+      set: '%s = ?%d',
+      setNull: '%s = NULL',
+      pageKey: 'page_key.%s',
+      placeholder: '?%d',
+      default: '',
+      where: ' WHERE ',
+      and: ' AND ',
+      orderBy: ' ORDER BY ',
+      orderTerm: '%s %s',
+      limit: ' LIMIT %d',
+      offset: ' OFFSET %d',
+      setExcluded: '%s = EXCLUDED.%s',
+      excluded: 'EXCLUDED.%s',
+      changed: '(%s) IS NOT (%s)',
+      never: 'FALSE',
+      null: 'NULL',
+      notIn: '%s NOT IN (%s)',
+      or: ' OR ',
+      group: '(%s)',
+      listAddSet: `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`,
+      listAddChanged: `EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))`,
+      listAddWithinMax: `(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`,
+      listRemoveSet: `%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')`,
+      listRemoveChanged: `EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))`,
+      listPatchSet: `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`,
+      listPatchWithinMax: `(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`,
+    };
+    const cols = '"id", "team_id", "title", "watchers", "updated_at", "_version"';
+    const def: OrmDefinition = {
+      dialect: 'sqlite',
+      clauses: sqliteClauses,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      tables: {
+        issue: {
+          name: 'Issue',
+          table: 'issue',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: 'issue.id', key: true, required: true, uuid: true, filter: ['eq'] },
+            { name: 'teamId', column: 'team_id', field: 'teamId', qualified: 'issue.team_id', required: true, uuid: true, filter: ['eq'] },
+            { name: 'title', column: 'title', field: 'title', qualified: 'issue.title', required: true },
+            { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'issue.watchers', list: true, uuid: true },
+            { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'issue.updated_at', timestamp: true, audit: 'updatedAt' },
+            { name: '_version', column: '_version', field: '_version', qualified: 'issue._version', int64: true, auto: true, required: true, internal: true },
+          ],
+          statements: {
+            columns: cols,
+            qualifiedColumns: cols,
+            getOne: `SELECT ${cols} FROM issue WHERE id = ?1`,
+            findOne: `SELECT %s FROM issue%s%s LIMIT 1`,
+            live: '',
+            liveWhere: '',
+            liveCondition: '',
+            insert: `INSERT INTO issue (%s) VALUES (%s) RETURNING %s`,
+            update: `UPDATE issue SET %s WHERE id = ?%d`,
+            updatedAt: `updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')`,
+            returning: ` RETURNING ${cols}`,
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+      },
+    };
+    const ISSUE_ID = '00000000-0000-4000-8000-000000000099';
+    const TEAM_ID = '00000000-0000-4000-8000-000000000010';
+    const db = openSqlite(':memory:');
+    try {
+      await db.exec(
+        'CREATE TABLE issue (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, title TEXT NOT NULL, watchers TEXT, updated_at TEXT, _version INTEGER NOT NULL DEFAULT 1)'
+      );
+      for (const ddl of bumpVersion('issue', 'sqlite')) await db.exec(ddl);
+      const orm = sqliteOrm<{ issue: { createOne(i: Record<string, unknown>): Promise<Record<string, unknown>>; getOne(id: string): Promise<Record<string, unknown>> } }>(db, def);
+      await orm.issue.createOne({ id: ISSUE_ID, teamId: TEAM_ID, title: 'Ship #814' });
+
+      const cappedAdd: TableOperation = { ...addWatcherOp, max: 2 };
+
+      // U1 watches the issue via of: 'caller'.
+      const v1 = (await tableAdd(orm, watchOp, userCtx(U1), request({ id: ISSUE_ID }))) as Record<string, unknown>;
+      expect(v1.watchers).toEqual([WIRE_1]);
+      await db.exec(`UPDATE issue SET updated_at = '2025-02-02T00:00:00.000Z' WHERE id = '${ISSUE_ID}'`);
+      const snap = await orm.issue.getOne(ISSUE_ID);
+
+      // Repeat watch is idempotent: preserves _version and updated_at!
+      const v1Repeat = (await tableAdd(orm, watchOp, userCtx(U1), request({ id: ISSUE_ID }))) as Record<string, unknown>;
+      expect(v1Repeat.watchers).toEqual([WIRE_1]);
+      const afterRepeat = await orm.issue.getOne(ISSUE_ID);
+      expect(afterRepeat._version).toBe(snap._version);
+      expect((afterRepeat.updatedAt as Date).toISOString()).toBe('2025-02-02T00:00:00.000Z');
+
+      // U3 (not watching, no override) gets 404 on addIssueWatcher (by: ['watchers']).
+      expect(await problemOf(tableAdd(orm, cappedAdd, userCtx(U3), request({ id: ISSUE_ID, member: U2 })))).toMatchObject({
+        status: 404,
+        code: 'not_found',
+      });
+
+      // U1 (already watching) adds U2 -> reaches max 2.
+      const v2 = (await tableAdd(orm, cappedAdd, userCtx(U1), request({ id: ISSUE_ID, member: U2 }))) as Record<string, unknown>;
+      expect(v2.watchers).toEqual([WIRE_1, WIRE_2]);
+
+      // Adding U3 past max 2 -> 422 on both tableAddCheck and tableAdd!
+      expect(await problemOf(tableAddCheck(orm, cappedAdd, userCtx(U1), request({ id: ISSUE_ID, member: U3 })))).toEqual({
+        status: 422,
+        code: 'unprocessable_entity',
+        detail: 'watchers holds at most 2 entries',
+      });
+      expect(await problemOf(tableAdd(orm, cappedAdd, userCtx(U1), request({ id: ISSUE_ID, member: U3 })))).toEqual({
+        status: 422,
+        code: 'unprocessable_entity',
+        detail: 'watchers holds at most 2 entries',
+      });
+
+      // U1 unwatches -> only WIRE_2 remains; repeat unwatch is idempotent (preserves _version).
+      const afterUnwatch = (await tableRemove(orm, unwatchOp, userCtx(U1), request({ id: ISSUE_ID }))) as Record<string, unknown>;
+      expect(afterUnwatch.watchers).toEqual([WIRE_2]);
+      const vAfterUnwatch = (await orm.issue.getOne(ISSUE_ID))._version;
+      await tableRemove(orm, unwatchOp, userCtx(U1), request({ id: ISSUE_ID }));
+      expect((await orm.issue.getOne(ISSUE_ID))._version).toBe(vAfterUnwatch);
+    } finally {
+      db.close();
+    }
   });
 });

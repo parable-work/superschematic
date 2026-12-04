@@ -270,6 +270,14 @@ type LoginIdentityStore interface {
 	// old address's. Nil when the store has no such table or the login is
 	// no email address; a user that does not exist is ErrNotFound.
 	LoginIdentity(ctx context.Context, userID, trust string, at time.Time) (*LoginIdentity, error)
+	// ChangeLogin updates a user's login atomically and syncs their
+	// login-owned email channel identity (#815): revokes any live
+	// login-owned or old-login email identity row, and inserts a new
+	// login-owned row for the new address with trust if no live row already
+	// exists for it. Changing to the same normalised login is an idempotent
+	// no-op. A taken login is ErrLoginTaken, an unparseable login is
+	// *InvalidLoginError, and a missing user is ErrNotFound.
+	ChangeLogin(ctx context.Context, userID, newLogin, trust string, at time.Time) (User, error)
 }
 
 // FirstUser is NewUser.First: the first administrator's role and the

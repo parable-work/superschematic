@@ -238,6 +238,16 @@ type ORMMember struct {
 
 	// EmptyList is a list member that is not serialized when empty.
 	EmptyList bool
+
+	// ListDeltaAdd, ListDeltaRemove and ListDeltaMax are the sibling Rust
+	// field names (<base>_add, <base>_remove, <base>_max) on <Type>Update
+	// for an IsIDList() column (#814); ListDeltaSibling marks those sibling
+	// fields so emitORMUpdateSerialize serializes them under the primary
+	// column's JSON key.
+	ListDeltaAdd     string
+	ListDeltaRemove  string
+	ListDeltaMax     string
+	ListDeltaSibling bool
 }
 
 // ormDefinition is a database's definition in one dialect, the HTTP
@@ -587,6 +597,7 @@ var ormClauses = []string{
 	"exists", "notExists", "set", "setNull", "pageKey", "placeholder", "default", "or", "group",
 	"where", "and", "orderBy", "orderTerm", "limit", "offset", "changed", "never", "null",
 	"setExcluded", "excluded",
+	"listAddSet", "listAddChanged", "listAddWithinMax", "listRemoveSet", "listRemoveChanged", "listPatchSet", "listPatchWithinMax",
 }
 
 // named are the members of all that names lists, in its order.
@@ -1363,7 +1374,39 @@ func (t *ORMTable) add(c sqlutil.ColumnModel, column ormColumn, member ORMMember
 			update.Type = "Option<" + member.Type + ">"
 			update.Doc = strings.TrimSpace(member.Doc + " `Some(None)` sets the column NULL.")
 		}
+		idList := c.IsIDList()
+		base := strings.TrimPrefix(member.Name, "r#")
+		if idList {
+			update.ListDeltaAdd = base + "_add"
+			update.ListDeltaRemove = base + "_remove"
+			update.ListDeltaMax = base + "_max"
+		}
 		t.Update = append(t.Update, update)
+		if idList {
+			t.Update = append(t.Update,
+				ORMMember{
+					Name:             base + "_add",
+					Type:             member.Type,
+					Doc:              fmt.Sprintf("Entries to append to `%s` if not already present, preserving order (#814). Cannot be set alongside `%s`.", c.Name, member.Name),
+					Optional:         true,
+					ListDeltaSibling: true,
+				},
+				ORMMember{
+					Name:             base + "_remove",
+					Type:             member.Type,
+					Doc:              fmt.Sprintf("Entries to remove from `%s` if present (#814). Cannot be set alongside `%s`.", c.Name, member.Name),
+					Optional:         true,
+					ListDeltaSibling: true,
+				},
+				ORMMember{
+					Name:             base + "_max",
+					Type:             "usize",
+					Doc:              fmt.Sprintf("Maximum resulting length of `%s` when adding new entries via `%s_add` (#814).", c.Name, base),
+					Optional:         true,
+					ListDeltaSibling: true,
+				},
+			)
+		}
 	}
 	if filter := rustFilterType(c.Filter, member.Type); filter != "" {
 		t.Filter = append(t.Filter, ORMMember{Name: member.Name, Rename: member.Rename, Type: filter, Optional: true})

@@ -314,6 +314,7 @@ func TestDescribeChannelIdentity(t *testing.T) {
 		Columns: identitydesc.ChannelIdentityColumns{
 			ID: "id", Kind: "kind", Address: "address", PrincipalKind: "principal_kind", Principal: "principal",
 			Trust: "trust", VerifiedAt: "verified_at", CreatedAt: "created_at", RevokedAt: "revoked_at",
+			LoginOwned: "login_owned",
 		},
 	}
 	if d.ChannelIdentity == nil || *d.ChannelIdentity != want {
@@ -330,7 +331,8 @@ func TestDescribeChannelIdentity(t *testing.T) {
       "trust": "trust",
       "verifiedAt": "verified_at",
       "createdAt": "created_at",
-      "revokedAt": "revoked_at"
+      "revokedAt": "revoked_at",
+      "loginOwned": "login_owned"
     }
   }
 }

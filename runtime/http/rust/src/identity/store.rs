@@ -380,6 +380,25 @@ pub trait Store: Send + Sync + 'static {
     ) -> Result<Option<LoginIdentity>, StoreError> {
         Ok(None)
     }
+    /// Updates the user's login atomically and syncs their login-owned email
+    /// channel identity (#815): revokes any live login-owned or old-login
+    /// email identity row, and inserts a new login-owned row for the new
+    /// address with `trust` if no live row already exists for it. Changing
+    /// to the same normalised login is an idempotent no-op. A taken login is
+    /// [`StoreError::LoginTaken`], an unparseable login is
+    /// [`StoreError::InvalidLogin`], and a missing user is
+    /// [`StoreError::NotFound`].
+    async fn change_login(
+        &self,
+        _user_id: &str,
+        _new_login: &str,
+        _trust: LoginIdentityTrust,
+        _at: SystemTime,
+    ) -> Result<User, StoreError> {
+        Err(StoreError::database(
+            "the store does not support change_login",
+        ))
+    }
 
     /// Writes the user's password hash and `passwordChangedAt`, and revokes
     /// the user's sessions but `keep_session` (none when `None`).

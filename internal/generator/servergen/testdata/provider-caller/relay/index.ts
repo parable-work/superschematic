@@ -5,6 +5,7 @@
 export default {
   name: 'relay',
   implements: 'channel' as const,
+  channelKind: 'relay',
   config: { CALLER_KEY: { secret: true, description: 'The key the relay calls the app with.' } },
   role: ['messages.relay'],
   create: () => ({

@@ -758,6 +758,7 @@ type Field struct {
 	IsNullableScalar bool // optional scalar typegen emits as *Scalar (an integer-like one only without a default, or DistinctNull)
 	IsNullableBool   bool // optional boolean, number or string typegen emits as a pointer (codegen.GoOptionalShapes): *bool for a boolean without a default
 	IsUUIDScalar     bool // non-array UUID-like scalar: values coerce via .ToUUID()
+	IsIDList         bool // native UUID[] list column (sqlutil.ColumnModel.IsIDList), supporting concurrent-safe Add/Remove list ops (#814)
 	IsDateTimeScalar bool // non-array datetime-like scalar: values coerce via time.Time()
 	IsGeoPoint       bool // single scalar stored as POINT (Geo.Location): values convert through pgtype.Point, x = Lon, y = Lat
 	IsGeoPointList   bool // list of a scalar stored as POINT, a native POINT[] column: values convert through []pgtype.Point
@@ -1127,6 +1128,52 @@ func (r Repository) GenericJSONListFields() []Field {
 		}
 	}
 	return fields
+}
+
+// UpdatableIDListFields returns the repository's mutable ID-list fields that
+// appear on <Type>Update and support concurrent-safe Add/Remove list ops (#814).
+func (r Repository) UpdatableIDListFields() []Field {
+	var fields []Field
+	for _, field := range r.Fields {
+		if field.IsIDList && !field.IsPrimaryKey && !field.IsAuditField && !field.IsInternalMetadata && !field.IsOwned {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// HasUpdatableIDLists reports whether the repository has any mutable ID-list
+// fields (#814).
+func (r Repository) HasUpdatableIDLists() bool {
+	return len(r.UpdatableIDListFields()) > 0
+}
+
+// HasPlainUpdatableIDLists reports whether any non-released, non-behavior
+// repository has a mutable ID-list field (#814).
+func (o *ORMOutput) HasPlainUpdatableIDLists() bool {
+	for _, repo := range o.Repositories {
+		if !repo.Released && !repo.HasBehaviors && repo.HasUpdatableIDLists() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasBehaviorCoreIDLists reports whether any non-released, behavior-composed
+// repository has a mutable ID-list own column in the behaviors' layout (#814).
+func (o *ORMOutput) HasBehaviorCoreIDLists() bool {
+	for _, repo := range o.Repositories {
+		if !repo.Released && repo.HasBehaviors && repo.HasCoreIDLists() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasUpdatableIDLists reports whether any non-released repository uses list-op
+// deduplication helpers (#814).
+func (o *ORMOutput) HasUpdatableIDLists() bool {
+	return o.HasPlainUpdatableIDLists() || o.HasBehaviorCoreIDLists()
 }
 
 // JSONDecodeCall is the call that decodes the field's JSONB column payload,
@@ -2208,6 +2255,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		IsNullableScalar:          isNullableScalar,
 		IsNullableBool:            isNullableBool,
 		IsUUIDScalar:              isScalar && !isArray && class.UUIDLike,
+		IsIDList:                  isArray && !fieldDef.TypeRef.IsArrayOfArrays && !isMap && class.UUIDLike && !class.JSON,
 		IsDateTimeScalar:          isScalar && !isArray && class.DateTimeLike,
 		IsGeoPoint:                class.Point && !isArray,
 		IsGeoPointList:            class.Point && isArray,
@@ -2448,6 +2496,7 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 			return fmt.Errorf("ormgen: %s.%s filters as %q, and sqlutil's column as %q", repo.TypeName, field.Name, field.FilterKind, column.Filter)
 		}
 		field.SQL = sqlutil.ColumnStatementsOf(column)
+		field.IsIDList = column.IsIDList()
 		field.Sortable = column.Sortable
 		field.SortNulls = column.Sortable && !column.Required
 	}

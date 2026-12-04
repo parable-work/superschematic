@@ -152,7 +152,8 @@ pub const IDENTITY_DESCRIPTOR: &str = r#"{
       "trust": "trust",
       "verifiedAt": "verified_at",
       "createdAt": "created_at",
-      "revokedAt": "revoked_at"
+      "revokedAt": "revoked_at",
+      "loginOwned": "login_owned"
     }
   }
 }"#;

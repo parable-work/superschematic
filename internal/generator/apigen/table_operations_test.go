@@ -41,6 +41,10 @@ func TestTableOperationEndpoints(t *testing.T) {
 		"DELETE /api/issues/{id} delete Issue tableIssuesDeleteIssue",
 		"GET /api/issues/{id} read Issue tableIssuesGetIssue",
 		"PATCH /api/issues/{id} update Issue tableIssuesUpdateIssue",
+		"DELETE /api/issues/{id}/watch remove Issue tableWatchingUnwatchIssue",
+		"PUT /api/issues/{id}/watch add Issue tableWatchingWatchIssue",
+		"DELETE /api/issues/{id}/watchers/{member} remove Issue tableWatchingRemoveIssueWatcher",
+		"PUT /api/issues/{id}/watchers/{member} add Issue tableWatchingAddIssueWatcher",
 		"GET /api/issues/{issueId}/comments list Comment tableCommentsListComments",
 		"POST /api/issues/{issueId}/comments create Comment tableCommentsCreateComment",
 		"DELETE /api/issues/{issueId}/comments/{id} delete Comment tableCommentsDeleteComment",
@@ -469,7 +473,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 		"a projection": {
 			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Projection = true },
 			[]apigen.UnservedTableOperation{{Operation: "Issues.getIssue", Reason: projection}, mergeUnserved},
-			[]string{"GetIssue", "MergeLabel", "SummarizeTeam"}, 25,
+			[]string{"GetIssue", "MergeLabel", "SummarizeTeam"}, 29,
 		},
 		"a view with a list": {
 			withLabels,
@@ -478,7 +482,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 				mergeUnserved,
 				{Operation: "Issues.listIssues", Reason: list}, {Operation: "Issues.createIssue", Reason: list},
 			},
-			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "MergeLabel", "SummarizeTeam"}, 21,
+			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "MergeLabel", "SummarizeTeam"}, 25,
 		},
 		"a default no literal writes": {
 			func(_, db *ir.Schema) {
@@ -486,7 +490,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{Name: "ownerId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Default: &zero})
 			},
 			[]apigen.UnservedTableOperation{mergeUnserved, {Operation: "Issues.createIssue", Reason: owner}, {Operation: "Watching.createWatchedIssue", Reason: owner}},
-			[]string{"CreateIssue", "CreateWatchedIssue", "MergeLabel", "SummarizeTeam"}, 24,
+			[]string{"CreateIssue", "CreateWatchedIssue", "MergeLabel", "SummarizeTeam"}, 28,
 		},
 		"every operation": {
 			func(api, _ *ir.Schema) {
@@ -512,8 +516,8 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 			if tc.want != nil && !slices.Equal(unserved, tc.want) {
 				t.Errorf("UnservedTableOperations =\n%+v\nwant\n%+v", unserved, tc.want)
 			}
-			if tc.want == nil && len(unserved) != 27 {
-				t.Errorf("UnservedTableOperations lists %d operations, want all 27", len(unserved))
+			if tc.want == nil && len(unserved) != 31 {
+				t.Errorf("UnservedTableOperations lists %d operations, want all 31", len(unserved))
 			}
 			if got := len(output.ServedTableEndpoints()); got != tc.served || output.HasTableEndpoints() != (tc.served > 0) || output.TakesDatabase() != (tc.served > 0) {
 				t.Errorf("the output serves %d table operations (HasTableEndpoints %t), want %d", got, output.HasTableEndpoints(), tc.served)
@@ -523,8 +527,8 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(view.TableEndpoints) != tc.served || len(view.Endpoints) != 28-tc.served || (view.Tables != nil) != (tc.served > 0) {
-				t.Fatalf("the implemented view has %d table endpoints and %d endpoints, want %d and %d", len(view.TableEndpoints), len(view.Endpoints), tc.served, 28-tc.served)
+			if len(view.TableEndpoints) != tc.served || len(view.Endpoints) != 32-tc.served || (view.Tables != nil) != (tc.served > 0) {
+				t.Fatalf("the implemented view has %d table endpoints and %d endpoints, want %d and %d", len(view.TableEndpoints), len(view.Endpoints), tc.served, 32-tc.served)
 			}
 			for _, ep := range view.Endpoints {
 				if (ep.TableOperation() != nil) != ep.TableByHand || ep.ServedTable() != nil {
@@ -535,7 +539,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 				t.Errorf("the view's HasTableEndpoints = %t", view.HasTableEndpoints())
 			}
 			// The output every other writer reads is as it was.
-			if len(output.Endpoints) != 28 || output.Tables != nil || slices.ContainsFunc(output.Endpoints, func(ep apigen.EndpointInfo) bool { return ep.TableByHand }) {
+			if len(output.Endpoints) != 32 || output.Tables != nil || slices.ContainsFunc(output.Endpoints, func(ep apigen.EndpointInfo) bool { return ep.TableByHand }) {
 				t.Error("ImplementedOutput changed the output it was given")
 			}
 

@@ -12,13 +12,14 @@ use std::task::{Context, Poll, Waker};
 
 use serde_json::Value;
 
-use super::plan::{row_key_text, DeletePlan, Plan, Statement};
+use super::plan::{row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
     Column, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
-    CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, FindOptions, Found,
-    MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus,
-    Upserted, Values, WriteOptions,
+    CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
+    Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
+    UpsertStatus, Upserted, Values, WriteOptions, VERSION,
 };
+use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 /// The alias a Postgres upsert returns whether it inserted a row as,
 /// `sqlutil.UpsertInserted` (D89): the column after the table's.
@@ -477,16 +478,127 @@ impl<C: Client> Runner<'_, C> {
             return self.read_back(key).await;
         }
         self.plan.refuse_preconditions(options)?;
-        let rows = self
-            .query(&self.plan.update_one(key, update, options)?)
-            .await?;
-        match rows.into_iter().next() {
-            Some(row) => {
-                self.wake_search();
+        match self.plan.update_one(key, update, options)? {
+            UpdatePlan::ReadOnly {
+                read,
+                expected_fences,
+            } => {
+                let Some(row) = self.query(&read).await?.into_iter().next() else {
+                    return Err(self.not_found(key));
+                };
+                check_row_fences(
+                    self.table,
+                    key,
+                    &row,
+                    options.expected_version,
+                    &expected_fences,
+                )?;
                 Ok(row)
             }
-            None => Err(self.miss(key, options).await?),
+            UpdatePlan::Execute {
+                statement,
+                list_ops,
+                only_list_ops,
+                expected_fences,
+            } if list_ops.is_empty() => {
+                let _ = (only_list_ops, expected_fences);
+                let rows = self.query(&statement).await?;
+                match rows.into_iter().next() {
+                    Some(row) => {
+                        self.wake_search();
+                        Ok(row)
+                    }
+                    None => Err(self.miss(key, options).await?),
+                }
+            }
+            UpdatePlan::Execute {
+                statement,
+                list_ops,
+                only_list_ops,
+                expected_fences,
+            } => {
+                self.run_list_update(
+                    key,
+                    options,
+                    &statement,
+                    &list_ops,
+                    only_list_ops,
+                    &expected_fences,
+                )
+                .await
+            }
         }
+    }
+
+    /// Executes a plain-table `UPDATE ... RETURNING` that carries one or more
+    /// concurrent-safe ID-list deltas (#814), disambiguating 0-row outcomes
+    /// between missing rows, version/fence conflicts, `max` limit violations,
+    /// and idempotent no-ops.
+    async fn run_list_update(
+        &self,
+        key: &Value,
+        options: &WriteOptions,
+        statement: &Statement,
+        list_ops: &[PlannedListOp],
+        only_list_ops: bool,
+        expected_fences: &[(&Fence, &Column, i64)],
+    ) -> Result<Values, Error> {
+        for _ in 0..3 {
+            let rows = self.query(statement).await?;
+            if let Some(row) = rows.into_iter().next() {
+                self.wake_search();
+                return Ok(row);
+            }
+            let Some(row) = self
+                .query(&self.plan.get_one(key)?)
+                .await?
+                .into_iter()
+                .next()
+            else {
+                return Err(self.not_found(key));
+            };
+            check_row_fences(
+                self.table,
+                key,
+                &row,
+                options.expected_version,
+                expected_fences,
+            )?;
+            let mut any_changed = false;
+            let mut mixed_limit: Option<String> = None;
+            for op in list_ops {
+                let current = row_uuids(&row, &op.name);
+                let next = apply_list_delta(&current, &op.add, &op.remove);
+                let changed = next != current;
+                if changed {
+                    any_changed = true;
+                }
+                if !op.add.is_empty() {
+                    if let Some(max) = op.max {
+                        if next.len() > max {
+                            let message = format!("{} holds at most {max} entries", op.field);
+                            if changed {
+                                return Err(Error::ListLimit(message));
+                            }
+                            if mixed_limit.is_none() {
+                                mixed_limit = Some(message);
+                            }
+                        }
+                    }
+                }
+            }
+            if only_list_ops && !any_changed {
+                return Ok(row);
+            }
+            if let Some(message) = mixed_limit {
+                return Err(Error::ListLimit(message));
+            }
+        }
+        Err(Error::Busy(format!(
+            "{} {} changed concurrently during list update",
+            self.table.name,
+            text_of(key)
+        )))
     }
 
     pub(crate) async fn update_many(
@@ -1583,9 +1695,12 @@ impl<C: Client> Runner<'_, C> {
             .get(&self.table.key)
             .cloned()
             .unwrap_or(Value::Null);
-        let statement = self
-            .plan
-            .update_one(&key, &change, &WriteOptions::default())?;
+        let UpdatePlan::Execute { statement, .. } =
+            self.plan
+                .update_one(&key, &change, &WriteOptions::default())?
+        else {
+            return Ok(upserted);
+        };
         let row = self
             .query(&statement)
             .await?
@@ -1638,6 +1753,83 @@ impl<C: Client> Runner<'_, C> {
     fn wake_search(&self) {
         super::wake_search_queue(self.plan.definition, self.table.search_queue());
     }
+}
+
+/// Checks `expected_version` and `expected_fences` against a fetched live row.
+fn check_row_fences(
+    table: &Table,
+    key: &Value,
+    row: &Values,
+    expected_version: Option<i64>,
+    expected_fences: &[(&Fence, &Column, i64)],
+) -> Result<(), Error> {
+    if let Some(expected) = expected_version {
+        let stored = row.get(VERSION).and_then(Value::as_i64);
+        if stored != Some(expected) {
+            return Err(match stored {
+                Some(version) => Error::VersionConflict(format!(
+                    "{} {} is at version {version}, not {expected}",
+                    table.name,
+                    text_of(key)
+                )),
+                None => Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    table.name,
+                    text_of(key)
+                )),
+            });
+        }
+    }
+    for (fence, col, expected) in expected_fences {
+        let stored = row.get(&col.name).and_then(Value::as_i64);
+        if stored != Some(*expected) {
+            let label = if fence.field.is_empty() {
+                col.name.as_str()
+            } else {
+                fence.field.as_str()
+            };
+            return Err(match stored {
+                Some(actual) => Error::VersionConflict(format!(
+                    "{} {} {label} is {actual}, not {expected}",
+                    table.name,
+                    text_of(key)
+                )),
+                None => Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    table.name,
+                    text_of(key)
+                )),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Reads an ID-list column's current entries from a wire-form row as base62 strings.
+fn row_uuids(row: &Values, name: &str) -> Vec<String> {
+    let Some(Value::Array(items)) = row.get(name) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| parse_uuid(s).map_or_else(|| s.to_owned(), uuid_to_base62))
+        .collect()
+}
+
+/// Applies a normalized disjoint `(add, remove)` delta to `current`, preserving order.
+fn apply_list_delta(current: &[String], add: &[String], remove: &[String]) -> Vec<String> {
+    let mut next: Vec<String> = current
+        .iter()
+        .filter(|id| !remove.contains(id))
+        .cloned()
+        .collect();
+    for id in add {
+        if !next.contains(id) {
+            next.push(id.clone());
+        }
+    }
+    next
 }
 
 /// A key as an error names it.

@@ -74,6 +74,8 @@ var repositoryMembers = []string{
 	"peerOfType", "keepAnsweredRow",
 	// The repositories on SQLite and D1 (D182).
 	"refuseOnD1", "createRows", "upsertBatchesOnSQLite", "keyRead", "keysStatement",
+	// ID-list delta updates (#814).
+	"readLiveRow", "splitListOps", "resolveListUpdateMiss", "coreListOps",
 }
 
 // ORMUse is a use of a behavior on a table as orm.ts writes it: ID, the

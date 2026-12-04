@@ -80,12 +80,13 @@ func (o *APIOutput) TakesDatabase() bool {
 	return o.HasBehaviorEndpoints() || o.HasTableEndpoints() || o.HasGraphEndpoints() || o.HasRowFeatureEndpoints() || o.HasAccessGrantEndpoints()
 }
 
-// TablesWrite reports whether a table operation of the view creates or
-// updates a row: tables.go then reads the database's refusal of one.
+// TablesWrite reports whether a table operation of the view creates, updates,
+// or mutates a list column of a row: tables.go then reads the database's
+// refusal of one.
 func (o *APIOutput) TablesWrite() bool {
 	return slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
 		kind := ep.TableOperation().Kind
-		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate
+		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
 	})
 }
 
@@ -526,6 +527,9 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	var params []string
 	var conditions []string
 	keyed := false
+	isListMutation := to.Kind == ir.TableOperationAdd || to.Kind == ir.TableOperationRemove
+	memberParam := ""
+	memberParamIsUUID := false
 	parents := map[string]*sqlutil.ColumnModel{}
 	for _, parent := range to.Parents {
 		column := result.column(parent.Param)
@@ -554,14 +558,21 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			}
 			conditions = append(conditions, condition)
 			keyed = true
+		case isListMutation && to.Of == "" && param.Name == ir.TableOperationMemberParam:
+			memberParam = param.GoName
+			memberParamIsUUID = param.IsUUID
 		default:
 			return nil, fmt.Errorf("apigen: operation %s: path parameter %s names neither the key of %s nor the key of one of its relations; the loader fills a @tableOperation's key and parents (D106)", owner, param.Name, to.Type)
 		}
 	}
-	if len(parents) != len(to.Parents) || len(conditions) != len(endpoint.PathParams) {
+	expectedConditions := len(endpoint.PathParams)
+	if memberParam != "" {
+		expectedConditions--
+	}
+	if len(parents) != len(to.Parents) || len(conditions) != expectedConditions {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation's parents are not its path's parameters (D106)", owner)
 	}
-	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationDelete
+	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationDelete || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
 	}
@@ -639,6 +650,64 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 				return nil, err
 			}
 		}
+
+	case ir.TableOperationAdd, ir.TableOperationRemove:
+		if err := b.noArguments(owner, endpoint, to.Kind); err != nil {
+			return nil, err
+		}
+		memberCol := result.column(to.Member)
+		if memberCol == nil || !memberCol.IsIDList() {
+			return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names %s, which is not an ID-list column of %s (#814)", owner, to.Member, to.Type)
+		}
+		elemScalar := rowScalar(b.tables, memberCol)
+		elemDef, ok := b.dbTypes.findScalarDef(elemScalar)
+		if !ok {
+			return nil, unserved("its @tableOperation mutates %s, a list of %s, which the database's types package does not declare (#814)", to.Member, elemScalar)
+		}
+		elemTokens := codegen.BuildScalarTokens(elemScalar)
+		if !codegen.BuildScalarTraits(elemDef, elemTokens, elemDef.TypeMappings["go"]).IsUUIDLike {
+			return nil, unserved("its @tableOperation mutates %s, a list of %s, which is not a UUID scalar (#814)", to.Member, elemScalar)
+		}
+		elemType := b.alias + "." + elemTokens.Symbol
+		memberGo := codegen.ToPascalCase(memberCol.Field)
+
+		h.Body = append(h.Body, "repo := "+repo)
+		var targetExpr string
+		switch to.Of {
+		case ir.TableOperationOfCaller:
+			b.info.UsesRowRules, b.info.UsesRowCreate = true, true
+			h.Body = append(h.Body,
+				"targetID, named := tableCallerID(ctx)",
+				"if !named {",
+				"return tableUnnamedCaller(ctx, "+strconv.Quote(to.Type)+")",
+				"}")
+			targetExpr = "targetID"
+		case "":
+			if memberParam == "" {
+				return nil, fmt.Errorf("apigen: operation %s: a %s without of:\"caller\" requires a {%s} path parameter (#814)", owner, to.Kind, ir.TableOperationMemberParam)
+			}
+			if !memberParamIsUUID {
+				return nil, unserved("path parameter %s of %s is not a UUID, which the Go server does not support for list operations (#814)", ir.TableOperationMemberParam, to.Member)
+			}
+			targetExpr = memberParam
+		default:
+			return nil, fmt.Errorf("apigen: operation %s: unsupported @tableOperation of %q (#814)", owner, to.Of)
+		}
+		h.Body = append(h.Body, find...)
+		if to.Kind == ir.TableOperationAdd {
+			h.Body = append(h.Body,
+				"maxLen := "+strconv.Itoa(to.EffectiveMax()),
+				"updated, err := repo.UpdateOne(ctx, "+rowKey+", &orm."+to.Type+"Update{"+memberGo+"Add: []"+elemType+"{"+targetExpr+"}, "+memberGo+"Max: &maxLen})")
+		} else {
+			h.Body = append(h.Body,
+				"updated, err := repo.UpdateOne(ctx, "+rowKey+", &orm."+to.Type+"Update{"+memberGo+"Remove: []"+elemType+"{"+targetExpr+"}})")
+		}
+		h.Body = append(h.Body,
+			"if err != nil {",
+			"return err",
+			"}")
+		h.Body = append(h.Body, b.viewLines(asView, "updated", "view", true)...)
+		h.Body = append(h.Body, "result = &view", "return nil")
 	}
 
 	for _, param := range params {
@@ -1098,6 +1167,10 @@ func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
 		column := view.column(field.Name)
 		if column == nil || field.Virtual {
 			return "", fmt.Errorf("apigen: operation %s: its result %s holds %s, which no column of %s holds; the loader holds a @tableOperation's view to its table (D106)", owner, view.def.Name, field.Name, view.model.Type)
+		}
+		if column.IsIDList() && field.TypeRef.IsArray && !field.TypeRef.IsArrayOfArrays && !field.TypeRef.IsMap && !field.JsonField && rowScalar(b.tables, column) == field.TypeRef.Name {
+			fn.Lines = append(fn.Lines, "view."+codegen.ToPascalCase(field.Name)+" = row."+codegen.ToPascalCase(column.Field))
+			continue
 		}
 		to, ok := goMemberOf(b.source.types, field)
 		if !ok {

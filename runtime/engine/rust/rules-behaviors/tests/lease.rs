@@ -132,6 +132,7 @@ fn update(
     let action = Action::Update {
         key: "j1".into(),
         patch: object(patch),
+        list_ops: Default::default(),
     };
     host.run_presenting(who, now, action, presented.map(token).unwrap_or_default())
 }
@@ -592,6 +593,7 @@ fn the_precondition_is_held_to_its_schema() {
             Action::Update {
                 key: "j9".into(),
                 patch: object(json!({"title": "x"})),
+                list_ops: Default::default(),
             },
             object(preconditions),
         ))

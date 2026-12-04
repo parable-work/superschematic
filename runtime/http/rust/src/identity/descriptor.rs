@@ -302,6 +302,9 @@ pub struct ChannelIdentityColumns {
     pub verified_at: String,
     pub created_at: String,
     pub revoked_at: String,
+    /// Optional login-owned marker column (absent in older v1 descriptors).
+    #[serde(default)]
+    pub login_owned: Option<String>,
 }
 
 impl Descriptor {
@@ -503,6 +506,9 @@ impl Descriptor {
                 ("channelIdentity.columns.createdAt", &ci.columns.created_at),
                 ("channelIdentity.columns.revokedAt", &ci.columns.revoked_at),
             ]);
+            if let Some(col) = &ci.columns.login_owned {
+                names.push(("channelIdentity.columns.loginOwned", col));
+            }
         }
         names
     }

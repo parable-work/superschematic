@@ -192,6 +192,12 @@ type ExecuteOptions struct {
 	// when the live row exists at another version, and the core's not_found
 	// refusal when no live row holds the key.
 	ExpectedVersion *int64
+	// ListOps are concurrent-safe list deltas on an update command, by own
+	// field name (#814): each entry's additions, removals and optional
+	// length ceiling are resolved by the core against the live row inside
+	// the optimistic-concurrency retry loop. Ignored on commands other than
+	// update.
+	ListOps map[string]ListOp
 }
 
 // ErrVersionConflict is returned by Execute when ExecuteOptions.ExpectedVersion
@@ -524,13 +530,18 @@ func RunCreate(ctx context.Context, host Host, typeName string, own map[string]a
 }
 
 // RunUpdate updates a row's own fields through the core with a merge
-// patch; a patch that names an owned field is refused (invalid_instance).
+// patch (and optional concurrent-safe list deltas via opts.ListOps); a
+// patch or list op that names an owned field is refused (invalid_instance).
 func RunUpdate(ctx context.Context, host Host, typeName, key string, patch map[string]any, caller Caller, opts *ExecuteOptions) error {
 	encoded, err := encodeValues(patch)
 	if err != nil {
 		return fmt.Errorf("rules: encode the patch of %s %s: %w", typeName, key, err)
 	}
-	_, err = Execute(ctx, host, typeName, commandOf(host, caller, Action{Kind: ActionUpdate, Key: key, Patch: encoded}), opts)
+	var listOps map[string]ListOp
+	if opts != nil && len(opts.ListOps) > 0 {
+		listOps = opts.ListOps
+	}
+	_, err = Execute(ctx, host, typeName, commandOf(host, caller, Action{Kind: ActionUpdate, Key: key, Patch: encoded, ListOps: listOps}), opts)
 	return err
 }
 
@@ -791,6 +802,12 @@ func prepared(host Host, table *Table, command Command, opts *ExecuteOptions) (C
 		maps.Copy(merged, opts.Preconditions)
 		run.Preconditions = merged
 	}
+	if len(opts.ListOps) > 0 && run.Action.Kind == ActionUpdate {
+		merged := make(map[string]ListOp, len(run.Action.ListOps)+len(opts.ListOps))
+		maps.Copy(merged, run.Action.ListOps)
+		maps.Copy(merged, opts.ListOps)
+		run.Action.ListOps = merged
+	}
 	if run.Action.Kind == ActionCreate && run.Action.ID == "" {
 		key, err := newKey(table)
 		if err != nil {
@@ -839,11 +856,13 @@ func keyOfCommand(command Command) string {
 // left to the core, which refuses it in its own words.
 func refuseOwnedWrites(table *Table, command Command) error {
 	var own map[string]json.RawMessage
+	var listOps map[string]ListOp
 	switch command.Action.Kind {
 	case ActionCreate:
 		own = command.Action.Own
 	case ActionUpdate:
 		own = command.Action.Patch
+		listOps = command.Action.ListOps
 	default:
 		return nil
 	}
@@ -854,7 +873,9 @@ func refuseOwnedWrites(table *Table, command Command) error {
 	var issues []ownedIssue
 	for _, use := range table.Uses {
 		for _, field := range use.Fields {
-			if _, named := own[field.Field]; (field.Value && use.Anchor != "") || ownFields[field.Field] || !named {
+			_, named := own[field.Field]
+			_, inListOps := listOps[field.Field]
+			if (field.Value && use.Anchor != "") || ownFields[field.Field] || (!named && !inListOps) {
 				continue
 			}
 			issues = append(issues, ownedIssue{

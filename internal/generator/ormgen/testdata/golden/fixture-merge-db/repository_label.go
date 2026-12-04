@@ -1906,6 +1906,9 @@ func (r *LabelRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Label record by ID
 func (r *LabelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LabelUpdate) (*types.Label, error) {
+	if update == nil {
+		update = &LabelUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

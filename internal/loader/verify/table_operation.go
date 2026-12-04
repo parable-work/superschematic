@@ -23,9 +23,10 @@ import (
 //     its result and its body, are the API's own @source views of one
 //     table of it; a read and a list may read a projection with a key in
 //     the table's place (D90);
-//   - the HTTP method and shape name one of the five kinds
+//   - the HTTP method and shape name one of the kinds
 //     (ir.TableOperationKinds), and the message says what was found when
-//     they name none; a PUT is refused;
+//     they name none; a PUT without member is refused; a PUT or DELETE with
+//     member adds to or removes from a native UUID-like ID-list column (#814);
 //   - the route's path parameters are the table's key and the keys of its
 //     to-one relations, which hold the row to its parents; every other
 //     argument is the body, a list's SortBy or its SearchQuery;
@@ -314,9 +315,22 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	}
 	method := strings.ToUpper(op.HTTPMethod)
 	list := op.TypeRef.IsArray
+	member := op.TableOperation.Member
+	if member == "" {
+		if op.TableOperation.Of != "" {
+			r.errorf("", "%s: its @tableOperation names of %q without member; of applies only to a member-list PUT or DELETE", owner, op.TableOperation.Of)
+		}
+		if op.TableOperation.Max != 0 {
+			r.errorf("", "%s: its @tableOperation names max %d without member; max applies only to a member-list PUT", owner, op.TableOperation.Max)
+		}
+	}
 	kind := ""
 	switch method {
 	case "GET":
+		if member != "" {
+			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not GET", owner, member)
+			break
+		}
 		switch {
 		case !list && keyArg != nil:
 			kind = ir.TableOperationRead
@@ -328,6 +342,10 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			r.errorf("", "%s: a GET whose result is one view reads a row of %s, and its path holds no {%s}, the table's key; a GET that lists rows answers %s[]", owner, result.source.Name, key, result.view.Name)
 		}
 	case "POST":
+		if member != "" {
+			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not POST", owner, member)
+			break
+		}
 		switch {
 		case list:
 			r.errorf("", "%s: a POST creates a row of %s and answers its view, not a list", owner, result.source.Name)
@@ -341,6 +359,10 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			kind = ir.TableOperationCreate
 		}
 	case "PATCH":
+		if member != "" {
+			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not PATCH", owner, member)
+			break
+		}
 		switch {
 		case list:
 			r.errorf("", "%s: a PATCH updates a row of %s and answers its view, not a list", owner, result.source.Name)
@@ -349,7 +371,31 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		default:
 			kind = ir.TableOperationUpdate
 		}
+	case "PUT":
+		if member == "" {
+			r.errorf("", "%s: a PUT is refused on a @tableOperation: it would replace the row, or upsert it by a key the caller names, and neither is built (D106); update the row with a PATCH, or write the operation by hand", owner)
+			break
+		}
+		switch {
+		case list:
+			r.errorf("", "%s: a PUT with member %q adds to %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
+		case keyArg == nil:
+			r.errorf("", "%s: a PUT with member %q adds to %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
+		default:
+			kind = ir.TableOperationAdd
+		}
 	case "DELETE":
+		if member != "" {
+			switch {
+			case list:
+				r.errorf("", "%s: a DELETE with member %q removes from %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
+			case keyArg == nil:
+				r.errorf("", "%s: a DELETE with member %q removes from %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
+			default:
+				kind = ir.TableOperationRemove
+			}
+			break
+		}
 		switch {
 		case list:
 			r.errorf("", "%s: a DELETE deletes a row of %s and answers its view as it was, not a list", owner, result.source.Name)
@@ -358,10 +404,8 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		default:
 			kind = ir.TableOperationDelete
 		}
-	case "PUT":
-		r.errorf("", "%s: a PUT is refused on a @tableOperation: it would replace the row, or upsert it by a key the caller names, and neither is built (D106); update the row with a PATCH, or write the operation by hand", owner)
 	default:
-		r.errorf("", "%s: a @tableOperation is a GET, a POST, a PATCH or a DELETE, and this is a %s", owner, method)
+		r.errorf("", "%s: a @tableOperation is a GET, a POST, a PATCH, a PUT (with member) or a DELETE, and this is a %s", owner, method)
 	}
 	if kind == "" {
 		return
@@ -380,14 +424,33 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		return
 	}
 
-	// The path: the key, and the keys of the table's to-one relations.
+	isMemberOp := kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
+	var memberCol *sqlutil.ColumnModel
+	if isMemberOp {
+		if op.TableOperation.Of != "" && op.TableOperation.Of != ir.TableOperationOfCaller {
+			r.errorf("", "%s: its @tableOperation names of %q; of must be %q", owner, op.TableOperation.Of, ir.TableOperationOfCaller)
+		}
+		if op.TableOperation.Max < 0 {
+			r.errorf("", "%s: its @tableOperation names max %d; max must be a positive whole number", owner, op.TableOperation.Max)
+		} else if kind == ir.TableOperationRemove && op.TableOperation.Max > 0 {
+			r.errorf("", "%s: max applies only to an add (PUT) @tableOperation, not a remove (DELETE)", owner)
+		}
+		memberCol = checkMemberColumn(owner, result, member, r)
+	}
+
+	// The path: the key, optional {member} for add/remove (#814), and the keys of the table's to-one relations.
 	var parents []ir.TableOperationParent
 	parentOf := map[string]bool{}
+	var memberArg *ir.ArgumentDef
 	for _, arg := range path {
 		if arg == keyArg || (kind == ir.TableOperationMerge && arg.Name == ir.TableOperationInto) {
 			if column := result.column(key); column != nil && column.Def != nil && column.Def.TypeRef.Name != arg.TypeRef.Name {
 				r.errorf("", "%s: path parameter %s holds %s, and %s's key %s holds %s", owner, arg.Name, typeLabel(arg.TypeRef), result.source.Name, key, column.Def.TypeRef.Name)
 			}
+			continue
+		}
+		if isMemberOp && arg.Name == ir.TableOperationMemberParam {
+			memberArg = arg
 			continue
 		}
 		column := result.column(arg.Name)
@@ -401,6 +464,33 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 		parents = append(parents, ir.TableOperationParent{Param: arg.Name, Relation: column.Field})
 		parentOf[arg.Name] = true
+	}
+	if isMemberOp {
+		switch op.TableOperation.Of {
+		case ir.TableOperationOfCaller:
+			if inPath[ir.TableOperationMemberParam] || memberArg != nil {
+				r.errorf("", "%s: of %q operates on the caller's subject, so its path must not hold {%s}", owner, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
+			}
+			if !op.HasUserClause() {
+				r.errorf("", "%s: of %q operates on the caller's subject, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set", owner, ir.TableOperationOfCaller)
+			}
+		case "":
+			if memberArg == nil {
+				if inPath[ir.TableOperationMemberParam] {
+					r.errorf("", "%s: its path holds {%s}, and the operation takes no argument %s", owner, ir.TableOperationMemberParam, ir.TableOperationMemberParam)
+				} else {
+					r.errorf("", "%s: a %s on %s.%s without of: %q requires path parameter {%s}", owner, kind, result.source.Name, member, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
+				}
+			} else if memberCol != nil && memberCol.Def != nil {
+				if !memberArg.Required || memberArg.TypeRef.IsArray || memberArg.TypeRef.IsArrayOfArrays || memberArg.TypeRef.IsMap || memberArg.TypeRef.Name != memberCol.Def.TypeRef.Name {
+					got := typeLabel(memberArg.TypeRef)
+					if !memberArg.Required {
+						got = "Nullable<" + got + ">"
+					}
+					r.errorf("", "%s: path parameter %s holds %s, and %s.%s holds elements of %s", owner, memberArg.Name, got, result.source.Name, memberCol.Field, memberCol.Def.TypeRef.Name)
+				}
+			}
+		}
 	}
 	if kind == ir.TableOperationCreate && keyArg == nil && inPath[key] {
 		r.errorf("", "%s: its path holds {%s}, and the operation takes no argument %s", owner, key, key)
@@ -490,6 +580,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		Parents: parents, Input: inputName,
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
+		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,
 	}
 	if keyArg != nil {
 		filled.Key = key
@@ -500,6 +591,48 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	if len(r.Errors) == failed {
 		op.TableOperation = filled
 	}
+}
+
+// checkMemberColumn holds a member-list add/remove @tableOperation's member
+// target to a writeable native UUID-like ID-list column on the table (#814).
+func checkMemberColumn(owner string, result *tableView, member string, r *Result) *sqlutil.ColumnModel {
+	col := result.column(member)
+	if col == nil {
+		r.errorf("", "%s: member %q is no column of %s", owner, member, result.source.Name)
+		return nil
+	}
+	if col.Relation != "" {
+		r.errorf("", "%s: member %q names a relation of %s, not an ID-list column", owner, member, result.source.Name)
+		return nil
+	}
+	_, anchors := result.source.FieldBehavior(col.Field)
+	switch {
+	case col.Field == ir.EffectiveAudienceField:
+		r.errorf("", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.AudienceNamedField)
+		return nil
+	case col.Key:
+		r.errorf("", "%s: member %q is the key of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		return nil
+	case col.Audit != "":
+		r.errorf("", "%s: member %q is an audit field of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		return nil
+	case col.Internal || col.Name == sqlutil.VersionColumn:
+		r.errorf("", "%s: member %q is internal metadata of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		return nil
+	case col.Encrypted:
+		r.errorf("", "%s: member %q is encrypted and cannot be mutated as a member list", owner, member)
+		return nil
+	case col.Secret:
+		r.errorf("", "%s: member %q is @secret and cannot be mutated as a member list", owner, member)
+		return nil
+	case anchors || (col.Def != nil && col.Def.Owned()):
+		r.errorf("", "%s: member %q is owned by a behavior of %s and cannot be mutated directly", owner, member, result.source.Name)
+		return nil
+	case !col.IsIDList():
+		r.errorf("", "%s: member %q of %s is not a native UUID-like ID-list column (such as Identity.UUID[])", owner, member, result.source.Name)
+		return nil
+	}
+	return col
 }
 
 // relationKeys lists the keys of a table's to-one relations, for a
@@ -966,7 +1099,8 @@ func tableOperationUnsaid(t *ir.TableOperation) bool {
 
 func tableOperationsEqual(a, b *ir.TableOperation) bool {
 	return a.Kind == b.Kind && a.Database == b.Database && a.Type == b.Type && a.Projection == b.Projection &&
-		a.Key == b.Key && a.Input == b.Input && slices.Equal(a.Parents, b.Parents) && slices.Equal(a.Behaviors, b.Behaviors)
+		a.Key == b.Key && a.Input == b.Input && slices.Equal(a.Parents, b.Parents) && slices.Equal(a.Behaviors, b.Behaviors) &&
+		a.Member == b.Member && a.Of == b.Of && a.Max == b.Max
 }
 
 // describeTableOperation words a TableOperation for a message: a create of

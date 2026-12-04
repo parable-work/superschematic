@@ -1492,6 +1492,9 @@ func (r *TransferGroupRepository) createBatch(ctx context.Context, batch [][]bat
 
 // UpdateOne updates a single TransferGroup record by ID
 func (r *TransferGroupRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *TransferGroupUpdate) (*types.TransferGroup, error) {
+	if update == nil {
+		update = &TransferGroupUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

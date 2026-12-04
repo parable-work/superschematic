@@ -4,6 +4,7 @@
 //! binds, in the wire form, with what each one's column holds, which the
 //! dialect's client writes as its database reads it.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use serde_json::Value;
@@ -11,8 +12,8 @@ use serde_json::Value;
 use super::{
     audience_conditions, invalid, Bound, Column, CoreCreate, CoreDeadline, CoreDelete,
     CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition, Dialect,
-    Error, Fence, FieldCell, FieldKeys, FindOptions, Marks, OrderBy, PageOptions, Session, Table,
-    UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
+    Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions, Session,
+    Table, UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -259,6 +260,43 @@ pub(crate) struct CoreUpsertPlan {
     /// Whether the update sets a field: one that sets none leaves a row
     /// that holds the key as it is (D105).
     pub(crate) sets: bool,
+}
+
+/// A parsed, normalized concurrent-safe delta on one UUID-list column (#814).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedListOp {
+    /// Wire member name in `Values` (`column.name`).
+    pub(crate) name: String,
+    /// Schema field name (`column.field`), used in error messages and `CoreUpdate`.
+    pub(crate) field: String,
+    /// Deduplicated base62 wire UUIDs to add, preserving first-seen order.
+    pub(crate) add: Vec<String>,
+    /// Deduplicated base62 wire UUIDs to remove, disjoint from `add`.
+    pub(crate) remove: Vec<String>,
+    /// Optional ceiling on resulting length when adding new entries.
+    pub(crate) max: Option<usize>,
+}
+
+/// What a plain-table `update_one` runs (#814): either an `UPDATE ... RETURNING`
+/// statement (possibly carrying concurrent-safe list deltas that need 0-row
+/// disambiguation) or a read-only check when every field in the update is an
+/// empty list delta.
+pub(crate) enum UpdatePlan<'a> {
+    /// Only empty list deltas were supplied: read the live row and check any
+    /// version/fence expectations without running `UPDATE`.
+    ReadOnly {
+        read: Statement,
+        expected_fences: Vec<(&'a Fence, &'a Column, i64)>,
+    },
+    /// Execute `statement`; if it returns 0 rows and `list_ops` is non-empty,
+    /// disambiguate between missing row, fence conflict, `max` limit, and
+    /// idempotent no-op.
+    Execute {
+        statement: Statement,
+        list_ops: Vec<PlannedListOp>,
+        only_list_ops: bool,
+        expected_fences: Vec<(&'a Fence, &'a Column, i64)>,
+    },
 }
 
 /// A delete's statements.
@@ -1909,17 +1947,8 @@ impl<'a> Plan<'a> {
         Ok(statements)
     }
 
-    /// The assignments of `update`, each value appended to `args`, in
-    /// UpdateOne's order: the fields, the relations' keys. `compared`
-    /// takes, for an upsert only if changed, each column it sets and the
-    /// value it sets (D89).
-    fn set_clauses(
-        &self,
-        update: &Values,
-        args: &mut Vec<Bound>,
-        mut compared: Option<&mut (Vec<String>, Vec<String>)>,
-    ) -> Result<Vec<String>, Error> {
-        let c = &self.definition.clauses;
+    /// Validates that every member in `update` names a settable column.
+    fn check_update_members(&self, update: &Values) -> Result<(), Error> {
         let table = self.table;
         for member in update.keys() {
             let settable = table.column(member).is_some_and(|column| {
@@ -1934,6 +1963,22 @@ impl<'a> Plan<'a> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// The assignments of `update`, each value appended to `args`, in
+    /// UpdateOne's order: the fields, the relations' keys. `compared`
+    /// takes, for an upsert only if changed, each column it sets and the
+    /// value it sets (D89).
+    fn set_clauses(
+        &self,
+        update: &Values,
+        args: &mut Vec<Bound>,
+        mut compared: Option<&mut (Vec<String>, Vec<String>)>,
+    ) -> Result<Vec<String>, Error> {
+        let c = &self.definition.clauses;
+        let table = self.table;
+        self.check_update_members(update)?;
         let settable = |column: &&Column| !column.key && column.audit.is_none() && !column.internal;
         let ordered = table
             .columns
@@ -1977,6 +2022,89 @@ impl<'a> Plan<'a> {
             }
         }
         Ok(sets)
+    }
+
+    fn require_list_clause<'c>(&self, clause: &'c str, name: &str) -> Result<&'c str, Error> {
+        if clause.is_empty() {
+            return Err(Error::Definition(format!(
+                "{}: ORM definition has no {name} clause; regenerate database types",
+                self.table.name
+            )));
+        }
+        Ok(clause)
+    }
+
+    fn append_list_op_set(
+        &self,
+        column: &'a Column,
+        op: &PlannedListOp,
+        args: &mut Vec<Bound>,
+        sets: &mut Vec<String>,
+        changed_guards: &mut Vec<String>,
+        max_guards: &mut Vec<(&'a Column, Option<usize>, usize, usize)>,
+    ) -> Result<(), Error> {
+        let c = &self.definition.clauses;
+        let bind_ids = |ids: &[String]| Bound {
+            value: Value::Array(ids.iter().cloned().map(Value::String).collect()),
+            marks: Marks::of(column),
+        };
+        match (!op.add.is_empty(), !op.remove.is_empty()) {
+            (true, false) => {
+                args.push(bind_ids(&op.add));
+                let add_idx = args.len();
+                let set_clause = self.require_list_clause(&c.list_add_set, "listAddSet")?;
+                let changed_clause =
+                    self.require_list_clause(&c.list_add_changed, "listAddChanged")?;
+                sets.push(fill(
+                    set_clause,
+                    &[&column.column, &column.column, &add_idx, &column.column],
+                )?);
+                changed_guards.push(fill(changed_clause, &[&add_idx, &column.column])?);
+                if let Some(max) = op.max {
+                    max_guards.push((column, None, add_idx, max));
+                }
+            }
+            (false, true) => {
+                args.push(bind_ids(&op.remove));
+                let rem_idx = args.len();
+                let set_clause = self.require_list_clause(&c.list_remove_set, "listRemoveSet")?;
+                let changed_clause =
+                    self.require_list_clause(&c.list_remove_changed, "listRemoveChanged")?;
+                sets.push(fill(
+                    set_clause,
+                    &[&column.column, &column.column, &rem_idx],
+                )?);
+                changed_guards.push(fill(changed_clause, &[&column.column, &rem_idx])?);
+            }
+            (true, true) => {
+                args.push(bind_ids(&op.remove));
+                let rem_idx = args.len();
+                args.push(bind_ids(&op.add));
+                let add_idx = args.len();
+                let set_clause = self.require_list_clause(&c.list_patch_set, "listPatchSet")?;
+                let rem_changed =
+                    self.require_list_clause(&c.list_remove_changed, "listRemoveChanged")?;
+                let add_changed =
+                    self.require_list_clause(&c.list_add_changed, "listAddChanged")?;
+                sets.push(fill(
+                    set_clause,
+                    &[
+                        &column.column,
+                        &column.column,
+                        &rem_idx,
+                        &add_idx,
+                        &column.column,
+                    ],
+                )?);
+                changed_guards.push(fill(rem_changed, &[&column.column, &rem_idx])?);
+                changed_guards.push(fill(add_changed, &[&add_idx, &column.column])?);
+                if let Some(max) = op.max {
+                    max_guards.push((column, Some(rem_idx), add_idx, max));
+                }
+            }
+            (false, false) => {}
+        }
+        Ok(())
     }
 
     /// The stamps an update writes after its assignments: updatedAt, the
@@ -2129,12 +2257,80 @@ impl<'a> Plan<'a> {
         key: &Value,
         update: &Values,
         options: &WriteOptions,
-    ) -> Result<Statement, Error> {
+    ) -> Result<UpdatePlan<'a>, Error> {
         let key_bound = self.key(key)?;
         let expected_fences = self.resolve_expected_fences(options, update)?;
+        let version_bound = self.version(options)?;
+        self.check_update_members(update)?;
         let update = self.sealed_update(update.clone(), key, "update")?;
+        let c = &self.definition.clauses;
+        let table = self.table;
+        let settable = |column: &&Column| !column.key && column.audit.is_none() && !column.internal;
+        let ordered = table
+            .columns
+            .iter()
+            .filter(|column| column.relation.is_none())
+            .filter(settable)
+            .chain(
+                table
+                    .columns
+                    .iter()
+                    .filter(|column| column.relation.is_some()),
+            );
         let mut args = Vec::new();
-        let mut sets = self.set_clauses(&update, &mut args, None)?;
+        let mut sets = Vec::new();
+        let mut ordinary_count = 0usize;
+        let mut had_list_ops = false;
+        let mut active_list_ops = Vec::new();
+        let mut changed_guards = Vec::new();
+        let mut max_guards = Vec::new();
+        for column in ordered {
+            let Some(value) = update.get(&column.name) else {
+                continue;
+            };
+            if let Value::Object(map) = value {
+                if !column.json && !column.point {
+                    let op = parse_list_op(&table.name, column, map)?;
+                    had_list_ops = true;
+                    if !op.add.is_empty() || !op.remove.is_empty() {
+                        self.append_list_op_set(
+                            column,
+                            &op,
+                            &mut args,
+                            &mut sets,
+                            &mut changed_guards,
+                            &mut max_guards,
+                        )?;
+                        active_list_ops.push(op);
+                    }
+                    continue;
+                }
+            }
+            ordinary_count += 1;
+            if value.is_null() && !column.json_null() {
+                if column.required {
+                    return Err(invalid(format!(
+                        "update {}: {} cannot be null",
+                        table.name, column.name
+                    )));
+                }
+                sets.push(fill(&c.set_null, &[&column.column])?);
+                continue;
+            }
+            let mut bound = self.bind(value, column, "update")?;
+            if value.is_null() {
+                bound.marks.json = true;
+            }
+            args.push(bound);
+            sets.push(fill(&c.set, &[&column.column, &args.len()])?);
+        }
+        let only_list_ops = had_list_ops && ordinary_count == 0;
+        if only_list_ops && active_list_ops.is_empty() {
+            return Ok(UpdatePlan::ReadOnly {
+                read: self.get_one(key)?,
+                expected_fences,
+            });
+        }
         self.stamp(&mut sets, &update, &mut args)?;
         if sets.is_empty() {
             return Err(invalid(format!(
@@ -2152,21 +2348,70 @@ impl<'a> Plan<'a> {
         args.push(key_bound);
         let s = &self.table.statements;
         let mut sql = fill(&s.update, &[&sets.join(", "), &args.len()])?;
-        if let Some(version) = self.version(options)? {
+        if let Some(version) = version_bound {
             args.push(version);
             sql.push_str(&fill(&s.version_fence, &[&args.len()])?);
         }
-        for (fence, column, expected) in expected_fences {
-            args.push(self.bind(&Value::from(expected), column, "expected_fences")?);
+        for (fence, column, expected) in &expected_fences {
+            args.push(self.bind(&Value::from(*expected), column, "expected_fences")?);
             sql.push_str(&format!(
                 " AND {} = {}",
                 fence.column,
                 self.placeholder(args.len())?
             ));
         }
+        for (column, rem_idx, add_idx, max) in max_guards {
+            let max_i64 = i64::try_from(max).map_err(|_| {
+                invalid(format!(
+                    "update {}.{}: max is too large",
+                    table.name, column.name
+                ))
+            })?;
+            args.push(Bound {
+                value: Value::from(max_i64),
+                marks: Marks::TEXT,
+            });
+            let max_idx = args.len();
+            let guard = match rem_idx {
+                Some(rem_idx) => {
+                    let clause =
+                        self.require_list_clause(&c.list_patch_within_max, "listPatchWithinMax")?;
+                    fill(
+                        clause,
+                        &[
+                            &column.column,
+                            &column.column,
+                            &rem_idx,
+                            &add_idx,
+                            &column.column,
+                            &max_idx,
+                        ],
+                    )?
+                }
+                None => {
+                    let clause =
+                        self.require_list_clause(&c.list_add_within_max, "listAddWithinMax")?;
+                    fill(
+                        clause,
+                        &[&column.column, &add_idx, &column.column, &max_idx],
+                    )?
+                }
+            };
+            sql.push_str(&c.and);
+            sql.push_str(&guard);
+        }
+        if only_list_ops && !changed_guards.is_empty() {
+            sql.push_str(&c.and);
+            sql.push_str(&fill(&c.group, &[&changed_guards.join(&c.or)])?);
+        }
         sql.push_str(&s.live);
         sql.push_str(&s.returning);
-        Ok(Statement { sql, args })
+        Ok(UpdatePlan::Execute {
+            statement: Statement { sql, args },
+            list_ops: active_list_ops,
+            only_list_ops,
+            expected_fences,
+        })
     }
 
     /// Checks whether a live row holds `key`, to tell a `@fenced` CAS conflict
@@ -3435,6 +3680,8 @@ impl<'a> Plan<'a> {
         let sealed = self.sealed_update(update.clone(), key, "update")?;
         let owned = self.owned();
         let mut columns = Vec::new();
+        let mut list_ops = BTreeMap::new();
+        let mut list_op_unquoted: Vec<&str> = Vec::new();
         for column in &table.columns {
             if column.key
                 || column.audit.is_some()
@@ -3446,6 +3693,21 @@ impl<'a> Plan<'a> {
             let Some(value) = sealed.get(&column.name) else {
                 continue;
             };
+            if let Value::Object(map) = value {
+                if !column.json && !column.point {
+                    let op = parse_list_op(&table.name, column, map)?;
+                    list_ops.insert(
+                        column.field.clone(),
+                        ListOp {
+                            add: op.add,
+                            remove: op.remove,
+                            max: op.max,
+                        },
+                    );
+                    list_op_unquoted.push(column.unquoted());
+                    continue;
+                }
+            }
             if value.is_null() && !column.json_null() {
                 if column.required {
                     return Err(invalid(format!(
@@ -3461,8 +3723,11 @@ impl<'a> Plan<'a> {
                 Some(self.bind(value, column, "update")?),
             ));
         }
-        let fields = self.core_fields(&sealed);
-        if fields.is_empty() && columns.is_empty() {
+        let mut fields = self.core_fields(&sealed);
+        for unquoted in list_op_unquoted {
+            fields.remove(unquoted);
+        }
+        if fields.is_empty() && columns.is_empty() && list_ops.is_empty() {
             return Err(invalid(format!(
                 "update {}: no fields to update",
                 table.name
@@ -3496,6 +3761,7 @@ impl<'a> Plan<'a> {
             key: self.wire_key(key)?,
             fields,
             columns,
+            list_ops,
             now: self.now_columns(),
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
@@ -3766,11 +4032,114 @@ fn text_of_value(value: &Value) -> String {
     }
 }
 
+/// Parses and normalizes `{ "add"?: [...], "remove"?: [...], "max"?: N }` on
+/// a UUID-list column (#814): deduplicates `add` preserving order, computes
+/// disjoint `effective_remove = remove \ add`, and refuses non-ID-list columns
+/// or invalid shapes.
+fn parse_list_op(
+    table_name: &str,
+    column: &Column,
+    map: &Map<String, Value>,
+) -> Result<PlannedListOp, Error> {
+    if !column.is_id_list() {
+        return Err(invalid(format!(
+            "update {table_name}: {} is not a UUID list column and does not support list operations",
+            column.name
+        )));
+    }
+    for key in map.keys() {
+        if !matches!(key.as_str(), "add" | "remove" | "max") {
+            return Err(invalid(format!(
+                "update {table_name}.{}: unknown list operation key {key:?}",
+                column.name
+            )));
+        }
+    }
+    let has_add = map.contains_key("add");
+    let has_remove = map.contains_key("remove");
+    if !has_add && !has_remove {
+        return Err(invalid(format!(
+            "update {table_name}.{}: list operation must specify add or remove",
+            column.name
+        )));
+    }
+    let parse_ids = |key: &str| -> Result<Vec<String>, Error> {
+        let Some(value) = map.get(key) else {
+            return Ok(Vec::new());
+        };
+        let Some(items) = value.as_array() else {
+            return Err(invalid(format!(
+                "update {table_name}.{}: list operation {key} must be an array of UUIDs",
+                column.name
+            )));
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let Some(text) = item.as_str() else {
+                return Err(invalid(format!(
+                    "update {table_name}.{}: {key}[{i}] must be a UUID string",
+                    column.name
+                )));
+            };
+            let Some(uuid) = parse_uuid(text) else {
+                return Err(invalid(format!(
+                    "update {table_name}.{}: {key}[{i}] {text:?} is no UUID",
+                    column.name
+                )));
+            };
+            let wire = uuid_to_base62(uuid);
+            if !out.contains(&wire) {
+                out.push(wire);
+            }
+        }
+        Ok(out)
+    };
+    let add = parse_ids("add")?;
+    let remove: Vec<String> = parse_ids("remove")?
+        .into_iter()
+        .filter(|id| !add.contains(id))
+        .collect();
+    let max = match map.get("max") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let Some(n) = value.as_u64() else {
+                return Err(invalid(format!(
+                    "update {table_name}.{}: list operation max must be a non-negative integer",
+                    column.name
+                )));
+            };
+            let max = usize::try_from(n)
+                .ok()
+                .filter(|&m| i64::try_from(m).is_ok());
+            let Some(max) = max else {
+                return Err(invalid(format!(
+                    "update {table_name}.{}: list operation max {n} is out of range",
+                    column.name
+                )));
+            };
+            Some(max)
+        }
+    };
+    Ok(PlannedListOp {
+        name: column.name.clone(),
+        field: column.field.clone(),
+        add,
+        remove,
+        max,
+    })
+}
+
 /// Holds `value` to what `column` holds, as far as its JSON form says: a
 /// UUID that reads as one, a boolean that is one. The dialect's client
 /// refuses the rest as it writes the value.
 fn check(value: &Value, column: &Column) -> Result<(), String> {
-    if column.json || column.list || value.is_null() {
+    if column.json || value.is_null() {
+        return Ok(());
+    }
+    if column.list {
+        if !value.is_array() {
+            return Err(format!("{value} is no list"));
+        }
         return Ok(());
     }
     match value {
@@ -4348,5 +4717,151 @@ mod tests {
                 Err(Error::Invalid(_))
             ));
         }
+    }
+
+    #[test]
+    fn list_op_postgres_sql_and_core_update_list_ops() {
+        let def_json = serde_json::json!({
+            "dialect": "postgres",
+            "clauses": {
+                "eq": "%s = $%d", "ne": "%s IS DISTINCT FROM $%d", "gt": "%s > $%d",
+                "gte": "%s >= $%d", "lt": "%s < $%d", "lte": "%s <= $%d",
+                "ilike": "%s ILIKE $%d", "in": "%s IN (%s)", "noneOf": "(%s IN (%s)) IS NOT TRUE",
+                "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                "search": "%s ILIKE $%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                "set": "%s = $%d", "setNull": "%s = NULL", "pageKey": "page_key.%s",
+                "placeholder": "$%d", "default": "DEFAULT", "or": " OR ", "group": "(%s)",
+                "where": " WHERE ", "and": " AND ", "orderBy": " ORDER BY ", "orderTerm": "%s %s",
+                "limit": " LIMIT %d", "offset": " OFFSET %d", "changed": "(%s) IS DISTINCT FROM (%s)",
+                "never": "FALSE", "null": "NULL",
+                "listAddSet": "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+                "listAddChanged": "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+                "listAddWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+                "listRemoveSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+                "listRemoveChanged": "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+                "listPatchSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+                "listPatchWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d"
+            },
+            "defaultLimit": 100,
+            "tables": [{
+                "name": "Issue",
+                "table": "issue",
+                "key": "id",
+                "softDelete": true,
+                "behaviors": { "owned": [] },
+                "columns": [
+                    {"name": "id", "column": "id", "field": "id", "qualified": "issue.id", "key": true, "required": true},
+                    {"name": "title", "column": "title", "field": "title", "qualified": "issue.title", "required": true},
+                    {"name": "watchers", "column": "watchers", "field": "watchers", "qualified": "issue.watchers", "list": true, "uuid": true},
+                    {"name": "tags", "column": "tags", "field": "tags", "qualified": "issue.tags", "list": true},
+                    {"name": "_version", "column": "_version", "field": "_version", "qualified": "issue._version", "internal": true}
+                ],
+                "statements": {
+                    "columns": "id, title, watchers, tags, _version",
+                    "qualifiedColumns": "issue.id, issue.title, issue.watchers, issue.tags, issue._version",
+                    "getOne": "SELECT id, title, watchers, tags, _version FROM issue WHERE id = $1",
+                    "live": " AND deleted_at IS NULL",
+                    "update": "UPDATE issue SET %s, _version = _version + 1 WHERE id = $%d",
+                    "versionFence": " AND _version = $%d",
+                    "returning": " RETURNING id, title, watchers, tags, _version"
+                }
+            }]
+        });
+        let def = Definition::parse(&def_json.to_string()).unwrap();
+        let table = def.table("Issue").unwrap();
+        let session = Session::default();
+        let plan = Plan::new(&def, table, &session).unwrap();
+        let u1 = "11111111-1111-4111-8111-111111111111";
+        let u2 = "22222222-2222-4222-8222-222222222222";
+        let u1_b62 = uuid_to_base62(parse_uuid(u1).unwrap());
+        let u2_b62 = uuid_to_base62(parse_uuid(u2).unwrap());
+
+        // 1. Plain-table patch with max + expected_version: $1=remove, $2=add, $3=key, $4=version, $5=max.
+        let update = serde_json::json!({
+            "watchers": { "add": [u1, u1], "remove": [u1, u2], "max": 5 }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let opts = WriteOptions {
+            expected_version: Some(3),
+            ..WriteOptions::default()
+        };
+        let UpdatePlan::Execute {
+            statement,
+            list_ops,
+            only_list_ops,
+            ..
+        } = plan.update_one(&Value::from("i1"), &update, &opts).unwrap()
+        else {
+            panic!("expected Execute plan");
+        };
+        assert!(only_list_ops);
+        assert_eq!(list_ops.len(), 1);
+        assert_eq!(list_ops[0].add, vec![u1_b62.clone()]);
+        assert_eq!(list_ops[0].remove, vec![u2_b62.clone()]);
+        assert_eq!(list_ops[0].max, Some(5));
+        assert_eq!(statement.args.len(), 5);
+        assert_eq!(statement.args[0].value, serde_json::json!([u2_b62]));
+        assert_eq!(statement.args[1].value, serde_json::json!([u1_b62]));
+        assert_eq!(statement.args[2].value, Value::from("i1"));
+        assert_eq!(statement.args[3].value, Value::from(3));
+        assert_eq!(statement.args[4].value, Value::from(5));
+        assert!(statement.sql.contains("WHERE id = $3 AND _version = $4"));
+        assert!(statement.sql.contains("<= $5"));
+        assert!(statement
+            .sql
+            .contains("COALESCE(watchers, '{}'::uuid[]) && $1::uuid[] OR EXISTS"));
+        assert!(statement
+            .sql
+            .ends_with(" AND deleted_at IS NULL RETURNING id, title, watchers, tags, _version"));
+
+        // 2. Mixed ordinary + list op omits changed guard but keeps withinMax guard.
+        let mixed = serde_json::json!({
+            "title": "New",
+            "watchers": { "add": [u1], "max": 4 }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let UpdatePlan::Execute {
+            statement,
+            only_list_ops,
+            ..
+        } = plan
+            .update_one(&Value::from("i1"), &mixed, &WriteOptions::default())
+            .unwrap()
+        else {
+            panic!("expected Execute plan");
+        };
+        assert!(!only_list_ops);
+        assert!(statement.sql.contains("<= $4"));
+        assert!(!statement.sql.contains("EXISTS (SELECT 1 FROM unnest"));
+
+        // 3. Behavior-table core_update moves list ops out of columns & fields into core.list_ops.
+        let default_opts = WriteOptions::default();
+        let core = plan
+            .core_update(&Value::from("i1"), &update, &default_opts)
+            .unwrap();
+        assert!(core.fields.is_empty());
+        assert!(core.columns.is_empty());
+        assert_eq!(
+            core.list_ops.get("watchers"),
+            Some(&ListOp {
+                add: vec![u1_b62.clone()],
+                remove: vec![u2_b62.clone()],
+                max: Some(5),
+            })
+        );
+
+        // 4. Non-ID-list column rejected in core_update too.
+        let bad = serde_json::json!({ "tags": { "add": [u1] } })
+            .as_object()
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            plan.core_update(&Value::from("i1"), &bad, &WriteOptions::default()),
+            Err(Error::Invalid(_))
+        ));
     }
 }

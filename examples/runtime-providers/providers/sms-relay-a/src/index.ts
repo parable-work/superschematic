@@ -36,6 +36,7 @@ export function smsRelayA(options: SmsRelayAOptions = {}) {
   return defineProvider({
     name: 'sms-relay-a',
     implements: 'channel',
+    channelKind: 'sms',
     config: {
       URL: { description: "The relay's base URL." },
       TOKEN: { secret: true, description: "The relay's API token, which also signs its callbacks." },

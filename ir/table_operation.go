@@ -44,16 +44,37 @@ const (
 	// the row folded into the other by the repository's mergeInto, which
 	// answers the view of the row that stays.
 	TableOperationMerge = "merge"
+	// TableOperationAdd is a PUT with the key and Member naming an ID-list
+	// column (#814): adds the caller (when Of is TableOperationOfCaller) or
+	// the {member} path parameter to that column, bounded by EffectiveMax.
+	TableOperationAdd = "add"
+	// TableOperationRemove is a DELETE with the key and Member naming an
+	// ID-list column (#814): removes the caller (when Of is
+	// TableOperationOfCaller) or the {member} path parameter from that column.
+	TableOperationRemove = "remove"
 )
 
 // TableOperationKinds are the kinds of a table operation.
 var TableOperationKinds = []string{
-	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge,
+	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove,
 }
 
 // TableOperationInto is the path parameter of a merge that names the row
 // that stays (D147).
 const TableOperationInto = "into"
+
+// Member-list table operation constants (#814).
+const (
+	// TableOperationMemberParam is the path parameter naming the ID to add
+	// or remove when Of is empty.
+	TableOperationMemberParam = "member"
+	// TableOperationOfCaller says the add or remove operates on the
+	// authenticated caller's subject instead of a {member} path parameter.
+	TableOperationOfCaller = "caller"
+	// DefaultTableOperationMax is the default maximum list length enforced
+	// by an add operation when Max is zero.
+	DefaultTableOperationMax = 500
+)
 
 // TableOperationBehaviors is the body member the loader adds to a create
 // @tableOperation's body view when the table composes behaviors that take
@@ -123,6 +144,29 @@ type TableOperation struct {
 	// the repository's create under that use member. The loader fills
 	// them; none for any other kind or a table whose behaviors take none.
 	Behaviors []string `json:"behaviors,omitempty" yaml:"behaviors,omitempty"`
+
+	// Member is the ID-list column mutated by an add or remove operation
+	// (#814), by its field name on the table. Author-supplied; empty for
+	// all other kinds.
+	Member string `json:"member,omitempty" yaml:"member,omitempty"`
+
+	// Of names whose ID is added or removed when not supplied as a {member}
+	// path parameter (#814): TableOperationOfCaller ("caller") uses the
+	// authenticated caller's subject. Empty reads {member} from the path.
+	Of string `json:"of,omitempty" yaml:"of,omitempty"`
+
+	// Max caps the length of Member's list on an add operation (#814). Zero
+	// uses DefaultTableOperationMax; refused on remove.
+	Max int `json:"max,omitempty" yaml:"max,omitempty"`
+}
+
+// EffectiveMax returns the maximum list length enforced by an add operation:
+// Max when positive, otherwise DefaultTableOperationMax (#814).
+func (t *TableOperation) EffectiveMax() int {
+	if t != nil && t.Max > 0 {
+		return t.Max
+	}
+	return DefaultTableOperationMax
 }
 
 // TableOperationParent is one path parameter that holds a table
@@ -137,13 +181,13 @@ type TableOperationParent struct {
 }
 
 // Writes reports whether the operation changes the table: a create, an
-// update or a delete.
+// update, a delete, a merge, an add or a remove.
 func (t *TableOperation) Writes() bool {
 	if t == nil {
 		return false
 	}
 	switch t.Kind {
-	case TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge:
+	case TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove:
 		return true
 	}
 	return false

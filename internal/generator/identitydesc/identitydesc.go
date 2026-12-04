@@ -71,6 +71,7 @@ type ChannelIdentityColumns struct {
 	VerifiedAt    string `json:"verifiedAt"`
 	CreatedAt     string `json:"createdAt"`
 	RevokedAt     string `json:"revokedAt"`
+	LoginOwned    string `json:"loginOwned,omitempty"`
 }
 
 // User is the table with the User trait.
@@ -599,6 +600,7 @@ func describeChannelIdentity(schema *ir.Schema, key, login *ir.FieldDef) (*Chann
 			VerifiedAt:    c.column(c.field(ir.ChannelIdentityVerifiedAtField)),
 			CreatedAt:     c.column(c.field(ir.ChannelIdentityCreatedAtField)),
 			RevokedAt:     c.column(c.field(ir.ChannelIdentityRevokedAtField)),
+			LoginOwned:    c.column(c.optionalField(ir.ChannelIdentityLoginOwnedField)),
 		},
 	}
 	if c.err != nil {

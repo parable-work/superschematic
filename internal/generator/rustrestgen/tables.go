@@ -60,9 +60,9 @@ func (t *TableInfo) List() bool {
 	return t.Kind == ir.TableOperationList
 }
 
-// Article is the operation's kind with its article: a read, an update.
+// Article is the operation's kind with its article: a read, an update, an add.
 func (t *TableInfo) Article() string {
-	if t.Kind == ir.TableOperationUpdate {
+	if t.Kind == ir.TableOperationUpdate || t.Kind == ir.TableOperationAdd {
 		return "an " + t.Kind
 	}
 	return "a " + t.Kind
@@ -106,6 +106,9 @@ type tableOperation struct {
 	Transitions        map[string]tableStateMachineRule `json:"transitions,omitempty"`
 	By                 []string                         `json:"by,omitempty"`
 	OverridePermission string                           `json:"overridePermission,omitempty"`
+	Member             string                           `json:"member,omitempty"`
+	Of                 string                           `json:"of,omitempty"`
+	Max                int                              `json:"max,omitempty"`
 }
 
 // UnservedTable is a table operation the Rust server writes no handler for
@@ -157,7 +160,27 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	// makes each Workflow's own transition, through the behaviors' core. A
 	// member of the row rule may be a path through the table's relations
 	// (D156), which the runtime's handler follows.
-	data := tableOperation{Kind: op.Kind, Type: op.Type, Name: info.Name, Key: op.Key, Starts: op.Starts, Behaviors: len(op.Behaviors) > 0, By: op.By, OverridePermission: op.OverridePermission}
+	data := tableOperation{
+		Kind:               op.Kind,
+		Type:               op.Type,
+		Name:               info.Name,
+		Key:                op.Key,
+		Starts:             op.Starts,
+		Behaviors:          len(op.Behaviors) > 0,
+		By:                 op.By,
+		OverridePermission: op.OverridePermission,
+		Member:             op.Member,
+		Of:                 op.Of,
+	}
+	memberOp := op.Kind == ir.TableOperationAdd || op.Kind == ir.TableOperationRemove
+	if memberOp {
+		if op.Member == "" {
+			return refuse("whose %s names no member field", op.Kind)
+		}
+		if op.Kind == ir.TableOperationAdd {
+			data.Max = op.EffectiveMax()
+		}
+	}
 
 	pathArg := func(name string) *ParamInfo {
 		for i := range info.PathArgs {
@@ -183,8 +206,15 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		data.Parents = append(data.Parents, parent.Param)
 		table.Path = append(table.Path, *arg)
 	}
+	if memberOp && op.Of == "" {
+		arg := pathArg(ir.TableOperationMemberParam)
+		if arg == nil {
+			return refuse("whose route, %s %s, has no path parameter %q for %s", info.Method, info.Path, ir.TableOperationMemberParam, op.Kind)
+		}
+		table.Path = append(table.Path, *arg)
+	}
 	if len(info.PathArgs) != len(table.Path) {
-		return refuse("whose route, %s %s, has a path parameter that is neither its key nor a parent", info.Method, info.Path)
+		return refuse("whose route, %s %s, has a path parameter that is neither its key, a parent, nor a member", info.Method, info.Path)
 	}
 
 	view := schema.Types[endpoint.OutputType]

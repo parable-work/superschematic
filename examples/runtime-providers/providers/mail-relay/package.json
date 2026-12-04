@@ -10,6 +10,7 @@
     "provider": {
       "name": "mail-relay",
       "implements": "channel",
+      "channelKind": "email",
       "operations": ["send", "health", "inbound"],
       "config": {
         "URL": { "description": "The relay's base URL." },

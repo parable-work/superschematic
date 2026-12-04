@@ -30,14 +30,14 @@ func writeProvider(t *testing.T, dir, name, packageJSON string) string {
 func TestReadRuntimeProviderChecksTheManifest(t *testing.T) {
 	dir := t.TempDir()
 	good := writeProvider(t, dir, "relay", `{"name": "@example/relay", "superschematic": {"provider": {
-		"name": "relay", "implements": "channel", "operations": ["inbound", "send", "health"],
+		"name": "relay", "implements": "channel", "channelKind": "sms", "operations": ["inbound", "send", "health"],
 		"config": {"URL": {"description": "where"}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}}}`)
 	p, err := ReadRuntimeProvider(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ir.RuntimeProvider{Name: "relay", Implements: ir.RuntimeChannel, Package: "@example/relay", Operations: []string{"send", "health", "inbound"}, Config: []ir.ProviderConfigKey{{Key: "TOKEN", Secret: true}, {Key: "URL"}}, Role: []string{"messages.relay"}}
-	if p.Name != want.Name || p.Package != want.Package || strings.Join(p.Operations, ",") != "send,health,inbound" || len(p.Config) != 2 || p.Config[0] != want.Config[0] || p.Role[0] != "messages.relay" {
+	want := ir.RuntimeProvider{Name: "relay", Implements: ir.RuntimeChannel, ChannelKind: "sms", Package: "@example/relay", Operations: []string{"send", "health", "inbound"}, Config: []ir.ProviderConfigKey{{Key: "TOKEN", Secret: true}, {Key: "URL"}}, Role: []string{"messages.relay"}}
+	if p.Name != want.Name || p.ChannelKind != want.ChannelKind || p.Package != want.Package || strings.Join(p.Operations, ",") != "send,health,inbound" || len(p.Config) != 2 || p.Config[0] != want.Config[0] || p.Role[0] != "messages.relay" {
 		t.Fatalf("ReadRuntimeProvider = %+v, want %+v", p, want)
 	}
 
@@ -51,6 +51,10 @@ func TestReadRuntimeProviderChecksTheManifest(t *testing.T) {
 		"no interface":      {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "queue"}}}`, `implements "queue", which is no runtime interface`},
 		"a missing operation": {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "sandbox", "operations": ["start", "cancel", "status"]}}}`,
 			"a sandbox provider implements start, cancel, status, cost, and its operations leave out cost"},
+		"channelKind on sandbox":        {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "sandbox", "channelKind": "email"}}}`, "channelKind is only valid on a channel provider"},
+		"channelKind on file processor": {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "files", "channelKind": "email"}}}`, "channelKind is only valid on a channel provider"},
+		"channelKind inapp":             {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "channel", "channelKind": "inapp"}}}`, "inapp is the built-in inbox"},
+		"channelKind uppercase":         {`{"name": "@example/x", "superschematic": {"provider": {"name": "x", "implements": "channel", "channelKind": "Email"}}}`, `channelKind "Email" is lower-case`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ReadRuntimeProvider(writeProvider(t, t.TempDir(), "p", tc.packageJSON))
@@ -247,6 +251,7 @@ version = "0.0.0"
 [package.metadata.superschematic.provider]
 name = "relay"
 implements = "channel"
+channelKind = "sms"
 operations = ["send", "health", "inbound"]
 role = ["messages.relay"]
 
@@ -266,16 +271,23 @@ TOKEN = { secret = true }
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Name != "relay" || p.Crate != "relay-a" || p.Package != "" || strings.Join(p.Operations, ",") != "send,health,inbound" || len(p.Config) != 2 || p.Config[0] != (ir.ProviderConfigKey{Key: "TOKEN", Secret: true}) {
+	if p.Name != "relay" || p.ChannelKind != "sms" || p.Crate != "relay-a" || p.Package != "" || strings.Join(p.Operations, ",") != "send,health,inbound" || len(p.Config) != 2 || p.Config[0] != (ir.ProviderConfigKey{Key: "TOKEN", Secret: true}) {
 		t.Fatalf("ReadRuntimeProvider = %+v", p)
 	}
 	// The same provider in a package.json beside it: one provider, of
 	// both.
 	write(dir, "package.json", `{"name": "@example/relay", "superschematic": {"provider": {
-		"name": "relay", "implements": "channel", "operations": ["inbound", "send", "health"],
+		"name": "relay", "implements": "channel", "channelKind": "sms", "operations": ["inbound", "send", "health"],
 		"config": {"URL": {}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}}}`)
-	if p, err = ReadRuntimeProvider(dir); err != nil || p.Package != "@example/relay" || p.Crate != "relay-a" {
+	if p, err = ReadRuntimeProvider(dir); err != nil || p.Package != "@example/relay" || p.Crate != "relay-a" || p.ChannelKind != "sms" {
 		t.Fatalf("ReadRuntimeProvider of both = %+v, %v", p, err)
+	}
+	// A channelKind mismatch between package.json and Cargo.toml is refused.
+	write(dir, "package.json", `{"name": "@example/relay", "superschematic": {"provider": {
+		"name": "relay", "implements": "channel", "channelKind": "email", "operations": ["inbound", "send", "health"],
+		"config": {"URL": {}, "TOKEN": {"secret": true}}, "role": ["messages.relay"]}}}`)
+	if _, err := ReadRuntimeProvider(dir); err == nil || !strings.Contains(err.Error(), "declare different providers") {
+		t.Fatalf("channelKind mismatch between package.json and Cargo.toml: %v", err)
 	}
 	// A package.json of another provider is refused.
 	write(dir, "package.json", `{"name": "@example/relay", "superschematic": {"provider": {"name": "relay", "implements": "channel", "role": ["messages.send"]}}}`)
@@ -283,9 +295,11 @@ TOKEN = { secret = true }
 		t.Fatalf("two providers in one directory: %v", err)
 	}
 	for name, tc := range map[string]struct{ cargo, want string }{
-		"no provider":    {"[package]\nname = \"plain\"\n", "crate plain declares no provider"},
-		"an unknown key": {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"model\"\nkind = \"llm\"\n", "unknown key package.metadata.superschematic.provider.kind"},
-		"no interface":   {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"queue\"\n", `implements "queue", which is no runtime interface`},
+		"no provider":            {"[package]\nname = \"plain\"\n", "crate plain declares no provider"},
+		"an unknown key":         {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"model\"\nkind = \"llm\"\n", "unknown key package.metadata.superschematic.provider.kind"},
+		"no interface":           {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"queue\"\n", `implements "queue", which is no runtime interface`},
+		"channelKind on sandbox": {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"sandbox\"\nchannelKind = \"email\"\n", "channelKind is only valid on a channel provider"},
+		"channelKind inapp":      {"[package]\nname = \"x\"\n[package.metadata.superschematic.provider]\nname = \"x\"\nimplements = \"channel\"\nchannelKind = \"inapp\"\n", "inapp is the built-in inbox"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

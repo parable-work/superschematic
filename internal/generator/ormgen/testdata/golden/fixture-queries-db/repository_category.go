@@ -2023,6 +2023,9 @@ func (r *CategoryRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single Category record by ID
 func (r *CategoryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *CategoryUpdate) (*types.Category, error) {
+	if update == nil {
+		update = &CategoryUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

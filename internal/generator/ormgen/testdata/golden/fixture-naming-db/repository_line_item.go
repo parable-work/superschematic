@@ -2275,6 +2275,9 @@ func (r *LineItemRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single LineItem record by ID
 func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LineItemUpdate) (*types.LineItem, error) {
+	if update == nil {
+		update = &LineItemUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

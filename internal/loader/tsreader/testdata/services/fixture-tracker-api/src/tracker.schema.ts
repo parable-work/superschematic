@@ -114,6 +114,7 @@ export abstract class WatchedIssueView {
   id: Identity.UUID;
   teamId: Identity.UUID;
   title: string;
+  watchers: Nullable<Identity.UUID[]>;
 }
 
 // What a caller sets to start an issue it watches: the row rule makes the
@@ -387,6 +388,34 @@ export class Watching extends Authenticated {
   @paginated()
   @tableOperation({ by: ["issue.watchers"] })
   listWatchedComments(): CommentView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // Adds the caller to the issue's watchers (#814).
+  @rest(HttpMethod.PUT, "issues/{id}/watch")
+  @tableOperation({ member: "watchers", of: "caller" })
+  watchIssue(id: Identity.UUID): WatchedIssueView {
+    throw new Error("schema declaration only");
+  }
+
+  // Removes the caller from the issue's watchers (#814).
+  @rest(HttpMethod.DELETE, "issues/{id}/watch")
+  @tableOperation({ member: "watchers", of: "caller" })
+  unwatchIssue(id: Identity.UUID): WatchedIssueView {
+    throw new Error("schema declaration only");
+  }
+
+  // Adds a watcher to an issue the caller watches, or any issue with issues.write (#814).
+  @rest(HttpMethod.PUT, "issues/{id}/watchers/{member}")
+  @tableOperation({ member: "watchers", max: 5, by: ["watchers"], overridePermission: "issues.write" })
+  addIssueWatcher(id: Identity.UUID, member: Identity.UUID): WatchedIssueView {
+    throw new Error("schema declaration only");
+  }
+
+  // Removes a watcher from an issue the caller watches, or any issue with issues.write (#814).
+  @rest(HttpMethod.DELETE, "issues/{id}/watchers/{member}")
+  @tableOperation({ member: "watchers", by: ["watchers"], overridePermission: "issues.write" })
+  removeIssueWatcher(id: Identity.UUID, member: Identity.UUID): WatchedIssueView {
     throw new Error("schema declaration only");
   }
 }

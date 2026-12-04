@@ -1486,6 +1486,9 @@ func (r *BankAccountRepository) createBatch(ctx context.Context, batch [][]batch
 
 // UpdateOne updates a single BankAccount record by ID
 func (r *BankAccountRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *BankAccountUpdate) (*types.BankAccount, error) {
+	if update == nil {
+		update = &BankAccountUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

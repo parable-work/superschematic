@@ -153,6 +153,17 @@
         "key": "o1",
         "patch": {
           "title": "Chair"
+        },
+        "listOps": {
+          "watchers": {
+            "add": [
+              "u1"
+            ],
+            "remove": [
+              "u2"
+            ],
+            "max": 500
+          }
         }
       },
       {

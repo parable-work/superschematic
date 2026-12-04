@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use superschematic_http_runtime::identity::{
     api_key_hint, hash_token, login_address, new_api_key, parse_uuid, Client, Config, Dialect,
     EmailConfirmation, EmailVerifier, LoginIdentityTrust, NewApiKey, NewUser, NewUserGrants,
-    Service, SqlStore, SqlValue, Store, UserSessions, CODE_FORBIDDEN,
+    Service, SqlStore, SqlValue, Store, UserSessions, CODE_CONFLICT, CODE_FORBIDDEN,
+    CODE_NOT_FOUND,
 };
 use support::{at, databases, TestDb};
 use tower::ServiceExt;
@@ -40,6 +41,22 @@ fn descriptor() -> String {
                 "id": "id", "kind": "kind", "address": "address",
                 "principalKind": "principal_kind", "principal": "principal",
                 "trust": "trust", "verifiedAt": "verified_at",
+                "createdAt": "created_at", "revokedAt": "revoked_at",
+                "loginOwned": "login_owned"
+            }
+        });
+    })
+}
+
+/// Legacy descriptor omitting `loginOwned`.
+fn legacy_descriptor() -> String {
+    support::descriptor(|d| {
+        d["channelIdentity"] = json!({
+            "table": "channel_identity",
+            "columns": {
+                "id": "id", "kind": "kind", "address": "address",
+                "principalKind": "principal_kind", "principal": "principal",
+                "trust": "trust", "verifiedAt": "verified_at",
                 "createdAt": "created_at", "revokedAt": "revoked_at"
             }
         });
@@ -51,21 +68,86 @@ fn descriptor() -> String {
 async fn add_identity_table(db: &TestDb) {
     let ddl = match db.client.dialect() {
         Dialect::Sqlite => {
-            r#"CREATE TABLE "channel_identity" ("id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY, "kind" TEXT NOT NULL, "address" TEXT NOT NULL, "principal_kind" TEXT DEFAULT 'user' NOT NULL, "principal_table" TEXT, "principal" TEXT NOT NULL, "trust" TEXT DEFAULT 'unverified' NOT NULL, "verified_at" TEXT, "code_hash" TEXT, "code_purpose" TEXT, "code_expires_at" TEXT, "code_attempts" INTEGER DEFAULT 0 NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "revoked_at" TEXT, "opted_out_at" TEXT)"#
+            r#"CREATE TABLE "channel_identity" ("id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY, "kind" TEXT NOT NULL, "address" TEXT NOT NULL, "principal_kind" TEXT DEFAULT 'user' NOT NULL, "principal_table" TEXT, "principal" TEXT NOT NULL, "trust" TEXT DEFAULT 'unverified' NOT NULL, "verified_at" TEXT, "code_hash" TEXT, "code_purpose" TEXT, "code_expires_at" TEXT, "code_attempts" INTEGER DEFAULT 0 NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "revoked_at" TEXT, "opted_out_at" TEXT, "login_owned" INTEGER DEFAULT 0 NOT NULL)"#
         }
         Dialect::Postgres => {
-            "CREATE TABLE channel_identity (id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY, kind TEXT NOT NULL, address TEXT NOT NULL, principal_kind TEXT DEFAULT 'user' NOT NULL, principal_table TEXT, principal UUID NOT NULL, trust TEXT DEFAULT 'unverified' NOT NULL, verified_at TIMESTAMPTZ, code_hash TEXT, code_purpose TEXT, code_expires_at TIMESTAMPTZ, code_attempts BIGINT DEFAULT 0 NOT NULL, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL, revoked_at TIMESTAMPTZ, opted_out_at TIMESTAMPTZ)"
+            "CREATE TABLE channel_identity (id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY, kind TEXT NOT NULL, address TEXT NOT NULL, principal_kind TEXT DEFAULT 'user' NOT NULL, principal_table TEXT, principal UUID NOT NULL, trust TEXT DEFAULT 'unverified' NOT NULL, verified_at TIMESTAMPTZ, code_hash TEXT, code_purpose TEXT, code_expires_at TIMESTAMPTZ, code_attempts BIGINT DEFAULT 0 NOT NULL, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL, revoked_at TIMESTAMPTZ, opted_out_at TIMESTAMPTZ, login_owned BOOLEAN DEFAULT false NOT NULL)"
         }
     };
     db.client.execute(ddl, &[]).await.unwrap();
+}
+
+/// All rows (live and revoked) of the channel identity table:
+/// (address, trust, verified, revoked, login_owned).
+async fn all_identities(db: &TestDb) -> Vec<(String, String, bool, bool, bool)> {
+    let query = match db.client.dialect() {
+        Dialect::Sqlite => {
+            "SELECT address, trust, verified_at IS NOT NULL, revoked_at IS NOT NULL, login_owned FROM channel_identity ORDER BY address, created_at"
+        }
+        Dialect::Postgres => {
+            "SELECT address, trust, (verified_at IS NOT NULL)::text, (revoked_at IS NOT NULL)::text, login_owned::text FROM channel_identity ORDER BY address, created_at"
+        }
+    };
+    let text = |v: &SqlValue| match v {
+        SqlValue::Text(s) => s.clone(),
+        SqlValue::Int(n) => n.to_string(),
+        SqlValue::Bool(b) => b.to_string(),
+        other => format!("{other:?}"),
+    };
+    db.client
+        .query(query, &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let verified = matches!(text(&row[2]).as_str(), "1" | "true");
+            let revoked = matches!(text(&row[3]).as_str(), "1" | "true");
+            let login_owned = matches!(text(&row[4]).as_str(), "1" | "true");
+            (text(&row[0]), text(&row[1]), verified, revoked, login_owned)
+        })
+        .collect()
+}
+
+/// Inserts an app-added (`login_owned = false`) verified email identity row for `user_id`.
+async fn add_app_email(db: &TestDb, user_id: &str, address: &str) {
+    let principal = parse_uuid(user_id).unwrap().hyphenated().to_string();
+    let (sql, args) = match db.client.dialect() {
+        Dialect::Sqlite => (
+            "INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES (?, ?, ?, ?, ?, ?)",
+            vec![
+                SqlValue::Text("email".to_owned()),
+                SqlValue::Text(address.to_owned()),
+                SqlValue::Text("user".to_owned()),
+                SqlValue::Text(principal),
+                SqlValue::Text("verified".to_owned()),
+                SqlValue::Text("2026-10-08T12:00:00.000Z".to_owned()),
+            ],
+        ),
+        Dialect::Postgres => (
+            "INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, verified_at) VALUES ($1, $2, $3, $4::uuid, $5, $6)",
+            vec![
+                SqlValue::Text("email".to_owned()),
+                SqlValue::Text(address.to_owned()),
+                SqlValue::Text("user".to_owned()),
+                SqlValue::Text(principal),
+                SqlValue::Text("verified".to_owned()),
+                SqlValue::Time(at(Duration::ZERO)),
+            ],
+        ),
+    };
+    db.client.execute(sql, &args).await.unwrap();
 }
 
 /// The rows of the channel identity table: address, principal (as the
 /// user id's wire form compares), trust, and whether verifiedAt is set.
 async fn identities(db: &TestDb) -> Vec<(String, String, String, bool)> {
     let query = match db.client.dialect() {
-        Dialect::Sqlite => "SELECT address, principal, trust, verified_at IS NOT NULL FROM channel_identity WHERE revoked_at IS NULL ORDER BY address",
-        Dialect::Postgres => "SELECT address, principal::text, trust, (verified_at IS NOT NULL)::text FROM channel_identity WHERE revoked_at IS NULL ORDER BY address",
+        Dialect::Sqlite => {
+            "SELECT address, principal, trust, verified_at IS NOT NULL FROM channel_identity WHERE revoked_at IS NULL ORDER BY address"
+        }
+        Dialect::Postgres => {
+            "SELECT address, principal::text, trust, (verified_at IS NOT NULL)::text FROM channel_identity WHERE revoked_at IS NULL ORDER BY address"
+        }
     };
     let text = |v: &SqlValue| match v {
         SqlValue::Text(s) => s.clone(),
@@ -479,6 +561,345 @@ async fn a_login_with_no_address_has_no_identity() {
             .await
             .unwrap()
             .is_none());
+        h.db.close().await;
+    }
+}
+
+/// `change_login` updates login, revokes old login-owned identity, inserts a
+/// new unverified (or entered under trusted) login-owned row, and leaves
+/// separate app-added (`login_owned = false`) rows untouched (#815).
+#[tokio::test]
+async fn change_login_rotates_login_owned_identity_and_preserves_app_added() {
+    for db in databases().await {
+        let h = harness(db, Some(EmailConfirmation::Code)).await;
+        let (ada_id, ada_token) = h.register("ada@example.com").await;
+        let (status, _) = h.send("/auth/email/code", None, Some(&ada_token)).await;
+        assert_eq!(status, StatusCode::OK, "{}", h.db.name);
+        let (status, _) = h
+            .send(
+                "/auth/email/confirm",
+                Some(json!({"code": CODE})),
+                Some(&ada_token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", h.db.name);
+
+        add_app_email(&h.db, &ada_id, "alt@example.com").await;
+
+        let updated = h
+            .service
+            .change_login(&ada_id, "  Ada2@Example.COM  ")
+            .await
+            .unwrap();
+        assert_eq!(updated.login, "ada2@example.com", "{}", h.db.name);
+        assert_eq!(
+            h.store.get_user(&ada_id).await.unwrap().login,
+            "ada2@example.com",
+            "{}",
+            h.db.name
+        );
+        assert_eq!(
+            all_identities(&h.db).await,
+            vec![
+                (
+                    "ada2@example.com".to_owned(),
+                    "unverified".to_owned(),
+                    false,
+                    false,
+                    true,
+                ),
+                (
+                    "ada@example.com".to_owned(),
+                    "verified".to_owned(),
+                    false,
+                    true,
+                    true,
+                ),
+                (
+                    "alt@example.com".to_owned(),
+                    "verified".to_owned(),
+                    true,
+                    false,
+                    false,
+                ),
+            ],
+            "{}",
+            h.db.name
+        );
+
+        // Under "trusted", change_login inserts an entered row with verified_at set.
+        let trusted_service = Service::new(
+            h.store.clone(),
+            Config::parse(TEST_CONFIG.as_bytes()).unwrap(),
+        )
+        .unwrap()
+        .with_clock(Arc::new(|| at(Duration::from_secs(60))))
+        .with_email_confirmation(EmailConfirmation::Trusted);
+        let updated_trusted = trusted_service
+            .change_login(&ada_id, "ada3@example.com")
+            .await
+            .unwrap();
+        assert_eq!(updated_trusted.login, "ada3@example.com", "{}", h.db.name);
+        assert_eq!(
+            all_identities(&h.db).await,
+            vec![
+                (
+                    "ada2@example.com".to_owned(),
+                    "unverified".to_owned(),
+                    false,
+                    true,
+                    true,
+                ),
+                (
+                    "ada3@example.com".to_owned(),
+                    "entered".to_owned(),
+                    true,
+                    false,
+                    true,
+                ),
+                (
+                    "ada@example.com".to_owned(),
+                    "verified".to_owned(),
+                    false,
+                    true,
+                    true,
+                ),
+                (
+                    "alt@example.com".to_owned(),
+                    "verified".to_owned(),
+                    true,
+                    false,
+                    false,
+                ),
+            ],
+            "{}",
+            h.db.name
+        );
+        h.db.close().await;
+    }
+}
+
+/// Direct DB edit of `users.email` followed by `login()` revokes the stale
+/// `login_owned = true` row, inserts the new `unverified` row, and leaves
+/// app-added (`login_owned = false`) rows untouched (#815).
+#[tokio::test]
+async fn direct_db_edit_followed_by_login_revokes_stale_login_owned_row() {
+    for db in databases().await {
+        let h = harness(db, Some(EmailConfirmation::Code)).await;
+        let (ada_id, ada_token) = h.register("ada@example.com").await;
+        let _ = h.send("/auth/email/code", None, Some(&ada_token)).await;
+        let (status, _) = h
+            .send(
+                "/auth/email/confirm",
+                Some(json!({"code": CODE})),
+                Some(&ada_token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", h.db.name);
+
+        add_app_email(&h.db, &ada_id, "alt@example.com").await;
+
+        let sql =
+            r#"UPDATE "user" SET email = 'direct@example.com' WHERE email = 'ada@example.com'"#;
+        h.db.client.execute(sql, &[]).await.unwrap();
+
+        let (status, body) = h
+            .send(
+                "/auth/login",
+                Some(json!({"login": "direct@example.com", "password": PASSWORD})),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}: {body}", h.db.name);
+
+        assert_eq!(
+            all_identities(&h.db).await,
+            vec![
+                (
+                    "ada@example.com".to_owned(),
+                    "verified".to_owned(),
+                    false,
+                    true,
+                    true,
+                ),
+                (
+                    "alt@example.com".to_owned(),
+                    "verified".to_owned(),
+                    true,
+                    false,
+                    false,
+                ),
+                (
+                    "direct@example.com".to_owned(),
+                    "unverified".to_owned(),
+                    false,
+                    false,
+                    true,
+                ),
+            ],
+            "{}",
+            h.db.name
+        );
+        h.db.close().await;
+    }
+}
+
+/// `change_login` to the same login is a no-op, conflict fails with 409 and
+/// rolls back, unknown user fails with 404, invalid login fails with 400,
+/// and a legacy descriptor without `loginOwned` works gracefully (#815).
+#[tokio::test]
+async fn change_login_noop_conflict_not_found_and_legacy_descriptor() {
+    for db in databases().await {
+        let h = harness(db, Some(EmailConfirmation::Code)).await;
+        let (ada_id, ada_token) = h.register("ada@example.com").await;
+        let _ = h.send("/auth/email/code", None, Some(&ada_token)).await;
+        let (status, _) = h
+            .send(
+                "/auth/email/confirm",
+                Some(json!({"code": CODE})),
+                Some(&ada_token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", h.db.name);
+        let (_, _) = h.register("bob@example.com").await;
+
+        // Same login (case/whitespace variant): idempotent no-op, verified trust intact.
+        let same = h
+            .service
+            .change_login(&ada_id, "  ADA@example.com  ")
+            .await
+            .unwrap();
+        assert_eq!(same.login, "ada@example.com", "{}", h.db.name);
+        let ada_rows: Vec<_> = all_identities(&h.db)
+            .await
+            .into_iter()
+            .filter(|(addr, ..)| addr == "ada@example.com")
+            .collect();
+        assert_eq!(
+            ada_rows,
+            vec![(
+                "ada@example.com".to_owned(),
+                "verified".to_owned(),
+                false,
+                false,
+                true,
+            )],
+            "{}",
+            h.db.name
+        );
+
+        // Conflict with another user's email: 409 conflict and full rollback.
+        let err = h
+            .service
+            .change_login(&ada_id, "BOB@example.com")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (StatusCode::CONFLICT, CODE_CONFLICT),
+            "{}",
+            h.db.name
+        );
+        assert_eq!(
+            h.store.get_user(&ada_id).await.unwrap().login,
+            "ada@example.com",
+            "{}",
+            h.db.name
+        );
+        let ada_rows: Vec<_> = all_identities(&h.db)
+            .await
+            .into_iter()
+            .filter(|(addr, ..)| addr == "ada@example.com")
+            .collect();
+        assert_eq!(
+            ada_rows,
+            vec![(
+                "ada@example.com".to_owned(),
+                "verified".to_owned(),
+                false,
+                false,
+                true,
+            )],
+            "{}",
+            h.db.name
+        );
+
+        // Unknown user: 404 not_found.
+        let err = h
+            .service
+            .change_login("1aB2cD3eF4gH5iJ6kL7mN8", "nobody@example.com")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (StatusCode::NOT_FOUND, CODE_NOT_FOUND),
+            "{}",
+            h.db.name
+        );
+
+        // Empty or invalid login: 400 bad_request.
+        for bad in ["", "not-an-email"] {
+            let err = h.service.change_login(&ada_id, bad).await.unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "{}: {bad}", h.db.name);
+        }
+
+        // Legacy descriptor omitting loginOwned works gracefully.
+        let legacy_store = Arc::new(h.db.store(&legacy_descriptor()));
+        let legacy_service = Service::new(
+            legacy_store.clone(),
+            Config::parse(TEST_CONFIG.as_bytes()).unwrap(),
+        )
+        .unwrap()
+        .with_clock(Arc::new(|| at(Duration::ZERO)));
+        let leg = legacy_store
+            .create_user(NewUser {
+                login: "leg@example.com".to_owned(),
+                name: String::new(),
+                password_hash: "h".to_owned(),
+                at: at(Duration::ZERO),
+            })
+            .await
+            .unwrap();
+        add_app_email(&h.db, &leg.id, "leg-alt@example.com").await;
+        let updated = legacy_service
+            .change_login(&leg.id, "leg2@example.com")
+            .await
+            .unwrap();
+        assert_eq!(updated.login, "leg2@example.com", "{}", h.db.name);
+        let mut leg_rows: Vec<_> = all_identities(&h.db)
+            .await
+            .into_iter()
+            .filter(|(addr, ..)| addr.starts_with("leg"))
+            .collect();
+        leg_rows.sort();
+        assert_eq!(
+            leg_rows,
+            vec![
+                (
+                    "leg-alt@example.com".to_owned(),
+                    "verified".to_owned(),
+                    true,
+                    false,
+                    false,
+                ),
+                (
+                    "leg2@example.com".to_owned(),
+                    "unverified".to_owned(),
+                    false,
+                    false,
+                    false,
+                ),
+                (
+                    "leg@example.com".to_owned(),
+                    "unverified".to_owned(),
+                    false,
+                    true,
+                    false,
+                ),
+            ],
+            "{}",
+            h.db.name
+        );
         h.db.close().await;
     }
 }

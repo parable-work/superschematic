@@ -207,6 +207,10 @@ const (
 	// when the identity was added and when it stopped resolving.
 	ChannelIdentityCreatedAtField = "createdAt"
 	ChannelIdentityRevokedAtField = "revokedAt"
+	// ChannelIdentityLoginOwnedField marks a row that tracks the user's
+	// login email (#815); changing the login revokes it without affecting
+	// addresses added separately.
+	ChannelIdentityLoginOwnedField = "loginOwned"
 )
 
 // The kinds of address a channel identity holds.

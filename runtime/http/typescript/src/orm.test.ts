@@ -4,11 +4,14 @@ import { sqliteOrm } from './orm-sqlite';
 import { openSqlite } from './sqlite';
 import {
   fenceBumps,
+  isIdListUpdate,
+  ListLimitError,
   NotFoundError,
   READ_METHODS,
   VersionConflictError,
   type Clauses,
   type FenceDefinition,
+  type IdListUpdate,
   type OrmDefinition,
   type OrmPool,
   type OrmQueryable,
@@ -18,6 +21,9 @@ import {
   type WriteOptions,
 } from './orm';
 import type { RowField } from './pgcodec';
+import { RulesRefusal, withRulesCore, type RulesLayout } from './rules';
+import { bumpVersion, rulesCore } from './rules.testing';
+import { uuidFromDb, uuidToDb } from './uuid';
 
 // The statements an ORM's transaction runs around its function (D89),
 // over a pool that records each statement and answers with rows of its
@@ -576,5 +582,764 @@ describe('createMany parameter batching on Postgres (#663)', () => {
     expect(sent.map(s => s.text.split(' ')[0])).toEqual(['BEGIN', 'INSERT', 'INSERT', 'COMMIT']);
     expect(sent[1]!.argCount).toBe(5957 * 11);
     expect(sent[2]!.argCount).toBe(43 * 11);
+  });
+});
+
+// Exact Postgres and SQLite clauses emitted by sqlutil (including #814 list delta clauses).
+const FULL_PG_CLAUSES: Clauses = {
+  eq: '%s = $%d',
+  ne: '%s IS DISTINCT FROM $%d',
+  gt: '%s > $%d',
+  gte: '%s >= $%d',
+  lt: '%s < $%d',
+  lte: '%s <= $%d',
+  ilike: '%s ILIKE $%d',
+  in: '%s IN (%s)',
+  noneOf: '(%s IN (%s)) IS NOT TRUE',
+  listContains: '%s @> $%d',
+  listOverlaps: '%s && $%d',
+  listEq: '%s = $%d',
+  isNull: '%s IS NULL',
+  isNotNull: '%s IS NOT NULL',
+  search: "%s ILIKE $%d ESCAPE '\\'",
+  exists: 'EXISTS (%s)',
+  notExists: 'NOT EXISTS (%s)',
+  set: '%s = $%d',
+  setNull: '%s = NULL',
+  pageKey: 'page_key.%s',
+  placeholder: '$%d',
+  default: 'DEFAULT',
+  where: ' WHERE ',
+  and: ' AND ',
+  orderBy: ' ORDER BY ',
+  orderTerm: '%s %s',
+  limit: ' LIMIT %d',
+  offset: ' OFFSET %d',
+  setExcluded: '%s = EXCLUDED.%s',
+  excluded: 'EXCLUDED.%s',
+  changed: '(%s) IS DISTINCT FROM (%s)',
+  never: 'FALSE',
+  null: 'NULL',
+  notIn: '%s NOT IN (%s)',
+  or: ' OR ',
+  group: '(%s)',
+  listAddSet: `%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`,
+  listAddChanged: `EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`,
+  listAddWithinMax: `(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`,
+  listRemoveSet: `%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`,
+  listRemoveChanged: `COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`,
+  listPatchSet: `%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`,
+  listPatchWithinMax: `(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`,
+};
+
+const FULL_SQLITE_CLAUSES: Clauses = {
+  eq: '%s = ?%d',
+  ne: '%s IS NOT ?%d',
+  gt: '%s > ?%d',
+  gte: '%s >= ?%d',
+  lt: '%s < ?%d',
+  lte: '%s <= ?%d',
+  ilike: "%s LIKE ?%d ESCAPE '\\'",
+  in: '%s IN (%s)',
+  noneOf: '(%s IN (%s)) IS NOT 1',
+  listContains: `EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`,
+  listOverlaps: `EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`,
+  listEq: `EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`,
+  isNull: '%s IS NULL',
+  isNotNull: '%s IS NOT NULL',
+  search: "%s LIKE ?%d ESCAPE '\\'",
+  exists: 'EXISTS (%s)',
+  notExists: 'NOT EXISTS (%s)',
+  set: '%s = ?%d',
+  setNull: '%s = NULL',
+  pageKey: 'page_key.%s',
+  placeholder: '?%d',
+  default: '',
+  where: ' WHERE ',
+  and: ' AND ',
+  orderBy: ' ORDER BY ',
+  orderTerm: '%s %s',
+  limit: ' LIMIT %d',
+  offset: ' OFFSET %d',
+  setExcluded: '%s = EXCLUDED.%s',
+  excluded: 'EXCLUDED.%s',
+  changed: '(%s) IS NOT (%s)',
+  never: 'FALSE',
+  null: 'NULL',
+  notIn: '%s NOT IN (%s)',
+  or: ' OR ',
+  group: '(%s)',
+  listAddSet: `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`,
+  listAddChanged: `EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))`,
+  listAddWithinMax: `(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`,
+  listRemoveSet: `%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')`,
+  listRemoveChanged: `EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))`,
+  listPatchSet: `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`,
+  listPatchWithinMax: `(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`,
+};
+
+describe('ID-list delta updates on SQLite (plain table, #814)', () => {
+  const U1 = '00000000-0000-4000-8000-000000000001';
+  const U2 = '00000000-0000-4000-8000-000000000002';
+  const U3 = '00000000-0000-4000-8000-000000000003';
+  const U4 = '00000000-0000-4000-8000-000000000004';
+  const U5 = '00000000-0000-4000-8000-000000000005';
+  const U6 = '00000000-0000-4000-8000-000000000006';
+  const ROW_ID = '00000000-0000-4000-8000-0000000000aa';
+  const MISSING_ID = '00000000-0000-4000-8000-0000000000ff';
+
+  const WIRE_1 = uuidFromDb(U1);
+  const WIRE_2 = uuidFromDb(U2);
+  const WIRE_3 = uuidFromDb(U3);
+  const WIRE_4 = uuidFromDb(U4);
+  const WIRE_5 = uuidFromDb(U5);
+  const WIRE_6 = uuidFromDb(U6);
+
+  const issueCols = '"id", "title", "watchers", "reviewers", "tags", "meta", "plan_version", "updated_at", "deleted_at", "_version"';
+
+  const issueSqliteDef: OrmDefinition = {
+    dialect: 'sqlite',
+    clauses: FULL_SQLITE_CLAUSES,
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      issue: {
+        name: 'Issue',
+        table: 'issue',
+        key: 'id',
+        softDelete: true,
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'issue.id', key: true, required: true, uuid: true, filter: ['eq'] },
+          { name: 'title', column: 'title', field: 'title', qualified: 'issue.title', required: true },
+          { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'issue.watchers', list: true, uuid: true },
+          { name: 'reviewers', column: 'reviewers', field: 'reviewers', qualified: 'issue.reviewers', list: true, uuid: true },
+          { name: 'tags', column: 'tags', field: 'tags', qualified: 'issue.tags', list: true },
+          { name: 'meta', column: 'meta', field: 'meta', qualified: 'issue.meta', jsonText: true },
+          { name: 'planVersion', column: 'plan_version', field: 'planVersion', qualified: 'issue.plan_version', required: true, int64: true, default: 0 },
+          { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'issue.updated_at', timestamp: true, audit: 'updatedAt' },
+          { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'issue.deleted_at', timestamp: true, audit: 'deletedAt' },
+          { name: '_version', column: '_version', field: '_version', qualified: 'issue._version', int64: true, auto: true, required: true, internal: true },
+        ],
+        statements: {
+          columns: issueCols,
+          qualifiedColumns: issueCols,
+          getOne: `SELECT ${issueCols} FROM issue WHERE id = ?1`,
+          findOne: `SELECT %s FROM issue%s%s LIMIT 1`,
+          live: ' AND deleted_at IS NULL',
+          liveWhere: ' WHERE deleted_at IS NULL',
+          liveCondition: 'issue.deleted_at IS NULL',
+          insert: `INSERT INTO issue (%s) VALUES (%s) RETURNING %s`,
+          update: `UPDATE issue SET %s WHERE id = ?%d`,
+          updateMany: `UPDATE issue SET %s%s`,
+          updatedAt: `updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')`,
+          returning: ` RETURNING ${issueCols}`,
+          upsert: `INSERT INTO issue (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${issueCols}`,
+          softDelete: `UPDATE issue SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL`,
+        } as unknown as TableStatements,
+        fences: [
+          {
+            field: 'planVersion',
+            column: 'plan_version',
+            covers: ['title', 'watchers'],
+            bump: 'plan_version = issue.plan_version + 1',
+            constraint: 'issue_plan_version_fence',
+          },
+        ],
+        uniqueKeys: {
+          id: { conflict: '(id)', keep: 'id = issue.id', rows: `SELECT ${issueCols} FROM issue WHERE (id) IN (%s)` },
+        },
+      },
+    },
+  };
+
+  interface IssueRow {
+    id: string;
+    title: string;
+    watchers: string[] | null;
+    reviewers: string[] | null;
+    tags: string[] | null;
+    meta: unknown;
+    planVersion: number;
+    updatedAt: Date | null;
+    deletedAt: Date | null;
+    _version: number;
+  }
+
+  interface IssueRepo {
+    createOne(input: Record<string, unknown>): Promise<IssueRow>;
+    getOne(id: string): Promise<IssueRow>;
+    updateOne(id: string, update: Record<string, unknown>, options?: WriteOptions): Promise<IssueRow>;
+    updateMany(filter: Record<string, unknown> | null, update: Record<string, unknown>): Promise<number>;
+    upsertOne(input: Record<string, unknown>, on: readonly ['id'], update: Record<string, unknown>): Promise<IssueRow>;
+    deleteOne(id: string): Promise<void>;
+  }
+
+  async function openIssueDb() {
+    const db = openSqlite(':memory:');
+    await db.exec(
+      'CREATE TABLE issue (id TEXT PRIMARY KEY, title TEXT NOT NULL, watchers TEXT, reviewers TEXT, tags TEXT, meta TEXT, plan_version INTEGER NOT NULL DEFAULT 0, updated_at TEXT, deleted_at TEXT, _version INTEGER NOT NULL DEFAULT 1)'
+    );
+    for (const ddl of bumpVersion('issue', 'sqlite')) await db.exec(ddl);
+    const orm = sqliteOrm<{ issue: IssueRepo }>(db, issueSqliteDef, { user: U1 });
+    return { db, orm };
+  }
+
+  test('isIdListUpdate detects only plain objects carrying add/remove/max', () => {
+    expect(isIdListUpdate({ add: [U1] })).toBe(true);
+    expect(isIdListUpdate({ remove: [U1] })).toBe(true);
+    expect(isIdListUpdate({ max: 5 })).toBe(true);
+    expect(isIdListUpdate({})).toBe(false);
+    expect(isIdListUpdate([U1])).toBe(false);
+    expect(isIdListUpdate(null)).toBe(false);
+    expect(isIdListUpdate('abc')).toBe(false);
+    expect(isIdListUpdate(new Date())).toBe(false);
+  });
+
+  test('add, remove, patch (add wins overlap), order preservation, deduplication, and idempotent no-ops preserving _version and updatedAt', async () => {
+    const { db, orm } = await openIssueDb();
+    try {
+      const created = await orm.issue.createOne({ id: ROW_ID, title: 'Fix crash' });
+      expect(created.watchers).toBeNull();
+      expect(created._version).toBe(1);
+      expect(created.updatedAt).toBeNull();
+
+      // Add on NULL list with duplicate (mixed hyphenated & base62) deduplicates preserving order.
+      const added1 = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U1, WIRE_1, U2] } satisfies IdListUpdate });
+      expect(added1.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(added1.planVersion).toBe(1);
+      expect(added1.updatedAt).toBeInstanceOf(Date);
+      // SQLite AFTER UPDATE trigger bumps _version after RETURNING; re-read confirms bump to 2.
+      expect((await orm.issue.getOne(ROW_ID))._version).toBe(2);
+
+      // Pin updated_at to an earlier timestamp so we can detect any spurious UPDATE.
+      await db.exec(`UPDATE issue SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = '${ROW_ID}'`);
+      const beforeNoop = await orm.issue.getOne(ROW_ID);
+      const vBefore = beforeNoop._version;
+      const tBefore = beforeNoop.updatedAt!.toISOString();
+
+      // Idempotent add (already present, both hyphenated and base62) updates 0 rows: _version, updatedAt, planVersion untouched!
+      const noopAdd = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U1, WIRE_2] } });
+      expect(noopAdd.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(noopAdd._version).toBe(vBefore);
+      expect(noopAdd.planVersion).toBe(beforeNoop.planVersion);
+      expect(noopAdd.updatedAt!.toISOString()).toBe(tBefore);
+
+      // Idempotent remove (absent element) updates 0 rows.
+      const noopRemove = await orm.issue.updateOne(ROW_ID, { watchers: { remove: [U3] } });
+      expect(noopRemove.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(noopRemove._version).toBe(vBefore);
+      expect(noopRemove.updatedAt!.toISOString()).toBe(tBefore);
+
+      // Empty add/remove does not execute UPDATE at all.
+      const noopEmpty = await orm.issue.updateOne(ROW_ID, { watchers: { add: [], remove: [] } });
+      expect(noopEmpty.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(noopEmpty._version).toBe(vBefore);
+      expect(noopEmpty.updatedAt!.toISOString()).toBe(tBefore);
+
+      // Combined patch: remove U1 & U2, add U2 & U3 -> add wins overlap (U2 stays in place, U1 removed, U3 appended).
+      const patched = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U2, U3], remove: [U1, WIRE_2] } });
+      expect(patched.watchers).toEqual([WIRE_2, WIRE_3]);
+      expect((await orm.issue.getOne(ROW_ID))._version).toBe(vBefore + 1);
+
+      // Remove remaining elements leaves empty array [].
+      const cleared = await orm.issue.updateOne(ROW_ID, { watchers: { remove: [U2, U3] } });
+      expect(cleared.watchers).toEqual([]);
+
+      // Remove on NULL list is an idempotent no-op.
+      const vCleared = (await orm.issue.getOne(ROW_ID))._version;
+      const noopRev = await orm.issue.updateOne(ROW_ID, { reviewers: { remove: [U1] } });
+      expect(noopRev.reviewers).toBeNull();
+      expect(noopRev._version).toBe(vCleared);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('max ceiling throws ListLimitError, allows idempotent add at/over max, allows remove+add staying within max, and handles multiple columns atomically', async () => {
+    const { db, orm } = await openIssueDb();
+    try {
+      await orm.issue.createOne({ id: ROW_ID, title: 'Cap test', watchers: [U1, U2] });
+
+      // Adding a 3rd entry past max=2 throws ListLimitError with exact field, max, message.
+      let caught: unknown;
+      try {
+        await orm.issue.updateOne(ROW_ID, { watchers: { add: [U3], max: 2 } });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ListLimitError);
+      expect((caught as ListLimitError).field).toBe('watchers');
+      expect((caught as ListLimitError).max).toBe(2);
+      expect((caught as ListLimitError).message).toBe('watchers holds at most 2 entries');
+
+      // Row stayed intact.
+      const afterFail = await orm.issue.getOne(ROW_ID);
+      expect(afterFail.watchers).toEqual([WIRE_1, WIRE_2]);
+
+      // Idempotent add of existing element at max=2 succeeds without bumping _version!
+      const vAtCap = afterFail._version;
+      const idemAtCap = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 2 } });
+      expect(idemAtCap.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(idemAtCap._version).toBe(vAtCap);
+
+      // Already oversized list (3 elements vs max=2): idempotent add and remove both succeed; combined ordinary field + idempotent add succeeds!
+      await orm.issue.updateOne(ROW_ID, { watchers: [U1, U2, U3] });
+      const oversized = await orm.issue.getOne(ROW_ID);
+      expect((await orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 2 } }))._version).toBe(oversized._version);
+      const renamedWithIdemAdd = await orm.issue.updateOne(ROW_ID, { title: 'Renamed', watchers: { add: [U1], max: 2 } });
+      expect(renamedWithIdemAdd.title).toBe('Renamed');
+      expect(renamedWithIdemAdd.watchers).toEqual([WIRE_1, WIRE_2, WIRE_3]);
+
+      // Remove 2 + add 1 brings 3 -> 2 <= max(2): succeeds!
+      const replaced = await orm.issue.updateOne(ROW_ID, { watchers: { remove: [U1, U2], add: [U4], max: 2 } });
+      expect(replaced.watchers).toEqual([WIRE_3, WIRE_4]);
+
+      // Multi-column update: reviewers succeeds only if watchers also passes max.
+      await expect(
+        orm.issue.updateOne(ROW_ID, {
+          reviewers: { add: [U5] },
+          watchers: { add: [U6], max: 2 },
+        })
+      ).rejects.toBeInstanceOf(ListLimitError);
+      expect((await orm.issue.getOne(ROW_ID)).reviewers).toBeNull();
+
+      // Multi-column update where one is no-op and one is active succeeds.
+      const multiOk = await orm.issue.updateOne(ROW_ID, {
+        watchers: { add: [U3], max: 2 },
+        reviewers: { add: [U5], max: 2 },
+      });
+      expect(multiOk.watchers).toEqual([WIRE_3, WIRE_4]);
+      expect(multiOk.reviewers).toEqual([WIRE_5]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('enforces NotFoundError on missing/soft-deleted rows and VersionConflictError on stale expectedFences', async () => {
+    const { db, orm } = await openIssueDb();
+    try {
+      // Missing row -> NotFoundError for active and empty list ops.
+      await expect(orm.issue.updateOne(MISSING_ID, { watchers: { add: [U1] } })).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.issue.updateOne(MISSING_ID, { watchers: { add: [], remove: [] } })).rejects.toBeInstanceOf(NotFoundError);
+
+      const created = await orm.issue.createOne({ id: ROW_ID, title: 'Fenced', watchers: [U1] });
+      expect(created.planVersion).toBe(0);
+
+      // Matching expectedFences succeeds and advances planVersion.
+      const updated = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U2], max: 2 } }, { expectedFences: { planVersion: 0 } });
+      expect(updated.planVersion).toBe(1);
+      expect(updated.watchers).toEqual([WIRE_1, WIRE_2]);
+
+      // Matching expectedFences on idempotent no-op returns unchanged row without bumping fence.
+      const noopFenced = await orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 2 } }, { expectedFences: { planVersion: 1 } });
+      expect(noopFenced.planVersion).toBe(1);
+
+      // Stale expectedFences throws VersionConflictError even on no-op, empty, and over-max updates!
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U1] } }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(VersionConflictError);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [], remove: [] } }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(VersionConflictError);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U3], max: 2 } }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(VersionConflictError);
+
+      // Soft-deleted row -> NotFoundError.
+      await orm.issue.deleteOne(ROW_ID);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U3] } })).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [], remove: [] } })).rejects.toBeInstanceOf(NotFoundError);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('concurrent add calls lose no updates and strictly enforce max', async () => {
+    const { db, orm } = await openIssueDb();
+    try {
+      await orm.issue.createOne({ id: ROW_ID, title: 'Concurrent' });
+      const candidates = [U1, U2, U3, U4, U5, U6];
+      const settled = await Promise.allSettled(
+        candidates.map(id => orm.issue.updateOne(ROW_ID, { watchers: { add: [id], max: 5 } }))
+      );
+      const fulfilled = settled.filter(r => r.status === 'fulfilled');
+      const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(5);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]!.reason).toBeInstanceOf(ListLimitError);
+
+      const finalRow = await orm.issue.getOne(ROW_ID);
+      expect(finalRow.watchers).toHaveLength(5);
+      expect(new Set(finalRow.watchers).size).toBe(5);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('refuses invalid delta usage on non-ID lists, bad options, and other write methods, while keeping JSON columns accepting { add } objects', async () => {
+    const { db, orm } = await openIssueDb();
+    try {
+      await orm.issue.createOne({ id: ROW_ID, title: 'Refusals' });
+
+      // Non-ID-list columns refuse delta objects.
+      await expect(orm.issue.updateOne(ROW_ID, { title: { add: [U1] } })).rejects.toThrow(/UUID\[\] ID-list columns/);
+      await expect(orm.issue.updateOne(ROW_ID, { tags: { add: [U1] } })).rejects.toThrow(/UUID\[\] ID-list columns/);
+
+      // Invalid max / unknown keys / invalid UUIDs.
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 0 } })).rejects.toThrow(/positive integer/);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: -3 } })).rejects.toThrow(/positive integer/);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 1.5 } })).rejects.toThrow(/positive integer/);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], bogus: true } })).rejects.toThrow(/unknown list update option/);
+      await expect(orm.issue.updateOne(ROW_ID, { watchers: { add: ['not-a-uuid'] } })).rejects.toThrow();
+
+      // Other write methods refuse IdListUpdate.
+      await expect(orm.issue.createOne({ id: MISSING_ID, title: 'Bad', watchers: { add: [U1] } })).rejects.toThrow(/only supported in updateOne/);
+      await expect(orm.issue.updateMany({ id: { eq: ROW_ID } }, { watchers: { add: [U1] } })).rejects.toThrow(/only supported in updateOne/);
+      await expect(orm.issue.upsertOne({ id: ROW_ID, title: 'Bad' }, ['id'], { watchers: { add: [U1] } })).rejects.toThrow(/only supported in updateOne/);
+
+      // Generic.JSON / jsonText column still accepts a plain object containing { add: [...] }!
+      const jsonOk = await orm.issue.updateOne(ROW_ID, { meta: { add: ['arbitrary'] } });
+      expect(jsonOk.meta).toEqual({ add: ['arbitrary'] });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('enforces @audience on both active and empty list-op updates', async () => {
+    const audienceDef: OrmDefinition = {
+      ...issueSqliteDef,
+      tables: {
+        issue: {
+          ...issueSqliteDef.tables.issue!,
+          columns: [
+            ...issueSqliteDef.tables.issue!.columns,
+            { name: 'effectiveAudience', column: 'effective_audience', field: 'effectiveAudience', qualified: 'issue.effective_audience', list: true, uuid: true },
+            { name: 'effectiveAgents', column: 'effective_agents', field: 'effectiveAgents', qualified: 'issue.effective_agents', list: true, uuid: true },
+          ],
+          statements: {
+            ...issueSqliteDef.tables.issue!.statements,
+            columns: `${issueCols}, "effective_audience", "effective_agents"`,
+            qualifiedColumns: `${issueCols}, "effective_audience", "effective_agents"`,
+            getOne: `SELECT ${issueCols}, "effective_audience", "effective_agents" FROM issue WHERE id = ?1`,
+            returning: ` RETURNING ${issueCols}, "effective_audience", "effective_agents"`,
+          } as unknown as TableStatements,
+          audience: {
+            effective: 'issue.effective_audience',
+            agents: 'issue.effective_agents',
+            contains: 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))',
+            placeholder: '?%d',
+          },
+        },
+      },
+    };
+    const db = openSqlite(':memory:');
+    try {
+      await db.exec(
+        'CREATE TABLE issue (id TEXT PRIMARY KEY, title TEXT NOT NULL, watchers TEXT, reviewers TEXT, tags TEXT, meta TEXT, plan_version INTEGER NOT NULL DEFAULT 0, updated_at TEXT, deleted_at TEXT, _version INTEGER NOT NULL DEFAULT 1, effective_audience TEXT, effective_agents TEXT)'
+      );
+      const asOwner = sqliteOrm<{ issue: IssueRepo }>(db, audienceDef, { user: U1 });
+      const asOther = sqliteOrm<{ issue: IssueRepo }>(db, audienceDef, { user: U2 });
+      await asOwner.issue.createOne({ id: ROW_ID, title: 'Private', effectiveAudience: [U1], effectiveAgents: [] });
+
+      // Other user cannot reach the row via active or empty list op.
+      await expect(asOther.issue.updateOne(ROW_ID, { watchers: { add: [U2] } })).rejects.toBeInstanceOf(NotFoundError);
+      await expect(asOther.issue.updateOne(ROW_ID, { watchers: { add: [], remove: [] } })).rejects.toBeInstanceOf(NotFoundError);
+
+      // Owner can reach and update.
+      const ok = await asOwner.issue.updateOne(ROW_ID, { watchers: { add: [U2] } });
+      expect(ok.watchers).toEqual([WIRE_2]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('ID-list delta updates SQL generation on Postgres (#814)', () => {
+  const U1 = '00000000-0000-4000-8000-000000000001';
+  const U2 = '00000000-0000-4000-8000-000000000002';
+  const U3 = '00000000-0000-4000-8000-000000000003';
+  const ROW_ID = '00000000-0000-4000-8000-0000000000bb';
+
+  const pgDef: OrmDefinition = {
+    clauses: FULL_PG_CLAUSES,
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      issue: {
+        name: 'Issue',
+        table: 'issue',
+        key: 'id',
+        softDelete: true,
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'issue.id', key: true, required: true, uuid: true, filter: ['eq'] },
+          { name: 'title', column: 'title', field: 'title', qualified: 'issue.title', required: true },
+          { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'issue.watchers', list: true, uuid: true },
+          { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'issue.updated_at', timestamp: true, audit: 'updatedAt' },
+          { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'issue.deleted_at', timestamp: true, audit: 'deletedAt' },
+        ],
+        statements: {
+          columns: 'id, title, watchers, updated_at, deleted_at',
+          qualifiedColumns: 'issue.id, issue.title, issue.watchers, issue.updated_at, issue.deleted_at',
+          getOne: 'SELECT id, title, watchers, updated_at, deleted_at FROM issue WHERE id = $1',
+          live: ' AND deleted_at IS NULL',
+          update: 'UPDATE issue SET %s WHERE id = $%d',
+          updatedAt: 'updated_at = statement_timestamp()',
+          returning: ' RETURNING id, title, watchers, updated_at, deleted_at',
+        } as unknown as TableStatements,
+        uniqueKeys: {},
+      },
+    },
+  };
+
+  function makePgPool(handler: (text: string, values: readonly unknown[]) => Record<string, unknown>[]) {
+    const queries: { text: string; values: unknown[] }[] = [];
+    const queryable: OrmQueryable = {
+      async query(config) {
+        const values = [...(config.values ?? [])];
+        queries.push({ text: config.text, values });
+        const rows = handler(config.text, values);
+        return { rows, rowCount: rows.length };
+      },
+    };
+    const pool: OrmPool = {
+      ...queryable,
+      async connect() {
+        return { ...queryable, release: () => undefined };
+      },
+    };
+    const orm = ormOf<{ issue: { updateOne(id: string, update: Record<string, unknown>): Promise<Record<string, unknown>> } }>(pool, pgDef);
+    return { orm, queries };
+  }
+
+  test('emits Postgres listAddSet, listAddWithinMax, listAddChanged, listRemoveSet, listPatchSet and disjoint remove/add params', async () => {
+    const { orm, queries } = makePgPool(() => [{ id: ROW_ID, title: 'T', watchers: [U1, U2], updated_at: null, deleted_at: null }]);
+
+    // 1. Add-only with max -> emits listAddSet, withinMax guard, AND changed guard.
+    await orm.issue.updateOne(ROW_ID, { watchers: { add: [uuidFromDb(U1), U2, U1], max: 5 } });
+    expect(queries[0]!.text).toContain(`watchers = COALESCE(watchers, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($1::uuid[])`);
+    expect(queries[0]!.text).toContain(`WHERE id = $2 AND deleted_at IS NULL`);
+    expect(queries[0]!.text).toContain(`<= $3))`);
+    expect(queries[0]!.text).toContain(`AND (EXISTS (SELECT 1 FROM unnest($1::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(watchers, '{}'::uuid[])))))`);
+    expect(queries[0]!.values).toEqual([[U1, U2], ROW_ID, 5]);
+
+    // 2. Patch with overlap (U2 in both add and remove -> U2 removed from effectiveRemove).
+    queries.length = 0;
+    await orm.issue.updateOne(ROW_ID, { watchers: { add: [U2, U3], remove: [U1, U2], max: 4 } });
+    expect(queries[0]!.text).toContain(`unnest(COALESCE(watchers, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($1::uuid[]))`);
+    expect(queries[0]!.text).toContain(`unnest($2::uuid[]) WITH ORDINALITY AS _u(_e, _o)`);
+    expect(queries[0]!.text).toContain(`WHERE id = $3 AND deleted_at IS NULL`);
+    expect(queries[0]!.text).toContain(`<= $4))`);
+    expect(queries[0]!.text).toContain(`OR COALESCE(watchers, '{}'::uuid[]) && $1::uuid[])`);
+    expect(queries[0]!.values).toEqual([[U1], [U2, U3], ROW_ID, 4]);
+
+    // 3. Ordinary column + remove-only -> no changed guard, binds title + remove list + key.
+    queries.length = 0;
+    await orm.issue.updateOne(ROW_ID, { title: 'New', watchers: { remove: [U1] } });
+    expect(queries[0]!.text).toContain(`SET title = $1, watchers = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(watchers, '{}'::uuid[]))`);
+    expect(queries[0]!.text).not.toContain(`&& $2::uuid[]`);
+    expect(queries[0]!.values).toEqual(['New', [U1], ROW_ID]);
+  });
+
+  test('0-row Postgres UPDATE runs follow-up SELECT to distinguish ListLimitError, idempotent no-op, and NotFoundError', async () => {
+    // At max -> ListLimitError.
+    const full = makePgPool(text => (text.startsWith('SELECT') ? [{ id: ROW_ID, title: 'T', watchers: [U1, U2], updated_at: null, deleted_at: null }] : []));
+    await expect(full.orm.issue.updateOne(ROW_ID, { watchers: { add: [U3], max: 2 } })).rejects.toBeInstanceOf(ListLimitError);
+    expect(full.queries).toHaveLength(2);
+    expect(full.queries[1]!.text).toBe('SELECT id, title, watchers, updated_at, deleted_at FROM issue WHERE id = $1 AND deleted_at IS NULL');
+
+    // Already present -> returns decoded row unchanged.
+    const idem = makePgPool(text => (text.startsWith('SELECT') ? [{ id: ROW_ID, title: 'T', watchers: [U1, U2], updated_at: null, deleted_at: null }] : []));
+    const unchanged = await idem.orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 2 } });
+    expect(unchanged.watchers).toEqual([uuidFromDb(U1), uuidFromDb(U2)]);
+
+    // Missing -> NotFoundError.
+    const gone = makePgPool(() => []);
+    await expect(gone.orm.issue.updateOne(ROW_ID, { watchers: { add: [U1], max: 2 } })).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe.skipIf(rulesCore === undefined)('ID-list delta updates on behavior-composed table on SQLite (#814)', () => {
+  const U1 = '00000000-0000-4000-8000-000000000001';
+  const U2 = '00000000-0000-4000-8000-000000000002';
+  const U3 = '00000000-0000-4000-8000-000000000003';
+  const U4 = '00000000-0000-4000-8000-000000000004';
+  const U5 = '00000000-0000-4000-8000-000000000005';
+  const U6 = '00000000-0000-4000-8000-000000000006';
+  const MISSING_ID = '00000000-0000-4000-8000-0000000000ee';
+
+  const WIRE_1 = uuidFromDb(U1);
+  const WIRE_2 = uuidFromDb(U2);
+  const WIRE_3 = uuidFromDb(U3);
+  const WIRE_4 = uuidFromDb(U4);
+
+  const cols = '"id", "title", "watchers", "status", "status_entered_at", "updated_at", "_version"';
+
+  const flow = {
+    initial: 'open',
+    states: ['open', 'closed'],
+    transitions: [{ from: 'open', to: 'closed' }],
+  };
+
+  const rules: RulesLayout = {
+    types: {
+      TrackedIssue: {
+        type: 'TrackedIssue',
+        table: 'tracked_issue',
+        key: { field: 'id', column: 'id', type: 'Identity.UUID' },
+        version: '_version',
+        own: [
+          { field: 'title', column: 'title', type: 'string' },
+          { field: 'watchers', column: 'watchers', type: 'Identity.UUID', list: true },
+        ],
+        uses: [
+          {
+            id: 'status',
+            behavior: 'Workflow',
+            anchor: 'status',
+            fields: [
+              { name: 'status', field: 'status', column: 'status', type: 'string', value: true },
+              { name: 'enteredAt', field: 'statusEnteredAt', column: 'status_entered_at', type: 'Temporal.DateTime', convert: 'epochMillis' },
+            ],
+            operations: [{ name: 'transition', writes: true }],
+          },
+        ],
+        spec: { name: 'TrackedIssue', uses: [{ behavior: 'Workflow', config: flow, anchor: { field: 'status' } }] },
+      },
+    },
+  };
+
+  const def: OrmDefinition = {
+    dialect: 'sqlite',
+    clauses: FULL_SQLITE_CLAUSES,
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    rules,
+    tables: {
+      trackedIssue: {
+        name: 'TrackedIssue',
+        table: 'tracked_issue',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'tracked_issue.id', uuid: true, key: true, auto: true, required: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'tracked_issue.title', required: true },
+          { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'tracked_issue.watchers', list: true, uuid: true },
+          { name: 'status', column: 'status', field: 'status', qualified: 'tracked_issue.status', required: true },
+          { name: 'statusEnteredAt', column: 'status_entered_at', field: 'statusEnteredAt', qualified: 'tracked_issue.status_entered_at', timestamp: true },
+          { name: 'updatedAt', column: 'updated_at', field: 'updatedAt', qualified: 'tracked_issue.updated_at', timestamp: true, audit: 'updatedAt' },
+          { name: '_version', column: '_version', field: '_version', qualified: 'tracked_issue._version', int64: true, auto: true, required: true, internal: true },
+        ],
+        statements: {
+          columns: cols,
+          qualifiedColumns: cols,
+          getOne: `SELECT ${cols} FROM tracked_issue WHERE id = ?1`,
+          live: '',
+          insert: `INSERT INTO tracked_issue (%s) VALUES (%s) RETURNING %s`,
+          update: `UPDATE tracked_issue SET %s WHERE id = ?%d`,
+          updatedAt: `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+          returning: ` RETURNING ${cols}`,
+        } as unknown as TableStatements,
+        uniqueKeys: {},
+      },
+    },
+  };
+
+  interface TrackedIssueRow {
+    id: string;
+    title: string;
+    watchers: string[] | null;
+    status: string;
+    updatedAt: Date | null;
+    _version: number;
+  }
+
+  interface TrackedIssueRepo {
+    createOne(input: { title: string; watchers?: readonly string[] }): Promise<TrackedIssueRow>;
+    getOne(id: string): Promise<TrackedIssueRow>;
+    updateOne(id: string, update: { title?: string; watchers?: readonly string[] | IdListUpdate }): Promise<TrackedIssueRow>;
+  }
+
+  async function openTrackedDb() {
+    const db = openSqlite(':memory:');
+    await db.exec(
+      'CREATE TABLE tracked_issue (id TEXT PRIMARY KEY, title TEXT NOT NULL, watchers TEXT, status TEXT, status_entered_at TEXT, updated_at TEXT, _version INTEGER NOT NULL DEFAULT 1)'
+    );
+    for (const ddl of bumpVersion('tracked_issue', 'sqlite')) await db.exec(ddl);
+    const orm = sqliteOrm<{ trackedIssue: TrackedIssueRepo }>(
+      db,
+      def,
+      withRulesCore({ user: U1 }, () => rulesCore!)
+    );
+    return { db, orm };
+  }
+
+  test('add, remove, patch, mixed ordinary+list, idempotent no-op preserving _version/updatedAt, max 422 RulesRefusal, and concurrent adds', async () => {
+    const { db, orm } = await openTrackedDb();
+    try {
+      const created = await orm.trackedIssue.createOne({ title: 'Behavior list' });
+      expect(created.status).toBe('open');
+      expect(created.watchers).toBeNull();
+      expect(created._version).toBe(1);
+
+      // Add through core (mixed hyphenated & base62).
+      const added = await orm.trackedIssue.updateOne(created.id, { watchers: { add: [U1, WIRE_2, WIRE_1], max: 3 } });
+      expect(added.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(added._version).toBe(2);
+
+      // Pin updated_at and test idempotent no-op: core emits empty ChangeSet, so _version and updated_at stay untouched!
+      await db.exec(`UPDATE tracked_issue SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = '${uuidToDb(created.id)}'`);
+      const beforeNoop = await orm.trackedIssue.getOne(created.id);
+      const noopAdd = await orm.trackedIssue.updateOne(created.id, { watchers: { add: [U1], max: 2 } });
+      expect(noopAdd.watchers).toEqual([WIRE_1, WIRE_2]);
+      expect(noopAdd._version).toBe(beforeNoop._version);
+      expect(noopAdd.updatedAt!.toISOString()).toBe('2025-01-01T00:00:00.000Z');
+
+      const noopRemove = await orm.trackedIssue.updateOne(created.id, { watchers: { remove: [U4] } });
+      expect(noopRemove._version).toBe(beforeNoop._version);
+
+      const noopEmpty = await orm.trackedIssue.updateOne(created.id, { watchers: { add: [], remove: [] } });
+      expect(noopEmpty._version).toBe(beforeNoop._version);
+
+      // Missing row still refuses with NotFoundError (even for empty list op).
+      await expect(orm.trackedIssue.updateOne(MISSING_ID, { watchers: { add: [], remove: [] } })).rejects.toBeInstanceOf(NotFoundError);
+
+      // Exceeding max -> core refuses with RulesRefusal (status 422, code invalid_instance).
+      let refusal: unknown;
+      try {
+        await orm.trackedIssue.updateOne(created.id, { watchers: { add: [U3], max: 2 } });
+      } catch (err) {
+        refusal = err;
+      }
+      expect(refusal).toBeInstanceOf(RulesRefusal);
+      expect((refusal as RulesRefusal).code).toBe('invalid_instance');
+      expect((refusal as RulesRefusal).status).toBe(422);
+      expect((refusal as RulesRefusal).message).toBe('watchers holds at most 2 entries');
+
+      // Combined ordinary field + remove + add (with overlap: add wins!).
+      const mixed = await orm.trackedIssue.updateOne(created.id, {
+        title: 'Updated title',
+        watchers: { remove: [U1, U2], add: [U2, U3], max: 2 },
+      });
+      expect(mixed.title).toBe('Updated title');
+      expect(mixed.watchers).toEqual([WIRE_2, WIRE_3]);
+
+      // Plain array replacement still works on behavior-composed tables.
+      const replaced = await orm.trackedIssue.updateOne(created.id, { watchers: [U4] });
+      expect(replaced.watchers).toEqual([WIRE_4]);
+
+      // Concurrent adds through rules core: 6 distinct candidates with max=5 -> 5 succeed, 1 gets 422 RulesRefusal, no lost updates!
+      await orm.trackedIssue.updateOne(created.id, { watchers: [] });
+      const settled = await Promise.allSettled(
+        [U1, U2, U3, U4, U5, U6].map(id => orm.trackedIssue.updateOne(created.id, { watchers: { add: [id], max: 5 } }))
+      );
+      const ok = settled.filter(r => r.status === 'fulfilled');
+      const err = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(ok).toHaveLength(5);
+      expect(err).toHaveLength(1);
+      expect(err[0]!.reason).toBeInstanceOf(RulesRefusal);
+      expect((err[0]!.reason as RulesRefusal).status).toBe(422);
+
+      const finalRow = await orm.trackedIssue.getOne(created.id);
+      expect(finalRow.watchers).toHaveLength(5);
+      expect(new Set(finalRow.watchers).size).toBe(5);
+    } finally {
+      db.close();
+    }
   });
 });

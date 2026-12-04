@@ -3339,6 +3339,9 @@ func (r *EntryRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Entry record by ID
 func (r *EntryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *EntryUpdate) (*types.Entry, error) {
+	if update == nil {
+		update = &EntryUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

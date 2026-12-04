@@ -453,13 +453,16 @@ of a user, which revokes their keys, fail until the table is there.
 Where a user's login is an email address (`Contact.Email`) and the
 `authDb` declares a `@channelIdentities` table
 ([Notifications](/superschematic/guides/notifications/)), the identity
-runtime writes the login as the user's email identity (#815). Register
-and `createUser` write it in the transaction that creates the user,
-`unverified`. A sign-in writes it for a user who has none: one created
-before the table, or one whose login changed, which gets a new row that
-takes no trust from the old address. A database with users needs no
-migration of rows. The notifier mails only an address that is `verified`
-or `entered`, so registering with someone else's address mails no one.
+runtime writes the login as the user's email identity with
+`loginOwned: true` (#815). Register and `createUser` write it in the
+transaction that creates the user, `unverified`. A sign-in writes it for
+a user who has none (such as one created before the table) and revokes
+any stale `loginOwned` row whose address no longer matches the user's
+login. The `loginOwned` flag (boolean, default `false`) separates
+login-tracked rows from email addresses added separately by the app. A
+database with users needs no migration of rows. The notifier mails only
+an address that is `verified` or `entered`, so registering with someone
+else's address mails no one.
 
 `emailConfirmation` turns on the two routes a user confirms the address
 with, in TypeScript, Go and Rust:
@@ -483,12 +486,25 @@ wrong answers. `emailConfirmation: "trusted"` serves the same routes and
 writes the login's identity `entered`, which the notifier mails at once,
 for a deployment whose administrator creates the users or whose sign-in
 is another system's. Both need the login, an email login, an
-`Identity.UUID` user key and the `@channelIdentities` table, and the
-stack refuses an environment that runs the API with no channel slot set.
+`Identity.UUID` user key and the `@channelIdentities` table, and stack
+verification refuses an environment that runs the API without a `channel`
+provider whose manifest declares `"channelKind": "email"` (an SMS-only or
+untyped channel provider is refused;
+[Features that need a provider](/superschematic/guides/runtime-providers/#features-that-need-a-provider)).
 
-An app that changes a login itself, in the `User` table, gets the new
-address written unverified at the user's next sign-in; the identity of
-the old address is the app's to revoke.
+To change a user's login, call `changeLogin(userId, newLogin)` in
+TypeScript, `ChangeLogin(ctx, userID, newLogin)` in Go or
+`change_login(user_id, new_login)` in Rust on the identity service. It
+atomically updates the user's login, revokes the old `loginOwned` email
+identity row while leaving separately added email addresses intact, and
+writes a new `unverified` (or `entered` under
+`emailConfirmation: "trusted"`) `loginOwned` row when no live email
+identity already exists for the new address. Changing to the same
+normalised login is a no-op; a taken login is 409 conflict, an invalid
+login is 400 bad request, and an unknown user is 404. An app that edits
+the `User` table's login column directly instead still gets stale
+`loginOwned` rows revoked and a fresh row written for the new login at
+the user's next sign-in.
 
 ## OAuth: connecting Claude and other clients
 

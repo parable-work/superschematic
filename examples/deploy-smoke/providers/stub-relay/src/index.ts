@@ -38,6 +38,7 @@ let sent = 0;
 const stubRelay = Object.freeze({
   name: 'stub-relay',
   implements: 'channel' as const,
+  channelKind: 'sms',
   role: ['messages.relay'],
   create() {
     return {

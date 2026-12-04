@@ -2005,6 +2005,9 @@ func (r *UserRoleGrantRepository) createBatch(ctx context.Context, batch [][]bat
 
 // UpdateOne updates a single UserRoleGrant record by ID
 func (r *UserRoleGrantRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *UserRoleGrantUpdate) (*types.UserRoleGrant, error) {
+	if update == nil {
+		update = &UserRoleGrantUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

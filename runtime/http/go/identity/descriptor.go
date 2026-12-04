@@ -242,6 +242,7 @@ type DescriptorChannelIdentity struct {
 		VerifiedAt    string `json:"verifiedAt"`
 		CreatedAt     string `json:"createdAt"`
 		RevokedAt     string `json:"revokedAt"`
+		LoginOwned    string `json:"loginOwned,omitempty"`
 	} `json:"columns"`
 }
 
@@ -323,6 +324,10 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["channelIdentity.columns.principalKind"], names["channelIdentity.columns.principal"] = c.Columns.PrincipalKind, c.Columns.Principal
 		names["channelIdentity.columns.trust"], names["channelIdentity.columns.verifiedAt"] = c.Columns.Trust, c.Columns.VerifiedAt
 		names["channelIdentity.columns.createdAt"], names["channelIdentity.columns.revokedAt"] = c.Columns.CreatedAt, c.Columns.RevokedAt
+		present := rawChannelIdentityColumnKeys(data)
+		if present["loginOwned"] || c.Columns.LoginOwned != "" {
+			names["channelIdentity.columns.loginOwned"] = c.Columns.LoginOwned
+		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(names)) {
 		name := names[member]
@@ -350,6 +355,25 @@ func rawAPIKeyColumnKeys(data []byte) map[string]bool {
 	}
 	present := make(map[string]bool, len(raw.APIKey.Columns))
 	for k := range raw.APIKey.Columns {
+		present[k] = true
+	}
+	return present
+}
+
+// rawChannelIdentityColumnKeys reports which keys appear explicitly in
+// channelIdentity.columns, so optional v1 columns (loginOwned) can be omitted
+// by older descriptors while still rejecting an explicit empty string.
+func rawChannelIdentityColumnKeys(data []byte) map[string]bool {
+	var raw struct {
+		ChannelIdentity *struct {
+			Columns map[string]json.RawMessage `json:"columns"`
+		} `json:"channelIdentity"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.ChannelIdentity == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(raw.ChannelIdentity.Columns))
+	for k := range raw.ChannelIdentity.Columns {
 		present[k] = true
 	}
 	return present

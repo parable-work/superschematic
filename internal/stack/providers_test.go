@@ -94,6 +94,79 @@ func TestAFeatureNeedsAProviderOfItsInterface(t *testing.T) {
 	}
 }
 
+// TestEmailConfirmationRequiresAnEmailChannelProvider (#815): a feature that
+// names a ChannelKind (email confirmation needing "email") is not satisfied by
+// an SMS-only channel provider or a channel provider with no channelKind, and
+// only passes once an email channel provider is configured. Plain
+// notifications (no ChannelKind) still accept an SMS-only channel provider.
+func TestEmailConfirmationRequiresAnEmailChannelProvider(t *testing.T) {
+	build := func(features []ir.RuntimeFeatureUse, includeMail bool, env map[string]ir.EnvValue) (*ir.Stack, []stack.Service) {
+		s, services := providerShop(false, map[string]map[string]ir.EnvValue{"Staging": env})
+		api := service(services, "shop-api")
+		api.ProviderSlots["MAIL"] = ir.RuntimeChannel
+		api.Providers = []*ir.RuntimeProvider{
+			{Name: "sms-relay", Implements: ir.RuntimeChannel, ChannelKind: "sms", Package: "@example/sms-relay", Operations: []string{"send", "health"}, Config: []ir.ProviderConfigKey{{Key: "URL"}}},
+			{Name: "untyped-relay", Implements: ir.RuntimeChannel, Package: "@example/untyped-relay", Operations: []string{"send", "health"}, Config: []ir.ProviderConfigKey{{Key: "URL"}}},
+		}
+		if includeMail {
+			api.Providers = append(api.Providers, &ir.RuntimeProvider{
+				Name: "mail-relay", Implements: ir.RuntimeChannel, ChannelKind: "email", Package: "@example/mail-relay", Operations: []string{"send", "health"}, Config: []ir.ProviderConfigKey{{Key: "URL"}},
+			})
+		}
+		api.Config.Fields = append(api.Config.Fields,
+			stack.ConfigField{Name: "MAIL"},
+			stack.ConfigField{Name: "MAIL_URL"},
+		)
+		api.Features = features
+		return s, services
+	}
+
+	emailFeature := []ir.RuntimeFeatureUse{{Feature: "email confirmation", Interface: ir.RuntimeChannel, ChannelKind: "email"}}
+	notifFeature := []ir.RuntimeFeatureUse{{Feature: "notifications", Interface: ir.RuntimeChannel}}
+
+	// SMS-only provider configured with email confirmation -> REFUSED, and when
+	// mail-relay is declared on the API the hint lists only mail-relay (not sms-relay).
+	s, services := build(emailFeature, true, map[string]ir.EnvValue{"SMS": literal("sms-relay"), "SMS_URL": literal("http://sms.test")})
+	_, errs := resolve(t, assemble(t), s, services, "Staging")
+	mustFail(t, errs, stack.CodeNoProvider,
+		"uses email confirmation, which needs a ChannelAdapter of kind email, and the environment configures none",
+		"set MAIL or SMS to one of mail-relay in its env",
+	)
+	for _, e := range errs.List {
+		if strings.Contains(e.Message, "sms-relay") {
+			t.Errorf("fix hint listed non-email provider sms-relay: %s", e.Message)
+		}
+	}
+
+	// SMS-only provider and NO email provider declared on the API -> REFUSED
+	// with instruction to declare a channel provider with "channelKind": "email".
+	s, services = build(emailFeature, false, map[string]ir.EnvValue{"SMS": literal("sms-relay"), "SMS_URL": literal("http://sms.test")})
+	_, errs = resolve(t, assemble(t), s, services, "Staging")
+	mustFail(t, errs, stack.CodeNoProvider,
+		"uses email confirmation, which needs a ChannelAdapter of kind email, and the environment configures none",
+		`declare a channel provider with "channelKind": "email"`,
+	)
+
+	// Channel provider with NO channelKind -> REFUSED for email confirmation.
+	s, services = build(emailFeature, false, map[string]ir.EnvValue{"SMS": literal("untyped-relay"), "SMS_URL": literal("http://relay.test")})
+	_, errs = resolve(t, assemble(t), s, services, "Staging")
+	mustFail(t, errs, stack.CodeNoProvider,
+		"uses email confirmation, which needs a ChannelAdapter of kind email, and the environment configures none",
+	)
+
+	// Email channel provider configured -> PASSES.
+	s, services = build(emailFeature, true, map[string]ir.EnvValue{"MAIL": literal("mail-relay"), "MAIL_URL": literal("http://mail.test")})
+	if got := providersOf(mustResolve(t, assemble(t), s, services, "Staging"), "shop-api"); got != "MAIL=mail-relay(channel,@example/mail-relay,shop-api)" {
+		t.Errorf("Staging's shop-api with email provider uses %s", got)
+	}
+
+	// Plain notifications (no ChannelKind) with ONLY an SMS channel provider -> STILL PASSES.
+	s, services = build(notifFeature, false, map[string]ir.EnvValue{"SMS": literal("sms-relay"), "SMS_URL": literal("http://sms.test")})
+	if got := providersOf(mustResolve(t, assemble(t), s, services, "Staging"), "shop-api"); got != "SMS=sms-relay(channel,@example/sms-relay,shop-api)" {
+		t.Errorf("Staging's shop-api with plain notifications and SMS provider uses %s", got)
+	}
+}
+
 // TestAProviderSlotIsCheckedAgainstTheProvider (D159): a slot names a
 // provider its API lists, of the slot's interface, by a literal, and the
 // environment binds every setting the provider needs, a secret one to a

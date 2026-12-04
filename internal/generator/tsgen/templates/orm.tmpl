@@ -130,7 +130,7 @@ export interface {{.Type}}Create {
 /** What an update of a row of {{.Type}} sets: each member set, null setting a column that may be null to NULL. */
 export interface {{.Type}}Update {
 {{- range .UpdateColumns}}
-  {{.Member}}?: {{.InputType}}{{if .Nullable}} | null{{end}};
+  {{.Member}}?: {{.UpdateType}}{{if .Nullable}} | null{{end}};
 {{- end}}
 {{- with .UpdatedBy}}
   /** Who made the update, the acting user unless set. */

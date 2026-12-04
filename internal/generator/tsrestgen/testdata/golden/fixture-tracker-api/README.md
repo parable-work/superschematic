@@ -53,6 +53,10 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `DELETE` | `/api/issues/{id}` | `issues.deleteIssue` (table: Issue, delete) | issues.write |
 | `GET` | `/api/issues/{id}` | `issues.getIssue` (table: Issue, read) | issues.read |
 | `PATCH` | `/api/issues/{id}` | `issues.updateIssue` (table: Issue, update) | issues.write |
+| `DELETE` | `/api/issues/{id}/watch` | `watching.unwatchIssue` (table: Issue, remove) | authenticated |
+| `PUT` | `/api/issues/{id}/watch` | `watching.watchIssue` (table: Issue, add) | authenticated |
+| `DELETE` | `/api/issues/{id}/watchers/{member}` | `watching.removeIssueWatcher` (table: Issue, remove) | authenticated |
+| `PUT` | `/api/issues/{id}/watchers/{member}` | `watching.addIssueWatcher` (table: Issue, add) | authenticated |
 | `GET` | `/api/issues/{issueId}/comments` | `comments.listComments` (table: Comment, list) (paged) | issues.read |
 | `POST` | `/api/issues/{issueId}/comments` | `comments.createComment` (table: Comment, create) | issues.write |
 | `DELETE` | `/api/issues/{issueId}/comments/{id}` | `comments.deleteComment` (table: Comment, delete) | issues.write |

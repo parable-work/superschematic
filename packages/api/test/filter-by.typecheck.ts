@@ -46,6 +46,66 @@ export class Issues {
   deleteIssue(id: UUID): IssueView {
     throw new Error("schema declaration only");
   }
+
+  @rest(HttpMethod.PUT, "issues/{id}/watch")
+  @tableOperation({ member: "watchers", of: "caller" })
+  watchIssue(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/watchers/{member}")
+  @tableOperation({ member: "watchers", max: 500, by: ["assigneeId"], overridePermission: "issues.admin" })
+  addWatcher(id: UUID, member: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.DELETE, "issues/{id}/watchers/{member}")
+  @tableOperation({ member: "watchers" })
+  removeWatcher(id: UUID, member: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/bad-of")
+  // @ts-expect-error of only accepts "caller"
+  @tableOperation({ member: "watchers", of: "other" })
+  badOf(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/of-without-member")
+  // @ts-expect-error of requires member
+  @tableOperation({ of: "caller" })
+  ofWithoutMember(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/max-without-member")
+  // @ts-expect-error max requires member
+  @tableOperation({ max: 100 })
+  maxWithoutMember(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/member-override-without-by")
+  // @ts-expect-error overridePermission requires by even with member
+  @tableOperation({ member: "watchers", overridePermission: "issues.admin" })
+  memberOverrideWithoutBy(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/by-with-of-without-member")
+  // @ts-expect-error of requires member even with by
+  @tableOperation({ by: ["assigneeId"], of: "caller" })
+  byWithOfWithoutMember(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PUT, "issues/{id}/by-with-max-without-member")
+  // @ts-expect-error max requires member even with by
+  @tableOperation({ by: ["assigneeId"], max: 50 })
+  byWithMaxWithoutMember(id: UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
 }
 
 // A filter may be left out.

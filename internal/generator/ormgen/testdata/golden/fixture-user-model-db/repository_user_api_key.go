@@ -2590,6 +2590,9 @@ func (r *UserApiKeyRepository) createBatch(ctx context.Context, batch [][]batchI
 
 // UpdateOne updates a single UserApiKey record by ID
 func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *UserApiKeyUpdate) (*types.UserApiKey, error) {
+	if update == nil {
+		update = &UserApiKeyUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

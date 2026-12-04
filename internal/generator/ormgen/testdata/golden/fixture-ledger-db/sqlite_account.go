@@ -1037,7 +1037,7 @@ func (r *AccountSQLiteRepository) updateOne(ctx context.Context, id types.Identi
 	if err != nil {
 		return nil, err
 	}
-	record, err := accountSQLite.update(ctx, r.q(), key, sets, args, version)
+	record, err := accountSQLite.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}

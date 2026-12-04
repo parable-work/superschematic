@@ -135,11 +135,14 @@ func TestTableOperationsRustServerServesItsTables(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(apiDir, "table_operations_test.go"), []byte(tableOperationsTest), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(apiDir, "member_lists_rust_test.go"), []byte(tableOperationsRustMemberListsTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "TABLE_OPERATIONS_SERVER=" + binary}
 	var out []byte
 	for _, args := range [][]string{
 		{"mod", "tidy"},
-		{"test", "-count=1", "-v", "-run", "^TestTableOperations$", "./..."},
+		{"test", "-count=1", "-v", "-run", "^(TestTableOperations|TestMemberListOperations)$", "./..."},
 	} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = apiDir
@@ -155,6 +158,9 @@ func TestTableOperationsRustServerServesItsTables(t *testing.T) {
 		if want := "--- PASS: TestTableOperations/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(string(out), want) {
 			t.Errorf("the Rust server did not pass %q", name)
 		}
+	}
+	if !strings.Contains(string(out), "--- PASS: TestMemberListOperations ") {
+		t.Errorf("the Rust server did not pass TestMemberListOperations")
 	}
 }
 
@@ -286,5 +292,114 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("listening on http://{}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
+}
+`
+
+// tableOperationsRustMemberListsTest runs against the Rust tracker-server
+// binary on Postgres, verifying watchIssue/unwatchIssue,
+// addIssueWatcher/removeIssueWatcher, idempotent no-op preserving updated_at,
+// 422 at max: 5, and concurrent adds where both watchers stay (#814).
+const tableOperationsRustMemberListsTest = `package fixturetrackerapi_test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMemberListOperations(t *testing.T) {
+	binary := os.Getenv(externalServerEnv)
+	if binary == "" {
+		t.Skip("set " + externalServerEnv + " to run member list operations against the Rust server")
+	}
+	reads, _, schema := openDatabase(t)
+	base := startExternalServer(t, binary, schema)
+
+	const (
+		u1 = "11111111-1111-4111-8111-111111111111"
+		u2 = "22222222-2222-4222-8222-222222222222"
+		u3 = "33333333-3333-4333-8333-333333333333"
+		u4 = "44444444-4444-4444-8444-444444444444"
+		u5 = "55555555-5555-4555-8555-555555555555"
+		u6 = "66666666-6666-4666-8666-666666666666"
+	)
+	const perms = ":teams.read,teams.write,issues.read,issues.write,members.read,members.write,notes.read,notes.write"
+	admin := client{t: t, base: base, token: u1 + perms}
+	c1 := client{t: t, base: base, token: u1}
+	c2 := client{t: t, base: base, token: u2}
+
+	team := admin.post("/teams", map[string]any{"key": "pgwatch", "name": "PG Watch"}).data(t)
+	teamID := team["id"].(string)
+	issue := admin.post("/teams/"+teamID+"/issues", map[string]any{"title": "Postgres watchers"}).data(t)
+	issueID := issue["id"].(string)
+	issueUUID := uuid(t, issueID)
+
+	watcherList := func(data map[string]any) []any {
+		list, _ := data["watchers"].([]any)
+		return list
+	}
+
+	// 1. watchIssue adds caller u1 and stamps updated_at.
+	w1 := c1.do(http.MethodPut, "/issues/"+issueID+"/watch", nil).data(t)
+	if got := len(watcherList(w1)); got != 1 {
+		t.Fatalf("after watchIssue: got %d watchers, want 1", got)
+	}
+	updatedAt1, err := reads.text(context.Background(), "issue", "updated_at", issueUUID)
+	if err != nil || updatedAt1 == nil {
+		t.Fatalf("read updated_at after watchIssue: val=%v err=%v", updatedAt1, err)
+	}
+
+	// 2. Idempotent watchIssue leaves updated_at untouched.
+	time.Sleep(15 * time.Millisecond)
+	w1Again := c1.do(http.MethodPut, "/issues/"+issueID+"/watch", nil).data(t)
+	if got := len(watcherList(w1Again)); got != 1 {
+		t.Fatalf("after idempotent watchIssue: got %d watchers, want 1", got)
+	}
+	updatedAt2, err := reads.text(context.Background(), "issue", "updated_at", issueUUID)
+	if err != nil || updatedAt2 == nil || *updatedAt2 != *updatedAt1 {
+		t.Fatalf("idempotent watchIssue changed updated_at from %v to %v (err=%v)", updatedAt1, updatedAt2, err)
+	}
+
+	// 3. Row rule on addIssueWatcher: non-watcher without issues.write gets 404.
+	refused(t, "non-watcher addIssueWatcher", c2.do(http.MethodPut, "/issues/"+issueID+"/watchers/"+u3, nil), http.StatusNotFound, "not_found", "Issue not found")
+
+	// 4. Concurrent adds over Postgres pool: both u2 and u3 stay.
+	var wg sync.WaitGroup
+	var r2, r3 reply
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r2 = c2.do(http.MethodPut, "/issues/"+issueID+"/watch", nil)
+	}()
+	go func() {
+		defer wg.Done()
+		r3 = c1.do(http.MethodPut, "/issues/"+issueID+"/watchers/"+u3, nil)
+	}()
+	wg.Wait()
+	r2.data(t)
+	r3.data(t)
+
+	// Add u4 and u5 to reach max: 5.
+	c1.do(http.MethodPut, "/issues/"+issueID+"/watchers/"+u4, nil).data(t)
+	w5 := admin.do(http.MethodPut, "/issues/"+issueID+"/watchers/"+u5, nil).data(t)
+	if got := len(watcherList(w5)); got != 5 {
+		t.Fatalf("after concurrent + sequential adds: got %d watchers, want 5", got)
+	}
+
+	// 5. Adding 6th watcher returns 422 Unprocessable Entity.
+	refused(t, "addIssueWatcher past max", admin.do(http.MethodPut, "/issues/"+issueID+"/watchers/"+u6, nil), http.StatusUnprocessableEntity, "unprocessable_entity", "watchers holds at most 5 entries")
+
+	// 6. removeIssueWatcher and unwatchIssue remove members cleanly.
+	afterRemove := c1.delete("/issues/" + issueID + "/watchers/" + u5).data(t)
+	if got := len(watcherList(afterRemove)); got != 4 {
+		t.Fatalf("after removeIssueWatcher: got %d watchers, want 4", got)
+	}
+	afterUnwatch := c1.delete("/issues/" + issueID + "/watch").data(t)
+	if got := len(watcherList(afterUnwatch)); got != 3 {
+		t.Fatalf("after unwatchIssue: got %d watchers, want 3", got)
+	}
 }
 `

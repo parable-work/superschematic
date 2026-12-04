@@ -172,6 +172,9 @@ func tableReadError(err error, rows tableRows) error {
 // body's 400 at the member that sets the column otherwise; and the body's
 // 400 at the member whose column takes no null.
 func tableWriteError(err error, rows tableRows, parents ...string) error {
+	if errors.Is(err, orm.ErrListLimit) {
+		return UnprocessableEntityError(err.Error(), err).WithCode("unprocessable_entity")
+	}
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) {
 		return tableReadError(err, rows)
@@ -586,6 +589,7 @@ func asWatchedIssueView(row *fixturetrackerdb.Issue) types.WatchedIssueView {
 		view.TeamId = *row.Team.Id
 	}
 	view.Title = row.Title
+	view.Watchers = row.Watchers
 	return view
 }
 
@@ -727,6 +731,128 @@ func tableIssuesUpdateIssue(ctx context.Context, db orm.DatabaseInterface, Id ty
 			}
 		}
 		view := asIssueView(row)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableWriteError(err, rowsOfIssue)
+	}
+	return result, nil
+}
+
+// tableWatchingUnwatchIssue serves DELETE /api/issues/{id}/watch from Issue (D106):
+// removes an ID from the live row's list column, as the row's view.
+func tableWatchingUnwatchIssue(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID) (*types.WatchedIssueView, error) {
+	var result *types.WatchedIssueView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetIssueRepository()
+		targetID, named := tableCallerID(ctx)
+		if !named {
+			return tableUnnamedCaller(ctx, "Issue")
+		}
+		row, err := repo.FindOne(ctx, &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &Id}}, nil)
+		if err != nil {
+			return err
+		}
+		updated, err := repo.UpdateOne(ctx, *row.Id, &orm.IssueUpdate{WatchersRemove: []fixturetrackerdb.IdentityUUID{targetID}})
+		if err != nil {
+			return err
+		}
+		view := asWatchedIssueView(updated)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableWriteError(err, rowsOfIssue)
+	}
+	return result, nil
+}
+
+// tableWatchingWatchIssue serves PUT /api/issues/{id}/watch from Issue (D106):
+// adds an ID to the live row's list column, as the row's view.
+func tableWatchingWatchIssue(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID) (*types.WatchedIssueView, error) {
+	var result *types.WatchedIssueView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetIssueRepository()
+		targetID, named := tableCallerID(ctx)
+		if !named {
+			return tableUnnamedCaller(ctx, "Issue")
+		}
+		row, err := repo.FindOne(ctx, &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &Id}}, nil)
+		if err != nil {
+			return err
+		}
+		maxLen := 500
+		updated, err := repo.UpdateOne(ctx, *row.Id, &orm.IssueUpdate{WatchersAdd: []fixturetrackerdb.IdentityUUID{targetID}, WatchersMax: &maxLen})
+		if err != nil {
+			return err
+		}
+		view := asWatchedIssueView(updated)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableWriteError(err, rowsOfIssue)
+	}
+	return result, nil
+}
+
+// tableWatchingRemoveIssueWatcher serves DELETE /api/issues/{id}/watchers/{member} from Issue (D106):
+// removes an ID from the live row's list column, as the row's view.
+func tableWatchingRemoveIssueWatcher(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID, Member types.IdentityUUID) (*types.WatchedIssueView, error) {
+	var result *types.WatchedIssueView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetIssueRepository()
+		where := &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &Id}}
+		if !tableLifted(ctx, "issues.write") {
+			caller, named := tableCallerID(ctx)
+			if !named {
+				return orm.ErrNotFound
+			}
+			where.AllOf = append(where.AllOf, orm.IssueFilter{AnyOf: []orm.IssueFilter{*orm.IssueHoldingWatchers(caller)}})
+		}
+		row, err := repo.FindOne(ctx, where, nil)
+		if err != nil {
+			return err
+		}
+		updated, err := repo.UpdateOne(ctx, *row.Id, &orm.IssueUpdate{WatchersRemove: []fixturetrackerdb.IdentityUUID{Member}})
+		if err != nil {
+			return err
+		}
+		view := asWatchedIssueView(updated)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableWriteError(err, rowsOfIssue)
+	}
+	return result, nil
+}
+
+// tableWatchingAddIssueWatcher serves PUT /api/issues/{id}/watchers/{member} from Issue (D106):
+// adds an ID to the live row's list column, as the row's view.
+func tableWatchingAddIssueWatcher(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID, Member types.IdentityUUID) (*types.WatchedIssueView, error) {
+	var result *types.WatchedIssueView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetIssueRepository()
+		where := &orm.IssueFilter{Id: &orm.UUIDFilter{Eq: &Id}}
+		if !tableLifted(ctx, "issues.write") {
+			caller, named := tableCallerID(ctx)
+			if !named {
+				return orm.ErrNotFound
+			}
+			where.AllOf = append(where.AllOf, orm.IssueFilter{AnyOf: []orm.IssueFilter{*orm.IssueHoldingWatchers(caller)}})
+		}
+		row, err := repo.FindOne(ctx, where, nil)
+		if err != nil {
+			return err
+		}
+		maxLen := 5
+		updated, err := repo.UpdateOne(ctx, *row.Id, &orm.IssueUpdate{WatchersAdd: []fixturetrackerdb.IdentityUUID{Member}, WatchersMax: &maxLen})
+		if err != nil {
+			return err
+		}
+		view := asWatchedIssueView(updated)
 		result = &view
 		return nil
 	})

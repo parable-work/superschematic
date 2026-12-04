@@ -1900,6 +1900,9 @@ func (r *RecipeSnapshotEntryRepository) createBatch(ctx context.Context, batch [
 
 // UpdateOne updates a single RecipeSnapshotEntry record by ID
 func (r *RecipeSnapshotEntryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RecipeSnapshotEntryUpdate) (*types.RecipeSnapshotEntry, error) {
+	if update == nil {
+		update = &RecipeSnapshotEntryUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

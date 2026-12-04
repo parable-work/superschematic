@@ -53,6 +53,7 @@ export function mailRelay(options: MailRelayOptions = {}) {
   return defineProvider({
     name: 'mail-relay',
     implements: 'channel',
+    channelKind: 'email',
     config: {
       URL: { description: "The relay's base URL." },
       TOKEN: { secret: true, description: "The relay's API token, which also signs its callbacks." },

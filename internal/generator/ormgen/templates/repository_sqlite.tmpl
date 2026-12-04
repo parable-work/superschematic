@@ -1154,6 +1154,11 @@ func (r *{{ $repo }}) sets(update *{{ .TypeName }}Update, args *[]any) (sets, co
 		return nil, nil, nil, nil
 	}
 	{{- range .SQLite.Updates }}
+	{{- if .IsIDList }}
+	if (len(update.{{ .GoField }}Add) > 0 || len(update.{{ .GoField }}Remove) > 0) && (update.{{ .GoField }} != nil{{ if .Nullable }} || update.{{ .GoField }}SetNull{{ end }}) {
+		return nil, nil, nil, fmt.Errorf("{{ .Name }} cannot be updated with both replacement and Add/Remove list operations")
+	}
+	{{- end }}
 	{{- if .Nullable }}
 	if update.{{ .GoField }} != nil && update.{{ .GoField }}SetNull {
 		return nil, nil, nil, fmt.Errorf("{{ .Name }} cannot be updated with both value and null assignment")
@@ -1208,6 +1213,91 @@ func (r *{{ $repo }}) stamped(ctx context.Context, update *{{ .TypeName }}Update
 	return sets, args, nil
 }
 {{- if not .HasBehaviors }}
+{{- if .SQLite.HasUpdatableIDLists }}
+
+type {{ lowerFirst .TypeName }}SQLiteListOps struct {
+	hasListOps    bool
+	changedGuards []string
+	maxGuards     []string
+	{{- range .SQLite.UpdatableIDLists }}
+	add{{ .GoField }}    []{{ .GoType }}
+	remove{{ .GoField }} []{{ .GoType }}
+	max{{ .GoField }}    *int
+	{{- end }}
+}
+
+func (r *{{ $repo }}) listOps(update *{{ .TypeName }}Update, sets *[]string, args *[]any) {{ lowerFirst .TypeName }}SQLiteListOps {
+	var ops {{ lowerFirst .TypeName }}SQLiteListOps
+	if update == nil {
+		return ops
+	}
+	{{- range .SQLite.UpdatableIDLists }}
+	if len(update.{{ .GoField }}Add) > 0 || len(update.{{ .GoField }}Remove) > 0 {
+		ops.hasListOps = true
+		ops.add{{ .GoField }}, ops.remove{{ .GoField }} = dedupeListOp(update.{{ .GoField }}Add, update.{{ .GoField }}Remove)
+		ops.max{{ .GoField }} = update.{{ .GoField }}Max
+		var addIdx, rmIdx int
+		if len(ops.remove{{ .GoField }}) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.remove{{ .GoField }}))
+			rmIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListRemoveChanged }}, {{ goRawString .Quoted }}, rmIdx))
+		}
+		if len(ops.add{{ .GoField }}) > 0 {
+			*args = append(*args, sqliteUUIDListJSON(ops.add{{ .GoField }}))
+			addIdx = len(*args)
+			ops.changedGuards = append(ops.changedGuards, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListAddChanged }}, addIdx, {{ goRawString .Quoted }}))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListPatchSet }}, {{ goRawString .Quoted }}, {{ goRawString .Quoted }}, rmIdx, addIdx, {{ goRawString .Quoted }}))
+			if ops.max{{ .GoField }} != nil && *ops.max{{ .GoField }} > 0 {
+				*args = append(*args, *ops.max{{ .GoField }})
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListPatchWithinMax }}, {{ goRawString .Quoted }}, {{ goRawString .Quoted }}, rmIdx, addIdx, {{ goRawString .Quoted }}, len(*args)))
+			}
+		case addIdx > 0:
+			*sets = append(*sets, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListAddSet }}, {{ goRawString .Quoted }}, {{ goRawString .Quoted }}, addIdx, {{ goRawString .Quoted }}))
+			if ops.max{{ .GoField }} != nil && *ops.max{{ .GoField }} > 0 {
+				*args = append(*args, *ops.max{{ .GoField }})
+				ops.maxGuards = append(ops.maxGuards, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListAddWithinMax }}, {{ goRawString .Quoted }}, addIdx, {{ goRawString .Quoted }}, len(*args)))
+			}
+		case rmIdx > 0:
+			*sets = append(*sets, fmt.Sprintf({{ goRawString $.SQLite.Clauses.ListRemoveSet }}, {{ goRawString .Quoted }}, {{ goRawString .Quoted }}, rmIdx))
+		}
+	}
+	{{- end }}
+	return ops
+}
+
+func (ops {{ lowerFirst .TypeName }}SQLiteListOps) extraWhere(hasOrdinary bool) string {
+	if !ops.hasListOps {
+		return ""
+	}
+	var extra string
+	if !hasOrdinary && len(ops.changedGuards) > 0 {
+		extra += " AND (" + strings.Join(ops.changedGuards, " OR ") + ")"
+	}
+	for _, guard := range ops.maxGuards {
+		extra += " AND " + guard
+	}
+	return extra
+}
+
+func (ops {{ lowerFirst .TypeName }}SQLiteListOps) checkMiss(current *types.{{ .TypeName }}, hasOrdinary bool) (bool, error) {
+	anyChanged := false
+	{{- range .SQLite.UpdatableIDLists }}
+	if len(ops.add{{ .GoField }}) > 0 || len(ops.remove{{ .GoField }}) > 0 {
+		afterLen, _, changed := listOpDelta(current.{{ .GoField }}, ops.add{{ .GoField }}, ops.remove{{ .GoField }})
+		if len(ops.add{{ .GoField }}) > 0 && ops.max{{ .GoField }} != nil && *ops.max{{ .GoField }} > 0 && (changed || hasOrdinary) && afterLen > *ops.max{{ .GoField }} {
+			return false, &ListLimitError{Field: {{ printf "%q" .FieldName }}, Max: *ops.max{{ .GoField }}}
+		}
+		if changed {
+			anyChanged = true
+		}
+	}
+	{{- end }}
+	return !hasOrdinary && !anyChanged, nil
+}
+{{- end }}
 
 // UpdateOne sets the members update sets on the live row whose key is id.
 func (r *{{ $repo }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
@@ -1245,6 +1335,10 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 	if err != nil {
 		return nil, err
 	}
+	{{- if .SQLite.HasUpdatableIDLists }}
+	hasOrdinary := len(sets) > 0
+	ops := r.listOps(update, &sets, &args)
+	{{- end }}
 	by, err := r.updatedBy(ctx, update)
 	if err != nil {
 		return nil, err
@@ -1266,10 +1360,39 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 		return nil, err
 	}
 	{{- end }}
-	record, err := {{ $v }}.updateFenced(ctx, r.q(), key, sets, args, fenceWhere, expected)
+	{{- if .SQLite.HasUpdatableIDLists }}
+	record, err := {{ $v }}.updateFenced(ctx, r.q(), key, sets, args, fenceWhere, expected, ops.extraWhere(hasOrdinary))
+	if err != nil {
+		if ops.hasListOps && err == ErrNotFound {
+			current, getErr := r.GetOne(ctx, id, nil)
+			if getErr != nil {
+				return nil, getErr
+			}
+			switch fenceCol {
+			{{- range .FenceCAS }}
+			case {{ goRawString .Column }}:
+				if curVal, valErr := {{ $v }}.arg(current.{{ .GoField }}, {{ .SQLiteColumn }}); valErr != nil {
+					return nil, valErr
+				} else if curVal != expected {
+					return nil, sqliteVersionConflict({{ printf "%q" $.TypeName }})
+				}
+			{{- end }}
+			}
+			if unchanged, checkErr := ops.checkMiss(current, hasOrdinary); checkErr != nil {
+				return nil, checkErr
+			} else if unchanged {
+				return current, nil
+			}
+			return nil, sqliteVersionConflict({{ printf "%q" .TypeName }})
+		}
+		return nil, err
+	}
+	{{- else }}
+	record, err := {{ $v }}.updateFenced(ctx, r.q(), key, sets, args, fenceWhere, expected, "")
 	if err != nil {
 		return nil, err
 	}
+	{{- end }}
 	rows, err := r.decode(ctx, []sqliteRecord{record}, {{ .TypeName }}Fields{}, false)
 	if err != nil {
 		return nil, err
@@ -1287,6 +1410,10 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	if err != nil {
 		return nil, err
 	}
+	{{- if .SQLite.HasUpdatableIDLists }}
+	hasOrdinary := len(sets) > 0
+	ops := r.listOps(update, &sets, &args)
+	{{- end }}
 	if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
 		return nil, err
 	}
@@ -1302,10 +1429,39 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		return nil, err
 	}
 	{{- end }}
-	record, err := {{ $v }}.update(ctx, r.q(), key, sets, args, version)
+	{{- if .SQLite.HasUpdatableIDLists }}
+	record, err := {{ $v }}.update(ctx, r.q(), key, sets, args, version, ops.extraWhere(hasOrdinary))
+	if err != nil {
+		if ops.hasListOps && err == ErrNotFound {
+			current, getErr := r.GetOne(ctx, id, nil)
+			if getErr != nil {
+				return nil, getErr
+			}
+			{{- if .HasVersion }}
+			if version != nil && current.Version != *version {
+				return nil, sqliteVersionConflict({{ printf "%q" .TypeName }})
+			}
+			{{- end }}
+			if unchanged, checkErr := ops.checkMiss(current, hasOrdinary); checkErr != nil {
+				return nil, checkErr
+			} else if unchanged {
+				return current, nil
+			}
+			{{- if .HasVersion }}
+			if version != nil {
+				return nil, sqliteVersionConflict({{ printf "%q" .TypeName }})
+			}
+			{{- end }}
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	{{- else }}
+	record, err := {{ $v }}.update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
+	{{- end }}
 	rows, err := r.decode(ctx, []sqliteRecord{record}, {{ .TypeName }}Fields{}, false)
 	if err != nil {
 		return nil, err
@@ -1320,6 +1476,15 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error) {
+	{{- if .SQLite.HasUpdatableIDLists }}
+	if update != nil {
+		{{- range .SQLite.UpdatableIDLists }}
+		if len(update.{{ .GoField }}Add) > 0 || len(update.{{ .GoField }}Remove) > 0 {
+			return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .Name }}; use UpdateOne")
+		}
+		{{- end }}
+	}
+	{{- end }}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -2287,12 +2452,15 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		{{- end }}
 		pg := r.pg()
 		patch := pg.corePatch(update)
+		{{- if .HasCoreIDLists }}
+		listOps := pg.coreListOps(update)
+		{{- end }}
 		columns, err := pg.updateColumns(ctx, update)
 		if err != nil {
 			return err
 		}
 		{{- if not (.HasField "updatedAt") }}
-		if len(patch) == 0 && len(columns) == 0 {
+		if len(patch) == 0 && len(columns) == 0{{ if .HasCoreIDLists }} && len(listOps) == 0{{ end }} {
 			return fmt.Errorf("no fields to update")
 		}
 		{{- end }}
@@ -2310,7 +2478,7 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		{{- if .HasField "updatedAt" }}
 		// updated_at takes the database's clock, as UpdateOne's statement stamps it.
 		{{- end }}
-		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
+		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasCoreIDLists }}, ListOps: listOps{{ end }}{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
 			return sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
 		}
 		out, err = (&{{ $repo }}{db: r.db, tx: tx}).GetOne(ctx, id, nil)

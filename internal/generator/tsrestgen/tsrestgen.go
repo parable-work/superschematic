@@ -294,16 +294,25 @@ type TableRoute struct {
 	// update's body (D118), by member, each its imported helper name from
 	// <db-types>/state-machines, in the body's order.
 	Transitions [][2]string
+	// Member is the ID-list column mutated by an add or remove operation (#814).
+	Member string
+	// Of names whose ID an add or remove operates on when not supplied as
+	// {member} ("caller" uses the authenticated caller's subject, #814).
+	Of string
+	// Max caps the length of Member's list on an add operation (#814);
+	// positive on add (EffectiveMax), zero on all other kinds.
+	Max int
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
-// tableList, tableCreate, tableUpdate, tableDelete or tableMerge.
+// tableList, tableCreate, tableUpdate, tableDelete, tableMerge, tableAdd or
+// tableRemove.
 func (r *TableRoute) Handler() string {
 	return "table" + codegen.ToPascalCase(r.Kind)
 }
 
 // CheckHandler is the runtime's dry-run pre-check handler for mutating row
-// operations (D98, #675), or "" for read, list, and create.
+// operations (D98, #675, #814), or "" for read, list, and create.
 func (r *TableRoute) CheckHandler() string {
 	switch r.Kind {
 	case ir.TableOperationUpdate:
@@ -312,15 +321,19 @@ func (r *TableRoute) CheckHandler() string {
 		return "tableDeleteCheck"
 	case ir.TableOperationMerge:
 		return "tableMergeCheck"
+	case ir.TableOperationAdd:
+		return "tableAddCheck"
+	case ir.TableOperationRemove:
+		return "tableRemoveCheck"
 	default:
 		return ""
 	}
 }
 
 // Article is the operation's kind with its article, as a sentence starts
-// with it: A read, An update.
+// with it: A read, An update, An add.
 func (r *TableRoute) Article() string {
-	if r.Kind == ir.TableOperationUpdate {
+	if r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationAdd {
 		return "An " + r.Kind
 	}
 	return "A " + r.Kind
@@ -390,6 +403,15 @@ func (r *TableRoute) Literal() string {
 		if r.Override != "" {
 			fields = append(fields, "overridePermission: "+tsString(r.Override))
 		}
+	}
+	if r.Member != "" {
+		fields = append(fields, "member: "+tsString(r.Member))
+	}
+	if r.Of != "" {
+		fields = append(fields, "of: "+tsString(r.Of))
+	}
+	if r.Kind == ir.TableOperationAdd && r.Max > 0 {
+		fields = append(fields, fmt.Sprintf("max: %d", r.Max))
 	}
 	return "{ " + strings.Join(fields, ", ") + " }"
 }
@@ -1795,6 +1817,11 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		Override:   op.OverridePermission,
 		Starts:     op.Starts,
 		Behaviors:  len(op.Behaviors) > 0,
+		Member:     op.Member,
+		Of:         op.Of,
+	}
+	if op.Kind == ir.TableOperationAdd {
+		route.Max = op.EffectiveMax()
 	}
 	if filter := ep.Operation.Filter; filter != nil {
 		for _, field := range filter.Fields {
@@ -1820,6 +1847,23 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 			return refuse("whose merge takes a row rule or a parent in its path")
 		}
 	}
+	isMemberOp := op.Kind == ir.TableOperationAdd || op.Kind == ir.TableOperationRemove
+	if isMemberOp {
+		if op.Projection {
+			return refuse("whose %s is over a projection", op.Kind)
+		}
+		if op.Member == "" {
+			return refuse("whose %s names no member column", op.Kind)
+		}
+		if op.Of != "" && op.Of != ir.TableOperationOfCaller {
+			return refuse("whose %s names of %q", op.Kind, op.Of)
+		}
+		if op.Kind == ir.TableOperationRemove && op.Max > 0 {
+			return refuse("whose remove names max %d", op.Max)
+		}
+	} else if op.Member != "" || op.Of != "" || op.Max != 0 {
+		return refuse("whose %s sets member-list options", op.Kind)
+	}
 	if !identifierPattern.MatchString(route.Repository) {
 		return endpoint, fmt.Errorf("tsrestgen: %s is a %s of %s, and the repository's member %q is no identifier the router can name it by", owner, op.Kind, op.Type, route.Repository)
 	}
@@ -1836,6 +1880,12 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	if op.Kind == ir.TableOperationMerge && !inPath(ir.TableOperationInto) {
 		return refuse("whose route, %s %s, has no path parameter %q for the row merged into", endpoint.Method, endpoint.Path, ir.TableOperationInto)
 	}
+	if isMemberOp && op.Of == "" && !inPath(ir.TableOperationMemberParam) {
+		return refuse("whose route, %s %s, has no path parameter %q for the member to %s", endpoint.Method, endpoint.Path, ir.TableOperationMemberParam, op.Kind)
+	}
+	if isMemberOp && op.Of == ir.TableOperationOfCaller && inPath(ir.TableOperationMemberParam) {
+		return refuse("whose route, %s %s, holds path parameter %q beside of %q", endpoint.Method, endpoint.Path, ir.TableOperationMemberParam, op.Of)
+	}
 	for _, parent := range op.Parents {
 		if parent.Param == "" || !inPath(parent.Param) {
 			return refuse("whose route, %s %s, has no path parameter %q, a parent's", endpoint.Method, endpoint.Path, parent.Param)
@@ -1849,9 +1899,15 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	if op.Kind == ir.TableOperationMerge {
 		named++
 	}
+	if isMemberOp && op.Of == "" {
+		named++
+	}
 	if len(endpoint.PathParams) != named {
 		if op.Kind == ir.TableOperationMerge {
 			return refuse("whose route, %s %s, has a path parameter that is neither its key nor %q", endpoint.Method, endpoint.Path, ir.TableOperationInto)
+		}
+		if isMemberOp && op.Of == "" {
+			return refuse("whose route, %s %s, has a path parameter that is neither its key, a parent nor %q", endpoint.Method, endpoint.Path, ir.TableOperationMemberParam)
 		}
 		return refuse("whose route, %s %s, has a path parameter that is neither its key nor a parent", endpoint.Method, endpoint.Path)
 	}

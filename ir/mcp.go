@@ -162,7 +162,7 @@ func ValidateOperationMCP(mcp *OperationMCP) error {
 //
 // Resolution precedence for a table operation without its own @mcp:
 //  1. Exact kind (List, Read, Create, Update, Delete, Merge)
-//  2. Group shorthand (Reads for list/read; Writes for create/update/delete/merge)
+//  2. Group shorthand (Reads for list/read; Writes for create/update/delete/merge/add/remove)
 //  3. Set default (Default)
 //  4. Registry ToolInvocationPolicy.Default
 type OperationSetMCP struct {
@@ -176,7 +176,7 @@ type OperationSetMCP struct {
 	// Reads is the policy value for read-only table operations (list, read).
 	Reads string `json:"reads,omitempty" yaml:"reads,omitempty"`
 
-	// Writes is the policy value for mutating table operations (create, update, delete, merge).
+	// Writes is the policy value for mutating table operations (create, update, delete, merge, add, remove).
 	Writes string `json:"writes,omitempty" yaml:"writes,omitempty"`
 
 	// List is the policy value for list table operations.
@@ -244,6 +244,10 @@ func (m *OperationSetMCP) PolicyForKind(kind string) string {
 		if m.Merge != "" {
 			return m.Merge
 		}
+		if m.Writes != "" {
+			return m.Writes
+		}
+	case TableOperationAdd, TableOperationRemove:
 		if m.Writes != "" {
 			return m.Writes
 		}

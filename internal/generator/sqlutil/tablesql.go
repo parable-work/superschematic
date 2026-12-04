@@ -249,47 +249,72 @@ type Clauses struct {
 	// keeps the rows whose column %s is none of the placeholders %s, as
 	// nearest's excludeIds does.
 	SetExcluded, Excluded, Changed, Never, Null, NotIn string
+	// ListAddSet, ListAddChanged, ListAddWithinMax, ListRemoveSet,
+	// ListRemoveChanged, ListPatchSet and ListPatchWithinMax update and
+	// guard UUID[] list columns (PostgreSQL uuid[] arrays; SQLite JSON
+	// arrays) while preserving existing element order and deduplicating
+	// against the stored list (#814). Callers pass deduplicated parameter
+	// lists and, for the patch clauses, subtract add from remove so the
+	// remove and add lists are disjoint. Argument order is identical on
+	// Postgres and SQLite:
+	//   - ListAddSet:         (col, col, addParamIdx, col)
+	//   - ListAddChanged:     (addParamIdx, col)
+	//   - ListAddWithinMax:   (col, addParamIdx, col, maxParamIdx)
+	//   - ListRemoveSet:      (col, col, removeParamIdx)
+	//   - ListRemoveChanged:  (col, removeParamIdx)
+	//   - ListPatchSet:       (col, col, removeParamIdx, addParamIdx, col)
+	//   - ListPatchWithinMax: (col, col, removeParamIdx, addParamIdx, col, maxParamIdx)
+	ListAddSet, ListAddChanged, ListAddWithinMax string
+	ListRemoveSet, ListRemoveChanged             string
+	ListPatchSet, ListPatchWithinMax             string
 }
 
 // PostgresClauses are the clauses on Postgres.
 func PostgresClauses() Clauses {
 	return Clauses{
-		Eq:           "%s = $%d",
-		Ne:           "%s IS DISTINCT FROM $%d",
-		Gt:           "%s > $%d",
-		Gte:          "%s >= $%d",
-		Lt:           "%s < $%d",
-		Lte:          "%s <= $%d",
-		ILike:        "%s ILIKE $%d",
-		In:           "%s IN (%s)",
-		NoneOf:       "(%s IN (%s)) IS NOT TRUE",
-		ListContains: "%s @> $%d",
-		ListOverlaps: "%s && $%d",
-		ListEq:       "%s = $%d",
-		IsNull:       "%s IS NULL",
-		IsNotNull:    "%s IS NOT NULL",
-		Search:       `%s ILIKE $%d ESCAPE '\'`,
-		Exists:       "EXISTS (%s)",
-		NotExists:    "NOT EXISTS (%s)",
-		Set:          "%s = $%d",
-		SetNull:      "%s = NULL",
-		PageKey:      "page_key.%s",
-		Placeholder:  "$%d",
-		Default:      "DEFAULT",
-		Or:           " OR ",
-		Group:        "(%s)",
-		Where:        " WHERE ",
-		And:          " AND ",
-		OrderBy:      " ORDER BY ",
-		OrderTerm:    "%s %s",
-		Limit:        " LIMIT %d",
-		Offset:       " OFFSET %d",
-		SetExcluded:  "%s = EXCLUDED.%s",
-		Excluded:     "EXCLUDED.%s",
-		Changed:      "(%s) IS DISTINCT FROM (%s)",
-		Never:        "FALSE",
-		Null:         "NULL",
-		NotIn:        "%s NOT IN (%s)",
+		Eq:                 "%s = $%d",
+		Ne:                 "%s IS DISTINCT FROM $%d",
+		Gt:                 "%s > $%d",
+		Gte:                "%s >= $%d",
+		Lt:                 "%s < $%d",
+		Lte:                "%s <= $%d",
+		ILike:              "%s ILIKE $%d",
+		In:                 "%s IN (%s)",
+		NoneOf:             "(%s IN (%s)) IS NOT TRUE",
+		ListContains:       "%s @> $%d",
+		ListOverlaps:       "%s && $%d",
+		ListEq:             "%s = $%d",
+		IsNull:             "%s IS NULL",
+		IsNotNull:          "%s IS NOT NULL",
+		Search:             `%s ILIKE $%d ESCAPE '\'`,
+		Exists:             "EXISTS (%s)",
+		NotExists:          "NOT EXISTS (%s)",
+		Set:                "%s = $%d",
+		SetNull:            "%s = NULL",
+		PageKey:            "page_key.%s",
+		Placeholder:        "$%d",
+		Default:            "DEFAULT",
+		Or:                 " OR ",
+		Group:              "(%s)",
+		Where:              " WHERE ",
+		And:                " AND ",
+		OrderBy:            " ORDER BY ",
+		OrderTerm:          "%s %s",
+		Limit:              " LIMIT %d",
+		Offset:             " OFFSET %d",
+		SetExcluded:        "%s = EXCLUDED.%s",
+		Excluded:           "EXCLUDED.%s",
+		Changed:            "(%s) IS DISTINCT FROM (%s)",
+		Never:              "FALSE",
+		Null:               "NULL",
+		NotIn:              "%s NOT IN (%s)",
+		ListAddSet:         `%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`,
+		ListAddChanged:     `EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`,
+		ListAddWithinMax:   `(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`,
+		ListRemoveSet:      `%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`,
+		ListRemoveChanged:  `COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`,
+		ListPatchSet:       `%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`,
+		ListPatchWithinMax: `(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`,
 	}
 }
 
@@ -311,6 +336,13 @@ func SQLiteClauses() Clauses {
 	c.ListContains = `EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`
 	c.ListOverlaps = `EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`
 	c.ListEq = `EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`
+	c.ListAddSet = `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`
+	c.ListAddChanged = `EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))`
+	c.ListAddWithinMax = `(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`
+	c.ListRemoveSet = `%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')`
+	c.ListRemoveChanged = `EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))`
+	c.ListPatchSet = `%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))`
+	c.ListPatchWithinMax = `(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d`
 	c.Default = ""
 	return c
 }
@@ -379,6 +411,9 @@ func (c Clauses) AllClauses() []NamedStatement {
 		{"where", c.Where}, {"and", c.And}, {"orderBy", c.OrderBy}, {"orderTerm", c.OrderTerm},
 		{"limit", c.Limit}, {"offset", c.Offset},
 		{"setExcluded", c.SetExcluded}, {"excluded", c.Excluded}, {"changed", c.Changed}, {"never", c.Never}, {"null", c.Null}, {"notIn", c.NotIn},
+		{"listAddSet", c.ListAddSet}, {"listAddChanged", c.ListAddChanged}, {"listAddWithinMax", c.ListAddWithinMax},
+		{"listRemoveSet", c.ListRemoveSet}, {"listRemoveChanged", c.ListRemoveChanged},
+		{"listPatchSet", c.ListPatchSet}, {"listPatchWithinMax", c.ListPatchWithinMax},
 	}
 }
 
@@ -602,6 +637,13 @@ func resealStatements(table *TableModel, t, key string, d tableDialect) (stale, 
 // update, the value of the row the upsert would have inserted; Compared,
 // CompareParam ($%d) and CompareExcluded are it, a parameter and that value
 // as an upsert only if changed compares them (D89).
+//
+// List-update clauses (Clauses.ListAddSet, ListRemoveSet, ListPatchSet and
+// their Changed/WithinMax guards) stay on Clauses directly rather than
+// being pre-bound per column here: they apply only to UUID[] list columns,
+// interleave multiple column references with parameter indices, and are
+// consumed verbatim by Go Postgres, Go SQLite, TypeScript and Rust without
+// duplicating long SQL templates on every column.
 type ColumnStatements struct {
 	Qualified       string
 	Set             string

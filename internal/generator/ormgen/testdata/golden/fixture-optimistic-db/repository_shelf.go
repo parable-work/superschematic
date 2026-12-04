@@ -1856,6 +1856,9 @@ func (r *ShelfRepository) versionMiss(ctx context.Context, id types.IdentityUUID
 }
 
 func (r *ShelfRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *ShelfUpdate, expectedVersion *int64) (*types.Shelf, error) {
+	if update == nil {
+		update = &ShelfUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

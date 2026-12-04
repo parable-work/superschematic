@@ -1878,6 +1878,9 @@ func (r *SubscriptionRepository) createBatch(ctx context.Context, batch [][]batc
 
 // UpdateOne updates a single Subscription record by ID
 func (r *SubscriptionRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *SubscriptionUpdate) (*types.Subscription, error) {
+	if update == nil {
+		update = &SubscriptionUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

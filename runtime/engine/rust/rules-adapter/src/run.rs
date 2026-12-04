@@ -908,6 +908,7 @@ pub(crate) async fn run_update<S: Store>(
     let action = Action::Update {
         key: key.to_owned(),
         patch,
+        list_ops: options.list_ops.clone(),
     };
     execute(
         host,
@@ -1095,11 +1096,16 @@ fn prepared(
 }
 
 /// Sets the caller's preconditions the options give on the command (D16,
-/// D104), each over the command's own entry of the same use: the core
-/// checks them, and refuses them on a command that takes none.
+/// D104), each over the command's own entry of the same use, and merges any
+/// list deltas onto an update command (#814).
 fn present(command: &mut Command, options: &ExecuteOptions) {
     for (use_id, entry) in &options.preconditions {
         command.preconditions.insert(use_id.clone(), entry.clone());
+    }
+    if let Action::Update { list_ops, .. } = &mut command.action {
+        for (field, op) in &options.list_ops {
+            list_ops.insert(field.clone(), op.clone());
+        }
     }
 }
 
@@ -1125,9 +1131,11 @@ fn new_key(table: &Table) -> Result<String, Refusal> {
 /// behavior's operations change it. The anchor field itself is left to the
 /// core, which refuses it in its own words.
 fn refuse_owned_writes(table: &Table, action: &Action) -> Result<(), Error> {
-    let own = match action {
-        Action::Create { own, .. } => own,
-        Action::Update { patch, .. } => patch,
+    let (own, list_ops) = match action {
+        Action::Create { own, .. } => (own, None),
+        Action::Update {
+            patch, list_ops, ..
+        } => (patch, Some(list_ops)),
         _ => return Ok(()),
     };
     let own_fields: HashSet<&str> = table
@@ -1143,7 +1151,7 @@ fn refuse_owned_writes(table: &Table, action: &Action) -> Result<(), Error> {
             let name = field.column.field.as_str();
             !(field.value && used.anchor().is_some())
                 && !own_fields.contains(name)
-                && own.contains_key(name)
+                && (own.contains_key(name) || list_ops.is_some_and(|ops| ops.contains_key(name)))
         })
         .map(|(used, field)| {
             let name = &field.column.field;

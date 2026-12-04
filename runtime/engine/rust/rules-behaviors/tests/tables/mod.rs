@@ -381,6 +381,7 @@ impl Host {
             Action::Update {
                 key: key.to_owned(),
                 patch: patch.as_object().cloned().expect("an object"),
+                list_ops: Default::default(),
             },
         )
     }

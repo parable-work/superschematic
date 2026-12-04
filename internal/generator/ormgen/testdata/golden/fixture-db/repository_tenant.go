@@ -2393,6 +2393,9 @@ func (r *TenantRepository) versionMiss(ctx context.Context, id types.IdentityUUI
 }
 
 func (r *TenantRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *TenantUpdate, expectedVersion *int64) (*types.Tenant, error) {
+	if update == nil {
+		update = &TenantUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

@@ -2071,6 +2071,9 @@ func (r *SessionRepository) createBatch(ctx context.Context, batch [][]batchInse
 
 // UpdateOne updates a single Session record by ID
 func (r *SessionRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *SessionUpdate) (*types.Session, error) {
+	if update == nil {
+		update = &SessionUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

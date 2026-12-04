@@ -95,6 +95,7 @@ type names struct {
 	identity, identityID, identityKind, identityAddress                   string
 	identityPrincipalKind, identityPrincipal, identityTrust               string
 	identityVerifiedAt, identityCreatedAt, identityRevokedAt              string
+	identityLoginOwned                                                    string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -173,6 +174,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.identityPrincipalKind, s.t.identityPrincipal = quote(ci.Columns.PrincipalKind), quote(ci.Columns.Principal)
 		s.t.identityTrust, s.t.identityVerifiedAt = quote(ci.Columns.Trust), quote(ci.Columns.VerifiedAt)
 		s.t.identityCreatedAt, s.t.identityRevokedAt = quote(ci.Columns.CreatedAt), quote(ci.Columns.RevokedAt)
+		if ci.Columns.LoginOwned != "" {
+			s.t.identityLoginOwned = quote(ci.Columns.LoginOwned)
+		}
 	}
 	if o := d.OAuth; o != nil {
 		g := o.Grant
@@ -248,6 +252,37 @@ func (s *SQLStore) parseLogin(login string) (string, error) {
 		return "", &InvalidLoginError{Scalar: s.loginScalar, Err: err}
 	}
 	return parsed, nil
+}
+
+// normalizeStoredLogin normalises a stored login for equality checks, falling
+// back to trim/lowercase if a legacy row is non-conforming.
+func (s *SQLStore) normalizeStoredLogin(login string) string {
+	if parsed, err := s.parseLogin(login); err == nil {
+		return parsed
+	}
+	return strings.ToLower(strings.TrimSpace(login))
+}
+
+// boolTrue is a boolean true literal in the store's SQL dialect.
+func (s *SQLStore) boolTrue() string {
+	if s.dialect == Postgres {
+		return "TRUE"
+	}
+	return "1"
+}
+
+// isUniqueViolation reports whether err is a Postgres or SQLite unique
+// constraint violation.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqlState interface{ SQLState() string }
+	if errors.As(err, &sqlState) && sqlState.SQLState() == "23505" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "23505") || strings.Contains(msg, "unique constraint")
 }
 
 // bind turns a statement written with ? placeholders into the dialect's,
@@ -696,8 +731,14 @@ func (s *SQLStore) insertLoginIdentity(ctx context.Context, q querier, key, logi
 		verifiedAt = s.timeArg(at)
 	}
 	t := s.t
-	if _, err := q.ExecContext(ctx, s.bind("INSERT INTO "+t.identity+" ("+t.identityKind+", "+t.identityAddress+", "+t.identityPrincipalKind+", "+t.identityPrincipal+", "+
-		t.identityTrust+", "+t.identityVerifiedAt+", "+t.identityCreatedAt+") VALUES (?, ?, ?, ?, ?, ?, ?)"),
+	cols := t.identityKind + ", " + t.identityAddress + ", " + t.identityPrincipalKind + ", " + t.identityPrincipal + ", " +
+		t.identityTrust + ", " + t.identityVerifiedAt + ", " + t.identityCreatedAt
+	vals := "?, ?, ?, ?, ?, ?, ?"
+	if t.identityLoginOwned != "" {
+		cols += ", " + t.identityLoginOwned
+		vals += ", " + s.boolTrue()
+	}
+	if _, err := q.ExecContext(ctx, s.bind("INSERT INTO "+t.identity+" ("+cols+") VALUES ("+vals+")"),
 		"email", address, "user", key, trust, verifiedAt, s.timeArg(at)); err != nil {
 		return fmt.Errorf("identity: write the login's email identity: %w", err)
 	}
@@ -713,39 +754,150 @@ func (s *SQLStore) LoginIdentity(ctx context.Context, userID, trust string, at t
 	if !ok {
 		return nil, ErrNotFound
 	}
-	rec, err := s.findUser(ctx, s.db, s.t.userKey, key)
-	if err != nil {
-		return nil, err
-	}
-	address, ok := LoginAddress(rec.User.Login)
-	if !ok {
-		return nil, nil
-	}
 	t := s.t
-	query := s.bind("SELECT " + t.identityID + ", " + t.identityTrust + " FROM " + t.identity +
-		" WHERE " + t.identityKind + " = ? AND " + t.identityAddress + " = ? AND " + t.identityPrincipal + " = ? AND " + t.identityRevokedAt + " IS NULL" +
-		" ORDER BY " + t.identityCreatedAt + ", " + t.identityID + " LIMIT 1")
-	find := func() (*LoginIdentity, error) {
-		var id, held string
-		switch err := s.db.QueryRowContext(ctx, query, "email", address, key).Scan(&id, &held); {
-		case errors.Is(err, sql.ErrNoRows):
-			return nil, nil
-		case err != nil:
-			return nil, fmt.Errorf("identity: find the login's email identity: %w", err)
+	var result *LoginIdentity
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rec, err := s.findUser(ctx, tx, t.userKey, key)
+		if err != nil {
+			return err
 		}
-		return &LoginIdentity{ID: s.identityKey.toWire(id), Address: address, Trust: held}, nil
+		address, ok := LoginAddress(rec.User.Login)
+		if !ok {
+			return nil
+		}
+		if t.identityLoginOwned != "" {
+			if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
+				t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityLoginOwned+" = "+s.boolTrue()+
+				" AND "+t.identityAddress+" <> ? AND "+t.identityRevokedAt+" IS NULL"),
+				s.timeArg(at), key, "email", address); err != nil {
+				return fmt.Errorf("identity: revoke stale login email identities: %w", err)
+			}
+		}
+		query := s.bind("SELECT " + t.identityID + ", " + t.identityTrust + " FROM " + t.identity +
+			" WHERE " + t.identityKind + " = ? AND " + t.identityAddress + " = ? AND " + t.identityPrincipal + " = ? AND " + t.identityRevokedAt + " IS NULL" +
+			" ORDER BY " + t.identityCreatedAt + ", " + t.identityID + " LIMIT 1")
+		find := func() (*LoginIdentity, error) {
+			var id, held string
+			switch err := tx.QueryRowContext(ctx, query, "email", address, key).Scan(&id, &held); {
+			case errors.Is(err, sql.ErrNoRows):
+				return nil, nil
+			case err != nil:
+				return nil, fmt.Errorf("identity: find the login's email identity: %w", err)
+			}
+			return &LoginIdentity{ID: s.identityKey.toWire(id), Address: address, Trust: held}, nil
+		}
+		found, err := find()
+		if err != nil {
+			return err
+		}
+		if found != nil {
+			result = found
+			return nil
+		}
+		if err := s.insertLoginIdentity(ctx, tx, key, rec.User.Login, trust, at); err != nil {
+			return err
+		}
+		found, err = find()
+		if err != nil {
+			return err
+		}
+		if found == nil {
+			return errors.New("identity: the login's email identity is missing once written")
+		}
+		result = found
+		return nil
+	})
+	return result, err
+}
+
+// ChangeLogin implements LoginIdentityStore (#815).
+func (s *SQLStore) ChangeLogin(ctx context.Context, userID, newLogin, trust string, at time.Time) (User, error) {
+	parsed, err := s.parseLogin(newLogin)
+	if err != nil {
+		return User{}, err
 	}
-	found, err := find()
-	if err != nil || found != nil {
-		return found, err
+	key, ok := s.userKey.toDB(userID)
+	if !ok {
+		return User{}, ErrNotFound
 	}
-	if err := s.insertLoginIdentity(ctx, s.db, key, rec.User.Login, trust, at); err != nil {
-		return nil, err
-	}
-	if found, err = find(); err == nil && found == nil {
-		err = errors.New("identity: the login's email identity is missing once written")
-	}
-	return found, err
+	newAddress, hasNewAddr := LoginAddress(parsed)
+	t := s.t
+	var updated User
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		rec, err := s.findUser(ctx, tx, t.userKey, key)
+		if err != nil {
+			return err
+		}
+		if parsed == s.normalizeStoredLogin(rec.User.Login) {
+			rec.User.Roles, err = s.userRolesIn(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			updated = rec.User
+			return nil
+		}
+		var one int
+		switch err := tx.QueryRowContext(ctx, s.bind("SELECT 1 FROM "+t.user+" WHERE "+t.userLogin+" = ? AND "+t.userKey+" <> ?"), parsed, key).Scan(&one); {
+		case err == nil:
+			return ErrLoginTaken
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("identity: look up a login: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.user+" SET "+t.userLogin+" = ? WHERE "+t.userKey+" = ?"), parsed, key); err != nil {
+			if isUniqueViolation(err) {
+				return ErrLoginTaken
+			}
+			return fmt.Errorf("identity: update a login: %w", err)
+		}
+		if s.HasLoginIdentities() && hasNewAddr {
+			oldAddress, hasOldAddr := LoginAddress(rec.User.Login)
+			switch {
+			case t.identityLoginOwned != "" && hasOldAddr:
+				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
+					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
+					t.identityAddress+" <> ? AND ("+t.identityLoginOwned+" = "+s.boolTrue()+" OR "+t.identityAddress+" = ?)"),
+					s.timeArg(at), key, "email", newAddress, oldAddress); err != nil {
+					return fmt.Errorf("identity: revoke old login email identity: %w", err)
+				}
+			case t.identityLoginOwned != "":
+				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
+					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
+					t.identityAddress+" <> ? AND "+t.identityLoginOwned+" = "+s.boolTrue()),
+					s.timeArg(at), key, "email", newAddress); err != nil {
+					return fmt.Errorf("identity: revoke old login email identity: %w", err)
+				}
+			case hasOldAddr:
+				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
+					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
+					t.identityAddress+" <> ? AND "+t.identityAddress+" = ?"),
+					s.timeArg(at), key, "email", newAddress, oldAddress); err != nil {
+					return fmt.Errorf("identity: revoke old login email identity: %w", err)
+				}
+			}
+			var existingID string
+			switch err := tx.QueryRowContext(ctx, s.bind("SELECT "+t.identityID+" FROM "+t.identity+
+				" WHERE "+t.identityKind+" = ? AND "+t.identityAddress+" = ? AND "+t.identityPrincipal+" = ? AND "+t.identityRevokedAt+" IS NULL LIMIT 1"),
+				"email", newAddress, key).Scan(&existingID); {
+			case errors.Is(err, sql.ErrNoRows):
+				if err := s.insertLoginIdentity(ctx, tx, key, parsed, trust, at); err != nil {
+					return err
+				}
+			case err != nil:
+				return fmt.Errorf("identity: find the new login's email identity: %w", err)
+			}
+		}
+		after, err := s.findUser(ctx, tx, t.userKey, key)
+		if err != nil {
+			return err
+		}
+		after.User.Roles, err = s.userRolesIn(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		updated = after.User
+		return nil
+	})
+	return updated, err
 }
 
 // SetPassword implements Store.
@@ -1484,8 +1636,15 @@ func (s *SQLStore) UserRoles(ctx context.Context, userID string) ([]Role, error)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	return s.userRolesIn(ctx, s.db, key)
+}
+
+func (s *SQLStore) userRolesIn(ctx context.Context, q querier, key string) ([]Role, error) {
+	if !s.HasRoles() {
+		return []Role{}, nil
+	}
 	t := s.t
-	granted, err := s.queryRoles(ctx, s.db, "SELECT r."+t.roleKey+", r."+t.roleName+", "+s.permissionsRead("r")+
+	granted, err := s.queryRoles(ctx, q, "SELECT r."+t.roleKey+", r."+t.roleName+", "+s.permissionsRead("r")+
 		" FROM "+t.grant+" g JOIN "+t.role+" r ON r."+t.roleKey+" = g."+t.grantRole+" WHERE g."+t.grantUser+" = ?", false, key)
 	if err != nil {
 		return nil, err
@@ -2058,3 +2217,4 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 }
 
 var _ Store = (*SQLStore)(nil)
+var _ LoginIdentityStore = (*SQLStore)(nil)

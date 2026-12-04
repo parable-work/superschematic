@@ -191,6 +191,30 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimesession.RequirePermissions("issues.write"),
 			},
 		},
+		// Removes the caller from the issue's watchers (#814).
+		{
+			Method:  "DELETE",
+			Path:    "/issues/{id}/watch",
+			Handler: requireTableCaller(createWatchingUnwatchIssueHandler(cfg.DB)),
+		},
+		// Adds the caller to the issue's watchers (#814).
+		{
+			Method:  "PUT",
+			Path:    "/issues/{id}/watch",
+			Handler: requireTableCaller(createWatchingWatchIssueHandler(cfg.DB)),
+		},
+		// Removes a watcher from an issue the caller watches, or any issue with issues.write (#814).
+		{
+			Method:  "DELETE",
+			Path:    "/issues/{id}/watchers/{member}",
+			Handler: requireTableCaller(createWatchingRemoveIssueWatcherHandler(cfg.DB)),
+		},
+		// Adds a watcher to an issue the caller watches, or any issue with issues.write (#814).
+		{
+			Method:  "PUT",
+			Path:    "/issues/{id}/watchers/{member}",
+			Handler: requireTableCaller(createWatchingAddIssueWatcherHandler(cfg.DB)),
+		},
 		// An issue's comments, a page at a time.
 		{
 			Method:  "GET",
@@ -528,6 +552,210 @@ func createIssuesUpdateIssueHandler(db orm.DatabaseInterface) gohttp.HandlerFunc
 
 		// Serve the operation from its table, as the request's caller (D106)
 		result, err := tableIssuesUpdateIssue(r.Context(), db, Id, &input, rawInput)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createWatchingUnwatchIssueHandler creates a handler for DELETE /api/issues/{id}/watch
+//
+// Removes the caller from the issue's watchers (#814).
+//
+// It serves the remove of Issue, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createWatchingUnwatchIssueHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableWatchingUnwatchIssue(r.Context(), db, Id)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createWatchingWatchIssueHandler creates a handler for PUT /api/issues/{id}/watch
+//
+// Adds the caller to the issue's watchers (#814).
+//
+// It serves the add of Issue, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createWatchingWatchIssueHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableWatchingWatchIssue(r.Context(), db, Id)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createWatchingRemoveIssueWatcherHandler creates a handler for DELETE /api/issues/{id}/watchers/{member}
+//
+// Removes a watcher from an issue the caller watches, or any issue with issues.write (#814).
+//
+// It serves the remove of Issue, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createWatchingRemoveIssueWatcherHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		MemberStr, err := runtimerouting.PathParam(r, "member")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "member must be percent-encoded UTF-8")
+			return
+		}
+		if MemberStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "member is required")
+			return
+		}
+		Member, err := types.ParseIdentityUUID(MemberStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "member must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableWatchingRemoveIssueWatcher(r.Context(), db, Id, Member)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createWatchingAddIssueWatcherHandler creates a handler for PUT /api/issues/{id}/watchers/{member}
+//
+// Adds a watcher to an issue the caller watches, or any issue with issues.write (#814).
+//
+// It serves the add of Issue, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createWatchingAddIssueWatcherHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		MemberStr, err := runtimerouting.PathParam(r, "member")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "member must be percent-encoded UTF-8")
+			return
+		}
+		if MemberStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "member is required")
+			return
+		}
+		Member, err := types.ParseIdentityUUID(MemberStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "member must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableWatchingAddIssueWatcher(r.Context(), db, Id, Member)
 		if err != nil {
 			respondTableError(w, r, err)
 			return

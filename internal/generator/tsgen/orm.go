@@ -1210,6 +1210,14 @@ func (o *ORMInfo) RuntimeTypes() []string {
 		if t.NoUpserts {
 			used["WithoutUpserts"] = true
 		}
+		if !t.View && !t.ReadOnly {
+			for _, c := range t.UpdateColumns() {
+				if c.IsIDList() {
+					used["IdListUpdate"] = true
+					break
+				}
+			}
+		}
 		for _, c := range t.Columns {
 			if c.FilterType == "" {
 				continue
@@ -1323,6 +1331,23 @@ func (c ORMColumn) InputType() string {
 		return c.Type + " | SecretValue<" + c.Type + ">"
 	}
 	return c.Type
+}
+
+// IsIDList reports whether the column is a native UUID[] ID-list column that
+// accepts concurrent-safe IdListUpdate deltas in updateOne (#814).
+func (c ORMColumn) IsIDList() bool {
+	return c.List && c.UUID && !c.JSON && !c.JSONText
+}
+
+// UpdateType is the member's type in an update: for a native UUID[] ID-list
+// column (#814), either a full replacement list or an IdListUpdate delta;
+// otherwise InputType.
+func (c ORMColumn) UpdateType() string {
+	if c.IsIDList() {
+		elem := strings.TrimSuffix(c.Type, "[]")
+		return "readonly " + elem + "[] | IdListUpdate<" + elem + ">"
+	}
+	return c.InputType()
 }
 
 // HasORM reports whether the package writes orm.ts.

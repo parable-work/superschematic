@@ -2,7 +2,9 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -12,10 +14,10 @@ import (
 // FieldDef.TableOperation, once per operation. The method's HTTP method
 // and shape say what the operation does and its views which table it
 // reads or writes, and the loader fills both in
-// (verify.CheckTableOperations). Its one argument, when written, is the
-// row rule (D108): `{ by: [...], overridePermission? }`, the row's members
-// that name who may reach it and the permission that reaches every row.
-// The loader holds each member to the table.
+// (verify.CheckTableOperations). Its one argument, when written, holds the
+// row rule (D108) — `{ by: [...], overridePermission? }` — and/or the
+// member-list mutation options (#814) — `{ member, of?, max? }`. The
+// loader holds each member to the table.
 func tableOperationDecorator() DecoratorSpec {
 	return DecoratorSpec{
 		Name: "tableOperation", Packages: []string{pkgAPI}, Target: TargetOperation,
@@ -30,9 +32,10 @@ func tableOperationDecorator() DecoratorSpec {
 			case 1:
 				rule, ok := args[0].(map[string]any)
 				if !ok {
-					return ArgErrorf(0, "@tableOperation takes no argument, or its row rule, { by: [...], overridePermission? }")
+					return ArgErrorf(0, "@tableOperation takes no argument, or its options, { by?: [...], overridePermission?, member?, of?, max? }")
 				}
-				for key, value := range rule {
+				for _, key := range slices.Sorted(maps.Keys(rule)) {
+					value := rule[key]
 					switch key {
 					case "by":
 						list, ok := value.([]any)
@@ -55,15 +58,39 @@ func tableOperationDecorator() DecoratorSpec {
 							return ArgErrorf(0, "@tableOperation: overridePermission names one permission, whose holder reaches every row")
 						}
 						operation.OverridePermission = permission
+					case "member":
+						member, ok := value.(string)
+						if !ok || strings.TrimSpace(member) == "" {
+							return ArgErrorf(0, "@tableOperation: member names the table's ID-list column to add to or remove from, such as \"watchers\"")
+						}
+						operation.Member = member
+					case "of":
+						of, ok := value.(string)
+						if !ok || of != ir.TableOperationOfCaller {
+							return ArgErrorf(0, "@tableOperation: of must be %q", ir.TableOperationOfCaller)
+						}
+						operation.Of = of
+					case "max":
+						limit, ok := wholeNumber(value)
+						if !ok || limit <= 0 {
+							return ArgErrorf(0, "@tableOperation: max must be a positive whole number")
+						}
+						operation.Max = limit
 					default:
-						return ArgErrorf(0, "@tableOperation takes by and overridePermission, not %s: the method's HTTP method says what it does, and its @source views which table it reads or writes", key)
+						return ArgErrorf(0, "@tableOperation takes by, overridePermission, member, of and max, not %s: the method's HTTP method says what it does, and its @source views which table it reads or writes", key)
 					}
 				}
 				if operation.OverridePermission != "" && len(operation.By) == 0 {
 					return ArgErrorf(0, "@tableOperation: overridePermission lifts a row rule, and the operation has none: name the row's members in by")
 				}
+				if operation.Of != "" && operation.Member == "" {
+					return ArgErrorf(0, "@tableOperation: of applies to a member-list operation, and member is not set")
+				}
+				if operation.Max > 0 && operation.Member == "" {
+					return ArgErrorf(0, "@tableOperation: max applies to a member-list operation, and member is not set")
+				}
 			default:
-				return fmt.Errorf("@tableOperation takes one argument, its row rule, and this has %d", len(args))
+				return fmt.Errorf("@tableOperation takes one argument, its options, and this has %d", len(args))
 			}
 			n.Field.TableOperation = operation
 			return nil

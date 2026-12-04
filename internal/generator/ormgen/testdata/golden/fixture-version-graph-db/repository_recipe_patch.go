@@ -1961,6 +1961,9 @@ func (r *RecipePatchRepository) createBatch(ctx context.Context, batch [][]batch
 
 // UpdateOne updates a single RecipePatch record by ID
 func (r *RecipePatchRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RecipePatchUpdate) (*types.RecipePatch, error) {
+	if update == nil {
+		update = &RecipePatchUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

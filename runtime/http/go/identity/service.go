@@ -607,6 +607,37 @@ func (s *Service) loginIdentity(ctx context.Context, userID string) (*LoginIdent
 	return store.LoginIdentity(ctx, userID, s.identityTrust(), s.now())
 }
 
+// ChangeLogin updates a user's login atomically and syncs their login-owned
+// email channel identity (#815). Changing to the same normalised login is a
+// no-op; a taken login is 409 conflict; an invalid login is 400 bad_request;
+// an unknown user is 404 not_found.
+func (s *Service) ChangeLogin(ctx context.Context, userID, newLogin string) (*User, error) {
+	var f fieldErrors
+	if newLogin == "" {
+		f.add("login", "required", "login is required")
+	}
+	if err := f.err(); err != nil {
+		return nil, err
+	}
+	store, ok := s.store.(LoginIdentityStore)
+	if !ok {
+		return nil, errors.New("identity: store does not support ChangeLogin")
+	}
+	user, err := store.ChangeLogin(ctx, userID, newLogin, s.identityTrust(), s.now())
+	var invalidLogin *InvalidLoginError
+	switch {
+	case errors.As(err, &invalidLogin):
+		var f fieldErrors
+		f.add("login", "parse", invalidLogin.Err.Error())
+		return nil, f.err()
+	case errors.Is(err, ErrLoginTaken):
+		return nil, conflict("The login is taken")
+	case err != nil:
+		return nil, storeError(err, "User")
+	}
+	return &user, nil
+}
+
 // Register creates a user with a password, with the registration's
 // default roles, and signs them in, as Login does. Under approval the user
 // waits for an administrator and no session starts, unless they are the

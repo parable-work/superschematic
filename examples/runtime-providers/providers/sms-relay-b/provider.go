@@ -24,8 +24,9 @@ func Definition(client ...*http.Client) providers.Definition {
 		httpClient = client[0]
 	}
 	return providers.MustDefine(providers.Definition{
-		Name:       "sms-relay-b",
-		Implements: providers.Channel,
+		Name:        "sms-relay-b",
+		Implements:  providers.Channel,
+		ChannelKind: "sms",
 		Config: map[string]providers.SettingSpec{
 			"URL":     {Description: "The relay's base URL."},
 			"ACCOUNT": {Description: "The account messages are sent under."},

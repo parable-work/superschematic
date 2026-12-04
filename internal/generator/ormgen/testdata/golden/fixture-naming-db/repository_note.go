@@ -1821,6 +1821,9 @@ func (r *NoteRepository) versionMiss(ctx context.Context, id types.IdentityUUID)
 }
 
 func (r *NoteRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate, expectedVersion *int64) (*types.Note, error) {
+	if update == nil {
+		update = &NoteUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

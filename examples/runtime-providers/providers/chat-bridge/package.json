@@ -10,6 +10,7 @@
     "provider": {
       "name": "chat-bridge",
       "implements": "channel",
+      "channelKind": "chat",
       "operations": ["send", "health", "inbound"],
       "config": {
         "URL": { "description": "The messaging network's API base URL." },

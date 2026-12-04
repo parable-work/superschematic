@@ -118,14 +118,19 @@ impl ChannelAdapter for Adapter {
 
 /// The definition, over `outbox`.
 pub fn definition_with(outbox: Arc<Outbox>) -> ProviderDefinition {
-    ProviderDefinition::new("sms-relay-b", RuntimeInterface::Channel, move |settings, _| {
-        Ok(ProviderInstance::Channel(Arc::new(Adapter {
-            base: settings.text("URL")?.trim_end_matches('/').to_owned(),
-            account: settings.text("ACCOUNT")?.to_owned(),
-            token: settings.secret("TOKEN")?,
-            outbox: outbox.clone(),
-        })))
-    })
+    ProviderDefinition::new(
+        "sms-relay-b",
+        RuntimeInterface::Channel,
+        move |settings, _| {
+            Ok(ProviderInstance::Channel(Arc::new(Adapter {
+                base: settings.text("URL")?.trim_end_matches('/').to_owned(),
+                account: settings.text("ACCOUNT")?.to_owned(),
+                token: settings.secret("TOKEN")?,
+                outbox: outbox.clone(),
+            })))
+        },
+    )
+    .with_channel_kind("sms")
     .with_setting("URL", ProviderSettingSpec::plain())
     .with_setting("ACCOUNT", ProviderSettingSpec::plain())
     .with_setting("TOKEN", ProviderSettingSpec::secret())

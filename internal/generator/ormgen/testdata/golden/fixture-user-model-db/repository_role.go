@@ -1524,6 +1524,9 @@ func (r *RoleRepository) createBatch(ctx context.Context, batch [][]batchInsertC
 
 // UpdateOne updates a single Role record by ID
 func (r *RoleRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RoleUpdate) (*types.Role, error) {
+	if update == nil {
+		update = &RoleUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

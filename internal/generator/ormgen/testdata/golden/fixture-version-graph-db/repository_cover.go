@@ -2558,6 +2558,9 @@ func (r *CoverRepository) versionMiss(ctx context.Context, id types.IdentityUUID
 }
 
 func (r *CoverRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *CoverUpdate, expectedVersion *int64) (*types.Cover, error) {
+	if update == nil {
+		update = &CoverUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

@@ -2766,6 +2766,9 @@ func (r *PartRepository) versionMiss(ctx context.Context, id types.IdentityUUID)
 }
 
 func (r *PartRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *PartUpdate, expectedVersion *int64) (*types.Part, error) {
+	if update == nil {
+		update = &PartUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

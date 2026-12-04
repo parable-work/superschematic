@@ -304,6 +304,23 @@ pub struct Clauses {
     pub set_excluded: String,
     #[serde(default)]
     pub excluded: String,
+    /// Concurrent-safe ID-list (`UUID[]`) update and guard clauses (#814);
+    /// empty in a definition written before list operations, which refuses
+    /// them.
+    #[serde(default)]
+    pub list_add_set: String,
+    #[serde(default)]
+    pub list_add_changed: String,
+    #[serde(default)]
+    pub list_add_within_max: String,
+    #[serde(default)]
+    pub list_remove_set: String,
+    #[serde(default)]
+    pub list_remove_changed: String,
+    #[serde(default)]
+    pub list_patch_set: String,
+    #[serde(default)]
+    pub list_patch_within_max: String,
 }
 
 /// The conditions of a JSON column's filter, `sqlutil.JSONClauses`: `eq`
@@ -894,6 +911,12 @@ impl Column {
         self.json && self.required
     }
 
+    /// Whether the column holds a list of UUIDs (not JSON or encrypted),
+    /// eligible for concurrent-safe add/remove list operations (#814).
+    pub(crate) fn is_id_list(&self) -> bool {
+        self.list && self.uuid && !self.json && !self.encrypted
+    }
+
     /// The column's name without the quotes SQL needs around it.
     pub fn unquoted(&self) -> &str {
         self.column.trim_matches('"')
@@ -957,6 +980,9 @@ pub enum Error {
     PageKey(String),
     /// A write fenced on a version the row has moved from.
     VersionConflict(String),
+    /// A list-mutation operation (`add`) would exceed the maximum number of
+    /// entries allowed for the ID-list column (#814).
+    ListLimit(String),
     /// What the caller passed is no input of the table: a filter of a
     /// member it has none of, a create without a required member.
     Invalid(String),
@@ -1044,6 +1070,7 @@ impl fmt::Display for Error {
             | Error::TooManyRows(message)
             | Error::PageKey(message)
             | Error::VersionConflict(message)
+            | Error::ListLimit(message)
             | Error::Invalid(message)
             | Error::Busy(message)
             | Error::AccessRefused(message)
@@ -1681,6 +1708,19 @@ pub struct CoreCreate<'a> {
     pub params: Values,
 }
 
+/// A concurrent-safe set-like delta on a `UUID[]` field (#814): deduplicated
+/// base62 wire UUIDs to add and remove (disjoint: `remove` excludes anything
+/// in `add`), plus an optional ceiling on resulting length when adding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListOp {
+    /// Wire UUIDs (base62) to append if not already present, preserving order.
+    pub add: Vec<String>,
+    /// Wire UUIDs (base62) to remove if present (disjoint from `add`).
+    pub remove: Vec<String>,
+    /// Optional upper bound on resulting list length when adding new entries.
+    pub max: Option<usize>,
+}
+
 /// An update of a row through the core (D103).
 #[derive(Clone, Debug)]
 pub struct CoreUpdate<'a> {
@@ -1694,6 +1734,9 @@ pub struct CoreUpdate<'a> {
     /// The own columns as the update binds them, by unquoted column, a
     /// `None` setting NULL, with `updated_by`.
     pub columns: CoreColumns,
+    /// Concurrent-safe ID-list deltas by schema field name (#814), forwarded
+    /// to the behaviors' core so guards and invariants see the post-delta list.
+    pub list_ops: BTreeMap<String, ListOp>,
     /// The unquoted columns the core's update of the row sets to the
     /// database's clock: `updated_at`, which its insert's default stamped
     /// from that clock too.

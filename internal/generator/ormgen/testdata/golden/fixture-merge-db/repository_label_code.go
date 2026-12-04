@@ -1927,6 +1927,9 @@ func (r *LabelCodeRepository) createBatch(ctx context.Context, batch [][]batchIn
 
 // UpdateOne updates a single LabelCode record by ID
 func (r *LabelCodeRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LabelCodeUpdate) (*types.LabelCode, error) {
+	if update == nil {
+		update = &LabelCodeUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

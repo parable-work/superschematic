@@ -865,7 +865,7 @@ describe('the table operations of fixture-tracker-api', () => {
   test('a row rule on a list of ids keeps out who is not in it, and a create puts the caller in it alone', async () => {
     // A create names the caller as the one watcher.
     const kims = await ok('POST', `/api/teams/${other.id}/watching/issues`, { title: 'Watched by Kim' }, KIM);
-    expect(kims).toEqual({ id: expect.any(String), teamId: other.id, title: 'Watched by Kim' });
+    expect(kims).toEqual({ id: expect.any(String), teamId: other.id, title: 'Watched by Kim', watchers: [KIM_ID] });
     expect((await orm.issue.getOne(kims.id)).watchers).toEqual([KIM_ID]);
     const lees = await ok('POST', `/api/teams/${other.id}/watching/issues`, { title: 'Watched by Lee' }, LEE);
     // Kim adds Lee to her issue's watchers, as the repositories may.
@@ -947,6 +947,7 @@ describe('the table operations of fixture-tracker-api', () => {
     // It is the one operation that is no table operation.
     expect(Object.keys(tableOperations).sort()).toEqual(
       [
+        'addIssueWatcher',
         'createComment',
         'createIssue',
         'createLabel',
@@ -971,10 +972,72 @@ describe('the table operations of fixture-tracker-api', () => {
         'listWatchedComments',
         'listWatchedIssues',
         'mergeLabel',
+        'removeIssueWatcher',
+        'unwatchIssue',
         'updateIssue',
         'updateNote',
         'updateWatchedIssue',
+        'watchIssue',
       ].sort()
     );
+  });
+
+  test('an add and a remove update a list member atomically, preserve updatedAt on no-op, enforce max, and keep concurrent adds', async () => {
+    const issue = await ok('POST', `/api/teams/${other.id}/watching/issues`, { title: 'Watch list ops' }, KIM);
+    expect(issue.watchers).toEqual([KIM_ID]);
+
+    // Caller self-subscribe and idempotent re-subscribe preserve updatedAt.
+    const leeAdded = await ok('PUT', `/api/issues/${issue.id}/watch`, undefined, LEE);
+    expect(leeAdded.watchers).toEqual([KIM_ID, LEE_ID]);
+    const beforeNoop = (await orm.issue.getOne(issue.id)).updatedAt;
+    await Bun.sleep(15);
+    const leeAgain = await ok('PUT', `/api/issues/${issue.id}/watch`, undefined, LEE);
+    expect(leeAgain.watchers).toEqual([KIM_ID, LEE_ID]);
+    expect((await orm.issue.getOne(issue.id)).updatedAt).toEqual(beforeNoop);
+
+    // Caller self-unsubscribe and idempotent re-unsubscribe preserve updatedAt.
+    const leeRemoved = await ok('DELETE', `/api/issues/${issue.id}/watch`, undefined, LEE);
+    expect(leeRemoved.watchers).toEqual([KIM_ID]);
+    const afterRemove = (await orm.issue.getOne(issue.id)).updatedAt;
+    await Bun.sleep(15);
+    const leeRemovedAgain = await ok('DELETE', `/api/issues/${issue.id}/watch`, undefined, LEE);
+    expect(leeRemovedAgain.watchers).toEqual([KIM_ID]);
+    expect((await orm.issue.getOne(issue.id)).updatedAt).toEqual(afterRemove);
+
+    // Path-member add/remove obey row rule by: ["watchers"] and overridePermission: "issues.write".
+    const notFound = { status: 404, code: 'not_found', title: 'Not Found', detail: 'Issue not found' };
+    expect(await refused('PUT', `/api/issues/${issue.id}/watchers/${SAM_ID}`, { as: `${SAM_ID}:issues.read` })).toMatchObject(notFound);
+    expect(await ok('PUT', `/api/issues/${issue.id}/watchers/${SAM_ID}`, undefined, `${SAM_ID}:issues.write`)).toMatchObject({
+      watchers: [KIM_ID, SAM_ID],
+    });
+    expect(await ok('DELETE', `/api/issues/${issue.id}/watchers/${SAM_ID}`, undefined, KIM)).toMatchObject({
+      watchers: [KIM_ID],
+    });
+
+    // Two concurrent adds on Postgres both stay (atomic row-lock serialization).
+    const uA = uuid(0x4101);
+    const uB = uuid(0x4102);
+    const uC = uuid(0x4103);
+    const uD = uuid(0x4104);
+    const uE = uuid(0x4105);
+    await Promise.all([
+      ok('PUT', `/api/issues/${issue.id}/watchers/${uA}`, undefined, KIM),
+      ok('PUT', `/api/issues/${issue.id}/watchers/${uB}`, undefined, KIM),
+    ]);
+    const afterConcurrent = (await orm.issue.getOne(issue.id)).watchers ?? [];
+    expect(afterConcurrent).toContain(KIM_ID);
+    expect(afterConcurrent).toContain(uA);
+    expect(afterConcurrent).toContain(uB);
+    expect(afterConcurrent.length).toBe(3);
+
+    // Fill up to max (5), verify 6th fails with 422, while re-adding an existing member stays 200 no-op.
+    await ok('PUT', `/api/issues/${issue.id}/watchers/${uC}`, undefined, KIM);
+    await ok('PUT', `/api/issues/${issue.id}/watchers/${uD}`, undefined, KIM);
+    expect((await orm.issue.getOne(issue.id)).watchers?.length).toBe(5);
+    expect(await refused('PUT', `/api/issues/${issue.id}/watchers/${uE}`, { as: KIM })).toMatchObject({ status: 422 });
+    expect(await ok('PUT', `/api/issues/${issue.id}/watchers/${uA}`, undefined, KIM)).toMatchObject({
+      id: issue.id,
+    });
+    expect((await orm.issue.getOne(issue.id)).watchers?.length).toBe(5);
   });
 });

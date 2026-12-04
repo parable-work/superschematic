@@ -645,16 +645,124 @@ func emitORMCreateSerialize(table ORMTable) string {
 }
 
 func emitORMUpdateSerialize(table ORMTable) string {
-	fields := make([]serdeField, len(table.Update))
-	for i, m := range table.Update {
-		fields[i] = serdeField{
-			RustName: m.Name,
-			WireName: serdeWireName(m.Name, m.Rename),
-			RustType: "Option<" + m.Type + ">",
-			Skip:     serdeSkipIfNone,
+	hasListDelta := false
+	for _, m := range table.Update {
+		if m.ListDeltaAdd != "" {
+			hasListDelta = true
+			break
 		}
 	}
-	return formatStructSerialize(serdeStructSpec{Name: table.Type + "Update", Fields: fields})
+	if !hasListDelta {
+		fields := make([]serdeField, len(table.Update))
+		for i, m := range table.Update {
+			fields[i] = serdeField{
+				RustName: m.Name,
+				WireName: serdeWireName(m.Name, m.Rename),
+				RustType: "Option<" + m.Type + ">",
+				Skip:     serdeSkipIfNone,
+			}
+		}
+		return formatStructSerialize(serdeStructSpec{Name: table.Type + "Update", Fields: fields})
+	}
+	return formatORMUpdateWithListDeltaSerialize(table)
+}
+
+func formatORMUpdateWithListDeltaSerialize(table ORMTable) string {
+	var b strings.Builder
+	name := table.Type + "Update"
+	fmt.Fprintf(&b, "impl Serialize for %s {\n", name)
+	b.WriteString("    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>\n")
+	b.WriteString("    where\n")
+	b.WriteString("        S: serde::Serializer,\n")
+	b.WriteString("    {\n")
+	b.WriteString("        use serde::ser::SerializeStruct as _;\n")
+	b.WriteString("        struct ListDelta<'a, T> {\n")
+	b.WriteString("            add: Option<&'a [T]>,\n")
+	b.WriteString("            remove: Option<&'a [T]>,\n")
+	b.WriteString("            max: Option<usize>,\n")
+	b.WriteString("        }\n")
+	b.WriteString("        impl<T: Serialize> Serialize for ListDelta<'_, T> {\n")
+	b.WriteString("            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n")
+	b.WriteString("                use serde::ser::SerializeStruct as _;\n")
+	b.WriteString("                let mut len = 0_usize;\n")
+	b.WriteString("                if self.add.is_some() {\n")
+	b.WriteString("                    len += 1;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                if self.remove.is_some() {\n")
+	b.WriteString("                    len += 1;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                if self.max.is_some() {\n")
+	b.WriteString("                    len += 1;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                let mut state = serializer.serialize_struct(\"ListDelta\", len)?;\n")
+	b.WriteString("                if let Some(add) = self.add {\n")
+	b.WriteString("                    state.serialize_field(\"add\", add)?;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                if let Some(remove) = self.remove {\n")
+	b.WriteString("                    state.serialize_field(\"remove\", remove)?;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                if let Some(max) = self.max {\n")
+	b.WriteString("                    state.serialize_field(\"max\", &max)?;\n")
+	b.WriteString("                }\n")
+	b.WriteString("                state.end()\n")
+	b.WriteString("            }\n")
+	b.WriteString("        }\n")
+	for _, m := range table.Update {
+		if m.ListDeltaAdd == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "        if self.%s.is_some() && (self.%s.is_some() || self.%s.is_some() || self.%s.is_some()) {\n",
+			m.Name, m.ListDeltaAdd, m.ListDeltaRemove, m.ListDeltaMax)
+		fmt.Fprintf(&b, "            return Err(serde::ser::Error::custom(%s));\n",
+			rustutil.Quote(fmt.Sprintf("%s: cannot set both %s and %s/%s/%s", name, m.Name, m.ListDeltaAdd, m.ListDeltaRemove, m.ListDeltaMax)))
+		b.WriteString("        }\n")
+		fmt.Fprintf(&b, "        if self.%s.is_some() && self.%s.is_none() && self.%s.is_none() {\n",
+			m.ListDeltaMax, m.ListDeltaAdd, m.ListDeltaRemove)
+		fmt.Fprintf(&b, "            return Err(serde::ser::Error::custom(%s));\n",
+			rustutil.Quote(fmt.Sprintf("%s: %s requires %s or %s", name, m.ListDeltaMax, m.ListDeltaAdd, m.ListDeltaRemove)))
+		b.WriteString("        }\n")
+	}
+	b.WriteString("        let mut len = 0_usize;\n")
+	for _, m := range table.Update {
+		if m.ListDeltaSibling {
+			continue
+		}
+		if m.ListDeltaAdd != "" {
+			fmt.Fprintf(&b, "        if self.%s.is_some() || self.%s.is_some() || self.%s.is_some() {\n",
+				m.Name, m.ListDeltaAdd, m.ListDeltaRemove)
+		} else {
+			fmt.Fprintf(&b, "        if self.%s.is_some() {\n", m.Name)
+		}
+		b.WriteString("            len += 1;\n")
+		b.WriteString("        }\n")
+	}
+	fmt.Fprintf(&b, "        let mut state = serializer.serialize_struct(%s, len)?;\n", rustutil.Quote(name))
+	for _, m := range table.Update {
+		if m.ListDeltaSibling {
+			continue
+		}
+		wire := rustutil.Quote(serdeWireName(m.Name, m.Rename))
+		if m.ListDeltaAdd != "" {
+			fmt.Fprintf(&b, "        if let Some(ref value) = self.%s {\n", m.Name)
+			fmt.Fprintf(&b, "            state.serialize_field(%s, value)?;\n", wire)
+			fmt.Fprintf(&b, "        } else if self.%s.is_some() || self.%s.is_some() {\n", m.ListDeltaAdd, m.ListDeltaRemove)
+			b.WriteString("            let delta = ListDelta {\n")
+			fmt.Fprintf(&b, "                add: self.%s.as_deref(),\n", m.ListDeltaAdd)
+			fmt.Fprintf(&b, "                remove: self.%s.as_deref(),\n", m.ListDeltaRemove)
+			fmt.Fprintf(&b, "                max: self.%s,\n", m.ListDeltaMax)
+			b.WriteString("            };\n")
+			fmt.Fprintf(&b, "            state.serialize_field(%s, &delta)?;\n", wire)
+			b.WriteString("        }\n")
+		} else {
+			fmt.Fprintf(&b, "        if let Some(ref value) = self.%s {\n", m.Name)
+			fmt.Fprintf(&b, "            state.serialize_field(%s, value)?;\n", wire)
+			b.WriteString("        }\n")
+		}
+	}
+	b.WriteString("        state.end()\n")
+	b.WriteString("    }\n")
+	b.WriteString("}")
+	return b.String()
 }
 
 func emitORMFilterSerialize(table ORMTable) string {

@@ -32,7 +32,7 @@
 // body's member.
 
 import { Hono, type Env } from 'hono';
-import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
+import { bindPage, readFilter, readPage, tableAdd, tableAddCheck, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableRemove, tableRemoveCheck, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
 import {
   mountOperation,
   type RouterRuntimeOptions,
@@ -71,6 +71,10 @@ export type OperationName =
   | 'deleteIssue'
   | 'getIssue'
   | 'updateIssue'
+  | 'unwatchIssue'
+  | 'watchIssue'
+  | 'removeIssueWatcher'
+  | 'addIssueWatcher'
   | 'listComments'
   | 'createComment'
   | 'deleteComment'
@@ -131,6 +135,50 @@ export const operationSpecs = {
     bodyParams: [],
     input: { parse: (value: unknown) => parseUpdateIssueInputFromJSON(parseUpdateIssueInputJson(value)), required: true },
     auth: { public: false, required: true, permissions: ['issues.write'] },
+    manual: false,
+  },
+  unwatchIssue: {
+    name: 'unwatchIssue',
+    namespace: 'watching',
+    method: 'DELETE',
+    path: '/api/issues/{id}/watch',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  watchIssue: {
+    name: 'watchIssue',
+    namespace: 'watching',
+    method: 'PUT',
+    path: '/api/issues/{id}/watch',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  removeIssueWatcher: {
+    name: 'removeIssueWatcher',
+    namespace: 'watching',
+    method: 'DELETE',
+    path: '/api/issues/{id}/watchers/{member}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'member', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  addIssueWatcher: {
+    name: 'addIssueWatcher',
+    namespace: 'watching',
+    method: 'PUT',
+    path: '/api/issues/{id}/watchers/{member}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'member', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
   listComments: {
@@ -460,6 +508,10 @@ export const tableOperations = {
   deleteIssue: { kind: 'delete', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'] },
   getIssue: { kind: 'read', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'] },
   updateIssue: { kind: 'update', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], body: ['title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId'] },
+  unwatchIssue: { kind: 'remove', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], member: 'watchers', of: 'caller' },
+  watchIssue: { kind: 'add', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], member: 'watchers', of: 'caller', max: 500 },
+  removeIssueWatcher: { kind: 'remove', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'], overridePermission: 'issues.write', member: 'watchers' },
+  addIssueWatcher: { kind: 'add', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'], overridePermission: 'issues.write', member: 'watchers', max: 5 },
   listComments: { kind: 'list', type: 'Comment', repository: 'comment', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] },
   createComment: { kind: 'create', type: 'Comment', repository: 'comment', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'], body: ['body'] },
   deleteComment: { kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] },
@@ -479,11 +531,11 @@ export const tableOperations = {
   getTeam: { kind: 'read', type: 'Team', repository: 'team', key: 'id', view: ['id', 'key', 'name'] },
   listIssues: { kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q', paths: { teamKey: 'team.key', assigneeName: 'assignee.name', commentBody: 'comments.body' } },
   createIssue: { kind: 'create', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], body: ['title', 'body', 'priority', 'estimate', 'dueOn', 'assigneeId'] },
-  createWatchedIssue: { kind: 'create', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title'], body: ['title'], by: ['watchers'] },
+  createWatchedIssue: { kind: 'create', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'watchers'], body: ['title'], by: ['watchers'] },
   listWatchedComments: { kind: 'list', type: 'Comment', repository: 'comment', view: ['id', 'issueId', 'body', 'createdAt'], by: ['issue.watchers'] },
-  listWatchedIssues: { kind: 'list', type: 'Issue', repository: 'issue', view: ['id', 'teamId', 'title'], by: ['watchers'] },
-  getWatchedIssue: { kind: 'read', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title'], by: ['watchers'] },
-  updateWatchedIssue: { kind: 'update', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title'], body: ['title'], by: ['watchers'] },
+  listWatchedIssues: { kind: 'list', type: 'Issue', repository: 'issue', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'] },
+  getWatchedIssue: { kind: 'read', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'] },
+  updateWatchedIssue: { kind: 'update', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], body: ['title'], by: ['watchers'] },
 } as const satisfies Partial<Record<OperationName, TableOperation>>;
 
 /**
@@ -568,6 +620,66 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       rateLimitPerMinute: rateLimits.updateIssue,
       timeoutSeconds: timeouts.updateIssue,
       check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateIssue, ctx, request),
+    }
+  );
+  // A remove of Issue (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.unwatchIssue,
+    (ctx, request) => tableRemove(options.orm, tableOperations.unwatchIssue, ctx, request),
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.unwatchIssue,
+      rateLimitPerMinute: rateLimits.unwatchIssue,
+      timeoutSeconds: timeouts.unwatchIssue,
+      check: (ctx, request) => tableRemoveCheck(options.orm, tableOperations.unwatchIssue, ctx, request),
+    }
+  );
+  // An add of Issue (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.watchIssue,
+    (ctx, request) => tableAdd(options.orm, tableOperations.watchIssue, ctx, request),
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.watchIssue,
+      rateLimitPerMinute: rateLimits.watchIssue,
+      timeoutSeconds: timeouts.watchIssue,
+      check: (ctx, request) => tableAddCheck(options.orm, tableOperations.watchIssue, ctx, request),
+    }
+  );
+  // A remove of Issue (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.removeIssueWatcher,
+    (ctx, request) => tableRemove(options.orm, tableOperations.removeIssueWatcher, ctx, request),
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.removeIssueWatcher,
+      rateLimitPerMinute: rateLimits.removeIssueWatcher,
+      timeoutSeconds: timeouts.removeIssueWatcher,
+      check: (ctx, request) => tableRemoveCheck(options.orm, tableOperations.removeIssueWatcher, ctx, request),
+    }
+  );
+  // An add of Issue (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.addIssueWatcher,
+    (ctx, request) => tableAdd(options.orm, tableOperations.addIssueWatcher, ctx, request),
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.addIssueWatcher,
+      rateLimitPerMinute: rateLimits.addIssueWatcher,
+      timeoutSeconds: timeouts.addIssueWatcher,
+      check: (ctx, request) => tableAddCheck(options.orm, tableOperations.addIssueWatcher, ctx, request),
     }
   );
   // A list of Comment (D106): the runtime's handler runs it through the

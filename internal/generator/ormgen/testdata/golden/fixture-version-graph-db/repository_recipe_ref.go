@@ -3749,6 +3749,9 @@ func (r *RecipeRefRepository) versionMiss(ctx context.Context, id types.Identity
 }
 
 func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *RecipeRefUpdate, expectedVersion *int64) (*types.RecipeRef, error) {
+	if update == nil {
+		update = &RecipeRefUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

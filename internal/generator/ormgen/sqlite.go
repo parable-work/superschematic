@@ -33,6 +33,9 @@ type SQLiteTable struct {
 	// Statements are the table's statements on SQLite.
 	Statements sqlutil.TableStatements
 
+	// Clauses are sqlutil.SQLiteClauses, used for list-update clauses (#814).
+	Clauses sqlutil.Clauses
+
 	// Filters are the conditions of each member of the table's filter, on
 	// SQLite, and Search the condition of a word of its SearchText. At
 	// execution time, sqliteRewriteSearch accelerates >=3-code-point terms
@@ -167,9 +170,31 @@ type SQLiteUpdate struct {
 	GoField   string
 	Column    int
 	Name      string
+	FieldName string
 	Quoted    string
 	Qualified string
 	Nullable  bool
+	IsIDList  bool
+	GoType    string
+}
+
+// UpdatableIDLists returns the mutable ID-list updates on this SQLite table (#814).
+func (t *SQLiteTable) UpdatableIDLists() []SQLiteUpdate {
+	if t == nil {
+		return nil
+	}
+	var out []SQLiteUpdate
+	for _, u := range t.Updates {
+		if u.IsIDList {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// HasUpdatableIDLists reports whether this SQLite table has mutable ID-list fields (#814).
+func (t *SQLiteTable) HasUpdatableIDLists() bool {
+	return len(t.UpdatableIDLists()) > 0
 }
 
 // SQLiteRelation is a to-one relation a read hydrates: its field, its
@@ -199,6 +224,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 		return nil, fmt.Errorf("ormgen: %s has %d members and %d columns", repo.TypeName, len(repo.OrderedMembers), len(table.Columns))
 	}
 	clauses := sqlutil.SQLiteClauses()
+	out.Clauses = clauses
 	for i, c := range table.Columns {
 		column := SQLiteColumn{
 			Name:        c.Name,
@@ -256,7 +282,17 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 				})
 			}
 			if !f.IsPrimaryKey && !f.IsAuditField && !f.IsInternalMetadata && !f.IsOwned {
-				out.Updates = append(out.Updates, SQLiteUpdate{GoField: codegen.ToPascalCase(f.Name), Column: i, Name: c.Name, Quoted: c.Quoted, Qualified: c.Qualified, Nullable: !f.IsRequired})
+				out.Updates = append(out.Updates, SQLiteUpdate{
+					GoField:   codegen.ToPascalCase(f.Name),
+					Column:    i,
+					Name:      c.Name,
+					FieldName: f.Name,
+					Quoted:    c.Quoted,
+					Qualified: c.Qualified,
+					Nullable:  !f.IsRequired,
+					IsIDList:  f.IsIDList,
+					GoType:    f.GoType,
+				})
 			}
 			switch f.Name {
 			case sqlutil.AuditCreatedBy:

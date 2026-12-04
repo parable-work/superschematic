@@ -120,7 +120,7 @@ func TestGenerateTableOperations(t *testing.T) {
 	commentView := []string{"id", "issueId", "body", "createdAt"}
 	teamView := []string{"id", "key", "name"}
 	noteView := []string{"id", "issueId", "owner", "sharedWith", "text", "createdAt", "createdBy"}
-	watchedView := []string{"id", "teamId", "title"}
+	watchedView := []string{"id", "teamId", "title", "watchers"}
 	want := map[string]*TableRoute{
 		"listTeams":     {Operation: "Teams.listTeams", Kind: "list", Type: "Team", Repository: "team", View: teamView},
 		"getTeam":       {Operation: "Teams.getTeam", Kind: "read", Type: "Team", Repository: "team", Key: "id", View: teamView},
@@ -155,6 +155,11 @@ func TestGenerateTableOperations(t *testing.T) {
 		"createWatchedIssue":  {Operation: "Watching.createWatchedIssue", Kind: "create", Type: "Issue", Repository: "issue", Parents: []string{"teamId"}, View: watchedView, Body: []string{"title"}, By: []string{"watchers"}},
 		"updateWatchedIssue":  {Operation: "Watching.updateWatchedIssue", Kind: "update", Type: "Issue", Repository: "issue", Key: "id", View: watchedView, Body: []string{"title"}, By: []string{"watchers"}},
 		"listWatchedComments": {Operation: "Watching.listWatchedComments", Kind: "list", Type: "Comment", Repository: "comment", View: commentView, By: []string{"issue.watchers"}},
+		// Member-list add/remove operations (#814).
+		"watchIssue":         {Operation: "Watching.watchIssue", Kind: "add", Type: "Issue", Repository: "issue", Key: "id", View: watchedView, Member: "watchers", Of: "caller", Max: ir.DefaultTableOperationMax},
+		"unwatchIssue":       {Operation: "Watching.unwatchIssue", Kind: "remove", Type: "Issue", Repository: "issue", Key: "id", View: watchedView, Member: "watchers", Of: "caller"},
+		"addIssueWatcher":    {Operation: "Watching.addIssueWatcher", Kind: "add", Type: "Issue", Repository: "issue", Key: "id", View: watchedView, By: []string{"watchers"}, Override: "issues.write", Member: "watchers", Max: 5},
+		"removeIssueWatcher": {Operation: "Watching.removeIssueWatcher", Kind: "remove", Type: "Issue", Repository: "issue", Key: "id", View: watchedView, By: []string{"watchers"}, Override: "issues.write", Member: "watchers"},
 	}
 	byName := endpointsByName(output)
 	if len(byName) != len(want) {
@@ -177,11 +182,15 @@ func TestGenerateTableOperations(t *testing.T) {
 		}
 	}
 	for name, literal := range map[string]string{
-		"getTeam":       "{ kind: 'read', type: 'Team', repository: 'team', key: 'id', view: ['id', 'key', 'name'] }",
-		"createTeam":    "{ kind: 'create', type: 'Team', repository: 'team', view: ['id', 'key', 'name'], body: ['key', 'name'] }",
-		"listIssues":    "{ kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q', paths: { teamKey: 'team.key', assigneeName: 'assignee.name', commentBody: 'comments.body' } }",
-		"deleteComment": "{ kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] }",
-		"mergeLabel":    "{ kind: 'merge', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] }",
+		"getTeam":            "{ kind: 'read', type: 'Team', repository: 'team', key: 'id', view: ['id', 'key', 'name'] }",
+		"createTeam":         "{ kind: 'create', type: 'Team', repository: 'team', view: ['id', 'key', 'name'], body: ['key', 'name'] }",
+		"listIssues":         "{ kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q', paths: { teamKey: 'team.key', assigneeName: 'assignee.name', commentBody: 'comments.body' } }",
+		"deleteComment":      "{ kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] }",
+		"mergeLabel":         "{ kind: 'merge', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] }",
+		"watchIssue":         "{ kind: 'add', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], member: 'watchers', of: 'caller', max: 500 }",
+		"unwatchIssue":       "{ kind: 'remove', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], member: 'watchers', of: 'caller' }",
+		"addIssueWatcher":    "{ kind: 'add', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'], overridePermission: 'issues.write', member: 'watchers', max: 5 }",
+		"removeIssueWatcher": "{ kind: 'remove', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title', 'watchers'], by: ['watchers'], overridePermission: 'issues.write', member: 'watchers' }",
 	} {
 		if got := byName[name].Table.Literal(); got != literal {
 			t.Errorf("%s's literal = %s, want %s", name, got, literal)
@@ -192,6 +201,12 @@ func TestGenerateTableOperations(t *testing.T) {
 	}
 	if got, want := byName["mergeLabel"].Table.Handler()+" "+byName["mergeLabel"].Table.Article(), "tableMerge A merge"; got != want {
 		t.Errorf("mergeLabel is %q, want %q", got, want)
+	}
+	if got, want := byName["watchIssue"].Table.Handler()+" "+byName["watchIssue"].Table.CheckHandler()+" "+byName["watchIssue"].Table.Article(), "tableAdd tableAddCheck An add"; got != want {
+		t.Errorf("watchIssue is %q, want %q", got, want)
+	}
+	if got, want := byName["unwatchIssue"].Table.Handler()+" "+byName["unwatchIssue"].Table.CheckHandler()+" "+byName["unwatchIssue"].Table.Article(), "tableRemove tableRemoveCheck A remove"; got != want {
+		t.Errorf("unwatchIssue is %q, want %q", got, want)
 	}
 
 	// The routes are decoded as an implemented route's: the list keeps
@@ -234,7 +249,7 @@ func TestGenerateTableOperations(t *testing.T) {
 		t.Errorf("ImplementsPages %t, FilteredEndpoints %d, ReadsFilters %t, HasPages %t, HasSortedPages %t, HasFilters %t",
 			output.ImplementsPages(), len(output.FilteredEndpoints()), output.ReadsFilters(), output.HasPages, output.HasSortedPages, output.HasFilters)
 	}
-	wantImport := "import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
+	wantImport := "import { bindPage, readFilter, readPage, tableAdd, tableAddCheck, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableRemove, tableRemoveCheck, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
 	if got := output.RuntimeImport(); got != wantImport {
 		t.Errorf("router.ts's runtime import =\n%s\nwant\n%s", got, wantImport)
 	}
@@ -359,6 +374,57 @@ func TestTableOperationsTheLoaderDidNotFill(t *testing.T) {
 			},
 			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose merge takes a body`,
 		},
+		"an add without its member column": {
+			func(schema *ir.Schema) {
+				operation(schema, "watchIssue").TableOperation.Member = ""
+			},
+			`tsrestgen: Watching.watchIssue is a @tableOperation (D106) whose add names no member column`,
+		},
+		"an add with unknown of": {
+			func(schema *ir.Schema) {
+				operation(schema, "watchIssue").TableOperation.Of = "owner"
+			},
+			`tsrestgen: Watching.watchIssue is a @tableOperation (D106) whose add names of "owner"`,
+		},
+		"a remove with max": {
+			func(schema *ir.Schema) {
+				operation(schema, "unwatchIssue").TableOperation.Max = 10
+			},
+			`tsrestgen: Watching.unwatchIssue is a @tableOperation (D106) whose remove names max 10`,
+		},
+		"an add over a projection": {
+			func(schema *ir.Schema) {
+				operation(schema, "watchIssue").TableOperation.Projection = true
+			},
+			`tsrestgen: Watching.watchIssue is a @tableOperation (D106) whose add is over a projection`,
+		},
+		"an add without member path param": {
+			func(schema *ir.Schema) {
+				op := operation(schema, "addIssueWatcher")
+				op.RestPath = "issues/{id}/watchers"
+				op.Arguments = op.Arguments[:1]
+			},
+			`tsrestgen: Watching.addIssueWatcher is a @tableOperation (D106) whose route, PUT /api/issues/{id}/watchers, has no path parameter "member" for the member to add`,
+		},
+		"an add of caller with member path param": {
+			func(schema *ir.Schema) {
+				op := operation(schema, "addIssueWatcher")
+				op.TableOperation.Of = ir.TableOperationOfCaller
+			},
+			`tsrestgen: Watching.addIssueWatcher is a @tableOperation (D106) whose route, PUT /api/issues/{id}/watchers/{member}, holds path parameter "member" beside of "caller"`,
+		},
+		"an add with a body": {
+			func(schema *ir.Schema) {
+				operation(schema, "watchIssue").TableOperation.Input = "input"
+			},
+			`tsrestgen: Watching.watchIssue is a @tableOperation (D106) whose add takes a body`,
+		},
+		"a read with member-list options": {
+			func(schema *ir.Schema) {
+				operation(schema, "getIssue").TableOperation.Member = "watchers"
+			},
+			`tsrestgen: Issues.getIssue is a @tableOperation (D106) whose read sets member-list options`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := trackerFixture(t, tc.rewrite)
@@ -397,6 +463,10 @@ export const update: TableOperation = tableOperations.updateIssue;
 export const kind: 'list' = tableOperations.listIssues.kind;
 export const merge: TableOperation = tableOperations.mergeLabel;
 export const mergeKind: 'merge' = tableOperations.mergeLabel.kind;
+export const watch: TableOperation = tableOperations.watchIssue;
+export const watchKind: 'add' = tableOperations.watchIssue.kind;
+export const unwatch: TableOperation = tableOperations.unwatchIssue;
+export const unwatchKind: 'remove' = tableOperations.unwatchIssue.kind;
 // @ts-expect-error An operation the implementation writes is no table operation.
 export const handWritten = tableOperations.summarizeTeam;
 `
@@ -467,6 +537,7 @@ var tableCases = []string{
 	"a merge answers 404 when either row is missing",
 	"a merge of a row into itself is a conflict",
 	"an operation written by hand reaches the implementation",
+	"an add and a remove update a list member atomically, preserve updatedAt on no-op, enforce max, and keep concurrent adds",
 }
 
 // TestGeneratedTableOperationsEndToEnd serves fixture-tracker-api's
@@ -545,8 +616,10 @@ func TestTableRouteLiteralHoldsItsRuleAndItsStarts(t *testing.T) {
 		want  []string
 		not   []string
 	}{
-		{"a plain create", plain, []string{"kind: 'create'", "body: ['title', 'status']"}, []string{"starts:", "by:", "overridePermission:"}},
-		{"a create with a rule and a start", &ruled, []string{"starts: ['status']", "by: ['ownerId', 'createdBy']", "overridePermission: 'tasks.admin'"}, nil},
+		{"a plain create", plain, []string{"kind: 'create'", "body: ['title', 'status']"}, []string{"starts:", "by:", "overridePermission:", "member:", "of:", "max:"}},
+		{"a create with a rule and a start", &ruled, []string{"starts: ['status']", "by: ['ownerId', 'createdBy']", "overridePermission: 'tasks.admin'"}, []string{"member:", "of:", "max:"}},
+		{"an add of caller", &TableRoute{Kind: "add", Type: "Issue", Repository: "issue", Key: "id", View: []string{"id"}, Member: "watchers", Of: "caller", Max: 500}, []string{"kind: 'add'", "member: 'watchers'", "of: 'caller'", "max: 500"}, []string{"body:", "by:"}},
+		{"a remove of member", &TableRoute{Kind: "remove", Type: "Issue", Repository: "issue", Key: "id", View: []string{"id"}, Member: "watchers", Max: 500}, []string{"kind: 'remove'", "member: 'watchers'"}, []string{"of:", "max:", "body:"}},
 	} {
 		literal := tc.route.Literal()
 		for _, want := range tc.want {

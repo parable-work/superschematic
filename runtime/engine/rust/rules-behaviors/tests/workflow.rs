@@ -336,6 +336,7 @@ fn transition_moves_the_status_and_its_change_set_carries_the_new_status_and_whe
         Action::Update {
             key: "o1".to_owned(),
             patch: object(json!({"title": "Oak desk"})),
+            list_ops: Default::default(),
         },
     ));
     assert!(
@@ -671,6 +672,7 @@ fn two_fields_carry_workflow_and_each_guards_and_moves_only_its_own_status() {
             Action::Update {
                 key: "o1".to_owned(),
                 patch: object(patch.clone()),
+                list_ops: Default::default(),
             },
         );
         let issues: Vec<Value> = ["status", "fulfilment"]

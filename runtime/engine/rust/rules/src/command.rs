@@ -13,6 +13,8 @@
 //! The list of actions is open (a behavior's own outbox events may join it),
 //! so a host matches it with a fallback arm.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -202,6 +204,20 @@ impl Command {
     }
 }
 
+/// A concurrent-safe list delta for one own list field on [`Action::Update`]
+/// (#814): ids to add, ids to remove, and an optional ceiling on the
+/// resulting length.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOp {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<usize>,
+}
+
 /// What a command does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -233,10 +249,15 @@ pub enum Action {
         #[serde(default)]
         params: Map<String, Value>,
     },
-    /// A merge patch (RFC 7396) of a row's own fields.
+    /// A merge patch (RFC 7396) of a row's own fields, optionally with
+    /// concurrent-safe list deltas (`list_ops`) applied against the live row
+    /// inside the optimistic-concurrency retry loop (#814).
     Update {
         key: String,
+        #[serde(default)]
         patch: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        list_ops: BTreeMap<String, ListOp>,
     },
     Delete {
         key: String,
@@ -492,5 +513,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(serde_json::to_value(&bare).unwrap()["params"], json!({}));
+    }
+
+    #[test]
+    fn an_update_serializes_and_deserializes_list_ops() {
+        let plain: Action = serde_json::from_value(json!({
+            "kind": "update",
+            "key": "o1",
+            "patch": {"title": "Desk"}
+        }))
+        .unwrap();
+        let written = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            written,
+            json!({"kind": "update", "key": "o1", "patch": {"title": "Desk"}})
+        );
+        assert!(written.get("listOps").is_none());
+
+        let with_ops: Action = serde_json::from_value(json!({
+            "kind": "update",
+            "key": "o1",
+            "patch": {},
+            "listOps": {
+                "tags": {"add": ["a", "b"], "remove": ["c"], "max": 5},
+                "watchers": {"remove": ["u1"], "max": 0}
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            with_ops,
+            Action::Update {
+                key: "o1".into(),
+                patch: Map::new(),
+                list_ops: BTreeMap::from([
+                    (
+                        "tags".into(),
+                        ListOp {
+                            add: vec!["a".into(), "b".into()],
+                            remove: vec!["c".into()],
+                            max: Some(5),
+                        }
+                    ),
+                    (
+                        "watchers".into(),
+                        ListOp {
+                            add: Vec::new(),
+                            remove: vec!["u1".into()],
+                            max: Some(0),
+                        }
+                    ),
+                ]),
+            }
+        );
+        let written = serde_json::to_value(&with_ops).unwrap();
+        assert_eq!(
+            written,
+            json!({
+                "kind": "update",
+                "key": "o1",
+                "patch": {},
+                "listOps": {
+                    "tags": {"add": ["a", "b"], "remove": ["c"], "max": 5},
+                    "watchers": {"remove": ["u1"], "max": 0}
+                }
+            })
+        );
     }
 }

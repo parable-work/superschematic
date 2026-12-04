@@ -903,7 +903,7 @@ pub fn parse_approval_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> 
 }
 
 /// The fields `ChannelIdentity` declares, by their wire names.
-pub const CHANNEL_IDENTITY_FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt"];
+pub const CHANNEL_IDENTITY_FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt", "loginOwned"];
 
 /// Validates a JSON value as `ChannelIdentity`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -994,6 +994,13 @@ pub fn validate_channel_identity(value: &Value) -> ValidationErrors {
             errors.set_result("optedOutAt", scalars::validate_temporal_date_time(field));
         }
     }
+    {
+        let field = value.get("loginOwned");
+        if rt::is_absent(field) {
+            errors.push("loginOwned", ValidationError::required());
+        }
+        rt::expect_boolean(&mut errors, "loginOwned", field);
+    }
     errors
 }
 
@@ -1013,6 +1020,7 @@ pub fn prepare_channel_identity(value: Value, unknown_fields: rt::UnknownFields)
     rt::fill_default(&mut object, "principalKind", "\"user\"", true);
     rt::fill_default(&mut object, "trust", "\"unverified\"", true);
     rt::fill_default(&mut object, "codeAttempts", "0", true);
+    rt::fill_default(&mut object, "loginOwned", "false", true);
     rt::check_unknown_fields(&object, CHANNEL_IDENTITY_FIELDS, unknown_fields)?;
     let value = Value::Object(object);
     let errors = validate_channel_identity(&value);
@@ -1048,6 +1056,7 @@ mod stream_channel_identity {
         pub(super) f_12: rt::stream::StringVal,
         pub(super) f_13: rt::stream::StringVal,
         pub(super) f_14: rt::stream::StringVal,
+        pub(super) f_15: rt::stream::BoolVal,
         pub(super) unknown: Vec<String>,
     }
 
@@ -1095,6 +1104,7 @@ mod stream_channel_identity {
                             "createdAt" => raw.f_12 = map.next_value_seed(rt::stream::StringSlot)?,
                             "revokedAt" => raw.f_13 = map.next_value_seed(rt::stream::StringSlot)?,
                             "optedOutAt" => raw.f_14 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "loginOwned" => raw.f_15 = map.next_value_seed(rt::stream::BoolSlot)?,
                             _ => {
                                 if self.0.track_unknown {
                                     rt::stream::record_unknown(&mut raw.unknown, key);
@@ -1184,6 +1194,11 @@ mod stream_channel_identity {
             rt::stream::StringVal::WrongType => errors.set("optedOutAt", vec![ValidationError::new("type", "expected a date-time string")]),
             rt::stream::StringVal::Value(text) => errors.set_result("optedOutAt", scalars::validate_temporal_date_time_str(text)),
         }
+        match &raw.f_15 {
+            rt::stream::BoolVal::Absent | rt::stream::BoolVal::Null => errors.push("loginOwned", ValidationError::required()),
+            rt::stream::BoolVal::WrongType => errors.add("loginOwned", "type", "expected a boolean"),
+            _ => {}
+        }
         errors
     }
 
@@ -1205,6 +1220,11 @@ mod stream_channel_identity {
                     raw.f_11 = def_val;
                 }
             }
+            if raw.f_15.is_absent() {
+                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::BoolSlot, &mut serde_json::Deserializer::from_str("false")) {
+                    raw.f_15 = def_val;
+                }
+            }
         }
         Ok(crate::types::ChannelIdentity {
             id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
@@ -1222,6 +1242,7 @@ mod stream_channel_identity {
             created_at: match raw.f_12 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
             revoked_at: match raw.f_13 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
             opted_out_at: match raw.f_14 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
+            login_owned: match raw.f_15 { rt::stream::BoolVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("loginOwned"))) },
         })
     }
 }
@@ -1244,6 +1265,11 @@ pub fn parse_channel_identity_bytes(bytes: &[u8], unknown_fields: rt::UnknownFie
     if raw.f_11.is_absent_or_null() {
         if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::IntSlot, &mut serde_json::Deserializer::from_str("0")) {
             raw.f_11 = def_val;
+        }
+    }
+    if raw.f_15.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::BoolSlot, &mut serde_json::Deserializer::from_str("false")) {
+            raw.f_15 = def_val;
         }
     }
     if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {

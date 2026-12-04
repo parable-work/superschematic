@@ -18,14 +18,14 @@ person who sent it.
 | the same notifier in the Rust runtime, on Postgres and SQLite ([in Rust](#in-rust)), which a generated Rust server builds into its `Deps` on either, with its inbox, its relay callbacks and its worker (#707, #725) | |
 | the same notifier in the Go runtime, on Postgres and SQLite, which a generated Go server builds into its `Deps` with its inbox, its relay callbacks and its worker ([in Go](#in-go)) | the same generated over a database that lists `sqlite` first (#717) |
 | raising an event in the caller's transaction; Recurrence's opened, reminded, due and missed; a cleared reference; a table's Comments' mentions and replies ([conversations in the inbox](#a-tables-conversation-in-the-inbox)) | a generated behavior worker that hands a behavior's events to the notifier itself |
-| routes as rows, by kind, table and filter, to relation paths, principals, roles and parties; a generated TypeScript server that builds the notifier into its `Deps`, mounts the relays' callbacks and the inbox, and drains the dispatch queue ([the generated server](#what-the-generated-server-wires)) | the same in a generated Go or Rust server |
+| routes as rows, by kind, table and filter, to relation paths, principals, roles and parties; a generated TypeScript, Go or Rust server that builds the notifier into its `Deps`, mounts the relays' callbacks and the inbox, and drains the dispatch queue ([the generated server](#what-the-generated-server-wires)) | |
 | the recipient's audience held at routing and at send time; every adapter's health asked on a schedule by the dispatch queue's worker | |
 | urgent, normal, digest and record; quiet hours, held to the instants they start and end on a night the clocks change (TypeScript and Go); digests and briefs | an inbox page in Topcoat; Rust's quiet hours, which count wall minutes |
 | deliveries that fall through, time out and escalate | an event at an occurrence's due time itself |
 | replies by reference, trust per channel kind, echo and undo, and the audit | |
 | a reply no keyword reads, interpreted by an agent run that acts for its sender (TypeScript, [below](#a-reply-an-agent-reads)) | the same in Go and Rust |
 | verifying an address by a code, and password reset by email; the dispatch queue drained on Workers over D1 | |
-| a login that is an email address written as its user's email identity, and the routes that confirm it, in TypeScript, Go and Rust ([below](#a-logins-email-address)) | revoking the old address's identity when an app changes a login itself |
+| a login that is an email address written as a `loginOwned` email identity, the routes that confirm it, and atomic login updates (`changeLogin` / `ChangeLogin` / `change_login`) that revoke the old login-owned identity, in TypeScript, Go and Rust ([below](#a-logins-email-address)) | |
 
 [D153](https://github.com/parable-work/superschematic/issues/602)
 records the design and what is left. `examples/notifications` is the
@@ -404,12 +404,27 @@ never to the user table's login. So where a login is an email address and
 the database declares `@channelIdentities`, the identity runtime writes
 the login as the user's email identity, `unverified`, when it creates the
 user, and a sign-in writes it for a user who has none (#815).
+`@channelIdentities` includes a `loginOwned` field (boolean, default
+`false`) that marks these login-tracked rows so they stay distinct from
+email addresses added separately by the app (such as through
+`notifier.addIdentity`).
+
 `@userSessions({ emailConfirmation: true })` serves
 `POST auth/email/code`, which sends the code through the email adapter
 with `startVerification`, and `POST auth/email/confirm`, which checks it
 with `confirmIdentity`; then the notifier mails the address, with no code
 of the app's. `emailConfirmation: "trusted"` writes the identity
-`entered` instead. [Users and sessions](/superschematic/guides/users-and-sessions/#confirm-a-logins-email-address)
+`entered` instead.
+
+Changing a user's login through `changeLogin` (TypeScript), `ChangeLogin`
+(Go) or `change_login` (Rust) atomically updates the user's login,
+revokes the old `loginOwned` email identity row (without affecting
+app-added identities) and inserts a new `unverified` (or `entered` under
+`emailConfirmation: "trusted"`) `loginOwned` row when no live email
+identity already exists for the new address. If an app edits the user's
+login column directly instead, the next sign-in revokes any stale
+`loginOwned` rows and writes a row for the current login.
+[Users and sessions](/superschematic/guides/users-and-sessions/#confirm-a-logins-email-address)
 has the routes.
 
 ## What the generated server wires
@@ -445,9 +460,10 @@ export const createRuntimeOptions: RuntimeOptionsConstructor = deps => ({
 
 Password reset's routes stay the app's; a login's email confirmation is
 the identity runtime's, over `deps.notifier`. The preferences' and the
-channels' defaults are the schema's seed rows. A Go or a Rust server
-builds no notifier of its own yet, and one over a database that lists
-sqlite first neither: an app builds it there as below.
+channels' defaults are the schema's seed rows. Generated Go and Rust
+servers also wire the notifier into `Deps` (`Deps.Notifier` in Go,
+`Deps.notifier` in Rust) and pass it as the identity service's verifier
+for email confirmation ([in Rust](#in-rust), [in Go](#in-go)).
 
 ## On SQLite and D1
 

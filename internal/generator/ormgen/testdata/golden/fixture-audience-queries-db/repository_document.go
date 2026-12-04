@@ -1665,7 +1665,31 @@ func (r *DocumentRepository) UpsertOneResult(ctx context.Context, input *types.D
 // null: UpdatedBy alone sets none, but stamps the row an update that sets
 // one changes.
 func documentUpdateSetsField(update *DocumentUpdate) bool {
-	return update != nil && *update != (DocumentUpdate{UpdatedBy: update.UpdatedBy})
+	if update == nil {
+		return false
+	}
+	if update.Title != nil {
+		return true
+	}
+	if update.Audience != nil {
+		return true
+	}
+	if update.AudienceNamed != nil || update.AudienceNamedSetNull || len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		return true
+	}
+	if update.AgentAccess != nil {
+		return true
+	}
+	if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull || len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		return true
+	}
+	if update.EffectiveAgents != nil {
+		return true
+	}
+	if update.FolderID != nil || update.FolderIDSetNull {
+		return true
+	}
+	return false
 }
 
 // upsertRow is UpsertOneResult on the repository's connection: the upsert,
@@ -2468,6 +2492,9 @@ func (r *DocumentRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single Document record by ID
 func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DocumentUpdate) (*types.Document, error) {
+	if update == nil {
+		update = &DocumentUpdate{}
+	}
 	if err := r.requireReach(ctx, id.ToUUID(), true); err != nil {
 		return nil, err
 	}
@@ -2475,42 +2502,138 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 	var setClauses []string
 	var values []interface{}
 	paramNum := 0
+	hasOrdinary := false
+	hasListOps := false
+	var listChangedGuards []string
+	var listMaxGuards []string
 	if update.Title != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
 		values = append(values, *update.Title)
 	}
 	if update.Audience != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`audience = $%d`, paramNum))
 		values = append(values, *update.Audience)
+	}
+	var (
+		listAddAudienceNamed    []types.IdentityUUID
+		listRemoveAudienceNamed []types.IdentityUUID
+	)
+	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		if update.AudienceNamed != nil || update.AudienceNamedSetNull {
+			return nil, fmt.Errorf("audience_named cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAddAudienceNamed, listRemoveAudienceNamed = dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
+		hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemoveAudienceNamed) > 0 {
+			paramNum++
+			rmIdx = paramNum
+			values = append(values, uuidListOpArgs(listRemoveAudienceNamed))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `audience_named`, rmIdx))
+		}
+		if len(listAddAudienceNamed) > 0 {
+			paramNum++
+			addIdx = paramNum
+			values = append(values, uuidListOpArgs(listAddAudienceNamed))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `audience_named`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
+			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
+				paramNum++
+				values = append(values, *update.AudienceNamedMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, paramNum))
+			}
+		case addIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, addIdx, `audience_named`))
+			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
+				paramNum++
+				values = append(values, *update.AudienceNamedMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, addIdx, `audience_named`, paramNum))
+			}
+		case rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `audience_named`, `audience_named`, rmIdx))
+		}
 	}
 	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
 		return nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
 	}
 	if update.AudienceNamedSetNull {
+		hasOrdinary = true
 		setClauses = append(setClauses, `audience_named = NULL`)
 	} else if update.AudienceNamed != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`audience_named = $%d`, paramNum))
 		values = append(values, *update.AudienceNamed)
 	}
 	if update.AgentAccess != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`agent_access = $%d`, paramNum))
 		values = append(values, *update.AgentAccess)
+	}
+	var (
+		listAddEffectiveAudience    []types.IdentityUUID
+		listRemoveEffectiveAudience []types.IdentityUUID
+	)
+	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull {
+			return nil, fmt.Errorf("effective_audience cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAddEffectiveAudience, listRemoveEffectiveAudience = dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
+		hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemoveEffectiveAudience) > 0 {
+			paramNum++
+			rmIdx = paramNum
+			values = append(values, uuidListOpArgs(listRemoveEffectiveAudience))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `effective_audience`, rmIdx))
+		}
+		if len(listAddEffectiveAudience) > 0 {
+			paramNum++
+			addIdx = paramNum
+			values = append(values, uuidListOpArgs(listAddEffectiveAudience))
+			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `effective_audience`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
+			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
+				paramNum++
+				values = append(values, *update.EffectiveAudienceMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, paramNum))
+			}
+		case addIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
+			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
+				paramNum++
+				values = append(values, *update.EffectiveAudienceMax)
+				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, addIdx, `effective_audience`, paramNum))
+			}
+		case rmIdx > 0:
+			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `effective_audience`, `effective_audience`, rmIdx))
+		}
 	}
 	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
 		return nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
 	}
 	if update.EffectiveAudienceSetNull {
+		hasOrdinary = true
 		setClauses = append(setClauses, `effective_audience = NULL`)
 	} else if update.EffectiveAudience != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`effective_audience = $%d`, paramNum))
 		values = append(values, *update.EffectiveAudience)
 	}
 	if update.EffectiveAgents != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`effective_agents = $%d`, paramNum))
 		values = append(values, *update.EffectiveAgents)
@@ -2520,8 +2643,10 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		return nil, fmt.Errorf("folder_id cannot be updated with both value and null assignment")
 	}
 	if update.FolderIDSetNull {
+		hasOrdinary = true
 		setClauses = append(setClauses, "folder_id = NULL")
 	} else if update.FolderID != nil {
+		hasOrdinary = true
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("folder_id = $%d", paramNum))
 		values = append(values, update.FolderID.ToUUID())
@@ -2543,6 +2668,14 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
+	if hasListOps {
+		if !hasOrdinary && len(listChangedGuards) > 0 {
+			query += " AND (" + strings.Join(listChangedGuards, " OR ") + ")"
+		}
+		for _, guard := range listMaxGuards {
+			query += " AND " + guard
+		}
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`
@@ -2589,6 +2722,34 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		&result.EffectiveAgents,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if hasListOps {
+				current, getErr := r.GetOne(ctx, id, nil)
+				if getErr != nil {
+					return nil, getErr
+				}
+				anyChanged := false
+				if len(listAddAudienceNamed) > 0 || len(listRemoveAudienceNamed) > 0 {
+					afterLen, _, changed := listOpDelta(current.AudienceNamed, listAddAudienceNamed, listRemoveAudienceNamed)
+					if len(listAddAudienceNamed) > 0 && update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 && (changed || hasOrdinary) && afterLen > *update.AudienceNamedMax {
+						return nil, &ListLimitError{Field: "audienceNamed", Max: *update.AudienceNamedMax}
+					}
+					if changed {
+						anyChanged = true
+					}
+				}
+				if len(listAddEffectiveAudience) > 0 || len(listRemoveEffectiveAudience) > 0 {
+					afterLen, _, changed := listOpDelta(current.EffectiveAudience, listAddEffectiveAudience, listRemoveEffectiveAudience)
+					if len(listAddEffectiveAudience) > 0 && update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 && (changed || hasOrdinary) && afterLen > *update.EffectiveAudienceMax {
+						return nil, &ListLimitError{Field: "effectiveAudience", Max: *update.EffectiveAudienceMax}
+					}
+					if changed {
+						anyChanged = true
+					}
+				}
+				if !hasOrdinary && !anyChanged {
+					return current, nil
+				}
+			}
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
@@ -2628,6 +2789,9 @@ func (r *DocumentRepository) UpdateMany(ctx context.Context, filter *DocumentFil
 		setClauses = append(setClauses, fmt.Sprintf(`audience = $%d`, paramNum))
 		values = append(values, *update.Audience)
 	}
+	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on audience_named; use UpdateOne")
+	}
 	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
 		return 0, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
 	}
@@ -2642,6 +2806,9 @@ func (r *DocumentRepository) UpdateMany(ctx context.Context, filter *DocumentFil
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`agent_access = $%d`, paramNum))
 		values = append(values, *update.AgentAccess)
+	}
+	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on effective_audience; use UpdateOne")
 	}
 	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
 		return 0, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")

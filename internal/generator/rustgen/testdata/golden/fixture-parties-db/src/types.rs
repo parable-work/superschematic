@@ -263,6 +263,10 @@ fn default_channel_identity_code_attempts() -> GenericInt64 {
     0_i64
 }
 
+fn default_channel_identity_login_owned() -> bool {
+    false
+}
+
 /// The addresses a principal, a user or a party, is reached at and writes
 /// from.
 #[derive(Debug, Clone, PartialEq)]
@@ -296,6 +300,8 @@ pub struct ChannelIdentity {
     pub revoked_at: Option<TemporalDateTime>,
     /// When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again.
     pub opted_out_at: Option<TemporalDateTime>,
+    /// Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately.
+    pub login_owned: bool,
 }
 
 impl Serialize for ChannelIdentity {
@@ -304,7 +310,7 @@ impl Serialize for ChannelIdentity {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut len = 7_usize;
+        let mut len = 8_usize;
         if self.id.is_some() {
             len += 1;
         }
@@ -361,6 +367,7 @@ impl Serialize for ChannelIdentity {
         if let Some(ref value) = self.opted_out_at {
             state.serialize_field("optedOutAt", value)?;
         }
+        state.serialize_field("loginOwned", &self.login_owned)?;
         state.end()
     }
 }
@@ -370,7 +377,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt"];
+        const FIELDS: &[&str] = &["id", "kind", "address", "principalKind", "principalTable", "principal", "trust", "verifiedAt", "codeHash", "codePurpose", "codeExpiresAt", "codeAttempts", "createdAt", "revokedAt", "optedOutAt", "loginOwned"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -389,6 +396,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
             F12,
             F13,
             F14,
+            F15,
             Ignore,
         }
 
@@ -420,6 +428,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
                     "createdAt" => Ok(Field::F12),
                     "revokedAt" => Ok(Field::F13),
                     "optedOutAt" => Ok(Field::F14),
+                    "loginOwned" => Ok(Field::F15),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -462,6 +471,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
                 let mut f_12: Option<TemporalDateTime> = None;
                 let mut f_13: Option<Option<TemporalDateTime>> = None;
                 let mut f_14: Option<Option<TemporalDateTime>> = None;
+                let mut f_15: Option<bool> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -554,6 +564,12 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
                             }
                             f_14 = Some(map.next_value()?);
                         }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("loginOwned"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -574,6 +590,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
                 let f_12 = f_12.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
                 let f_13 = f_13.unwrap_or_default();
                 let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_else(default_channel_identity_login_owned);
                 Ok(ChannelIdentity {
                     id: f_0,
                     kind: f_1,
@@ -590,6 +607,7 @@ impl<'de> Deserialize<'de> for ChannelIdentity {
                     created_at: f_12,
                     revoked_at: f_13,
                     opted_out_at: f_14,
+                    login_owned: f_15,
                 })
             }
         }

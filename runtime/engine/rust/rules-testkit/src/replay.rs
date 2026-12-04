@@ -2186,6 +2186,7 @@ impl<'r> Run<'r> {
             Action::Update {
                 key: key.to_owned(),
                 patch,
+                list_ops: Default::default(),
             },
         );
         let outcome = self
@@ -2219,6 +2220,7 @@ impl<'r> Run<'r> {
         let action = Action::Update {
             key: key.to_owned(),
             patch: self.stored(cx.at, type_name, patch),
+            list_ops: Default::default(),
         };
         self.write(cx, type_name, action, preconditions_of(&options))
     }

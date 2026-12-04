@@ -1198,10 +1198,22 @@ pub struct DocumentUpdate {
     pub audience: Option<String>,
     /// The principals a named row is visible to beside its owner, by their ids. `Some(None)` sets the column NULL.
     pub audience_named: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `audience_named` if not already present, preserving order (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `audience_named` if present (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `audience_named` when adding new entries via `audience_named_add` (#814).
+    pub audience_named_max: Option<usize>,
     /// What an agent run may do with the row: followRole, readOnly or none.
     pub agent_access: Option<String>,
     /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps. `Some(None)` sets the column NULL.
     pub effective_audience: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `effective_audience` if not already present, preserving order (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `effective_audience` if present (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `effective_audience` when adding new entries via `effective_audience_add` (#814).
+    pub effective_audience_max: Option<usize>,
     /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
     pub effective_agents: Option<String>,
 }
@@ -1212,6 +1224,49 @@ impl Serialize for DocumentUpdate {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
+        struct ListDelta<'a, T> {
+            add: Option<&'a [T]>,
+            remove: Option<&'a [T]>,
+            max: Option<usize>,
+        }
+        impl<T: Serialize> Serialize for ListDelta<'_, T> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct as _;
+                let mut len = 0_usize;
+                if self.add.is_some() {
+                    len += 1;
+                }
+                if self.remove.is_some() {
+                    len += 1;
+                }
+                if self.max.is_some() {
+                    len += 1;
+                }
+                let mut state = serializer.serialize_struct("ListDelta", len)?;
+                if let Some(add) = self.add {
+                    state.serialize_field("add", add)?;
+                }
+                if let Some(remove) = self.remove {
+                    state.serialize_field("remove", remove)?;
+                }
+                if let Some(max) = self.max {
+                    state.serialize_field("max", &max)?;
+                }
+                state.end()
+            }
+        }
+        if self.audience_named.is_some() && (self.audience_named_add.is_some() || self.audience_named_remove.is_some() || self.audience_named_max.is_some()) {
+            return Err(serde::ser::Error::custom("DocumentUpdate: cannot set both audience_named and audience_named_add/audience_named_remove/audience_named_max"));
+        }
+        if self.audience_named_max.is_some() && self.audience_named_add.is_none() && self.audience_named_remove.is_none() {
+            return Err(serde::ser::Error::custom("DocumentUpdate: audience_named_max requires audience_named_add or audience_named_remove"));
+        }
+        if self.effective_audience.is_some() && (self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() || self.effective_audience_max.is_some()) {
+            return Err(serde::ser::Error::custom("DocumentUpdate: cannot set both effective_audience and effective_audience_add/effective_audience_remove/effective_audience_max"));
+        }
+        if self.effective_audience_max.is_some() && self.effective_audience_add.is_none() && self.effective_audience_remove.is_none() {
+            return Err(serde::ser::Error::custom("DocumentUpdate: effective_audience_max requires effective_audience_add or effective_audience_remove"));
+        }
         let mut len = 0_usize;
         if self.folder_id.is_some() {
             len += 1;
@@ -1225,13 +1280,13 @@ impl Serialize for DocumentUpdate {
         if self.audience.is_some() {
             len += 1;
         }
-        if self.audience_named.is_some() {
+        if self.audience_named.is_some() || self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
             len += 1;
         }
         if self.agent_access.is_some() {
             len += 1;
         }
-        if self.effective_audience.is_some() {
+        if self.effective_audience.is_some() || self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
             len += 1;
         }
         if self.effective_agents.is_some() {
@@ -1252,12 +1307,26 @@ impl Serialize for DocumentUpdate {
         }
         if let Some(ref value) = self.audience_named {
             state.serialize_field("audienceNamed", value)?;
+        } else if self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
+            let delta = ListDelta {
+                add: self.audience_named_add.as_deref(),
+                remove: self.audience_named_remove.as_deref(),
+                max: self.audience_named_max,
+            };
+            state.serialize_field("audienceNamed", &delta)?;
         }
         if let Some(ref value) = self.agent_access {
             state.serialize_field("agentAccess", value)?;
         }
         if let Some(ref value) = self.effective_audience {
             state.serialize_field("effectiveAudience", value)?;
+        } else if self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
+            let delta = ListDelta {
+                add: self.effective_audience_add.as_deref(),
+                remove: self.effective_audience_remove.as_deref(),
+                max: self.effective_audience_max,
+            };
+            state.serialize_field("effectiveAudience", &delta)?;
         }
         if let Some(ref value) = self.effective_agents {
             state.serialize_field("effectiveAgents", value)?;
@@ -1679,10 +1748,22 @@ pub struct FolderUpdate {
     pub audience: Option<String>,
     /// The principals a named row is visible to beside its owner, by their ids. `Some(None)` sets the column NULL.
     pub audience_named: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `audience_named` if not already present, preserving order (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `audience_named` if present (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `audience_named` when adding new entries via `audience_named_add` (#814).
+    pub audience_named_max: Option<usize>,
     /// What an agent run may do with the row: followRole, readOnly or none.
     pub agent_access: Option<String>,
     /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps. `Some(None)` sets the column NULL.
     pub effective_audience: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `effective_audience` if not already present, preserving order (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `effective_audience` if present (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `effective_audience` when adding new entries via `effective_audience_add` (#814).
+    pub effective_audience_max: Option<usize>,
     /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
     pub effective_agents: Option<String>,
 }
@@ -1693,6 +1774,49 @@ impl Serialize for FolderUpdate {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
+        struct ListDelta<'a, T> {
+            add: Option<&'a [T]>,
+            remove: Option<&'a [T]>,
+            max: Option<usize>,
+        }
+        impl<T: Serialize> Serialize for ListDelta<'_, T> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct as _;
+                let mut len = 0_usize;
+                if self.add.is_some() {
+                    len += 1;
+                }
+                if self.remove.is_some() {
+                    len += 1;
+                }
+                if self.max.is_some() {
+                    len += 1;
+                }
+                let mut state = serializer.serialize_struct("ListDelta", len)?;
+                if let Some(add) = self.add {
+                    state.serialize_field("add", add)?;
+                }
+                if let Some(remove) = self.remove {
+                    state.serialize_field("remove", remove)?;
+                }
+                if let Some(max) = self.max {
+                    state.serialize_field("max", &max)?;
+                }
+                state.end()
+            }
+        }
+        if self.audience_named.is_some() && (self.audience_named_add.is_some() || self.audience_named_remove.is_some() || self.audience_named_max.is_some()) {
+            return Err(serde::ser::Error::custom("FolderUpdate: cannot set both audience_named and audience_named_add/audience_named_remove/audience_named_max"));
+        }
+        if self.audience_named_max.is_some() && self.audience_named_add.is_none() && self.audience_named_remove.is_none() {
+            return Err(serde::ser::Error::custom("FolderUpdate: audience_named_max requires audience_named_add or audience_named_remove"));
+        }
+        if self.effective_audience.is_some() && (self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() || self.effective_audience_max.is_some()) {
+            return Err(serde::ser::Error::custom("FolderUpdate: cannot set both effective_audience and effective_audience_add/effective_audience_remove/effective_audience_max"));
+        }
+        if self.effective_audience_max.is_some() && self.effective_audience_add.is_none() && self.effective_audience_remove.is_none() {
+            return Err(serde::ser::Error::custom("FolderUpdate: effective_audience_max requires effective_audience_add or effective_audience_remove"));
+        }
         let mut len = 0_usize;
         if self.name.is_some() {
             len += 1;
@@ -1703,13 +1827,13 @@ impl Serialize for FolderUpdate {
         if self.audience.is_some() {
             len += 1;
         }
-        if self.audience_named.is_some() {
+        if self.audience_named.is_some() || self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
             len += 1;
         }
         if self.agent_access.is_some() {
             len += 1;
         }
-        if self.effective_audience.is_some() {
+        if self.effective_audience.is_some() || self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
             len += 1;
         }
         if self.effective_agents.is_some() {
@@ -1727,12 +1851,26 @@ impl Serialize for FolderUpdate {
         }
         if let Some(ref value) = self.audience_named {
             state.serialize_field("audienceNamed", value)?;
+        } else if self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
+            let delta = ListDelta {
+                add: self.audience_named_add.as_deref(),
+                remove: self.audience_named_remove.as_deref(),
+                max: self.audience_named_max,
+            };
+            state.serialize_field("audienceNamed", &delta)?;
         }
         if let Some(ref value) = self.agent_access {
             state.serialize_field("agentAccess", value)?;
         }
         if let Some(ref value) = self.effective_audience {
             state.serialize_field("effectiveAudience", value)?;
+        } else if self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
+            let delta = ListDelta {
+                add: self.effective_audience_add.as_deref(),
+                remove: self.effective_audience_remove.as_deref(),
+                max: self.effective_audience_max,
+            };
+            state.serialize_field("effectiveAudience", &delta)?;
         }
         if let Some(ref value) = self.effective_agents {
             state.serialize_field("effectiveAgents", value)?;
@@ -11286,7 +11424,14 @@ pub const POSTGRES: &str = r#"{
     "never": "FALSE",
     "null": "NULL",
     "setExcluded": "%s = EXCLUDED.%s",
-    "excluded": "EXCLUDED.%s"
+    "excluded": "EXCLUDED.%s",
+    "listAddSet": "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listAddChanged": "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    "listAddWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    "listRemoveSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    "listRemoveChanged": "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    "listPatchSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listPatchWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d"
   },
   "defaultLimit": 100,
   "maxParameters": 65535,
@@ -15505,7 +15650,14 @@ pub const SQLITE: &str = r#"{
     "never": "FALSE",
     "null": "NULL",
     "setExcluded": "%s = EXCLUDED.%s",
-    "excluded": "EXCLUDED.%s"
+    "excluded": "EXCLUDED.%s",
+    "listAddSet": "%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))",
+    "listAddChanged": "EXISTS (SELECT 1 FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))",
+    "listAddWithinMax": "(json_array_length(COALESCE(%s, '[]')) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d",
+    "listRemoveSet": "%s = COALESCE((SELECT json_group_array(_t.value) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value NOT IN (SELECT value FROM json_each(?%d))), '[]')",
+    "listRemoveChanged": "EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d)))",
+    "listPatchSet": "%s = (SELECT json_group_array(_v) FROM (SELECT value AS _v FROM json_each(COALESCE(%s, '[]')) WHERE value NOT IN (SELECT value FROM json_each(?%d)) UNION ALL SELECT value AS _v FROM json_each(?%d) WHERE value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]')))))",
+    "listPatchWithinMax": "(json_array_length(COALESCE(%s, '[]')) - (SELECT count(*) FROM json_each(COALESCE(%s, '[]')) AS _t WHERE _t.value IN (SELECT value FROM json_each(?%d))) + (SELECT count(*) FROM json_each(?%d) AS _u WHERE _u.value NOT IN (SELECT value FROM json_each(COALESCE(%s, '[]'))))) <= ?%d"
   },
   "jsonClauses": {
     "eq": "(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(%s)) = (SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))",

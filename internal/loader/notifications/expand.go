@@ -130,6 +130,7 @@ func identityFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	unverified := ir.IdentityUnverified
 	user := ir.PrincipalUser
 	zero := "0"
+	falseVal := "false"
 	return []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required(ir.ChannelIdentityKindField, "string", "The kind of address: email, phone or handle."),
@@ -146,6 +147,7 @@ func identityFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required(ir.ChannelIdentityCreatedAtField, dateTimeScalar, "When the identity was added."), fielddef.Now()),
 		fielddef.Optional(ir.ChannelIdentityRevokedAtField, dateTimeScalar, "When it stopped resolving to its principal."),
 		fielddef.Optional(ir.ChannelIdentityOptedOutAtField, dateTimeScalar, "When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again."),
+		fielddef.WithDefault(fielddef.Required(ir.ChannelIdentityLoginOwnedField, "boolean", "Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately."), &falseVal),
 	}, []ir.IndexDef{
 		{Keys: []string{ir.ChannelIdentityKindField, ir.ChannelIdentityAddressField}, Name: "address"},
 		{Keys: []string{ir.ChannelIdentityPrincipalField}, Name: "principal"},

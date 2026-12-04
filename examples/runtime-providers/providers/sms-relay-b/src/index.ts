@@ -14,6 +14,7 @@ export function smsRelayB(options: SmsRelayBOptions = {}) {
   return defineProvider({
     name: 'sms-relay-b',
     implements: 'channel',
+    channelKind: 'sms',
     config: {
       URL: { description: "The relay's base URL." },
       ACCOUNT: { description: 'The account messages are sent under.' },

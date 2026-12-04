@@ -970,9 +970,15 @@ type DocumentUpdate struct {
 	Audience                 *string
 	AudienceNamed            *[]types.IdentityUUID
 	AudienceNamedSetNull     bool
+	AudienceNamedAdd         []types.IdentityUUID
+	AudienceNamedRemove      []types.IdentityUUID
+	AudienceNamedMax         *int
 	AgentAccess              *string
 	EffectiveAudience        *[]types.IdentityUUID
 	EffectiveAudienceSetNull bool
+	EffectiveAudienceAdd     []types.IdentityUUID
+	EffectiveAudienceRemove  []types.IdentityUUID
+	EffectiveAudienceMax     *int
 	EffectiveAgents          *string
 	// FolderID allows updating the foreign key for folder
 	FolderID        *types.IdentityUUID
@@ -1604,9 +1610,15 @@ type FolderUpdate struct {
 	Audience                 *string
 	AudienceNamed            *[]types.IdentityUUID
 	AudienceNamedSetNull     bool
+	AudienceNamedAdd         []types.IdentityUUID
+	AudienceNamedRemove      []types.IdentityUUID
+	AudienceNamedMax         *int
 	AgentAccess              *string
 	EffectiveAudience        *[]types.IdentityUUID
 	EffectiveAudienceSetNull bool
+	EffectiveAudienceAdd     []types.IdentityUUID
+	EffectiveAudienceRemove  []types.IdentityUUID
+	EffectiveAudienceMax     *int
 	EffectiveAgents          *string
 	// UpdatedBy is automatically set if not provided and user is in context
 	UpdatedBy *types.IdentityUUID

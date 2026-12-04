@@ -63,20 +63,37 @@ func TestRegisterRuntimeFeature(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, f := range map[string]RuntimeFeature{
-		"registered twice": {Name: "notices", Interface: ir.RuntimeChannel, Uses: usesNotices},
-		"the core's":       {Name: "notifications", Interface: ir.RuntimeChannel, Uses: usesNotices},
-		"no interface":     {Name: "payments", Interface: "payments", Uses: usesNotices},
-		"no Uses":          {Name: "attachments", Interface: ir.RuntimeFiles},
-		"no name":          {Interface: ir.RuntimeFiles, Uses: usesNotices},
+		"registered twice":           {Name: "notices", Interface: ir.RuntimeChannel, Uses: usesNotices},
+		"the core's":                 {Name: "notifications", Interface: ir.RuntimeChannel, Uses: usesNotices},
+		"no interface":               {Name: "payments", Interface: "payments", Uses: usesNotices},
+		"no Uses":                    {Name: "attachments", Interface: ir.RuntimeFiles},
+		"no name":                    {Interface: ir.RuntimeFiles, Uses: usesNotices},
+		"channelKind on non-channel": {Name: "previews-email", Interface: ir.RuntimeFiles, ChannelKind: "email", Uses: usesNotices},
+		"channelKind inapp":          {Name: "inbox-only", Interface: ir.RuntimeChannel, ChannelKind: "inapp", Uses: usesNotices},
 	} {
 		if err := r.RegisterRuntimeFeature(f); err == nil {
 			t.Errorf("%s: registered", name)
 		}
 	}
+	// A feature may register two distinct channel kinds on the same interface,
+	// and RuntimeFeaturesUsed emits both sorted by ChannelKind.
+	if err := r.RegisterRuntimeFeature(RuntimeFeature{Name: "alerts", Interface: ir.RuntimeChannel, ChannelKind: "sms", Uses: usesNotices}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RegisterRuntimeFeature(RuntimeFeature{Name: "alerts", Interface: ir.RuntimeChannel, ChannelKind: "email", Uses: usesNotices}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RegisterRuntimeFeature(RuntimeFeature{Name: "alerts", Interface: ir.RuntimeChannel, ChannelKind: "sms", Uses: usesNotices}); err == nil {
+		t.Error("duplicate channelKind registered")
+	}
 	api := &ir.Schema{Name: "notes-api"}
 	db := &ir.Schema{Name: "notes-db", Types: map[string]*ir.TypeDef{"Notice": {Name: "Notice"}}}
 	got := r.RuntimeFeaturesUsed(RuntimeFeatureInput{API: api, Databases: map[string]*ir.Schema{"notes-db": db}})
-	if len(got) != 2 || got[0] != (ir.RuntimeFeatureUse{Feature: "notices", Interface: ir.RuntimeChannel}) || got[1] != (ir.RuntimeFeatureUse{Feature: "previews", Interface: ir.RuntimeFiles}) {
+	if len(got) != 4 ||
+		got[0] != (ir.RuntimeFeatureUse{Feature: "alerts", Interface: ir.RuntimeChannel, ChannelKind: "email"}) ||
+		got[1] != (ir.RuntimeFeatureUse{Feature: "alerts", Interface: ir.RuntimeChannel, ChannelKind: "sms"}) ||
+		got[2] != (ir.RuntimeFeatureUse{Feature: "notices", Interface: ir.RuntimeChannel}) ||
+		got[3] != (ir.RuntimeFeatureUse{Feature: "previews", Interface: ir.RuntimeFiles}) {
 		t.Fatalf("RuntimeFeaturesUsed = %v", got)
 	}
 	if got := r.RuntimeFeaturesUsed(RuntimeFeatureInput{API: api}); len(got) != 1 || got[0].Feature != "previews" {
@@ -158,13 +175,13 @@ func TestNotificationsNeedAChannel(t *testing.T) {
 }
 
 // TestEmailConfirmationNeedsAChannel (#815): @userSessions({
-// emailConfirmation }) sends its code through a channel adapter.
+// emailConfirmation }) sends its code through an email channel adapter.
 func TestEmailConfirmationNeedsAChannel(t *testing.T) {
 	r := New(naming.Naming{})
 	for _, mode := range []string{ir.IdentityEmailConfirmationCode, ir.IdentityEmailConfirmationTrusted} {
 		api := &ir.Schema{Name: "tickets-api", OperationSets: []*ir.OperationSet{{Name: "Account", UserSessions: &ir.UserSessionsConfig{EmailConfirmation: mode}}}}
 		got := r.RuntimeFeaturesUsed(RuntimeFeatureInput{API: api})
-		if len(got) != 1 || got[0] != (ir.RuntimeFeatureUse{Feature: "email confirmation", Interface: ir.RuntimeChannel}) {
+		if len(got) != 1 || got[0] != (ir.RuntimeFeatureUse{Feature: "email confirmation", Interface: ir.RuntimeChannel, ChannelKind: "email"}) {
 			t.Errorf("%s: RuntimeFeaturesUsed = %v", mode, got)
 		}
 	}

@@ -40,14 +40,14 @@ func (r *resolver) resolveProviders() {
 			if svc == nil || svc.Kind != ir.SchemaKindAPI {
 				continue
 			}
-			var filled []string
+			var filled []*ir.RuntimeProvider
 			for _, slot := range slices.Sorted(maps.Keys(svc.ProviderSlots)) {
 				p, ok := r.slotProvider(d, svc, slot, bindings)
 				if !ok {
 					continue
 				}
 				resolved = append(resolved, ir.ResolvedProvider{Slot: slot, Interface: svc.ProviderSlots[slot], Provider: p.Name, Package: p.Package, Service: svc.Name})
-				filled = append(filled, svc.ProviderSlots[slot])
+				filled = append(filled, p)
 			}
 			r.checkCoverage(d, svc, filled)
 		}
@@ -173,12 +173,21 @@ func (r *resolver) slotValue(d *deployable, slot string) (string, bool) {
 }
 
 // checkCoverage refuses deployable d of API svc when the API uses a
-// feature that needs a runtime interface none of the slots d fills
-// provides (D159): notifications with no channel adapter, agents with no
-// sandbox, attachments with no file processor.
-func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []string) {
+// feature that needs a runtime interface (and, when set, a channel kind,
+// #815) none of the slots d fills provides (D159): notifications with no
+// channel adapter, email confirmation with no email channel adapter,
+// agents with no sandbox, attachments with no file processor.
+func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []*ir.RuntimeProvider) {
+	covered := func(use ir.RuntimeFeatureUse) bool {
+		for _, p := range filled {
+			if p != nil && p.Implements == use.Interface && (use.ChannelKind == "" || p.ChannelKind == use.ChannelKind) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, use := range svc.Features {
-		if slices.Contains(filled, use.Interface) {
+		if covered(use) {
 			continue
 		}
 		contract, _ := ir.RuntimeContractOf(use.Interface)
@@ -188,13 +197,42 @@ func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []string) {
 				slots = append(slots, slot)
 			}
 		}
-		fix := fmt.Sprintf("declare a slot of %s with @providers on its @envVars class, list a %s in its config's providers, and name it here", use.Interface, contract.Title)
-		if len(slots) > 0 {
-			fix = fmt.Sprintf("set %s to one of %s in its env", strings.Join(slots, " or "), providerNames(svc.Providers, use.Interface))
+		need := contract.Title
+		var fix string
+		if use.ChannelKind != "" {
+			need = fmt.Sprintf("ChannelAdapter of kind %s", use.ChannelKind)
+			matching := providerNamesFor(svc.Providers, use.Interface, use.ChannelKind)
+			switch {
+			case len(slots) > 0 && len(matching) > 0:
+				fix = fmt.Sprintf("set %s to one of %s in its env", strings.Join(slots, " or "), strings.Join(matching, ", "))
+			case len(slots) > 0:
+				fix = fmt.Sprintf("declare a channel provider with \"channelKind\": %q in its config's providers and set %s to it in its env", use.ChannelKind, strings.Join(slots, " or "))
+			case len(matching) > 0:
+				fix = fmt.Sprintf("declare a slot of %s with @providers on its @envVars class and set it to one of %s in its env", use.Interface, strings.Join(matching, ", "))
+			default:
+				fix = fmt.Sprintf("declare a slot of %s with @providers on its @envVars class, declare a channel provider with \"channelKind\": %q in its config's providers, and name it here", use.Interface, use.ChannelKind)
+			}
+		} else {
+			fix = fmt.Sprintf("declare a slot of %s with @providers on its @envVars class, list a %s in its config's providers, and name it here", use.Interface, contract.Title)
+			if len(slots) > 0 {
+				fix = fmt.Sprintf("set %s to one of %s in its env", strings.Join(slots, " or "), providerNames(svc.Providers, use.Interface))
+			}
 		}
 		r.fail(CodeNoProvider, "environment %s runs %s %s, whose API %s uses %s, which needs a %s, and the environment configures none: %s (D159)",
-			r.envName(), d.res.Kind, d.res.Name, svc.Name, use.Feature, contract.Title, fix)
+			r.envName(), d.res.Kind, d.res.Name, svc.Name, use.Feature, need, fix)
 	}
+}
+
+// providerNamesFor lists the names of providers that implement iface and
+// match channelKind when non-empty.
+func providerNamesFor(providers []*ir.RuntimeProvider, iface, channelKind string) []string {
+	var names []string
+	for _, p := range providers {
+		if p != nil && (iface == "" || p.Implements == iface) && (channelKind == "" || p.ChannelKind == channelKind) {
+			names = append(names, p.Name)
+		}
+	}
+	return names
 }
 
 // providerNamed returns the provider of providers named name, or nil.

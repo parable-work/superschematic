@@ -6,7 +6,7 @@ import { isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLik
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -295,6 +295,14 @@ export interface Clauses {
   /** What joins an anyOf's filters, and what wraps a filter's conditions and then the filters, %s (D90). */
   readonly or?: string;
   readonly group?: string;
+  /** Concurrent-safe UUID[] ID-list update and guard clauses (#814). Absent in types written before them. */
+  readonly listAddSet?: string;
+  readonly listAddChanged?: string;
+  readonly listAddWithinMax?: string;
+  readonly listRemoveSet?: string;
+  readonly listRemoveChanged?: string;
+  readonly listPatchSet?: string;
+  readonly listPatchWithinMax?: string;
 }
 
 /** A unique key an upsert is keyed by: its conflict target and the assignment of the update an upsert that sets nothing names, which its WHERE FALSE never runs. */
@@ -919,6 +927,163 @@ export class TooManyRowsError extends Error {
     super(message);
     this.name = 'TooManyRowsError';
   }
+}
+
+/**
+ * The error of an ID-list delta update (`{ add, max }`) that would grow the
+ * list past `max` entries (#814): mapped to HTTP 422 Unprocessable Entity by
+ * table routes.
+ */
+export class ListLimitError extends Error {
+  constructor(
+    readonly field: string,
+    readonly max: number,
+    message = `${field} holds at most ${max} entries`
+  ) {
+    super(message);
+    this.name = 'ListLimitError';
+  }
+}
+
+/**
+ * A concurrent-safe delta for a native UUID[] ID-list column in `updateOne`
+ * (#814): appends entries of `add` not already present (preserving order,
+ * deduplicated), removes entries of `remove` (`add` wins if an ID appears in
+ * both), and bounds the resulting length by `max` when `add` inserts entries.
+ */
+export interface IdListUpdate<T = string> {
+  readonly add?: readonly T[];
+  readonly remove?: readonly T[];
+  readonly max?: number;
+}
+
+/**
+ * Reports whether value is an {@link IdListUpdate} delta object: a plain
+ * object carrying at least one of `add`, `remove` or `max` and no other keys.
+ */
+export function isIdListUpdate(value: unknown): value is IdListUpdate {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const keys = Object.keys(value as Record<string, unknown>);
+  if (keys.length === 0) return false;
+  for (const key of keys) {
+    if (key !== 'add' && key !== 'remove' && key !== 'max') return false;
+  }
+  return true;
+}
+
+/** Whether column is a native UUID[] ID-list column (non-JSON). */
+function isIdListColumn(column: TableColumn): boolean {
+  return Boolean(column.list && column.uuid && !column.json && !column.jsonText);
+}
+
+/** Whether value should be handled as an ID-list delta on column. */
+function isListUpdateValue(column: TableColumn, value: unknown): boolean {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (isIdListColumn(column)) return true;
+  if (column.json || column.jsonText) return false;
+  return isIdListUpdate(value);
+}
+
+interface NormalizedListOp {
+  readonly column: TableColumn;
+  /** Deduplicated add entries in canonical DB form (lowercase hyphenated UUID), preserving order. */
+  readonly addDb: readonly string[];
+  /** Deduplicated add entries in canonical wire form (base62 UUID), preserving order. */
+  readonly addWire: readonly string[];
+  /** Deduplicated (remove \ add) entries in canonical DB form, preserving order. */
+  readonly removeDb: readonly string[];
+  /** Deduplicated (remove \ add) entries in canonical wire form, preserving order. */
+  readonly removeWire: readonly string[];
+  /** Optional positive integer maximum list length. */
+  readonly max?: number;
+}
+
+/**
+ * Validates and normalizes an ID-list delta for column: deduplicates `add`
+ * preserving order, computes `effectiveRemove = deduplicated(remove \ add)` so
+ * the two lists are disjoint, and validates `max` as a positive integer when set.
+ */
+function normalizeListOp(tableName: string, column: TableColumn, raw: unknown): NormalizedListOp {
+  if (!isIdListColumn(column)) {
+    throw new Error(`orm: update ${tableName}.${column.name}: list delta updates ({ add, remove, max }) are only supported on UUID[] ID-list columns`);
+  }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`orm: update ${tableName}.${column.name}: expected a list or IdListUpdate object`);
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== 'add' && key !== 'remove' && key !== 'max') {
+      throw new Error(`orm: update ${tableName}.${column.name}: unknown list update option ${JSON.stringify(key)}`);
+    }
+  }
+  let max: number | undefined;
+  if (obj.max !== undefined) {
+    if (typeof obj.max !== 'number' || !Number.isSafeInteger(obj.max) || obj.max <= 0) {
+      throw new Error(`orm: update ${tableName}.${column.name}: max must be a positive integer, not ${JSON.stringify(obj.max)}`);
+    }
+    max = obj.max;
+  }
+  const addDb: string[] = [];
+  const addWire: string[] = [];
+  const addSeen = new Set<string>();
+  if (obj.add !== undefined) {
+    if (!Array.isArray(obj.add)) {
+      throw new Error(`orm: update ${tableName}.${column.name}: add must be an array of UUIDs`);
+    }
+    for (const item of obj.add) {
+      let dbId: string;
+      try {
+        dbId = uuidToDb(item);
+      } catch (error) {
+        throw new Error(`orm: ${tableName}.${column.name}: add: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
+      if (addSeen.has(dbId)) continue;
+      addSeen.add(dbId);
+      addDb.push(dbId);
+      addWire.push(uuidFromDb(dbId));
+    }
+  }
+  const removeDb: string[] = [];
+  const removeWire: string[] = [];
+  const removeSeen = new Set<string>();
+  if (obj.remove !== undefined) {
+    if (!Array.isArray(obj.remove)) {
+      throw new Error(`orm: update ${tableName}.${column.name}: remove must be an array of UUIDs`);
+    }
+    for (const item of obj.remove) {
+      let dbId: string;
+      try {
+        dbId = uuidToDb(item);
+      } catch (error) {
+        throw new Error(`orm: ${tableName}.${column.name}: remove: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
+      if (addSeen.has(dbId) || removeSeen.has(dbId)) continue;
+      removeSeen.add(dbId);
+      removeDb.push(dbId);
+      removeWire.push(uuidFromDb(dbId));
+    }
+  }
+  return { column, addDb, addWire, removeDb, removeWire, ...(max !== undefined ? { max } : {}) };
+}
+
+type IdListClauseKey =
+  | 'listAddSet'
+  | 'listAddChanged'
+  | 'listAddWithinMax'
+  | 'listRemoveSet'
+  | 'listRemoveChanged'
+  | 'listPatchSet'
+  | 'listPatchWithinMax';
+
+/** The clause of an ID-list delta update (#814), which types written before it do not carry. */
+function idListClause(clauses: Clauses, clause: IdListClauseKey, table: string, column: string): string {
+  const text = clauses[clause];
+  if (!text) {
+    throw new Error(`orm: ${table}.${column}: these types hold no clause for ${clause}: build them again`);
+  }
+  return text;
 }
 
 /** The clause of a filter's ne or notIn (D112), which types written before it do not carry. */
@@ -2771,6 +2936,9 @@ class TableRepository implements PlainRepository<Values> {
    */
   private insertValue(input: Values, column: TableColumn): { set: boolean; value?: unknown } {
     const value = input[column.name];
+    if (isListUpdateValue(column, value)) {
+      throw new Error(`orm: create ${this.def.name}.${column.name}: list delta updates ({ add, remove, max }) are only supported in updateOne`);
+    }
     if (value === null && jsonNull(column)) return { set: true, value: this.encode(value, column, 'create') };
     if (value !== undefined && value !== null && !(column.default !== undefined && value === '')) {
       return { set: true, value: this.encode(value, column, 'create') };
@@ -2923,9 +3091,10 @@ class TableRepository implements PlainRepository<Values> {
   /**
    * The assignments of update, each value appended to args, in UpdateOne's
    * order: the fields, the relations' keys. stamps adds updatedAt and
-   * updatedBy, as UpdateOne writes them.
+   * updatedBy, as UpdateOne writes them. Refuses IdListUpdate values here;
+   * updateOne separates list ops before calling setClauses.
    */
-  private setClauses(update: Values, args: unknown[], stamps: boolean, compared?: { current: string[]; next: string[] }): string[] {
+  private setClauses(update: Values, args: unknown[], stamps: boolean, compared?: { current: string[]; next: string[] }, method = 'update'): string[] {
     const sets: string[] = [];
     const c = this.clauses;
     const settable = (column: TableColumn): boolean => !column.key && !column.audit && !column.internal;
@@ -2934,6 +3103,9 @@ class TableRepository implements PlainRepository<Values> {
       if (!(column.name in update)) continue;
       const value = update[column.name];
       if (value === undefined) continue;
+      if (isListUpdateValue(column, value)) {
+        throw new Error(`orm: ${method} of ${this.def.name}.${column.name}: list delta updates ({ add, remove, max }) are only supported in updateOne`);
+      }
       if (value === null && !jsonNull(column)) {
         if (column.required) throw new Error(`orm: update ${this.def.name}: ${column.name} cannot be null`);
         sets.push(fill(c.setNull, column.column));
@@ -2950,6 +3122,88 @@ class TableRepository implements PlainRepository<Values> {
     }
     if (stamps) this.stamp(sets, update, args);
     return sets;
+  }
+
+  /**
+   * Reads the live row for id on this.runner (enforcing soft-delete and
+   * caller audience/grants), throwing NotFoundError when absent.
+   */
+  private async readLiveRow(id: unknown, encodedKey: unknown): Promise<{ raw: Record<string, unknown>; decoded: Values }> {
+    const s = this.def.statements;
+    let rows: Record<string, unknown>[];
+    if (this.held && s.findOne) {
+      const key = this.keyColumn();
+      const args: unknown[] = [encodedKey];
+      const conditions = [fill(this.clauses.eq, key.qualified, 1), ...this.accessConditions(args, 1, true)];
+      ({ rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args));
+    } else {
+      ({ rows } = await run(this.runner, s.getOne + s.live, [encodedKey]));
+    }
+    if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    const raw = rows[0]!;
+    return { raw, decoded: await this.decode(raw) };
+  }
+
+  /**
+   * Separates plain-table updateOne fields into ordinary updates and
+   * normalized ID-list deltas, refusing delta objects on non-ID-list columns.
+   */
+  private splitListOps(update: Values): { ordinary: Values; listOps: NormalizedListOp[] } {
+    const ordinary: Values = { ...update };
+    const listOps: NormalizedListOp[] = [];
+    const settable = (column: TableColumn): boolean => !column.key && !column.audit && !column.internal;
+    const ordered = [...this.def.columns.filter(col => !col.relation && settable(col)), ...this.def.columns.filter(col => col.relation)];
+    for (const column of ordered) {
+      if (!(column.name in update)) continue;
+      const value = update[column.name];
+      if (value === undefined || !isListUpdateValue(column, value)) continue;
+      listOps.push(normalizeListOp(this.def.name, column, value));
+      delete ordinary[column.name];
+    }
+    return { ordinary, listOps };
+  }
+
+  /**
+   * Resolves a 0-row UPDATE on a plain table that carried ID-list deltas (#814):
+   * checks existence (NotFoundError), fence match (VersionConflictError), max
+   * limits (ListLimitError), and idempotent no-op (returns decoded row unchanged).
+   */
+  private async resolveListUpdateMiss(
+    id: unknown,
+    encodedKey: unknown,
+    fences: readonly ExpectedFence[],
+    ops: readonly NormalizedListOp[],
+    onlyListOps: boolean
+  ): Promise<Values> {
+    const { raw, decoded } = await this.readLiveRow(id, encodedKey);
+    for (const { fence, column, expected } of fences) {
+      const stored = Number(raw[columnKey(fence.column)]);
+      if (stored !== expected) {
+        throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
+      }
+    }
+    let anyChanged = false;
+    for (const op of ops) {
+      const rawCurrent = decoded[op.column.name];
+      const current = Array.isArray(rawCurrent) ? (rawCurrent as readonly unknown[]).map(x => String(x)) : [];
+      const removeSet = new Set(op.removeWire);
+      const afterRemove = current.filter(x => !removeSet.has(x));
+      const afterRemoveSet = new Set(afterRemove);
+      const toAdd = op.addWire.filter(x => !afterRemoveSet.has(x));
+      if (op.max !== undefined && toAdd.length > 0 && afterRemove.length + toAdd.length > op.max) {
+        throw new ListLimitError(op.column.field, op.max);
+      }
+      if (current.length !== afterRemove.length || toAdd.length > 0) {
+        anyChanged = true;
+      }
+    }
+    if (onlyListOps && !anyChanged) {
+      return decoded;
+    }
+    if (fences.length > 0) {
+      throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
+    }
+    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
   }
 
   /** value, the column or a value of it, as an upsert only if changed compares the column (D89). */
@@ -2980,34 +3234,125 @@ class TableRepository implements PlainRepository<Values> {
     const fences = resolveExpectedFences(this.def, options.expectedFences, update);
     if (this.behaviors) return this.atomically(repo => repo.updateThroughCore(id, update, options.preconditions, fences));
     this.refusePreconditions(options.preconditions);
+    const { ordinary, listOps } = this.splitListOps(update);
+    if (listOps.length === 0) {
+      const args: unknown[] = [];
+      const sets = this.setClauses(await this.sealedUpdate(update, id, 'update'), args, true);
+      if (sets.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
+      // Each fence the assignments advance, their stamps among them (D119).
+      sets.push(...fenceBumps(this.def.fences, sets));
+      for (const { fence } of fences) {
+        if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
+      }
+      const encodedKey = this.encode(id, this.keyColumn(), 'key');
+      args.push(encodedKey);
+      const s = this.def.statements;
+      let text = fill(s.update, sets.join(', '), args.length);
+      for (const { fence, column, expected } of fences) {
+        args.push(this.encode(expected, column, 'expectedFences'));
+        text += ` AND ${fence.column} = ${fill(this.clauses.placeholder, args.length)}`;
+      }
+      text += s.live + s.returning;
+      const { rows } = await run(this.runner, text, args);
+      if (rows.length === 0) {
+        if (fences.length > 0) {
+          const exists = await run(
+            this.runner,
+            `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${s.live}`,
+            [encodedKey]
+          );
+          if (exists.rows.length > 0) throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
+        }
+        throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+      }
+      this.wakeSearch(1);
+      return this.decode(rows[0]!);
+    }
+
+    const encodedKey = this.encode(id, this.keyColumn(), 'key');
+    const sealedOrdinary = await this.sealedUpdate(ordinary, id, 'update');
     const args: unknown[] = [];
-    const sets = this.setClauses(await this.sealedUpdate(update, id, 'update'), args, true);
-    if (sets.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
-    // Each fence the assignments advance, their stamps among them (D119).
+    const ordinarySets = this.setClauses(sealedOrdinary, args, false);
+    const activeListOps = listOps.filter(op => op.addDb.length > 0 || op.removeDb.length > 0);
+    if (ordinarySets.length === 0 && activeListOps.length === 0) {
+      // Only empty list ops were passed: read the live row without executing UPDATE.
+      const { raw, decoded } = await this.readLiveRow(id, encodedKey);
+      for (const { fence, column, expected } of fences) {
+        const stored = Number(raw[columnKey(fence.column)]);
+        if (stored !== expected) {
+          throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
+        }
+      }
+      return decoded;
+    }
+
+    const c = this.clauses;
+    const sets: string[] = [...ordinarySets];
+    const boundListOps: { readonly op: NormalizedListOp; readonly addIdx?: number; readonly removeIdx?: number }[] = [];
+    for (const op of activeListOps) {
+      const col = op.column.column;
+      if (op.addDb.length > 0 && op.removeDb.length > 0) {
+        args.push(this.encode([...op.removeDb], op.column, 'update'));
+        const removeIdx = args.length;
+        args.push(this.encode([...op.addDb], op.column, 'update'));
+        const addIdx = args.length;
+        sets.push(fill(idListClause(c, 'listPatchSet', this.def.name, op.column.name), col, col, removeIdx, addIdx, col));
+        boundListOps.push({ op, removeIdx, addIdx });
+      } else if (op.addDb.length > 0) {
+        args.push(this.encode([...op.addDb], op.column, 'update'));
+        const addIdx = args.length;
+        sets.push(fill(idListClause(c, 'listAddSet', this.def.name, op.column.name), col, col, addIdx, col));
+        boundListOps.push({ op, addIdx });
+      } else {
+        args.push(this.encode([...op.removeDb], op.column, 'update'));
+        const removeIdx = args.length;
+        sets.push(fill(idListClause(c, 'listRemoveSet', this.def.name, op.column.name), col, col, removeIdx));
+        boundListOps.push({ op, removeIdx });
+      }
+    }
+    this.stamp(sets, sealedOrdinary, args);
     sets.push(...fenceBumps(this.def.fences, sets));
     for (const { fence } of fences) {
       if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
     }
-    const encodedKey = this.encode(id, this.keyColumn(), 'key');
+
     args.push(encodedKey);
     const s = this.def.statements;
     let text = fill(s.update, sets.join(', '), args.length);
     for (const { fence, column, expected } of fences) {
       args.push(this.encode(expected, column, 'expectedFences'));
-      text += ` AND ${fence.column} = ${fill(this.clauses.placeholder, args.length)}`;
+      text += ` AND ${fence.column} = ${fill(c.placeholder, args.length)}`;
     }
-    text += s.live + s.returning;
+    text += s.live;
+    for (const bound of boundListOps) {
+      if (bound.addIdx === undefined || bound.op.max === undefined) continue;
+      args.push(bound.op.max);
+      const maxIdx = args.length;
+      const col = bound.op.column.column;
+      const addChanged = fill(idListClause(c, 'listAddChanged', this.def.name, bound.op.column.name), bound.addIdx, col);
+      const withinMax =
+        bound.removeIdx !== undefined
+          ? fill(idListClause(c, 'listPatchWithinMax', this.def.name, bound.op.column.name), col, col, bound.removeIdx, bound.addIdx, col, maxIdx)
+          : fill(idListClause(c, 'listAddWithinMax', this.def.name, bound.op.column.name), col, bound.addIdx, col, maxIdx);
+      text += ` AND (NOT (${addChanged}) OR (${withinMax}))`;
+    }
+    if (ordinarySets.length === 0) {
+      const changedBranches: string[] = [];
+      for (const bound of boundListOps) {
+        const col = bound.op.column.column;
+        if (bound.addIdx !== undefined) {
+          changedBranches.push(fill(idListClause(c, 'listAddChanged', this.def.name, bound.op.column.name), bound.addIdx, col));
+        }
+        if (bound.removeIdx !== undefined) {
+          changedBranches.push(fill(idListClause(c, 'listRemoveChanged', this.def.name, bound.op.column.name), col, bound.removeIdx));
+        }
+      }
+      text += ` AND (${changedBranches.join(c.or ?? ' OR ')})`;
+    }
+    text += s.returning;
     const { rows } = await run(this.runner, text, args);
     if (rows.length === 0) {
-      if (fences.length > 0) {
-        const exists = await run(
-          this.runner,
-          `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${s.live}`,
-          [encodedKey]
-        );
-        if (exists.rows.length > 0) throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
-      }
-      throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+      return this.resolveListUpdateMiss(id, encodedKey, fences, activeListOps, ordinarySets.length === 0);
     }
     this.wakeSearch(1);
     return this.decode(rows[0]!);
@@ -3019,7 +3364,7 @@ class TableRepository implements PlainRepository<Values> {
       throw new Error(`orm: updateMany of ${this.def.name} cannot set ${encrypted.name}, an Encrypted<T> field: each row's envelope is bound to its key; set it with updateOne`);
     }
     const args: unknown[] = [];
-    const sets = this.setClauses(update, args, true);
+    const sets = this.setClauses(update, args, true, undefined, 'updateMany');
     if (sets.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
     // Each fence the assignments advance, their stamps among them (D119).
     sets.push(...fenceBumps(this.def.fences, sets));
@@ -3066,7 +3411,13 @@ class TableRepository implements PlainRepository<Values> {
     const onlyIfChanged = options.onlyIfChanged === true;
     const change = update ?? {};
     for (const [member, value] of Object.entries(change)) {
-      if (value !== undefined) this.refuseOwnedUpdate('upsertOne', member);
+      if (value !== undefined) {
+        this.refuseOwnedUpdate('upsertOne', member);
+        const col = this.def.columns.find(c => c.name === member);
+        if (col && isListUpdateValue(col, value)) {
+          throw new Error(`orm: upsertOne of ${this.def.name}.${col.name}: list delta updates ({ add, remove, max }) are only supported in updateOne`);
+        }
+      }
     }
     // An encrypted field the update sets is sealed under the key of the row
     // it updates, which only the upsert's statement names, so a second
@@ -4138,7 +4489,8 @@ class TableRepository implements PlainRepository<Values> {
    * The own fields of input as the core reads them, by the layout's field
    * names, as the adapter reads a row's: each own column's member, an
    * encrypted one left out and a timestamp as epoch milliseconds, and each
-   * owned field input names, which the core refuses (rule owned).
+   * owned field input names, which the core refuses (rule owned). ID-list
+   * delta objects are skipped here and forwarded via coreListOps instead.
    */
   private coreOwn(input: Values): Values {
     const own: Values = {};
@@ -4148,11 +4500,44 @@ class TableRepository implements PlainRepository<Values> {
       if (!member || member.encrypted) return;
       const value = input[member.name];
       if (value === undefined) return;
+      if (isListUpdateValue(member, value)) return;
       own[column.field] = column.convert === 'epochMillis' && value !== null ? (value instanceof Date ? value.getTime() : Date.parse(String(value))) : value;
     };
     for (const column of behaviors.own) take(column);
     for (const use of behaviors.uses) for (const field of use.fields) take(field);
     return own;
+  }
+
+  /**
+   * The ID-list delta updates of an update as the behaviors' core reads them
+   * (RuleListOp, #814), by the layout's field names, with UUIDs normalized to
+   * the canonical form the adapter's fromColumn produces. Refuses delta objects
+   * on non-ID-list columns.
+   */
+  private coreListOps(update: Values): Record<string, RuleListOp> {
+    const listOps: Record<string, RuleListOp> = {};
+    const behaviors = this.behaviors!;
+    const rulesByCol = new Map<string, RulesColumn>();
+    for (const column of behaviors.own) rulesByCol.set(column.column, column);
+    for (const use of behaviors.uses) for (const field of use.fields) rulesByCol.set(field.column, field);
+    for (const column of this.def.columns) {
+      if (column.key || column.audit || column.internal) continue;
+      if (!(column.name in update)) continue;
+      const value = update[column.name];
+      if (value === undefined || !isListUpdateValue(column, value)) continue;
+      const op = normalizeListOp(this.def.name, column, value);
+      const rulesCol = rulesByCol.get(columnKey(column.column));
+      const field = rulesCol?.field ?? column.field;
+      const useWire = rulesCol === undefined || rulesCol.type === 'Identity.UUID' || rulesCol.type === 'Identity.UserID';
+      const add = useWire ? op.addWire : op.addDb;
+      const remove = useWire ? op.removeWire : op.removeDb;
+      listOps[field] = {
+        ...(add.length > 0 ? { add } : {}),
+        ...(remove.length > 0 ? { remove } : {}),
+        ...(op.max !== undefined ? { max: op.max } : {}),
+      };
+    }
+    return listOps;
   }
 
   /** A create's own columns as the insert binds them, by unquoted column: every column createOne writes but the key, which the command names, and the owned columns, which the core sets. */
@@ -4167,7 +4552,7 @@ class TableRepository implements PlainRepository<Values> {
     return out;
   }
 
-  /** An update's own columns as its set binds them, by unquoted column, with updatedBy, as updateOne writes them (updatedAt is nowColumns'); an owned column is left to the core, which refuses it. */
+  /** An update's own columns as its set binds them, by unquoted column, with updatedBy, as updateOne writes them (updatedAt is nowColumns'); an owned column is left to the core, which refuses it, and ID-list deltas are skipped so options.ownColumns never overwrites write.own. */
   private updateColumns(update: Values): Values {
     const owned = this.ownedColumns();
     const out: Values = {};
@@ -4175,6 +4560,7 @@ class TableRepository implements PlainRepository<Values> {
       if (column.key || column.audit || column.internal || owned.has(columnKey(column.column))) continue;
       const value = update[column.name];
       if (value === undefined) continue;
+      if (isListUpdateValue(column, value)) continue;
       if (value === null && !jsonNull(column)) {
         if (column.required) throw new Error(`orm: update ${this.def.name}: ${column.name} cannot be null`);
         out[columnKey(column.column)] = null;
@@ -4262,15 +4648,24 @@ class TableRepository implements PlainRepository<Values> {
       }
     }
     const sealed = await this.sealedUpdate(update, id, 'update');
+    const listOps = this.coreListOps(sealed);
     const patch = this.coreOwn(sealed);
     const ownColumns = this.updateColumns(sealed);
     const nowColumns = this.nowColumns();
-    if (Object.keys(patch).length === 0 && Object.keys(ownColumns).length === 0 && nowColumns.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
+    const hasListOps = Object.keys(listOps).length > 0;
+    if (Object.keys(patch).length === 0 && !hasListOps && Object.keys(ownColumns).length === 0 && nowColumns.length === 0) {
+      throw new Error(`orm: update ${this.def.name}: no fields to update`);
+    }
     for (const { fence, column, expected } of fences) {
       ownColumns[columnKey(fence.column)] = this.encode(expected + 1, column, 'expectedFences');
     }
     try {
-      await runUpdate(this.rulesHost(), this.def.name, this.wireKey(id), patch, this.caller(), { ownColumns, nowColumns, preconditions });
+      await runUpdate(this.rulesHost(), this.def.name, this.wireKey(id), patch, this.caller(), {
+        ownColumns,
+        nowColumns,
+        preconditions,
+        ...(hasListOps ? { listOps } : {}),
+      });
     } catch (error) {
       throw this.notFound(error, id);
     }

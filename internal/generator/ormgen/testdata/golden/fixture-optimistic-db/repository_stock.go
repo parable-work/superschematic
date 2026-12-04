@@ -1837,6 +1837,9 @@ func (r *StockRepository) versionMiss(ctx context.Context, id types.IdentityUUID
 }
 
 func (r *StockRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *StockUpdate, expectedVersion *int64) (*types.Stock, error) {
+	if update == nil {
+		update = &StockUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

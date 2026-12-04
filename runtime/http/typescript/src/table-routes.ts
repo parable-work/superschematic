@@ -4,10 +4,10 @@ import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
 import type { MergeableRepository, PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
-import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized } from './problem.js';
+import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { revealed } from './secret.js';
-import { uuidValue } from './uuid.js';
+import { uuidToDb, uuidValue } from './uuid.js';
 
 /*
 The handlers of a generated router's table operations (D106): the routes of
@@ -72,8 +72,11 @@ PageKeyError by their names and a Postgres error by its SQLSTATE,
 whichever copy of the runtime or the driver threw it.
 */
 
+/** Default maximum list length enforced by an add @tableOperation when max is unset (ir.DefaultTableOperationMax, #814). */
+const DEFAULT_TABLE_OPERATION_MAX = 500;
+
 /** What a table operation does, which its HTTP method and shape decide (ir.TableOperationKinds). */
-export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'delete' | 'merge';
+export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'delete' | 'merge' | 'add' | 'remove';
 
 /**
  * A table operation as the generated router carries it (D106): what the
@@ -153,6 +156,12 @@ export interface TableOperation {
    * both states.
    */
   readonly transitions?: Readonly<Record<string, (from: never, to: never) => boolean>>;
+  /** The ID-list column mutated by an add or remove operation (#814). */
+  readonly member?: string;
+  /** Whose ID an add or remove operates on when not supplied as {member}: 'caller' uses the authenticated caller's subject (#814). */
+  readonly of?: 'caller';
+  /** Maximum list length enforced by an add operation (#814); defaults to 500 when unset. */
+  readonly max?: number;
 }
 
 /** The request a table operation's handler takes: what the route decoded of it. */
@@ -429,6 +438,9 @@ function refusalOf(
   if (name === 'NotFoundError') return notFound(`${operation.type} not found`, { cause: error });
   if (name === 'VersionConflictError') {
     return conflict(error instanceof Error && error.message !== '' ? error.message : `${operation.type} conflicts with a concurrent write`, { cause: error });
+  }
+  if (name === 'ListLimitError') {
+    return unprocessableEntity(error instanceof Error && error.message !== '' ? error.message : `${operation.type} list limit exceeded`, { cause: error });
   }
   if (name === 'NoUserError') return unauthorized(undefined, { cause: error });
   if (name === 'PageKeyError') return refusedCursor();
@@ -1197,5 +1209,109 @@ export async function tableMergeCheck(orm: object, operation: TableOperation, ct
     if (from[key] === into[key]) {
       throw conflict(`${operation.type} cannot be merged into itself`);
     }
+  });
+}
+
+/**
+ * Resolves the target ID-list member column and target UUID for an add or
+ * remove table operation (#814): either the authenticated caller's subject
+ * (`of === 'caller'`, 401 without a caller, 403 when non-UUID or an agent
+ * without a user actingFor) or the `{member}` path parameter.
+ */
+function resolveMemberTarget(operation: TableOperation, ctx: RequestContext, request: TableRequest): { readonly member: string; readonly id: string } {
+  const member = operation.member;
+  if (member === undefined || member === '') {
+    throw new Error(`table operation: a ${operation.kind} of ${operation.type} names no member`);
+  }
+  if (operation.of === 'caller') {
+    const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
+    if (agentWithoutUser) {
+      throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
+    }
+    if (subject === undefined || subject === '') throw unauthorized();
+    if (uuidValue(subject) === undefined) {
+      throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
+    }
+    return { member, id: subject };
+  }
+  const raw = request.path.member;
+  if (typeof raw !== 'string' || raw === '') {
+    throw new Error(`table operation: a ${operation.kind} of ${operation.type} names no path parameter member`);
+  }
+  return { member, id: raw };
+}
+
+/** Effective maximum list length for an add operation (#814). */
+function effectiveAddMax(operation: TableOperation): number {
+  return operation.max !== undefined && operation.max > 0 ? operation.max : DEFAULT_TABLE_OPERATION_MAX;
+}
+
+/**
+ * An add (#814): appends the caller (`of: 'caller'`) or `{member}` to the live
+ * row's ID-list column `member` bounded by `max` (default 500), idempotently
+ * without bumping `_version` or `updatedAt` when already present. Answers the
+ * row's view, 404 when unreachable, or 422 when adding would exceed `max`.
+ */
+export function tableAdd(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+    const { member, id } = resolveMemberTarget(operation, ctx, request);
+    const row = await liveRow(repository, operation, ctx, request);
+    const updated = await repository.updateOne(row[operation.key!], {
+      [member]: { add: [id], max: effectiveAddMax(operation) },
+    });
+    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
+  });
+}
+
+/**
+ * A remove (#814): removes the caller (`of: 'caller'`) or `{member}` from the
+ * live row's ID-list column `member`, idempotently without bumping `_version`
+ * or `updatedAt` when absent. Answers the row's view, or 404 when unreachable.
+ */
+export function tableRemove(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+    const { member, id } = resolveMemberTarget(operation, ctx, request);
+    const row = await liveRow(repository, operation, ctx, request);
+    const updated = await repository.updateOne(row[operation.key!], {
+      [member]: { remove: [id] },
+    });
+    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
+  });
+}
+
+/**
+ * Dry-run pre-check for tableAdd (D98, #814): verifies the target row exists
+ * and is reachable by the caller, resolves the target ID, and checks that
+ * adding it would not exceed `max` (returning 422 if full and not already
+ * present) without writing to the database.
+ */
+export async function tableAddCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    const { member, id } = resolveMemberTarget(operation, ctx, request);
+    const row = await liveRow(repository, operation, ctx, request);
+    const max = effectiveAddMax(operation);
+    const rawCurrent = row[member];
+    const current = Array.isArray(rawCurrent) ? (rawCurrent as readonly unknown[]) : [];
+    const targetKey = uuidValue(id) !== undefined ? uuidToDb(id) : id;
+    const present = current.some(entry => {
+      if (typeof entry !== 'string') return false;
+      const entryKey = uuidValue(entry) !== undefined ? uuidToDb(entry) : entry;
+      return entryKey === targetKey;
+    });
+    if (!present && current.length >= max) {
+      throw unprocessableEntity(`${member} holds at most ${max} entries`);
+    }
+  });
+}
+
+/**
+ * Dry-run pre-check for tableRemove (D98, #814): verifies the target row exists
+ * and is reachable by the caller, and resolves the target ID without writing to
+ * the database.
+ */
+export async function tableRemoveCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    resolveMemberTarget(operation, ctx, request);
+    await liveRow(repository, operation, ctx, request);
   });
 }

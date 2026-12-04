@@ -197,7 +197,7 @@ export interface OperationSetMCPConfig extends MCPToolOptions {
   readonly default?: MCPInvocationPolicy;
   /** Policy for read-only `@tableOperation`s (`list`, `read`). */
   readonly reads?: MCPInvocationPolicy;
-  /** Policy for mutating `@tableOperation`s (`create`, `update`, `delete`, `merge`). */
+  /** Policy for mutating `@tableOperation`s (`create`, `update`, `delete`, `merge`, `add`, `remove`). */
   readonly writes?: MCPInvocationPolicy;
   readonly list?: MCPInvocationPolicy;
   readonly read?: MCPInvocationPolicy;
@@ -357,22 +357,51 @@ export function subscribable(_options?: SubscribableOptions): MethodDecorator {
 }
 
 /**
- * A table operation's row rule (D108): which rows of the table a caller
- * the route admits reaches.
+ * A table operation's options: its row rule (D108) and/or member-list
+ * mutation target (#814).
  */
-export type TableOperationRule = {
-  /**
-   * The row's members that name who may reach it, each as a view names
-   * it: an own field that holds a subject (`string`, `Identity.UUID` or
-   * `Identity.UserID`), a to-one relation's key (`assigneeId`) or
-   * `createdBy`. The caller reaches a row one of them holds its subject
-   * in. A create sets each but `createdBy` to the caller, and its body may
-   * not carry one.
-   */
-  readonly by: readonly string[];
-  /** The permission whose holder reaches every row, as an operation without `by` does. */
-  readonly overridePermission?: string;
-};
+export type TableOperationRule =
+  | {
+      /**
+       * The row's members that name who may reach it, each as a view names
+       * it: an own field that holds a subject (`string`, `Identity.UUID` or
+       * `Identity.UserID`), a to-one relation's key (`assigneeId`) or
+       * `createdBy`. The caller reaches a row one of them holds its subject
+       * in. A create sets each but `createdBy` to the caller, and its body may
+       * not carry one.
+       */
+      readonly by: readonly string[];
+      /** The permission whose holder reaches every row, as an operation without `by` does. */
+      readonly overridePermission?: string;
+      readonly member?: never;
+      readonly of?: never;
+      readonly max?: never;
+    }
+  | {
+      /** The ID-list column on the table to add to (`PUT`) or remove from (`DELETE`) (#814). */
+      readonly member: string;
+      /** `"caller"` operates on the authenticated caller's subject instead of a `{member}` path parameter. */
+      readonly of?: "caller";
+      /** Maximum list length enforced on `PUT` (add); defaults to 500. Refused on `DELETE`. */
+      readonly max?: number;
+      readonly by?: never;
+      readonly overridePermission?: never;
+    }
+  | {
+      /** The ID-list column on the table to add to (`PUT`) or remove from (`DELETE`) (#814). */
+      readonly member: string;
+      /** `"caller"` operates on the authenticated caller's subject instead of a `{member}` path parameter. */
+      readonly of?: "caller";
+      /** Maximum list length enforced on `PUT` (add); defaults to 500. Refused on `DELETE`. */
+      readonly max?: number;
+      /**
+       * The row's members that name who may reach it, each as a view names
+       * it (D108).
+       */
+      readonly by: readonly string[];
+      /** The permission whose holder reaches every row, as an operation without `by` does. */
+      readonly overridePermission?: string;
+    };
 
 /**
  * The build writes the operation's handler (D106): the method's views are
@@ -382,15 +411,16 @@ export type TableOperationRule = {
  * shape say what it does: a GET whose path holds the table's key reads a
  * row, a GET whose result is a list pages the rows (it needs @paginated),
  * a POST with one body argument creates a row, a PATCH with the key and
- * one body argument updates one, and a DELETE with the key deletes one.
- * Nothing is served that a view does not list. A caller the route's guards
- * admit reaches every row, unless the decorator names a row rule (D108):
- * `by` lists the row's members that name who may reach it, and the
- * operation then reads, lists, updates or deletes only the rows one of
- * them names the caller in, a row it does not being the 404 of one that
- * is not there, and a create sets each of them but `createdBy` to the
- * caller. Take the decorator off and the operation is one you implement,
- * with the same route and types.
+ * one body argument updates one, a DELETE with the key deletes one, and a
+ * PUT or DELETE with `{ member }` adds to or removes from an ID-list
+ * column (#814). Nothing is served that a view does not list. A caller the
+ * route's guards admit reaches every row, unless the decorator names a row
+ * rule (D108): `by` lists the row's members that name who may reach it,
+ * and the operation then reads, lists, updates, deletes, adds or removes
+ * only on the rows one of them names the caller in, a row it does not
+ * being the 404 of one that is not there, and a create sets each of them
+ * but `createdBy` to the caller. Take the decorator off and the operation
+ * is one you implement, with the same route and types.
  *
  * ```ts
  * @rest(HttpMethod.PATCH, "issues/{id}")
@@ -405,6 +435,13 @@ export type TableOperationRule = {
  * @paginated()
  * @tableOperation({ by: ["userId"] })
  * listMyNotifications(): NotificationView[] {
+ *   throw new Error("schema declaration only");
+ * }
+ *
+ * // Self-subscribe to an issue's watchers list (#814).
+ * @rest(HttpMethod.PUT, "issues/{id}/watch")
+ * @tableOperation({ member: "watchers", of: "caller" })
+ * watchIssue(id: Identity.UUID): IssueView {
  *   throw new Error("schema declaration only");
  * }
  * ```

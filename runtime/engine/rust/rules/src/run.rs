@@ -77,7 +77,7 @@ use crate::changes::{
     ChangeSet, DeadlineChange, OutboxEvent, RowChange, RowRef, RowWrite, SharedRowChange,
     SharedRowWrite, Signal, SubRowChange, SubRowWrite, MAX_SIGNAL_DATA_BYTES,
 };
-use crate::command::{Action, Command};
+use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
 use crate::core::{Core, Outcome, Registered, Step};
 use crate::erased::{AnyConfig, Scope};
@@ -1671,7 +1671,11 @@ impl<'a> Run<'a> {
                 self.create_on(self.top, &own, params)?;
                 Ok(self.changes(Value::Null))
             }
-            Action::Update { key, patch } => self.update(key, patch),
+            Action::Update {
+                key,
+                patch,
+                list_ops,
+            } => self.update(key, patch, list_ops),
             Action::Delete { key } => self.delete(key),
             Action::Operation {
                 key,
@@ -1862,9 +1866,42 @@ impl<'a> Run<'a> {
         self.after_change(frame, &Change::Create, "create")
     }
 
-    fn update(&self, key: &str, patch: &Map<String, Value>) -> Hook<ChangeSet> {
+    fn update(
+        &self,
+        key: &str,
+        patch: &Map<String, Value>,
+        list_ops: &BTreeMap<String, ListOp>,
+    ) -> Hook<ChangeSet> {
         self.check_preconditions()?;
         let row = self.load(key)?;
+        if list_ops.is_empty() {
+            return self.apply_update(&row, patch, anchored_writes(self.top, patch));
+        }
+        let (effective_patch, any_list_changed) = resolve_list_ops(&row.own, patch, list_ops)?;
+        let anchored = anchored_writes_with_list_ops(self.top, &effective_patch, list_ops);
+        if patch.is_empty() && !any_list_changed {
+            if !anchored.is_empty() {
+                return Err(Refusal::invalid_instance(&self.top.spec.name, anchored).into());
+            }
+            self.guards(
+                self.top,
+                &GuardRequest::Update {
+                    patch: &effective_patch,
+                    after: &row.own,
+                    writer: None,
+                },
+            )?;
+            return Ok(self.changes(Value::Null));
+        }
+        self.apply_update(&row, &effective_patch, anchored)
+    }
+
+    fn apply_update(
+        &self,
+        row: &Row,
+        patch: &Map<String, Value>,
+        anchored: Vec<ValidationIssue>,
+    ) -> Hook<ChangeSet> {
         let after = merge_patch(&row.own, patch);
         self.validation(
             self.top,
@@ -1872,7 +1909,7 @@ impl<'a> Run<'a> {
                 before: &row.own,
                 after: &after,
             },
-            anchored_writes(self.top, patch),
+            anchored,
         )?;
         self.guards(
             self.top,
@@ -2942,6 +2979,122 @@ fn anchored_writes(frame: Frame<'_>, fields: &Map<String, Value>) -> Vec<Validat
             )
         })
         .collect()
+}
+
+fn anchored_writes_with_list_ops(
+    frame: Frame<'_>,
+    fields: &Map<String, Value>,
+    list_ops: &BTreeMap<String, ListOp>,
+) -> Vec<ValidationIssue> {
+    frame
+        .spec
+        .uses
+        .iter()
+        .filter_map(|entry| Some((entry.field()?, &entry.behavior)))
+        .filter(|(field, _)| fields.contains_key(*field) || list_ops.contains_key(*field))
+        .map(|(field, behavior)| {
+            ValidationIssue::new(
+                field,
+                "owned",
+                format!("{field} is behavior {behavior}'s field: only its operations change it"),
+            )
+        })
+        .collect()
+}
+
+// resolve_list_ops computes each list delta in `list_ops` against the row's
+// current own fields, refusing conflicts with `patch`, non-string-list current
+// values, and additions that would exceed `op.max`. Returns the effective merge
+// patch and whether any list field changed.
+fn resolve_list_ops(
+    own: &Map<String, Value>,
+    patch: &Map<String, Value>,
+    list_ops: &BTreeMap<String, ListOp>,
+) -> Hook<(Map<String, Value>, bool)> {
+    for field in list_ops.keys() {
+        if patch.contains_key(field) {
+            return Err(Refusal::new(
+                Code::InvalidInstance,
+                format!("{field} cannot appear in both patch and listOps"),
+            )
+            .into());
+        }
+    }
+    let mut effective_patch = patch.clone();
+    let mut any_list_changed = false;
+    for (field, op) in list_ops {
+        let current = current_list(own, field)?;
+        let next = apply_list_op(&current, op);
+        let changed = next != current;
+        if !op.add.is_empty() && changed {
+            if let Some(max) = op.max {
+                if next.len() > max {
+                    return Err(Refusal::new(
+                        Code::InvalidInstance,
+                        format!("{field} holds at most {max} entries"),
+                    )
+                    .into());
+                }
+            }
+        }
+        if changed {
+            any_list_changed = true;
+            effective_patch.insert(
+                field.clone(),
+                Value::Array(next.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    Ok((effective_patch, any_list_changed))
+}
+
+fn current_list(own: &Map<String, Value>, field: &str) -> Hook<Vec<String>> {
+    match own.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    Refusal::new(
+                        Code::InvalidInstance,
+                        format!("{field} must hold a list of strings"),
+                    )
+                    .into()
+                })
+            })
+            .collect(),
+        Some(_) => Err(Refusal::new(
+            Code::InvalidInstance,
+            format!("{field} must hold a list of strings"),
+        )
+        .into()),
+    }
+}
+
+fn apply_list_op(current: &[String], op: &ListOp) -> Vec<String> {
+    let mut dedup_add: Vec<&str> = Vec::with_capacity(op.add.len());
+    for id in &op.add {
+        if !dedup_add.contains(&id.as_str()) {
+            dedup_add.push(id.as_str());
+        }
+    }
+    let effective_remove: Vec<&str> = op
+        .remove
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !dedup_add.contains(id))
+        .collect();
+    let mut next: Vec<String> = current
+        .iter()
+        .filter(|id| !effective_remove.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    for id in dedup_add {
+        if !next.iter().any(|existing| existing == id) {
+            next.push(id.to_owned());
+        }
+    }
+    next
 }
 
 // present is a sub-table row's values with each null left out: a NULL

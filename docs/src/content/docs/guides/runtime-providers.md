@@ -27,7 +27,7 @@ depends on none of them.
 | the same in the Go HTTP runtime's `providers` package, and a Go module in the provider's directory ([In Go](#in-go)) | |
 | a provider package's manifest in its `package.json`, which the build checks against its interface's contract; a package listed by its directory or by its npm name, in build-all's dependency graph and its cache key | a TypeScript server that imports an npm-named provider by its name; it imports the directory the name resolved to |
 | `@providers` on an API's `@envVars` class, and the API config's `providers`; a generated TypeScript, Go and Rust server that links the packages and builds `Providers` in its `Deps` | |
-| the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), and search over attachments' text, which needs a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
+| the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface (or a specific `channelKind`, such as `"email"` for `emailConfirmation`) no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), and search over attachments' text, which needs a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
 | the file processor's pass over attachments' `pending` (`processFiles`, a generated API's `processPendingFiles`), whose text search indexes ([References and files on any row](/superschematic/guides/database-tables/)), in TypeScript, in Go (`fileprocessing.Process`, a generated API's `ProcessPendingFiles`) and in Rust (`orm::file_processing::process_files`, a generated API's `files::process_pending_files`) | |
 | credentials that never reach the caller: a sealed `Injection`, `useCredential` and the record of each use | |
 
@@ -51,6 +51,7 @@ import { defineProvider, type ChannelAdapter } from "@superschematic/http-runtim
 export default defineProvider({
   name: "sms-relay-b",
   implements: "channel",
+  channelKind: "sms",
   config: {
     URL: {},
     ACCOUNT: {},
@@ -77,6 +78,7 @@ reads this, not the code:
     "provider": {
       "name": "sms-relay-b",
       "implements": "channel",
+      "channelKind": "sms",
       "operations": ["send", "health"],
       "config": { "URL": {}, "ACCOUNT": {}, "TOKEN": { "secret": true } }
     }
@@ -84,9 +86,27 @@ reads this, not the code:
 }
 ```
 
+A `channel` provider may declare an optional `channelKind` (such as
+`"email"`, `"sms"`, or `"chat"`) in its manifest (`package.json`,
+`Cargo.toml`, or `superschematic.json`) and in its definition
+(`channelKind` in TypeScript, `ChannelKind` in Go,
+`.with_channel_kind(...)` in Rust) (#815). `channelKind` is valid only
+when `implements` is `"channel"`, follows the same lower-case hyphenated
+format as provider names, and may never be `"inapp"` (the built-in
+inbox). When set, runtime checks (`checkProviderPackage` /
+`checkProviderInstance` in TypeScript, `providers.CheckManifest` /
+`providers.CheckInstance` in Go, `check_provider_manifest` /
+`ProviderDefinition::check_instance` in Rust) hold it to the adapter's
+runtime `ChannelAdapter.kind` (`Kind()` in Go, `kind()` in Rust), and
+stack coverage checks use it for features that need a specific channel
+kind ([below](#features-that-need-a-provider)).
+
 The build refuses a manifest that:
 
 - implements no interface the core defines;
+- sets `channelKind` on a non-`channel` provider, sets `channelKind` to
+  `"inapp"`, or uses a `channelKind` that is not lower-case words joined
+  by hyphens;
 - leaves out an operation its interface requires, or lists one it does
   not define (`operations` left out means the required ones);
 - has a name that is not lower-case words joined by hyphens, or a config
@@ -195,8 +215,14 @@ none: set SMS to one of sms-relay-a, sms-relay-b in its env (D159)
 ```
 
 An extension or a core feature registers with
-`Registry.RegisterRuntimeFeature`, naming the feature, the interface and
+`Registry.RegisterRuntimeFeature`, naming the feature, the interface,
+an optional `ChannelKind` when `Interface` is `"channel"` (#815), and
 a `Uses` function over the API's schema and the databases it connects to.
+When a feature sets `ChannelKind`, stack verification requires a
+configured `channel` provider whose manifest declares that exact
+`channelKind`: for example, `@userSessions({ emailConfirmation })`
+requires `"channelKind": "email"`, so an environment with only an SMS or
+untyped channel provider is refused.
 
 ## Call a provider at run time
 
@@ -327,6 +353,7 @@ keys a `package.json` declares, and its root exports `definition()`:
 [package.metadata.superschematic.provider]
 name = "sms-relay-a"
 implements = "channel"
+channelKind = "sms"
 operations = ["send", "health", "status", "inbound"]
 role = ["messages.relay"]
 
@@ -343,6 +370,7 @@ pub fn definition() -> ProviderDefinition {
             token: settings.secret("TOKEN")?,
         })))
     })
+    .with_channel_kind("sms")
     .with_setting("URL", ProviderSettingSpec::plain())
     .with_setting("TOKEN", ProviderSettingSpec::secret())
     .with_role(["messages.relay"])
@@ -408,9 +436,10 @@ package smsrelayb
 
 func Definition() providers.Definition {
 	return providers.MustDefine(providers.Definition{
-		Name:       "sms-relay-b",
-		Implements: providers.Channel,
-		Config:     map[string]providers.SettingSpec{"URL": {}, "ACCOUNT": {}, "TOKEN": {Secret: true}},
+		Name:        "sms-relay-b",
+		Implements:  providers.Channel,
+		ChannelKind: "sms",
+		Config:      map[string]providers.SettingSpec{"URL": {}, "ACCOUNT": {}, "TOKEN": {Secret: true}},
 		Create: func(ctx context.Context, settings providers.Settings, pc providers.Context) (any, error) {
 			token, err := settings.Secret("TOKEN") // a SecretValue, never a string
 			// ...
@@ -741,7 +770,11 @@ export default defineProvider({
 These have stubs that already talk to a stand-in service over HTTP, so
 the copy of step 1 changes the requests they make and little else:
 
-- **A channel adapter** answers its `kind` and implements `send` and
+- **A channel adapter** answers its `kind` (`Kind()` in Go, `kind()` in
+  Rust), declares the same optional `channelKind` in its manifest and
+  definition (`channelKind` in TypeScript, `ChannelKind` in Go,
+  `with_channel_kind` in Rust) so stack coverage can verify channel-specific
+  features such as `emailConfirmation`, and implements `send` and
   `health`, and `status` and `inbound` when the service posts delivery
   statuses or messages back, which its manifest then lists in
   `operations`. Those reach it at `POST /webhooks/<slot>/status` and

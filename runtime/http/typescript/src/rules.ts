@@ -189,12 +189,19 @@ export interface CoreCaller {
   readonly channel?: string;
 }
 
+/** A concurrent-safe list delta for one own list field on an update command (superschematic_rules::ListOp, #814): ids to add, ids to remove, and an optional ceiling on the resulting length. */
+export interface RuleListOp {
+  readonly add?: readonly string[];
+  readonly remove?: readonly string[];
+  readonly max?: number;
+}
+
 /** What a command does, tagged by kind. Open: execute refuses a kind it does not know as internal. */
 export type CoreAction =
   | { readonly kind: 'define' }
   | { readonly kind: 'publish'; readonly from?: CoreTypeSpec | null }
   | { readonly kind: 'create'; readonly id?: string | null; readonly own?: Readonly<Record<string, unknown>>; readonly params?: Readonly<Record<string, unknown>> }
-  | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>>; readonly listOps?: Readonly<Record<string, RuleListOp>> }
   | { readonly kind: 'delete'; readonly key: string }
   /** A read of a row through the core as the caller (D104's step 4, #713): each use's fields it computes through its reads, by use id, as the result; it runs no guard and writes nothing. */
   | { readonly kind: 'read'; readonly key: string }
@@ -1382,9 +1389,17 @@ export async function runCreate(host: RulesHost, type: string, own: Readonly<Rec
   return result.key!;
 }
 
-/** Updates a row's own fields through the core with a merge patch; a patch that names an owned field is refused (invalid_instance). options.preconditions are the caller's (D104). */
-export async function runUpdate(host: RulesHost, type: string, key: string, patch: Readonly<Record<string, unknown>>, caller: CoreCaller, options?: ExecuteOptions): Promise<void> {
-  await execute(host, type, commandOf(host, caller, { kind: 'update', key, patch }), options);
+/** What an update through the core takes beside its merge patch. */
+export interface UpdateOptions extends ExecuteOptions {
+  /** Concurrent-safe list deltas, by own field name (#814): each entry's additions, removals and optional length ceiling are resolved by the core against the live row inside the optimistic-concurrency retry loop. */
+  readonly listOps?: Readonly<Record<string, RuleListOp>>;
+}
+
+/** Updates a row's own fields through the core with a merge patch (and optional concurrent-safe list deltas via options.listOps); a patch or list op that names an owned field is refused (invalid_instance). options.preconditions are the caller's (D104). */
+export async function runUpdate(host: RulesHost, type: string, key: string, patch: Readonly<Record<string, unknown>>, caller: CoreCaller, options?: UpdateOptions): Promise<void> {
+  const listOps = options?.listOps;
+  const action: CoreAction = listOps !== undefined && Object.keys(listOps).length > 0 ? { kind: 'update', key, patch, listOps } : { kind: 'update', key, patch };
+  await execute(host, type, commandOf(host, caller, action), options);
 }
 
 /** Deletes a row through the core, its uses' guards run; options.softDelete stamps it deleted in place of deleting it, and options.preconditions are the caller's (D104). */
@@ -1784,12 +1799,14 @@ function keyOfCommand(command: CoreCommand): string | null {
 function refuseOwnedWrites(table: RulesTable, command: CoreCommand): void {
   const action = command.action;
   const own = action.kind === 'create' ? action.own : action.kind === 'update' ? action.patch : undefined;
-  if (own === undefined) return;
+  const listOps = action.kind === 'update' ? action.listOps : undefined;
+  if (own === undefined && listOps === undefined) return;
   const ownFields = new Set(table.own.map(column => column.field));
   const issues: { path: string; rule: string; message: string }[] = [];
   for (const use of table.uses) {
     for (const field of use.fields) {
-      if ((field.value && use.anchor !== undefined) || ownFields.has(field.field) || !(field.field in own)) continue;
+      if ((field.value && use.anchor !== undefined) || ownFields.has(field.field)) continue;
+      if (!((own !== undefined && field.field in own) || (listOps !== undefined && field.field in listOps))) continue;
       issues.push({ path: field.field, rule: 'owned', message: `${field.field} is behavior ${use.behavior}'s field: only its operations change it` });
     }
   }
@@ -2757,6 +2774,12 @@ function toColumn(value: unknown, column: RulesColumn, table: RulesTable, dialec
     const ids = value.map(id => (id === null || id === undefined ? null : uuidToDb(id)));
     return dialect === 'postgres' ? ids : JSON.stringify(ids);
   }
+  if (column.list && Array.isArray(value)) {
+    if (dialect === 'sqlite') return JSON.stringify(value);
+    const isScalarType = column.type === 'string' || column.type === 'number' || column.type === 'boolean' || column.type.includes('.');
+    const allStrings = value.length > 0 && value.every(item => item === null || item === undefined || typeof item === 'string');
+    if (isScalarType || allStrings) return value;
+  }
   if (UUID_TYPES.has(column.type) && typeof value === 'string') return uuidToDb(value);
   if (typeof value === 'object') return JSON.stringify(value);
   if (typeof value === 'boolean' && dialect === 'sqlite') return value ? 1 : 0;
@@ -2796,6 +2819,13 @@ function fromColumn(value: unknown, column: RulesColumn, table: RulesTable, dial
   }
   if (UUID_TYPES.has(column.type) && (column.list || Array.isArray(value))) return uuidsFromDb(value, column, table);
   if (UUID_TYPES.has(column.type)) return uuidFromDb(value);
+  if (column.list && dialect === 'sqlite' && typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
   if (column.type === 'boolean' && typeof value === 'number') return value !== 0;
   if (typeof value === 'bigint') return Number(value);
   if (column.type === INT64_TYPE && typeof value === 'string' && /^-?[0-9]+$/.test(value)) return Number(value);

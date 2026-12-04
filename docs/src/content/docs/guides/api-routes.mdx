@@ -1445,9 +1445,11 @@ implementation's interface and its scaffold leave the method out. Take the
 decorator off and the operation is one you implement, with the same route,
 types, SDK method and tool. A set may hold both kinds, so one operation
 that needs code of yours does not cost the others theirs. The decorator
-takes no argument, or one, its [row rule](#row-rules); the JSON and YAML
-forms write `tableOperation: {}` on the operation, with the rule's `by`
-and `overridePermission` inside it.
+takes no argument, or one, its [row rule](#row-rules) (`by`,
+`overridePermission`) and/or its
+[member-list options](#adding-and-removing-list-members) (`member`, `of`,
+`max`); the JSON and YAML forms write `tableOperation: {}` on the
+operation, with those keys inside it.
 
 ### The table and the kind
 
@@ -1468,6 +1470,8 @@ The HTTP method and the shape say what the handler does:
 | `POST`, one body argument, no key | create | creates a row from the body's members | the view of the row as the write left it |
 | `PATCH`, the key, one body argument | update | sets the members the body sets | the view of the row as the write left it |
 | `DELETE`, the key | delete | deletes the row | the view of the row as it was before |
+| `PUT`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | add | appends the id to the row's id-list column, bounded by `max` (default `500`) (#814) | the view of the row as the write left it |
+| `DELETE`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | remove | removes the id from the row's id-list column (#814) | the view of the row as the write left it |
 | `POST`, the key and `{into}`, no body, of a table that implements `Mergeable` | merge | folds the row into the row of `{into}` with the repository's `mergeInto` (D147) | the view of the row that stays |
 
 A merge (`@rest(HttpMethod.POST, "labels/{id}/merge/{into}")`, `mergeLabel(id:
@@ -1497,29 +1501,33 @@ says what it found:
 Issues.getIssue: a GET whose result is one view reads a row of Issue, and its path holds no {id}, the table's key; a GET that lists rows answers IssueView[]
 ```
 
-A `PUT` is refused: it would replace the row, or upsert it by a key the
-caller names, and neither is built. So is a `Nullable` result, since a key
-that holds no live row is a 404, a `@webhook`, and an argument a kind
-reads nothing from, such as a `QueryParam` on a read.
+A `PUT` without `member` is refused: it would replace the row, or upsert
+it by a key the caller names, and neither is built (a `PUT` with `member`
+is an `add` operation, [below](#adding-and-removing-list-members)). So is
+a `Nullable` result, since a key that holds no live row is a 404, a
+`@webhook`, and an argument a kind reads nothing from, such as a
+`QueryParam` on a read.
 
 ### The path
 
 The key travels in the path under the key field's name: `{id}` for a
 table whose `@key` is `id`, with the key's type. A path parameter beside
-it is named for the key of one of the table's to-one relations, `{teamId}`
-for `Issue.team`, and holds the row to that parent:
+it (other than `{into}` on a merge or `{member}` on a member-list
+operation) is named for the key of one of the table's to-one relations,
+`{teamId}` for `Issue.team`, and holds the row to that parent:
 
 - a create sets the relation from the path, and its body may not carry
   the same field;
-- a read, a list, an update and a delete keep only the rows whose relation
-  is the path's, so a row under another parent is a 404, as
-  `DELETE /api/issues/{issueId}/comments/{id}` is for a comment of
-  another issue;
+- a read, a list, an update, a delete, an add and a remove keep only the
+  rows whose relation is the path's, so a row under another parent is a
+  404, as `DELETE /api/issues/{issueId}/comments/{id}` is for a comment
+  of another issue;
 - a create under a parent that does not exist is a 404 that names the
   parent, `Team not found`.
 
-A path parameter that names neither the key nor a relation's key fails
-the load, since nothing says what it compares.
+A path parameter that names neither the key, `{into}` on a merge,
+`{member}` on a member-list operation, nor a relation's key fails the
+load, since nothing says what it compares.
 
 ### What a view holds
 
@@ -1610,8 +1618,101 @@ refuses a required one. The request's own JSON says what to write:
 A delete is the repository's: a soft delete of a table with `deletedAt`
 and `deletedBy`, stamped with the caller, and a hard delete of any other.
 It answers the view of the row as it was before. A read, a list, an
-update and a delete leave soft-deleted rows out, so each answers 404 for
-one.
+update, a delete, an add and a remove leave soft-deleted rows out, so
+each answers 404 for one.
+
+### Adding and removing list members
+
+`PUT` and `DELETE` with `@tableOperation({ member: "<column>" })` add an
+id to or remove an id from a table's list-of-ids column (#814). Both take
+the table's key in the path, take no body, `QueryParam`, `SortBy`,
+`SearchQuery` or `FilterBy`, and answer the row's view:
+
+```ts
+export class Issues extends Authenticated {
+  // Self-subscribe and unsubscribe on an issue's watchers list.
+  @rest(HttpMethod.PUT, "issues/{id}/watch")
+  @tableOperation({ member: "watchers", of: "caller", max: 200 })
+  watchIssue(id: Identity.UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.DELETE, "issues/{id}/watch")
+  @tableOperation({ member: "watchers", of: "caller" })
+  unwatchIssue(id: Identity.UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  // Add or remove a specific watcher by id, scoped by a row rule.
+  @rest(HttpMethod.PUT, "issues/{id}/watchers/{member}")
+  @requirePermission(["issues.write"])
+  @tableOperation({ member: "watchers", by: ["owner"], overridePermission: "issues.admin" })
+  addWatcher(id: Identity.UUID, member: Identity.UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.DELETE, "issues/{id}/watchers/{member}")
+  @requirePermission(["issues.write"])
+  @tableOperation({ member: "watchers", by: ["owner"], overridePermission: "issues.admin" })
+  removeWatcher(id: Identity.UUID, member: Identity.UUID): IssueView {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+The options:
+
+- `member`: the name of a native UUID-like id-list column on the table
+  (such as `Identity.UUID[]`). On an `@audience` table, `audienceNamed` is
+  writable via `member: "audienceNamed"`, while trigger-maintained
+  `effectiveAudience` is refused. Behavior-owned columns, audit columns,
+  internal metadata (`_version`), primary keys, `@secret` columns,
+  `Encrypted<T>` columns, relations, projections and released graph tables
+  are refused.
+- `of: "caller"`: operates on the authenticated caller's subject instead
+  of a `{member}` path parameter. The path must not hold `{member}` and
+  the route must require an authenticated caller (`@auth`,
+  `@requirePermission`, or an `Authenticated` set); at run time, an
+  unauthenticated request is 401, and a principal whose subject is not a
+  UUID (or an agent run with no user `actingFor`) is 403. Without `of`,
+  the path must hold `{member}` and the method must take a required
+  `member` argument matching the column's element scalar (such as
+  `Identity.UUID`).
+- `max`: optional positive integer capping the list's length on `PUT`
+  (`add`), defaulting to `500`. Adding a new id when the list already
+  holds `max` entries fails with 422 (`unprocessable_entity`). `max` is
+  valid only on `PUT` (`add`) and is refused on `DELETE` (`remove`);
+  passing `of` or `max` without `member` also fails the load.
+- Parent path parameters (`teams/{teamId}/issues/{id}/watch`) and row
+  rules (`by`, `overridePermission`) compose as on any other table
+  operation: a row outside the path's parents, `@audience` or row rule
+  answers 404 and writes nothing.
+
+Both `add` and `remove` are idempotent and concurrency-safe across the
+TypeScript, Go and Rust servers on Postgres and SQLite (and D1):
+
+- Adding an id that is already in the list (even when the list is at
+  `max`) or removing an id that is absent is a no-op: the handler returns
+  the row's current view and leaves `_version`, `updatedAt` and
+  `updatedBy` untouched.
+- On plain tables, the repository runs a single atomic SQL `UPDATE`
+  guarded by presence and length predicates (native array expressions on
+  Postgres and JSON array expressions on SQLite), so concurrent writes
+  never lose updates.
+- On behavior-composed tables, the repository sends `listOps` into the
+  behaviors' core, which applies the delta under an optimistic `_version`
+  check (answering 409 conflict on a concurrent race) and preserves no-op
+  semantics when the list does not change.
+
+The same concurrent-safe id-list deltas are exposed directly on each
+table repository's `updateOne` (`UpdateOne` in Go, `update_one` in Rust),
+where `add` wins if an id appears in both `add` and `remove`:
+
+| Language | Update input shape | Limit error |
+| --- | --- | --- |
+| TypeScript | `IdListUpdate<T>` (`{ add?, remove?, max? }`) on the field in `<Type>Update` | `ListLimitError` |
+| Go | `<Field>Add`, `<Field>Remove`, `<Field>Max` on `<Type>Update` | `orm.ErrListLimit` |
+| Rust | `<field>_add`, `<field>_remove`, `<field>_max` on `<Type>Update` | `Error::ListLimit` |
 
 ### The list
 
@@ -1668,6 +1769,7 @@ back, and none carries a statement's or the driver's words:
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create or an update whose relation's key names no row | 400 `bad_request`, at the body's member |
 | an update that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
+| an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
 | a write that stamps its caller, on a route that admitted none | 401 `unauthorized` |
 
 The TypeScript server's bodies, each with the request's `requestId`
@@ -1792,7 +1894,7 @@ export class Notes extends Authenticated {
 
 | Kind | With a rule |
 | --- | --- |
-| read, update, delete | the live row under the path's key and parents that also names the caller; a row that names someone else is the 404 of a row that is not there, and nothing is written |
+| read, update, delete, add, remove | the live row under the path's key and parents that also names the caller; a row that names someone else is the 404 of a row that is not there, and nothing is written |
 | list | the rows that name the caller, beside the path's parents and whatever the request's filter says: `filter[owner]=<someone else>` finds only what the rule already reaches |
 | create | each member the rule names is set to the caller, and the body's view may not hold one; `createdBy` is the repository's stamp as on any create |
 
@@ -2011,7 +2113,7 @@ Each of these has something that stands in until it is:
 | a row rule that names a behavior's seat | a [row rule](#row-rules) names members of the row, or a path to one; an operation that needs more is written by hand |
 | a view of a relation's rows nested in a result, `lines: OrderLineView[]` | such a field is `@virtual`, so its operation is written by hand |
 | a write fenced by the row's `_version` | a generated update is the last write's |
-| an upsert by `PUT` | a `PUT` is refused; write the operation by hand |
+| an upsert by `PUT` | a `PUT` without `member` is refused; write the operation by hand |
 | one declaration that serves a whole table | each operation and each view is declared |
 | the Rust server's handlers over a projection, and for a row rule that names a path | a Rust API implements those operations by hand; the TypeScript server serves them |
 | the Go server's handlers over a projection, over a view that holds a list, a map, a JSON value or an embedded object, for a row rule that names text or a path, and for a create that names the state its row starts in | a Go API implements those operations by hand; the TypeScript server serves them |

@@ -372,6 +372,7 @@ var (
 	ErrNotFound        = fmt.Errorf("record not found")
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
+	ErrListLimit       = errors.New("list limit exceeded")
 
 	// ErrVersionConflict is returned by UpdateOneIfVersion and
 	// DeleteOneIfVersion when the row exists at a version other than the
@@ -379,6 +380,22 @@ var (
 	// holds for callers written before the two were told apart.
 	ErrVersionConflict = fmt.Errorf("%w at the expected version", ErrNotFound)
 )
+
+// ListLimitError names the list field and maximum length that a list-add
+// update refused (#814). It wraps ErrListLimit so callers match with
+// errors.Is(err, ErrListLimit) or inspect fields with errors.As.
+type ListLimitError struct {
+	Field string
+	Max   int
+}
+
+func (e *ListLimitError) Error() string {
+	return fmt.Sprintf("%s holds at most %d entries", e.Field, e.Max)
+}
+
+func (e *ListLimitError) Unwrap() error {
+	return ErrListLimit
+}
 
 // uniqueViolationCode is the Postgres SQLSTATE unique_violation: an insert or
 // an update broke a unique constraint or a unique index.

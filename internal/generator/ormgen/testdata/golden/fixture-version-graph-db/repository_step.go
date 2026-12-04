@@ -3172,6 +3172,9 @@ func (r *StepRepository) versionMiss(ctx context.Context, id types.IdentityUUID)
 }
 
 func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *StepUpdate, expectedVersion *int64) (*types.Step, error) {
+	if update == nil {
+		update = &StepUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

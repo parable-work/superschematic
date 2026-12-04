@@ -1734,6 +1734,9 @@ func (r *ParcelRepository) fenceMiss(ctx context.Context, id types.IdentityUUID)
 }
 
 func (r *ParcelRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *ParcelUpdate, fence *fenceCondition) (*types.Parcel, error) {
+	if update == nil {
+		update = &ParcelUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

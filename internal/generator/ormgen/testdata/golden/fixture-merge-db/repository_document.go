@@ -1421,6 +1421,9 @@ func (r *DocumentRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single Document record by ID
 func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DocumentUpdate) (*types.Document, error) {
+	if update == nil {
+		update = &DocumentUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

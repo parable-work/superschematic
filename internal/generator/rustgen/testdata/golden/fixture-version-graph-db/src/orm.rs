@@ -5639,6 +5639,12 @@ pub struct TastingUpdate {
     pub remarks: Option<GenericJSON>,
     pub tags: Option<Vec<String>>,
     pub helpers: Option<Vec<IdentityUUID>>,
+    /// Entries to append to `helpers` if not already present, preserving order (#814). Cannot be set alongside `helpers`.
+    pub helpers_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `helpers` if present (#814). Cannot be set alongside `helpers`.
+    pub helpers_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `helpers` when adding new entries via `helpers_add` (#814).
+    pub helpers_max: Option<usize>,
     pub bites: Option<Vec<Vec<GenericInt64>>>,
     /// The entity's logical identity, shared by its rows on every ref.
     pub entity_key: Option<IdentityUUID>,
@@ -5653,6 +5659,43 @@ impl Serialize for TastingUpdate {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
+        struct ListDelta<'a, T> {
+            add: Option<&'a [T]>,
+            remove: Option<&'a [T]>,
+            max: Option<usize>,
+        }
+        impl<T: Serialize> Serialize for ListDelta<'_, T> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct as _;
+                let mut len = 0_usize;
+                if self.add.is_some() {
+                    len += 1;
+                }
+                if self.remove.is_some() {
+                    len += 1;
+                }
+                if self.max.is_some() {
+                    len += 1;
+                }
+                let mut state = serializer.serialize_struct("ListDelta", len)?;
+                if let Some(add) = self.add {
+                    state.serialize_field("add", add)?;
+                }
+                if let Some(remove) = self.remove {
+                    state.serialize_field("remove", remove)?;
+                }
+                if let Some(max) = self.max {
+                    state.serialize_field("max", &max)?;
+                }
+                state.end()
+            }
+        }
+        if self.helpers.is_some() && (self.helpers_add.is_some() || self.helpers_remove.is_some() || self.helpers_max.is_some()) {
+            return Err(serde::ser::Error::custom("TastingUpdate: cannot set both helpers and helpers_add/helpers_remove/helpers_max"));
+        }
+        if self.helpers_max.is_some() && self.helpers_add.is_none() && self.helpers_remove.is_none() {
+            return Err(serde::ser::Error::custom("TastingUpdate: helpers_max requires helpers_add or helpers_remove"));
+        }
         let mut len = 0_usize;
         if self.recipe_id.is_some() {
             len += 1;
@@ -5690,7 +5733,7 @@ impl Serialize for TastingUpdate {
         if self.tags.is_some() {
             len += 1;
         }
-        if self.helpers.is_some() {
+        if self.helpers.is_some() || self.helpers_add.is_some() || self.helpers_remove.is_some() {
             len += 1;
         }
         if self.bites.is_some() {
@@ -5744,6 +5787,13 @@ impl Serialize for TastingUpdate {
         }
         if let Some(ref value) = self.helpers {
             state.serialize_field("helpers", value)?;
+        } else if self.helpers_add.is_some() || self.helpers_remove.is_some() {
+            let delta = ListDelta {
+                add: self.helpers_add.as_deref(),
+                remove: self.helpers_remove.as_deref(),
+                max: self.helpers_max,
+            };
+            state.serialize_field("helpers", &delta)?;
         }
         if let Some(ref value) = self.bites {
             state.serialize_field("bites", value)?;
@@ -6374,7 +6424,14 @@ pub const POSTGRES: &str = r#"{
     "never": "FALSE",
     "null": "NULL",
     "setExcluded": "%s = EXCLUDED.%s",
-    "excluded": "EXCLUDED.%s"
+    "excluded": "EXCLUDED.%s",
+    "listAddSet": "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listAddChanged": "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    "listAddWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    "listRemoveSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    "listRemoveChanged": "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    "listPatchSet": "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    "listPatchWithinMax": "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d"
   },
   "defaultLimit": 100,
   "maxParameters": 65535,

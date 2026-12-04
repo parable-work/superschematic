@@ -184,7 +184,9 @@ pub async fn databases() -> Vec<TestDb> {
         dbs.push(db);
         dbs.extend(postgres_pool().await);
     } else {
-        eprintln!("{POSTGRES_URL_ENV} is unset or identity-postgres is off: the test runs on SQLite alone");
+        eprintln!(
+            "{POSTGRES_URL_ENV} is unset or identity-postgres is off: the test runs on SQLite alone"
+        );
     }
     dbs
 }

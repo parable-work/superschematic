@@ -93,6 +93,7 @@ func TestTableOperationsGoServerOnSQLite(t *testing.T) {
 		filepath.Join("testdata", "sqlite.sql"): string(create),
 		"table_operations_test.go":              tableOperationsTest,
 		"table_operations_sqlite_test.go":       tableOperationsOnSQLite,
+		"table_refusals_internal_test.go":       tableRefusalsTest,
 	} {
 		if err := os.WriteFile(filepath.Join(apiDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -104,7 +105,7 @@ func TestTableOperationsGoServerOnSQLite(t *testing.T) {
 		{"mod", "edit", "-require=modernc.org/sqlite@" + sqliteDriverVersion},
 		{"mod", "tidy"},
 		{"vet", "./..."},
-		{"test", "-count=1", "-v", "-run", "^TestTableOperations$", "./..."},
+		{"test", "-count=1", "-v", "-run", "^TestTable(Operations|Refusals)$", "./..."},
 	} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = apiDir
@@ -120,6 +121,9 @@ func TestTableOperationsGoServerOnSQLite(t *testing.T) {
 		if want := "--- PASS: TestTableOperations/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(string(out), want) {
 			t.Errorf("the generated module's test on SQLite did not pass %q", name)
 		}
+	}
+	if !strings.Contains(string(out), "--- PASS: TestTableRefusals ") {
+		t.Error("the generated module's TestTableRefusals did not pass")
 	}
 }
 

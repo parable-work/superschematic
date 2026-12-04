@@ -255,6 +255,16 @@ export interface IdentityStore {
    * not_found.
    */
   loginIdentity?(userId: string, trust: LoginIdentityTrust, at: Date): Promise<StoredLoginIdentity | null>;
+  /**
+   * Updates the user's login atomically and syncs their login-owned email
+   * channel identity (#815): revokes any live login-owned or old-login
+   * email identity row, and inserts a new login-owned row for the new
+   * address with trust if no live row already exists for it. Changing to
+   * the same normalised login is an idempotent no-op. A taken login is
+   * login_taken, an unparseable login is invalid_login, and a missing user
+   * is not_found.
+   */
+  changeLogin?(userId: string, newLogin: string, trust: LoginIdentityTrust, at: Date): Promise<StoredUser>;
   /** Clears the credential's pendingAt (D81); a user who is not pending refuses not_pending. */
   approveUser(userId: string): Promise<void>;
 

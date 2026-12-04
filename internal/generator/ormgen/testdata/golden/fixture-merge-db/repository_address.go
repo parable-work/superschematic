@@ -1421,6 +1421,9 @@ func (r *AddressRepository) createBatch(ctx context.Context, batch [][]batchInse
 
 // UpdateOne updates a single Address record by ID
 func (r *AddressRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *AddressUpdate) (*types.Address, error) {
+	if update == nil {
+		update = &AddressUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

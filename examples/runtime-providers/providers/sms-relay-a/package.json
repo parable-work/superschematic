@@ -10,6 +10,7 @@
     "provider": {
       "name": "sms-relay-a",
       "implements": "channel",
+      "channelKind": "sms",
       "operations": ["send", "health", "status", "inbound"],
       "config": {
         "URL": { "description": "The relay's base URL." },

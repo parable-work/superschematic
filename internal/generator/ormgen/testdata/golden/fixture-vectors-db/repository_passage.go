@@ -1921,6 +1921,9 @@ func (r *PassageRepository) createBatch(ctx context.Context, batch [][]batchInse
 
 // UpdateOne updates a single Passage record by ID
 func (r *PassageRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *PassageUpdate) (*types.Passage, error) {
+	if update == nil {
+		update = &PassageUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

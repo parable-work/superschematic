@@ -22,10 +22,10 @@ use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
     Action, Anchor, Answer, Answered, Answers, Assurance, Caller, ChangeSet, Code, Command,
-    DeadlineChange, FieldSpec, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome, ReadRequest,
-    Refusal, RelationSpec, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange,
-    SharedRowWrite, Signal, Step, SubRow, SubRowChange, SubRowWrite, TableRef, TypeSpec, UseSpec,
-    WriteKind,
+    DeadlineChange, FieldSpec, KeyedRow, LinkedRows, ListOp, LockKey, OutboxEvent, Outcome,
+    ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow,
+    SharedRowChange, SharedRowWrite, Signal, Step, SubRow, SubRowChange, SubRowWrite, TableRef,
+    TypeSpec, UseSpec, WriteKind,
 };
 
 fn object(value: Value) -> Map<String, Value> {
@@ -120,6 +120,14 @@ fn actions() -> Vec<Action> {
         Action::Update {
             key: "o1".to_owned(),
             patch: object(json!({"title": "Chair"})),
+            list_ops: BTreeMap::from([(
+                "watchers".to_owned(),
+                ListOp {
+                    add: vec!["u1".to_owned()],
+                    remove: vec!["u2".to_owned()],
+                    max: Some(500),
+                },
+            )]),
         },
         Action::Delete {
             key: "o1".to_owned(),

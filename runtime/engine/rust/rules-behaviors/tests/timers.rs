@@ -229,6 +229,7 @@ impl Host {
             Action::Update {
                 key: key.to_owned(),
                 patch: object(patch),
+                list_ops: Default::default(),
             },
         ))
     }

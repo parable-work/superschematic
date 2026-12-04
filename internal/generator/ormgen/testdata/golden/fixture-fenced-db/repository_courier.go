@@ -1421,6 +1421,9 @@ func (r *CourierRepository) createBatch(ctx context.Context, batch [][]batchInse
 
 // UpdateOne updates a single Courier record by ID
 func (r *CourierRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *CourierUpdate) (*types.Courier, error) {
+	if update == nil {
+		update = &CourierUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

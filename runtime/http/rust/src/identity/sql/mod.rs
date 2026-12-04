@@ -121,6 +121,7 @@ struct Names {
     identity_verified_at: String,
     identity_created_at: String,
     identity_revoked_at: String,
+    identity_login_owned: Option<String>,
 }
 
 fn db(err: ClientError) -> StoreError {
@@ -360,6 +361,7 @@ impl SqlStore {
             t.identity_verified_at = quote(&ci.columns.verified_at);
             t.identity_created_at = quote(&ci.columns.created_at);
             t.identity_revoked_at = quote(&ci.columns.revoked_at);
+            t.identity_login_owned = ci.columns.login_owned.as_deref().map(quote);
         }
         let oauth = descriptor
             .oauth
@@ -496,6 +498,21 @@ impl SqlStore {
         }
     }
 
+    /// Normalises a stored login for equality checks, falling back to
+    /// trim/lowercase if a legacy row is non-conforming.
+    fn normalize_stored_login(&self, login: &str) -> String {
+        self.parse_login(login)
+            .unwrap_or_else(|_| login.trim().to_lowercase())
+    }
+
+    /// A boolean true literal in the store's SQL dialect.
+    fn bool_true(&self) -> &'static str {
+        match self.dialect {
+            Dialect::Postgres => "TRUE",
+            Dialect::Sqlite => "1",
+        }
+    }
+
     /// Whether a row of `table` has `key` in `column`.
     async fn exists(
         &self,
@@ -561,10 +578,45 @@ impl SqlStore {
     }
 
     async fn find_user(&self, column: &str, arg: String) -> Result<LoginRecord, StoreError> {
+        self.find_user_in(&mut self.direct(), column, arg).await
+    }
+
+    async fn find_user_in(
+        &self,
+        q: &mut dyn Run,
+        column: &str,
+        arg: String,
+    ) -> Result<LoginRecord, StoreError> {
         let query = self.sql(&format!("{} WHERE u.{column} = ?", self.user_select()));
-        let rows = self.direct().rows(&query, &[arg.into()]).await?;
+        let rows = q.rows(&query, &[arg.into()]).await?;
         let row = rows.first().ok_or(StoreError::NotFound)?;
         self.scan_user(row)
+    }
+
+    async fn user_roles_in(&self, q: &mut dyn Run, key: &str) -> Result<Vec<Role>, StoreError> {
+        if !self.has_roles() {
+            return Ok(Vec::new());
+        }
+        let t = &self.t;
+        let query = format!(
+            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{} = ?",
+            t.role_key,
+            t.role_name,
+            t.role_permissions,
+            t.grant,
+            t.role,
+            t.role_key,
+            t.grant_role,
+            t.grant_user
+        );
+        let rows = q.rows(&self.sql(&query), &[key.into()]).await?;
+        let mut roles: Vec<Role> = self
+            .scan_roles(&rows, false)?
+            .into_iter()
+            .map(|(_, role)| role)
+            .collect();
+        sort_roles(&mut roles);
+        Ok(roles)
     }
 
     fn role_select(&self) -> String {
@@ -785,17 +837,35 @@ impl SqlStore {
             return Ok(());
         };
         let t = &self.t;
-        let query = format!(
-            "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            t.identity,
-            t.identity_kind,
-            t.identity_address,
-            t.identity_principal_kind,
-            t.identity_principal,
-            t.identity_trust,
-            t.identity_verified_at,
-            t.identity_created_at
-        );
+        let (cols, vals) = match &t.identity_login_owned {
+            Some(login_owned) => (
+                format!(
+                    "{}, {}, {}, {}, {}, {}, {}, {login_owned}",
+                    t.identity_kind,
+                    t.identity_address,
+                    t.identity_principal_kind,
+                    t.identity_principal,
+                    t.identity_trust,
+                    t.identity_verified_at,
+                    t.identity_created_at
+                ),
+                format!("?, ?, ?, ?, ?, ?, ?, {}", self.bool_true()),
+            ),
+            None => (
+                format!(
+                    "{}, {}, {}, {}, {}, {}, {}",
+                    t.identity_kind,
+                    t.identity_address,
+                    t.identity_principal_kind,
+                    t.identity_principal,
+                    t.identity_trust,
+                    t.identity_verified_at,
+                    t.identity_created_at
+                ),
+                "?, ?, ?, ?, ?, ?, ?".to_owned(),
+            ),
+        };
+        let query = format!("INSERT INTO {} ({cols}) VALUES ({vals})", t.identity);
         let verified_at = if trust == LoginIdentityTrust::Entered {
             self.time_arg(at)
         } else {
@@ -851,6 +921,187 @@ impl SqlStore {
             ))),
             None => Ok(None),
         }
+    }
+
+    async fn login_identity_in(
+        &self,
+        q: &mut dyn Run,
+        key: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<Option<LoginIdentity>, StoreError> {
+        let login = self
+            .find_user_in(q, &self.t.user_key, key.to_owned())
+            .await?
+            .user
+            .login;
+        let Some(address) = login_address(&login) else {
+            return Ok(None);
+        };
+        let t = &self.t;
+        if let Some(login_owned) = &t.identity_login_owned {
+            let revoke = format!(
+                "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {login_owned} = {} AND {} <> ? AND {} IS NULL",
+                t.identity,
+                t.identity_revoked_at,
+                t.identity_principal,
+                t.identity_kind,
+                self.bool_true(),
+                t.identity_address,
+                t.identity_revoked_at
+            );
+            q.run(
+                &self.sql(&revoke),
+                &[
+                    self.time_arg(at),
+                    key.into(),
+                    "email".into(),
+                    address.as_str().into(),
+                ],
+            )
+            .await?;
+        }
+        let found = match self.find_login_identity_in(q, key, &address).await? {
+            Some(found) => Some(found),
+            None => {
+                self.write_login_identity_in(q, key, &login, trust, at)
+                    .await?;
+                self.find_login_identity_in(q, key, &address).await?
+            }
+        };
+        let (id, trust) = found.ok_or_else(|| {
+            StoreError::database("the login's email identity is missing once written")
+        })?;
+        Ok(Some(LoginIdentity { id, address, trust }))
+    }
+
+    async fn change_login_in(
+        &self,
+        q: &mut dyn Run,
+        key: &str,
+        parsed: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<User, StoreError> {
+        let t = &self.t;
+        let mut rec = self.find_user_in(q, &t.user_key, key.to_owned()).await?;
+        if parsed == self.normalize_stored_login(&rec.user.login) {
+            rec.user.roles = self.user_roles_in(q, key).await?;
+            return Ok(rec.user);
+        }
+        let taken = format!(
+            "SELECT 1 FROM {} WHERE {} = ? AND {} <> ?",
+            t.user, t.user_login, t.user_key
+        );
+        if !q
+            .rows(&self.sql(&taken), &[parsed.into(), key.into()])
+            .await?
+            .is_empty()
+        {
+            return Err(StoreError::LoginTaken);
+        }
+        let update = format!(
+            "UPDATE {} SET {} = ? WHERE {} = ?",
+            t.user, t.user_login, t.user_key
+        );
+        match q
+            .run(&self.sql(&update), &[parsed.into(), key.into()])
+            .await
+        {
+            Err(StoreError::Database(err)) if is_unique_violation(err.as_ref()) => {
+                return Err(StoreError::LoginTaken);
+            }
+            other => other?,
+        };
+        if let Some(new_address) = login_address(parsed).filter(|_| self.has_login_identities()) {
+            let old_address = login_address(&rec.user.login);
+            match (&t.identity_login_owned, old_address) {
+                (Some(login_owned), Some(old_addr)) => {
+                    let revoke = format!(
+                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND ({login_owned} = {} OR {} = ?)",
+                        t.identity,
+                        t.identity_revoked_at,
+                        t.identity_principal,
+                        t.identity_kind,
+                        t.identity_revoked_at,
+                        t.identity_address,
+                        self.bool_true(),
+                        t.identity_address
+                    );
+                    q.run(
+                        &self.sql(&revoke),
+                        &[
+                            self.time_arg(at),
+                            key.into(),
+                            "email".into(),
+                            new_address.as_str().into(),
+                            old_addr.into(),
+                        ],
+                    )
+                    .await?;
+                }
+                (Some(login_owned), None) => {
+                    let revoke = format!(
+                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND {login_owned} = {}",
+                        t.identity,
+                        t.identity_revoked_at,
+                        t.identity_principal,
+                        t.identity_kind,
+                        t.identity_revoked_at,
+                        t.identity_address,
+                        self.bool_true()
+                    );
+                    q.run(
+                        &self.sql(&revoke),
+                        &[
+                            self.time_arg(at),
+                            key.into(),
+                            "email".into(),
+                            new_address.as_str().into(),
+                        ],
+                    )
+                    .await?;
+                }
+                (None, Some(old_addr)) => {
+                    let revoke = format!(
+                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND {} = ?",
+                        t.identity,
+                        t.identity_revoked_at,
+                        t.identity_principal,
+                        t.identity_kind,
+                        t.identity_revoked_at,
+                        t.identity_address,
+                        t.identity_address
+                    );
+                    q.run(
+                        &self.sql(&revoke),
+                        &[
+                            self.time_arg(at),
+                            key.into(),
+                            "email".into(),
+                            new_address.as_str().into(),
+                            old_addr.into(),
+                        ],
+                    )
+                    .await?;
+                }
+                (None, None) => {}
+            }
+            if self
+                .find_login_identity_in(q, key, &new_address)
+                .await?
+                .is_none()
+            {
+                self.write_login_identity_in(q, key, parsed, trust, at)
+                    .await?;
+            }
+        }
+        let mut updated = self
+            .find_user_in(q, &t.user_key, key.to_owned())
+            .await?
+            .user;
+        updated.roles = self.user_roles_in(q, key).await?;
+        Ok(updated)
     }
 
     /// Whether no role grant exists.
@@ -1045,7 +1296,7 @@ impl SqlStore {
             .await
         {
             Err(StoreError::Database(err)) if is_unique_violation(err.as_ref()) => {
-                return Err(StoreError::RoleNameTaken)
+                return Err(StoreError::RoleNameTaken);
             }
             other => other?,
         };
@@ -1430,7 +1681,7 @@ impl Store for SqlStore {
                     return Err(StoreError::InvalidName {
                         scalar: scalar.clone(),
                         reason,
-                    })
+                    });
                 }
                 Some(Ok(parsed)) => parsed,
                 None => new.name.clone(),
@@ -1733,27 +1984,25 @@ impl Store for SqlStore {
             return Ok(None);
         }
         let key = self.user_key(user_id)?;
-        let login = self
-            .find_user(&self.t.user_key, key.clone())
-            .await?
-            .user
-            .login;
-        let Some(address) = login_address(&login) else {
-            return Ok(None);
-        };
-        let mut q = self.direct();
-        let found = match self.find_login_identity_in(&mut q, &key, &address).await? {
-            Some(found) => Some(found),
-            None => {
-                self.write_login_identity_in(&mut q, &key, &login, trust, at)
-                    .await?;
-                self.find_login_identity_in(&mut q, &key, &address).await?
-            }
-        };
-        let (id, trust) = found.ok_or_else(|| {
-            StoreError::database("the login's email identity is missing once written")
-        })?;
-        Ok(Some(LoginIdentity { id, address, trust }))
+        let mut tx = self.begin().await?;
+        let result = self.login_identity_in(&mut tx, &key, trust, at).await;
+        finish(tx, result).await
+    }
+
+    async fn change_login(
+        &self,
+        user_id: &str,
+        new_login: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<User, StoreError> {
+        let parsed = self.parse_login(new_login)?;
+        let key = self.user_key(user_id)?;
+        let mut tx = self.begin().await?;
+        let result = self
+            .change_login_in(&mut tx, &key, &parsed, trust, at)
+            .await;
+        finish(tx, result).await
     }
 
     async fn create_api_key(&self, new: NewApiKey) -> Result<ApiKey, StoreError> {
@@ -2021,26 +2270,7 @@ impl Store for SqlStore {
             return Ok(Vec::new());
         }
         let key = self.user_key(user_id)?;
-        let t = &self.t;
-        let query = format!(
-            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{} = ?",
-            t.role_key,
-            t.role_name,
-            t.role_permissions,
-            t.grant,
-            t.role,
-            t.role_key,
-            t.grant_role,
-            t.grant_user
-        );
-        let rows = self.direct().rows(&self.sql(&query), &[key.into()]).await?;
-        let mut roles: Vec<Role> = self
-            .scan_roles(&rows, false)?
-            .into_iter()
-            .map(|(_, role)| role)
-            .collect();
-        sort_roles(&mut roles);
-        Ok(roles)
+        self.user_roles_in(&mut self.direct(), &key).await
     }
 
     async fn list_roles(&self) -> Result<Vec<Role>, StoreError> {

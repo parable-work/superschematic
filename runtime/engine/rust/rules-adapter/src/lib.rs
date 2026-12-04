@@ -100,7 +100,8 @@ pub use layout::{
     Permissions, SharedTable, SubTable, Table, Use,
 };
 pub use superschematic_rules::{
-    Action, Assurance, Caller, ChangeSet, Code, Command, Core, Refusal, Row, SubRow, TypeSpec,
+    Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, SubRow,
+    TypeSpec,
 };
 
 /// How many times a command whose row moved runs before it is refused as
@@ -140,6 +141,11 @@ pub struct ExecuteOptions {
     /// operation present them, and the core refuses any other command that
     /// does (`PreconditionsError`), so none is ignored. Empty for none.
     pub preconditions: Map<String, Value>,
+    /// Concurrent-safe list deltas on an update command, by own field name
+    /// (#814): each entry's additions, removals and optional length ceiling
+    /// are resolved by the core against the live row inside the retry loop.
+    /// Ignored on commands other than update; empty for none.
+    pub list_ops: BTreeMap<String, ListOp>,
 }
 
 // A value of own_columns or soft_delete binds as its JSON scalar: a string

@@ -18,6 +18,7 @@ export type { QueueQueryable, QueueSource } from './queue-orm.js';
 // Bun, createOrm(db, { fieldKeys: parseFieldKeys(secret) }) opens a
 // database's Encrypted<T> fields.
 export { SQLITE_ORM_RUNTIME, sqliteOrm, sqliteOrmPool, type TransactionalSqlDatabase } from './orm-sqlite.js';
+export { ListLimitError, isIdListUpdate, type IdListUpdate } from './orm.js';
 export { FieldKeyring, parseFieldKeys } from './fieldcrypt.js';
 
 /*

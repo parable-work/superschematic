@@ -266,6 +266,7 @@ interface Names {
   identityVerifiedAt: string;
   identityCreatedAt: string;
   identityRevokedAt: string;
+  identityLoginOwned: string;
 }
 
 /** A role read with the database key of a user who holds it. */
@@ -368,6 +369,7 @@ export class SqlIdentityStore implements IdentityStore {
       identityVerifiedAt: ci ? quote(ci.columns.verifiedAt) : '',
       identityCreatedAt: ci ? quote(ci.columns.createdAt) : '',
       identityRevokedAt: ci ? quote(ci.columns.revokedAt) : '',
+      identityLoginOwned: ci?.columns.loginOwned ? quote(ci.columns.loginOwned) : '',
     };
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
   }
@@ -392,6 +394,20 @@ export class SqlIdentityStore implements IdentityStore {
     } catch (error) {
       throw new IdentityStoreError('invalid_login', `the login is not a ${this.loginScalar}: ${(error as Error).message}`, { cause: error });
     }
+  }
+
+  /** Normalises a stored login for equality checks, falling back to trim/lowercase if a legacy row is non-conforming. */
+  private normalizeStoredLogin(login: string): string {
+    try {
+      return backend.parse(this.loginScalar, login);
+    } catch {
+      return login.trim().toLowerCase();
+    }
+  }
+
+  /** A boolean true literal in the runner's SQL dialect. */
+  private boolTrue(): string {
+    return this.dialect === 'postgres' ? 'TRUE' : '1';
   }
 
   private notFound(what: string): IdentityStoreError {
@@ -1108,13 +1124,19 @@ export class SqlIdentityStore implements IdentityStore {
     const t = this.t;
     const address = loginAddress(login);
     if (t.identity === '' || address === undefined) return undefined;
+    const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
+    const vals = ['?', '?', '?', '?', '?', '?', '?'];
+    if (t.identityLoginOwned !== '') {
+      cols.push(t.identityLoginOwned);
+      vals.push(this.boolTrue());
+    }
     return {
       kind: 'exec',
       sql:
-        `INSERT INTO ${t.identity} (${t.identityKind}, ${t.identityAddress}, ${t.identityPrincipalKind}, ${t.identityPrincipal}, ${t.identityTrust}, ${t.identityVerifiedAt}, ${t.identityCreatedAt}) ` +
+        `INSERT INTO ${t.identity} (${cols.join(', ')}) ` +
         // Postgres types a VALUES list's parameters by the columns; a D1
         // batch, SQLite alone, guards the row with a SELECT.
-        (guard === undefined ? `VALUES (?, ?, ?, ?, ?, ?, ?)` : `SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`),
+        (guard === undefined ? `VALUES (${vals.join(', ')})` : `SELECT ${vals.join(', ')} WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`),
       params: ['email', address, 'user', key, trust, trust === 'entered' ? timeParam(at) : null, timeParam(at), ...(guard === undefined ? [] : [guard])],
     };
   }
@@ -1125,10 +1147,20 @@ export class SqlIdentityStore implements IdentityStore {
     if (key === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
     const t = this.t;
+    if (this.runner.batch) {
+      return this.loginIdentityBatch(this.runner.batch.bind(this.runner), key, trust, at);
+    }
     return this.run(function* () {
       const rec = yield* store.findUser(t.userKey, key);
       const address = loginAddress(rec.user.login);
       if (address === undefined) return null;
+      if (t.identityLoginOwned !== '') {
+        yield* exec(
+          `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+            `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${store.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL`,
+          [timeParam(at), key, 'email', address]
+        );
+      }
       const select =
         `SELECT ${t.identityId} AS "identity_id", ${t.identityTrust} AS "identity_trust" FROM ${t.identity} ` +
         `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL ` +
@@ -1141,7 +1173,217 @@ export class SqlIdentityStore implements IdentityStore {
       }
       const row = found[0]!;
       return { id: store.identityKey.toWire(row.identity_id), address, trust: textOf(row.identity_trust) };
+    }, true);
+  }
+
+  private async loginIdentityBatch(
+    batch: (statements: readonly SqlStatement[]) => Promise<SqlBatchResult[]>,
+    key: string,
+    trust: LoginIdentityTrust,
+    at: Date
+  ): Promise<StoredLoginIdentity | null> {
+    const t = this.t;
+    const rec = await this.run(() => this.findUser(t.userKey, key));
+    const address = loginAddress(rec.user.login);
+    if (address === undefined) return null;
+    const atParam = timeParam(at);
+    const stmts: SqlStatement[] = [];
+    if (t.identityLoginOwned !== '') {
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${this.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL`,
+        params: [atParam, key, 'email', address],
+      });
+    }
+    const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
+    const vals = ['?', '?', '?', '?', '?', '?', '?'];
+    if (t.identityLoginOwned !== '') {
+      cols.push(t.identityLoginOwned);
+      vals.push(this.boolTrue());
+    }
+    stmts.push({
+      kind: 'exec',
+      sql:
+        `INSERT INTO ${t.identity} (${cols.join(', ')}) ` +
+        `SELECT ${vals.join(', ')} ` +
+        `WHERE NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL)`,
+      params: ['email', address, 'user', key, trust, trust === 'entered' ? atParam : null, atParam, 'email', address, key],
     });
+    const selectIdx = stmts.length;
+    stmts.push({
+      kind: 'rows',
+      sql:
+        `SELECT ${t.identityId} AS "identity_id", ${t.identityTrust} AS "identity_trust" FROM ${t.identity} ` +
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL ` +
+        `ORDER BY ${t.identityCreatedAt}, ${t.identityId} LIMIT 1`,
+      params: ['email', address, key],
+    });
+    const results = await batch(stmts);
+    const row = results[selectIdx]!.rows[0]!;
+    return { id: this.identityKey.toWire(row.identity_id), address, trust: textOf(row.identity_trust) };
+  }
+
+  changeLogin(userId: string, newLogin: string, trust: LoginIdentityTrust, at: Date): Promise<StoredUser> {
+    let parsed: string;
+    try {
+      parsed = this.parseLogin(newLogin);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const key = this.userKey.toDB(userId);
+    if (key === undefined) return Promise.reject(this.notFound('user'));
+    const newAddress = loginAddress(parsed);
+    if (this.runner.batch) {
+      return this.changeLoginBatch(this.runner.batch.bind(this.runner), key, parsed, newAddress, trust, at);
+    }
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const rec = yield* store.findUser(t.userKey, key);
+      const oldNormalized = store.normalizeStoredLogin(rec.user.login);
+      if (parsed === oldNormalized) {
+        const roles = yield* store.rolesOfUser(key);
+        return { ...rec.user, roles };
+      }
+      const taken = yield* rows(`SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?`, [parsed, key]);
+      if (taken.length > 0) throw new IdentityStoreError('login_taken', 'the login is taken');
+      try {
+        yield* exec(`UPDATE ${t.user} SET ${t.userLogin} = ? WHERE ${t.userKey} = ?`, [parsed, key]);
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new IdentityStoreError('login_taken', 'the login is taken', { cause: error });
+        }
+        throw error;
+      }
+      if (store.hasLoginIdentities() && newAddress !== undefined) {
+        const oldAddress = loginAddress(rec.user.login);
+        if (t.identityLoginOwned !== '' && oldAddress !== undefined) {
+          yield* exec(
+            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+              `AND ${t.identityAddress} <> ? AND (${t.identityLoginOwned} = ${store.boolTrue()} OR ${t.identityAddress} = ?)`,
+            [timeParam(at), key, 'email', newAddress, oldAddress]
+          );
+        } else if (t.identityLoginOwned !== '') {
+          yield* exec(
+            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+              `AND ${t.identityAddress} <> ? AND ${t.identityLoginOwned} = ${store.boolTrue()}`,
+            [timeParam(at), key, 'email', newAddress]
+          );
+        } else if (oldAddress !== undefined) {
+          yield* exec(
+            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+              `AND ${t.identityAddress} <> ? AND ${t.identityAddress} = ?`,
+            [timeParam(at), key, 'email', newAddress, oldAddress]
+          );
+        }
+        const existing = yield* rows(
+          `SELECT ${t.identityId} AS "identity_id" FROM ${t.identity} ` +
+            `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL LIMIT 1`,
+          ['email', newAddress, key]
+        );
+        if (existing.length === 0) {
+          const insert = store.loginIdentityStatement(key, parsed, trust, at)!;
+          yield* exec(insert.sql, insert.params);
+        }
+      }
+      const updated = yield* store.findUser(t.userKey, key);
+      const roles = yield* store.rolesOfUser(key);
+      return { ...updated.user, roles };
+    }, true);
+  }
+
+  private async changeLoginBatch(
+    batch: (statements: readonly SqlStatement[]) => Promise<SqlBatchResult[]>,
+    key: string,
+    parsed: string,
+    newAddress: string | undefined,
+    trust: LoginIdentityTrust,
+    at: Date
+  ): Promise<StoredUser> {
+    const t = this.t;
+    const atParam = timeParam(at);
+    const normalizedNew = parsed.trim().toLowerCase();
+    const stmts: SqlStatement[] = [
+      {
+        kind: 'rows',
+        sql: `${this.userSelect()} WHERE u.${t.userKey} = ?`,
+        params: [key],
+      },
+      {
+        kind: 'rows',
+        sql: `SELECT 1 AS "one" FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?`,
+        params: [parsed, key],
+      },
+    ];
+    if (this.hasLoginIdentities() && newAddress !== undefined) {
+      const matchOld =
+        t.identityLoginOwned !== ''
+          ? `(${t.identityLoginOwned} = ${this.boolTrue()} OR ${t.identityAddress} = lower(trim((SELECT ${t.userLogin} FROM ${t.user} WHERE ${t.userKey} = ?))))`
+          : `${t.identityAddress} = lower(trim((SELECT ${t.userLogin} FROM ${t.user} WHERE ${t.userKey} = ?)))`;
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+          `AND ${t.identityAddress} <> ? AND ${matchOld} ` +
+          `AND EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ? AND lower(trim(${t.userLogin})) <> ?) ` +
+          `AND NOT EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?)`,
+        params: [atParam, key, 'email', newAddress, key, key, normalizedNew, parsed, key],
+      });
+      const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
+      const vals = ['?', '?', '?', '?', '?', '?', '?'];
+      if (t.identityLoginOwned !== '') {
+        cols.push(t.identityLoginOwned);
+        vals.push(this.boolTrue());
+      }
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.identity} (${cols.join(', ')}) ` +
+          `SELECT ${vals.join(', ')} ` +
+          `WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ? AND lower(trim(${t.userLogin})) <> ?) ` +
+          `AND NOT EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?) ` +
+          `AND NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL)`,
+        params: ['email', newAddress, 'user', key, trust, trust === 'entered' ? atParam : null, atParam, key, normalizedNew, parsed, key, 'email', newAddress, key],
+      });
+    }
+    stmts.push({
+      kind: 'exec',
+      sql:
+        `UPDATE ${t.user} SET ${t.userLogin} = ? ` +
+        `WHERE ${t.userKey} = ? AND lower(trim(${t.userLogin})) <> ? ` +
+        `AND NOT EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?)`,
+      params: [parsed, key, normalizedNew, parsed, key],
+    });
+    const updatedIdx = stmts.length;
+    stmts.push({
+      kind: 'rows',
+      sql: `${this.userSelect()} WHERE u.${t.userKey} = ?`,
+      params: [key],
+    });
+    const rolesIdx = this.hasRoles() ? stmts.length : -1;
+    if (this.hasRoles()) {
+      stmts.push({
+        kind: 'rows',
+        sql:
+          `SELECT r.${t.roleKey} AS "role_key", r.${t.roleName} AS "role_name", ${this.permissionsRead('r')} AS "role_permissions" ` +
+          `FROM ${t.grant} g JOIN ${t.role} r ON r.${t.roleKey} = g.${t.grantRole} WHERE g.${t.grantUser} = ?`,
+        params: [key],
+      });
+    }
+    const results = await batch(stmts);
+    if (results[0]!.rows.length === 0) throw this.notFound('user');
+    if (results[1]!.rows.length > 0) throw new IdentityStoreError('login_taken', 'the login is taken');
+    const updatedRows = results[updatedIdx]!.rows;
+    if (updatedRows.length === 0) throw this.notFound('user');
+    const user = this.loginRecordOf(updatedRows[0]!).user;
+    const roles = rolesIdx >= 0 ? sortRoles(results[rolesIdx]!.rows.map(row => this.roleOfRow(row))) : [];
+    return { ...user, roles };
   }
 
   /**
@@ -1983,8 +2225,9 @@ export function loginAddress(login: string): string | undefined {
   return address.includes('@') ? address : undefined;
 }
 
-/** Whether error is a SQLite UNIQUE constraint refusal (used on non-UUID createUser batch conflict). */
+/** Whether error is a Postgres or SQLite UNIQUE constraint refusal. */
 function isUniqueConstraintError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') return true;
   const message = error instanceof Error ? error.message : String(error);
   return /UNIQUE constraint failed/iu.test(message);
 }

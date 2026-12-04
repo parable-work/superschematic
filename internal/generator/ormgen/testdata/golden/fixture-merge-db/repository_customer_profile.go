@@ -1715,6 +1715,9 @@ func (r *CustomerProfileRepository) createBatch(ctx context.Context, batch [][]b
 
 // UpdateOne updates a single CustomerProfile record by ID
 func (r *CustomerProfileRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *CustomerProfileUpdate) (*types.CustomerProfile, error) {
+	if update == nil {
+		update = &CustomerProfileUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

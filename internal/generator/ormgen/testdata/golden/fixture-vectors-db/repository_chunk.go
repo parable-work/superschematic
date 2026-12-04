@@ -1975,6 +1975,9 @@ func (r *ChunkRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Chunk record by ID
 func (r *ChunkRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ChunkUpdate) (*types.Chunk, error) {
+	if update == nil {
+		update = &ChunkUpdate{}
+	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {

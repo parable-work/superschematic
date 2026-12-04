@@ -71,11 +71,12 @@ func (c ProviderCrateInfo) Ident() string {
 // providerManifestJSON is a provider's manifest as the runtime's
 // check_provider_manifest reads it.
 type providerManifestJSON struct {
-	Name       string                         `json:"name"`
-	Implements string                         `json:"implements"`
-	Operations []string                       `json:"operations"`
-	Config     map[string]providerSettingJSON `json:"config,omitempty"`
-	Role       []string                       `json:"role,omitempty"`
+	Name        string                         `json:"name"`
+	Implements  string                         `json:"implements"`
+	ChannelKind string                         `json:"channelKind,omitempty"`
+	Operations  []string                       `json:"operations"`
+	Config      map[string]providerSettingJSON `json:"config,omitempty"`
+	Role        []string                       `json:"role,omitempty"`
 }
 
 type providerSettingJSON struct {
@@ -118,7 +119,7 @@ func providersOf(schema *ir.Schema, outputDir string) (*ProvidersInfo, error) {
 		if err != nil {
 			return nil, fmt.Errorf("provider %s: crate %s at %s: %w", p.Name, p.Crate, p.Dir, err)
 		}
-		manifest := providerManifestJSON{Name: p.Name, Implements: p.Implements, Operations: append([]string{}, p.Operations...), Role: p.Role}
+		manifest := providerManifestJSON{Name: p.Name, Implements: p.Implements, ChannelKind: p.ChannelKind, Operations: append([]string{}, p.Operations...), Role: p.Role}
 		for _, c := range p.Config {
 			if manifest.Config == nil {
 				manifest.Config = map[string]providerSettingJSON{}

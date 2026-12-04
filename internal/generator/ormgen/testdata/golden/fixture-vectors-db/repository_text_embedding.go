@@ -1494,6 +1494,9 @@ func (r *TextEmbeddingRepository) createBatch(ctx context.Context, batch [][]bat
 
 // UpdateOne updates a single TextEmbedding record by ID
 func (r *TextEmbeddingRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *TextEmbeddingUpdate) (*types.TextEmbedding, error) {
+	if update == nil {
+		update = &TextEmbeddingUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

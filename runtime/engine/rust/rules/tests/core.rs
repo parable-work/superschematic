@@ -2417,6 +2417,7 @@ fn an_own_field_named_as_a_field_anchor_is_its_behaviors_and_no_write_sets_it() 
             Action::Update {
                 key: "p1".into(),
                 patch: object(patch),
+                list_ops: BTreeMap::new(),
             },
         );
         let refusal = refused(core.drive(&spec, &update, &mut memory));
@@ -3133,6 +3134,7 @@ fn an_update_merges_its_patch_and_a_delete_is_held_to_the_version() {
         Action::Update {
             key: "o1".into(),
             patch: object(json!({"note": "fragile", "title": "Oak desk"})),
+            list_ops: BTreeMap::new(),
         },
     );
     let changes = changed(core.drive(&spec, &update, &mut memory));
@@ -3160,6 +3162,7 @@ fn an_update_merges_its_patch_and_a_delete_is_held_to_the_version() {
         Action::Update {
             key: "o1".into(),
             patch: object(json!({"title": null})),
+            list_ops: BTreeMap::new(),
         },
     );
     assert_eq!(
@@ -4198,6 +4201,7 @@ fn preconditions_are_checked_before_the_row_is_read() {
     let update = |key: &str| Action::Update {
         key: key.into(),
         patch: object(json!({"title": "Chair"})),
+        list_ops: BTreeMap::new(),
     };
     let refusal = refused(core.drive(
         &spec,
@@ -4310,6 +4314,7 @@ fn a_guard_reads_its_uses_precondition_of_the_commands_own_write() {
         Action::Update {
             key: "o1".into(),
             patch: object(json!({"title": "Chair"})),
+            list_ops: BTreeMap::new(),
         },
         Action::Delete { key: "o1".into() },
         bump.clone(),

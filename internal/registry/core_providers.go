@@ -72,6 +72,9 @@ type RuntimeFeature struct {
 	Name string
 	// Interface is the runtime interface the feature needs.
 	Interface string
+	// ChannelKind, when set on a RuntimeChannel feature, narrows coverage to
+	// a configured channel adapter whose ChannelKind matches (#815).
+	ChannelKind string
 	// Uses reports whether the API service uses the feature, from its
 	// schema and the DB schemas it connects to.
 	Uses func(in RuntimeFeatureInput) bool
@@ -99,11 +102,22 @@ func (r *Registry) RegisterRuntimeFeature(f RuntimeFeature) error {
 	if _, ok := ir.RuntimeContractOf(f.Interface); !ok {
 		return fmt.Errorf("registry: runtime feature %s needs %q, which is no runtime interface; it is one of %s", f.Name, f.Interface, strings.Join(ir.RuntimeInterfaceNames(), ", "))
 	}
+	if f.ChannelKind != "" {
+		if f.Interface != ir.RuntimeChannel {
+			return fmt.Errorf("registry: runtime feature %s sets channelKind %q, which is only valid on a channel interface", f.Name, f.ChannelKind)
+		}
+		if f.ChannelKind == "inapp" {
+			return fmt.Errorf("registry: runtime feature %s sets channelKind %q; inapp is the built-in inbox, not an external channel provider", f.Name, f.ChannelKind)
+		}
+	}
 	if f.Uses == nil {
 		return fmt.Errorf("registry: runtime feature %s has no Uses", f.Name)
 	}
 	for _, existing := range r.runtimeFeatures {
-		if existing.Name == f.Name && existing.Interface == f.Interface {
+		if existing.Name == f.Name && existing.Interface == f.Interface && existing.ChannelKind == f.ChannelKind {
+			if f.ChannelKind != "" {
+				return fmt.Errorf("registry: runtime feature %s is already registered for %s (%s)", f.Name, f.Interface, f.ChannelKind)
+			}
 			return fmt.Errorf("registry: runtime feature %s is already registered for %s", f.Name, f.Interface)
 		}
 	}
@@ -128,14 +142,17 @@ func (r *Registry) RuntimeFeaturesUsed(in RuntimeFeatureInput) []ir.RuntimeFeatu
 	var used []ir.RuntimeFeatureUse
 	for _, f := range r.runtimeFeatures {
 		if f.Uses(in) {
-			used = append(used, ir.RuntimeFeatureUse{Feature: f.Name, Interface: f.Interface})
+			used = append(used, ir.RuntimeFeatureUse{Feature: f.Name, Interface: f.Interface, ChannelKind: f.ChannelKind})
 		}
 	}
 	slices.SortFunc(used, func(a, b ir.RuntimeFeatureUse) int {
 		if c := strings.Compare(a.Feature, b.Feature); c != 0 {
 			return c
 		}
-		return strings.Compare(a.Interface, b.Interface)
+		if c := strings.Compare(a.Interface, b.Interface); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ChannelKind, b.ChannelKind)
 	})
 	return used
 }

@@ -1959,6 +1959,9 @@ func (r *LabelNoteRepository) fenceMiss(ctx context.Context, id types.IdentityUU
 }
 
 func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *LabelNoteUpdate, fence *fenceCondition) (*types.LabelNote, error) {
+	if update == nil {
+		update = &LabelNoteUpdate{}
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

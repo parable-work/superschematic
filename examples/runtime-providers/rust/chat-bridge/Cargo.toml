@@ -11,6 +11,7 @@ license = "Apache-2.0"
 [package.metadata.superschematic.provider]
 name = "chat-bridge"
 implements = "channel"
+channelKind = "chat"
 operations = ["send", "health", "inbound"]
 role = ["messages.relay"]
 

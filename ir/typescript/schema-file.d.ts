@@ -1064,6 +1064,9 @@ export interface TableOperation {
   input?: string;
   key?: string;
   kind?: string;
+  max?: number;
+  member?: string;
+  of?: string;
   overridePermission?: string;
   parents?: TableOperationParent[];
   projection?: boolean;
