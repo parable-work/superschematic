@@ -207,6 +207,10 @@ projection_timestamptz = "utc"
 # discriminator names when the payload reads under it, its scalars checked
 # by their validators; "tag" decodes the member the discriminator names as
 # the member decodes on its own, and Validate reports the member's errors.
+# required_keys_method, when it names an
+# exported Go identifier such as "RequiredKeys", gives each Go struct a
+# method of that name that returns the JSON keys the schema requires on
+# the type and gives no @default, in field order; empty writes none.
 [go]
 limit_constants = "off"
 optional_zero = "omit"
@@ -231,6 +235,7 @@ enums_package = "off"
 enum_json = "strict"
 required_enum_omitzero = "on"
 tagged_union_decode = "structural"
+required_keys_method = ""
 
 # The Go types of a DB schema can write two functions that return the
 # SELECT behind each @projection view that reads only one setting, and the

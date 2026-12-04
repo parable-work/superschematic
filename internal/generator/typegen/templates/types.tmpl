@@ -1657,6 +1657,15 @@ func (*{{.Name}}) VariantFields() map[string]string {
 func (*{{.Name}}) dropsUndeclaredKeys() bool {
 	return {{.AllowUnknownFields}}
 }
+{{- if $.Naming.Go.RequiredKeysMethod}}
+
+// {{$.Naming.Go.RequiredKeysMethod}} lists the JSON keys the schema requires on {{.Name}}
+// and gives no @default, in field order (go.required_keys_method), for
+// code that checks a payload for an absent or null required key.
+func (*{{.Name}}) {{$.Naming.Go.RequiredKeysMethod}}() []string {
+	return []string{ {{- range $i, $k := .RequiredKeys}}{{if $i}}, {{end}}{{printf "%q" $k}}{{end -}} }
+}
+{{- end}}
 
 // Validate validates all fields in {{.Name}}
 func (t *{{.Name}}) Validate() ValidationErrors {

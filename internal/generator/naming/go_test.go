@@ -231,12 +231,53 @@ func TestTheDefaultFileListsEveryGoKey(t *testing.T) {
 			t.Errorf("%s does not write %s, the key's default", FileName, line)
 		}
 	}
+	if !strings.Contains("\n"+table, "\nrequired_keys_method = \"\"\n") {
+		t.Errorf("%s does not write go.required_keys_method at its default, \"\"", FileName)
+	}
 	n, err := Parse(data, FileName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n.Go != defaultGoConfig() {
 		t.Errorf("%s: [go] = %+v, want %+v", FileName, n.Go, defaultGoConfig())
+	}
+}
+
+// TestTheRequiredKeysMethodKey: go.required_keys_method is empty, and
+// writes no method, unless the file names one; "" written out is the
+// default; a name sets it apart from the table's other keys; and each
+// method the types already write on a struct is refused.
+func TestTheRequiredKeysMethodKey(t *testing.T) {
+	for name, got := range map[string]Naming{"a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
+		if got.Go.RequiredKeysMethod != "" || got.Go.WritesRequiredKeysMethod() {
+			t.Errorf("%s: required_keys_method = %q, WritesRequiredKeysMethod() %t; want \"\" and false", name, got.Go.RequiredKeysMethod, got.Go.WritesRequiredKeysMethod())
+		}
+	}
+	for _, file := range []string{"npm_scope = \"@x\"\n", "[go]\nrequired_keys_method = \"\"\n", "[go]\nenums_package = \"on\"\n"} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.RequiredKeysMethod != "" || n.Go.WritesRequiredKeysMethod() {
+			t.Errorf("%q: required_keys_method = %q, want \"\"", file, n.Go.RequiredKeysMethod)
+		}
+	}
+	for _, name := range []string{"RequiredKeys", "MustHave", "Keys_V2"} {
+		n, err := Parse([]byte("[go]\nrequired_keys_method = \""+name+"\"\n"), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		want := defaultGoConfig()
+		want.RequiredKeysMethod = name
+		if n.Go != want || !n.Go.WritesRequiredKeysMethod() {
+			t.Errorf("%q: [go] = %+v, want %+v", name, n.Go, want)
+		}
+	}
+	for _, name := range RequiredKeysReserved {
+		_, err := Parse([]byte("[go]\nrequired_keys_method = \""+name+"\"\n"), "superschematic.toml")
+		if want := `go.required_keys_method is "` + name + `": the Go types already write a method of that name`; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want it to hold %q", name, err, want)
+		}
 	}
 }
 
@@ -263,6 +304,13 @@ func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
 		{"[go]\norm_relation_filter_suffix = \"_Where\"\n", `go.orm_relation_filter_suffix is "_Where"`},
 		{"[go]\ntagged_union_decode = \"discriminator\"\n", `go.tagged_union_decode is "discriminator": use "structural" or "tag"`},
 		{"[go]\ntagged_union_decode = \"Tag\"\n", `go.tagged_union_decode is "Tag": use "structural" or "tag"`},
+		{"[go]\nrequired_keys_method = \"requiredKeys\"\n", `go.required_keys_method is "requiredKeys": use an exported Go identifier`},
+		{"[go]\nrequired_keys_method = \"Required-Keys\"\n", `go.required_keys_method is "Required-Keys": use an exported Go identifier`},
+		{"[go]\nrequired_keys_method = \"Required Keys\"\n", `go.required_keys_method is "Required Keys": use an exported Go identifier`},
+		{"[go]\nrequired_keys_method = \"1Keys\"\n", `go.required_keys_method is "1Keys": use an exported Go identifier`},
+		{"[go]\nrequired_keys_method = \"JSONFieldNames\"\n", `go.required_keys_method is "JSONFieldNames": the Go types already write a method of that name`},
+		{"[go]\nrequired_keys_method = \"Validate\"\n", `go.required_keys_method is "Validate": the Go types already write a method of that name`},
+		{"[go]\nrequired_keys_method = \"UnmarshalJSON\"\n", `go.required_keys_method is "UnmarshalJSON": the Go types already write a method of that name`},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

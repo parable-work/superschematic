@@ -216,6 +216,11 @@ type TypeInfo struct {
 	// struct has exported fields only, and UnmarshalJSON records nothing
 	// for Validate.
 	NoDecodeState bool
+
+	// RequiredKeys are the JSON keys of the fields the schema requires and
+	// gives no @default, in field order: what the method
+	// go.required_keys_method names returns. Nil when the key is empty.
+	RequiredKeys []string
 }
 
 // HasVariantFields reports whether any field on t has a variant union type
@@ -660,6 +665,13 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		}
 	}
 	output.TypePairs = buildTypePairs(output.Types, output.ImportedTypes)
+	if opts.Naming.Go.WritesRequiredKeysMethod() {
+		setRequiredKeys(output.Types[:len(objectTypes)], objectTypes)
+		setRequiredKeys(output.Types[len(objectTypes):], inputTypes)
+		if err := checkRequiredKeysMethod(output, opts.Naming.Go.RequiredKeysMethod); err != nil {
+			return nil, err
+		}
+	}
 	output.HasShapeDispatchedUnions, err = annotateShapeDispatch(output.Unions, append(append([]codegen.TypeInfo{}, objectTypes...), inputTypes...), enumLookup)
 	if err != nil {
 		return nil, err

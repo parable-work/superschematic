@@ -285,9 +285,11 @@ relation filter names and default selection, an enum's `Title()` and
 `Action()` from its members' comments (`enum_text_methods`), a package
 of the schema's enums that has no cgo (`enums_package`), an enum decoder
 that takes any string and leaves membership to `Validate` (`enum_json`),
-an unset required enum written as `""` (`required_enum_omitzero`), and a
-DB schema's projection capture functions (`[go.projection_capture]`). Every
-key defaults to the output this page describes.
+an unset required enum written as `""` (`required_enum_omitzero`), a
+method on each struct that lists its required JSON keys
+(`required_keys_method`), and a DB schema's projection capture functions
+(`[go.projection_capture]`). Every key defaults to the output this page
+describes.
 
 ## Use the generated ORM
 

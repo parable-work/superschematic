@@ -1474,6 +1474,64 @@ A union with no discriminator, and the structural predicate where it
 reads a discriminated union another union's member holds, pick by the
 predicate under either value. Any other value fails the load.
 
+### `go.required_keys_method`
+
+Default: `""`
+
+An exported Go identifier names a method that each Go struct of the
+types package gets: every object type (a table, a view, an embedded
+struct) and every input type. The method returns the JSON keys that the
+schema requires on the type and gives no `@default`, in field order:
+
+```toml
+[go]
+required_keys_method = "RequiredKeys"
+```
+
+```go
+// RequiredKeys lists the JSON keys the schema requires on Tenant
+// and gives no @default, in field order (go.required_keys_method), for
+// code that checks a payload for an absent or null required key.
+func (*Tenant) RequiredKeys() []string {
+	return []string{"createdAt", "name", "slug", "email", "metadata", "users", "_version"}
+}
+```
+
+A field that is optional or `Nullable<T>` is not in the list, and
+neither is a field with a `@default`, an `@internalMetadata` one among
+them. A required `RequiredNull` field is in it. The row's `_version` of an
+`@versioned` or `@optimistic` table is in it, last, as the struct holds
+it. A field the type takes from a base class is in it, in the struct's
+order. A type with no such key returns an empty slice. Code that
+decodes a payload into a type, and must refuse a payload that leaves a
+required key out or sets it to `null`, asks the value for the list
+through an interface:
+
+```go
+type requiredKeys interface{ RequiredKeys() []string }
+
+if typed, ok := any(value).(requiredKeys); ok {
+	for _, key := range typed.RequiredKeys() {
+		// refuse the payload when key is absent or null
+	}
+}
+```
+
+The list covers what the schema requires. It does not say which keys a
+struct writes: a required enum field's tag carries `omitzero`, so a value
+whose enum is unset writes no key for it. A check that reads the JSON
+tags beside the list sees that. Unions, enums, `HistoryRecord` and the
+structs in `behaviors.go` get no method. A type that the module aliases
+from a dependency has its dependency's method.
+
+The name may not be a method that the types already write on a struct
+(`MarshalJSON`, `UnmarshalJSON`, `Validate`, `JSONFieldNames`,
+`VariantFields`, `MaskSecrets`, `ToMap`, `FromMap`, `FromMapStrict`,
+`FromJSON`, `FromJSONNonStrict`, `FromYAML`, `FromYAMLNonStrict`), and a
+name that is not an exported Go identifier fails the load. A name that a
+field's Go name, or an input type's `To<Output>` conversion, already
+holds fails the build. Empty writes no method.
+
 ### `[go.projection_capture]`
 
 Default: unset

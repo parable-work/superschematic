@@ -3,6 +3,7 @@ package naming
 import (
 	"fmt"
 	"regexp"
+	"slices"
 )
 
 // goSuffixRE is the form of a suffix of an exported Go name.
@@ -156,6 +157,16 @@ type GoConfig struct {
 	// json.Unmarshal into the member's type, as the member decodes on its
 	// own; the wrapper's Validate then reports the member's errors.
 	TaggedUnionDecode string `toml:"tagged_union_decode"`
+
+	// RequiredKeysMethod is "" (default) or an exported Go identifier. Set,
+	// it gives each Go struct of the types package, object and input types
+	// alike, the method func (*T) <RequiredKeysMethod>() []string, which
+	// returns the JSON keys the schema requires on T and gives no
+	// @default, in field order, the row's _version among them, so code that
+	// checks a payload for an absent or null required key can ask the type
+	// which keys those are. The name may not be one of the methods the
+	// types package already writes on its structs (RequiredKeysReserved).
+	RequiredKeysMethod string `toml:"required_keys_method"`
 
 	// ProjectionCapture is the [go.projection_capture] table (D168). Unset,
 	// the Go types write no capture functions.
@@ -320,8 +331,29 @@ func (c GoConfig) check() error {
 	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != GoTaggedUnionStructural && c.TaggedUnionDecode != GoTaggedUnionTag {
 		return fmt.Errorf("go.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, GoTaggedUnionStructural, GoTaggedUnionTag)
 	}
+	if name := c.RequiredKeysMethod; name != "" {
+		if !goIdentifierRE.MatchString(name) {
+			return fmt.Errorf("go.required_keys_method is %q: use an exported Go identifier, such as \"RequiredKeys\", or leave it out", name)
+		}
+		if slices.Contains(RequiredKeysReserved, name) {
+			return fmt.Errorf("go.required_keys_method is %q: the Go types already write a method of that name on their structs; pick another name", name)
+		}
+	}
 	return c.ProjectionCapture.check()
 }
+
+// RequiredKeysReserved are the exported methods the Go types package
+// writes on a struct of its own, which go.required_keys_method may not
+// name. An input type's To<Output> conversion and a field's name, which
+// depend on the schema, are refused when the types are generated.
+var RequiredKeysReserved = []string{
+	"FromJSON", "FromJSONNonStrict", "FromMap", "FromMapStrict", "FromYAML", "FromYAMLNonStrict",
+	"JSONFieldNames", "MarshalJSON", "MaskSecrets", "ToMap", "UnmarshalJSON", "Validate", "VariantFields",
+}
+
+// WritesRequiredKeysMethod reports whether required_keys_method names a
+// method.
+func (c GoConfig) WritesRequiredKeysMethod() bool { return c.RequiredKeysMethod != "" }
 
 // WritesLimitConstants reports whether limit_constants is "on".
 func (c GoConfig) WritesLimitConstants() bool { return c.LimitConstants == GoOn }
