@@ -230,7 +230,8 @@ projection_timestamptz = "utc"
 # scalar_errors is the error Validate reports for a scalar value that
 # breaks the scalar's own length, pattern or range: "rule" names the rule
 # ({pattern, "invalid format"}); "core" reports the scalar library's own
-# errors whenever it refuses the value.
+# errors whenever it refuses the value; "both" reports the library's
+# errors, then each broken rule's.
 [go]
 limit_constants = "off"
 optional_zero = "omit"

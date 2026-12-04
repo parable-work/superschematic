@@ -1401,12 +1401,18 @@ func skipJSONValue(data []byte, i int) int {
 }
 {{- end}}
 {{range .ScalarValueChecks}}{{$check := .}}
-{{- if .CoreErrors}}
+{{- if eq .ScalarErrors "core"}}
 // validate{{.Symbol}}Value validates one {{.Name}} value and reports a
 // failure once. The scalar core's errors (the scalar's Validate) stand
 // whenever it refuses the value (go.scalar_errors = "core"); a value it
 // accepts that breaks the scalar's own length, pattern or range is reported
 // by that rule's name.
+{{- else if eq .ScalarErrors "both"}}
+// validate{{.Symbol}}Value validates one {{.Name}} value and reports every
+// error it has (go.scalar_errors = "both"): the scalar core's errors (the
+// scalar's Validate) when it refuses the value, then an error named by each
+// of the scalar's own length, pattern or range rules the value breaks, in
+// rule order.
 {{- else}}
 // validate{{.Symbol}}Value validates one {{.Name}} value and reports a
 // failure once. A missing required value is "required". A value that breaks
@@ -1420,16 +1426,23 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 		check = value.ValidateRequired
 	}
 	valid, coreErrs := check()
-{{- if .CoreErrors}}
+{{- if eq .ScalarErrors "core"}}
 	if !valid && len(coreErrs) > 0 {
 		return false, coreErrs
+	}
+{{- else if eq .ScalarErrors "both"}}
+	var ruleErrs []ValidationError
+	if !valid {
+		ruleErrs = append(ruleErrs, coreErrs...)
 	}
 {{- else}}
 	if !valid && len(coreErrs) > 0 && coreErrs[0].Validator == "required" {
 		return false, coreErrs
 	}
 {{- end}}
+{{- if ne .ScalarErrors "both"}}
 	var ruleErrs []ValidationError
+{{- end}}
 {{- range .Rules}}
 {{- if eq .Validator "minLength"}}
 	if utf8.RuneCountInString({{validationStringExpr $check.Field "value"}}) < {{printf "%v" .Value}} {

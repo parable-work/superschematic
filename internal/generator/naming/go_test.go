@@ -243,8 +243,8 @@ func TestTheDefaultFileListsEveryGoKey(t *testing.T) {
 	}
 }
 
-// TestTheScalarErrorsKey: go.scalar_errors is "rule" by default, and
-// "core" turns on ReportsCoreScalarErrors.
+// TestTheScalarErrorsKey: go.scalar_errors is "rule" by default; "core"
+// and "both" turn on ReportsCoreScalarErrors; any other value fails.
 func TestTheScalarErrorsKey(t *testing.T) {
 	for _, file := range []string{"npm_scope = \"@x\"\n", "[go]\nscalar_errors = \"rule\"\n"} {
 		n, err := Parse([]byte(file), "test")
@@ -255,12 +255,17 @@ func TestTheScalarErrorsKey(t *testing.T) {
 			t.Errorf("%q: scalar_errors = %q, ReportsCoreScalarErrors() %t; want \"rule\" and false", file, n.Go.ScalarErrors, n.Go.ReportsCoreScalarErrors())
 		}
 	}
-	n, err := Parse([]byte("[go]\nscalar_errors = \"core\"\n"), "test")
-	if err != nil {
-		t.Fatal(err)
+	for _, value := range []string{GoScalarErrorsCore, GoScalarErrorsBoth} {
+		n, err := Parse([]byte("[go]\nscalar_errors = \""+value+"\"\n"), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.Go.ScalarErrors != value || !n.Go.ReportsCoreScalarErrors() {
+			t.Errorf("scalar_errors = %q: got %q, ReportsCoreScalarErrors() %t", value, n.Go.ScalarErrors, n.Go.ReportsCoreScalarErrors())
+		}
 	}
-	if !n.Go.ReportsCoreScalarErrors() {
-		t.Error(`scalar_errors = "core": ReportsCoreScalarErrors() is false`)
+	if _, err := Parse([]byte("[go]\nscalar_errors = \"all\"\n"), "test"); err == nil {
+		t.Error(`scalar_errors = "all" loads`)
 	}
 }
 
@@ -325,8 +330,8 @@ func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
 		{"[go]\norm_relation_filter_suffix = \"_Where\"\n", `go.orm_relation_filter_suffix is "_Where"`},
 		{"[go]\ntagged_union_decode = \"discriminator\"\n", `go.tagged_union_decode is "discriminator": use "structural" or "tag"`},
 		{"[go]\ntagged_union_decode = \"Tag\"\n", `go.tagged_union_decode is "Tag": use "structural" or "tag"`},
-		{"[go]\nscalar_errors = \"library\"\n", `go.scalar_errors is "library": use "rule" or "core"`},
-		{"[go]\nscalar_errors = \"Core\"\n", `go.scalar_errors is "Core": use "rule" or "core"`},
+		{"[go]\nscalar_errors = \"library\"\n", `go.scalar_errors is "library": use "rule", "core" or "both"`},
+		{"[go]\nscalar_errors = \"Core\"\n", `go.scalar_errors is "Core": use "rule", "core" or "both"`},
 		{"[go]\nrequired_keys_method = \"requiredKeys\"\n", `go.required_keys_method is "requiredKeys": use an exported Go identifier`},
 		{"[go]\nrequired_keys_method = \"Required-Keys\"\n", `go.required_keys_method is "Required-Keys": use an exported Go identifier`},
 		{"[go]\nrequired_keys_method = \"Required Keys\"\n", `go.required_keys_method is "Required Keys": use an exported Go identifier`},

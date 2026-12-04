@@ -158,14 +158,16 @@ type GoConfig struct {
 	// own; the wrapper's Validate then reports the member's errors.
 	TaggedUnionDecode string `toml:"tagged_union_decode"`
 
-	// ScalarErrors is "rule" (default) or "core": the error the Go types'
-	// Validate reports for a scalar value that breaks the scalar's own
-	// length, pattern or range. "rule" names the rule, as every other
+	// ScalarErrors is "rule" (default), "core" or "both": the error the Go
+	// types' Validate reports for a scalar value that breaks the scalar's
+	// own length, pattern or range. "rule" names the rule, as every other
 	// validator names it (D14): {pattern, "invalid format"},
 	// {minLength, "must be at least N characters"}. "core" reports the
 	// scalar library's own errors whenever its Validate refuses the value,
 	// with the library's text; the rule's error stays for a value the
-	// library accepts and the rule refuses.
+	// library accepts and the rule refuses. "both" reports the library's
+	// errors when it refuses the value, then the error of every rule the
+	// value breaks, in rule order.
 	ScalarErrors string `toml:"scalar_errors"`
 
 	// RequiredKeysMethod is "" (default) or an exported Go identifier. Set,
@@ -263,6 +265,7 @@ const (
 	GoTaggedUnionTag         = "tag"
 	GoScalarErrorsRule       = "rule"
 	GoScalarErrorsCore       = "core"
+	GoScalarErrorsBoth       = "both"
 )
 
 func defaultGoConfig() GoConfig {
@@ -345,8 +348,8 @@ func (c GoConfig) check() error {
 	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != GoTaggedUnionStructural && c.TaggedUnionDecode != GoTaggedUnionTag {
 		return fmt.Errorf("go.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, GoTaggedUnionStructural, GoTaggedUnionTag)
 	}
-	if c.ScalarErrors != "" && c.ScalarErrors != GoScalarErrorsRule && c.ScalarErrors != GoScalarErrorsCore {
-		return fmt.Errorf("go.scalar_errors is %q: use %q or %q", c.ScalarErrors, GoScalarErrorsRule, GoScalarErrorsCore)
+	if c.ScalarErrors != "" && c.ScalarErrors != GoScalarErrorsRule && c.ScalarErrors != GoScalarErrorsCore && c.ScalarErrors != GoScalarErrorsBoth {
+		return fmt.Errorf("go.scalar_errors is %q: use %q, %q or %q", c.ScalarErrors, GoScalarErrorsRule, GoScalarErrorsCore, GoScalarErrorsBoth)
 	}
 	if name := c.RequiredKeysMethod; name != "" {
 		if !goIdentifierRE.MatchString(name) {
@@ -419,8 +422,11 @@ func (c GoConfig) DecodesEnumsLeniently() bool { return c.EnumJSON == GoEnumJSON
 // its default, which an unfilled table also holds.
 func (c GoConfig) OmitsUnsetRequiredEnums() bool { return c.RequiredEnumOmitZero != GoOff }
 
-// ReportsCoreScalarErrors reports whether scalar_errors is "core".
-func (c GoConfig) ReportsCoreScalarErrors() bool { return c.ScalarErrors == GoScalarErrorsCore }
+// ReportsCoreScalarErrors reports whether scalar_errors is "core" or "both":
+// the scalar library's errors are reported whenever it refuses a value.
+func (c GoConfig) ReportsCoreScalarErrors() bool {
+	return c.ScalarErrors == GoScalarErrorsCore || c.ScalarErrors == GoScalarErrorsBoth
+}
 
 // DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
 func (c GoConfig) DecodesTaggedUnionsByTag() bool { return c.TaggedUnionDecode == GoTaggedUnionTag }

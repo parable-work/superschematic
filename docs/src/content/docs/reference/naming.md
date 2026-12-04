@@ -1610,6 +1610,26 @@ errs["sourceDomain"] // [{Validator: "pattern", Message: "pattern: input does no
 
 A value the library accepts and a rule refuses still gets the rule's
 error, and a missing required value is `required` under either value.
+
+`"both"` reports every error: the library's errors when its `Validate`
+refuses the value, then the error of each rule the value breaks, in rule
+order. Nothing replaces anything, so a caller that looks for either text
+finds it:
+
+```toml
+[go]
+scalar_errors = "both"
+```
+
+```go
+errs["sourceDomain"] // [{Validator: "pattern", Message: "pattern: input does not match pattern: zoom.us/j/123"},
+                     //  {Validator: "pattern", Message: "invalid format"}]
+```
+
+Under `"both"` a missing required value is `required` first, followed by
+the error of any rule the empty value breaks, such as a `pattern` or a
+`minLength`.
+
 Only the scalar's `validate<Scalar>Value` function in `types.go`
 changes; the other languages keep naming the rule. Any other value fails
 the load.

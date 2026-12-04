@@ -77,7 +77,8 @@ func scalarErrorsOutput(t *testing.T, n naming.Naming) *ModuleOutput {
 }
 
 // TestScalarErrorsChangesOnlyTheScalarValueCheck: "rule" written out is the
-// core's types.go; "core" changes the scalar's validate<Symbol>Value alone.
+// core's types.go; "core" and "both" change the scalar's
+// validate<Symbol>Value alone.
 func TestScalarErrorsChangesOnlyTheScalarValueCheck(t *testing.T) {
 	core := goKeysFiles(t, scalarErrorsOutput(t, naming.Naming{}))
 	if !strings.Contains(core["types.go"], "func validateNetworkDomainNameValue(") {
@@ -85,6 +86,7 @@ func TestScalarErrorsChangesOnlyTheScalarValueCheck(t *testing.T) {
 	}
 	rule := goKeysFiles(t, scalarErrorsOutput(t, goKeysNaming(t, "scalar_errors", "rule")))
 	keyed := goKeysFiles(t, scalarErrorsOutput(t, goKeysNaming(t, "scalar_errors", "core")))
+	both := goKeysFiles(t, scalarErrorsOutput(t, goKeysNaming(t, "scalar_errors", "both")))
 	for name, text := range core {
 		if rule[name] != text {
 			t.Errorf(`scalar_errors = "rule" changes %s`, name)
@@ -92,22 +94,30 @@ func TestScalarErrorsChangesOnlyTheScalarValueCheck(t *testing.T) {
 		if name != "types.go" && keyed[name] != text {
 			t.Errorf(`scalar_errors = "core" changes %s`, name)
 		}
+		if name != "types.go" && both[name] != text {
+			t.Errorf(`scalar_errors = "both" changes %s`, name)
+		}
 	}
 	const coreReturn = "\tif !valid && len(coreErrs) > 0 {\n\t\treturn false, coreErrs\n\t}"
 	if strings.Contains(core["types.go"], coreReturn) || !strings.Contains(keyed["types.go"], coreReturn) {
 		t.Errorf(`scalar_errors = "core" does not return the core's errors first:%s`, keyed["types.go"])
 	}
+	const bothStart = "\tvar ruleErrs []ValidationError\n\tif !valid {\n\t\truleErrs = append(ruleErrs, coreErrs...)\n\t}"
+	if strings.Contains(core["types.go"], bothStart) || !strings.Contains(both["types.go"], bothStart) || strings.Contains(both["types.go"], coreReturn) {
+		t.Errorf(`scalar_errors = "both" does not start the rule errors with the core's:%s`, both["types.go"])
+	}
 }
 
 // TestGeneratedScalarErrors builds the module under each value and checks,
 // in it, the errors Validate reports for a domain that breaks the scalar's
-// pattern: the rule's under "rule", the scalar library's under "core".
+// pattern: the rule's under "rule", the scalar library's under "core", and
+// the library's followed by the rule's under "both".
 func TestGeneratedScalarErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping generated-module builds in -short mode")
 	}
 	paths := testpaths.Local(t)
-	for _, value := range []string{"rule", "core"} {
+	for _, value := range []string{"rule", "core", "both"} {
 		t.Run(value, func(t *testing.T) {
 			t.Parallel()
 			output := scalarErrorsOutput(t, goKeysNaming(t, "scalar_errors", value))
@@ -162,8 +172,11 @@ func TestScalarErrors(t *testing.T) {
 		t.Fatalf("the library's errors are the rule's: %+v", library)
 	}
 	want := rule
-	if value == "core" {
+	switch value {
+	case "core":
 		want = library
+	case "both":
+		want = append(append([]ValidationError{}, library...), rule...)
 	}
 
 	site := Site{Domain: good, Source: &bad, Mirrors: []NetworkDomainName{good, bad}}
@@ -178,10 +191,19 @@ func TestScalarErrors(t *testing.T) {
 		t.Errorf("domain = %+v, want no error", errs["domain"])
 	}
 
-	// A missing required value is "required" under either value.
+	// A missing required value is "required" under every value; "both"
+	// adds the error of each rule the empty value breaks.
 	empty := Site{}
-	if got, _ := empty.Validate()["domain"].([]ValidationError); len(got) != 1 || got[0].Validator != "required" {
-		t.Errorf("an empty domain = %+v, want required", got)
+	got, _ := empty.Validate()["domain"].([]ValidationError)
+	if len(got) == 0 || got[0].Validator != "required" {
+		t.Fatalf("an empty domain = %+v, want required first", got)
+	}
+	wantRest := []ValidationError(nil)
+	if value == "both" {
+		wantRest = rule
+	}
+	if rest := got[1:]; len(rest) != len(wantRest) || (len(rest) > 0 && !reflect.DeepEqual(rest, wantRest)) {
+		t.Errorf("an empty domain = %+v, want required then %+v", got, wantRest)
 	}
 }
 `

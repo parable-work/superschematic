@@ -350,9 +350,11 @@ type ScalarValueCheck struct {
 	// Field is one field of the scalar, for validationStringExpr.
 	Field FieldInfo
 	Rules []codegen.ValidationRule
-	// CoreErrors is go.scalar_errors = "core": the scalar library's errors
-	// stand whenever the library refuses the value.
-	CoreErrors bool
+	// ScalarErrors is the field's go.scalar_errors value when it is "core"
+	// (the scalar library's errors stand whenever the library refuses the
+	// value) or "both" (the library's errors, then every rule error), and
+	// empty for "rule".
+	ScalarErrors string
 }
 
 // ScalarValueChecks returns one ScalarValueCheck per scalar whose values
@@ -369,7 +371,7 @@ func (o *ModuleOutput) ScalarValueChecks() []ScalarValueCheck {
 			if _, seen := bySymbol[symbol]; seen {
 				continue
 			}
-			bySymbol[symbol] = ScalarValueCheck{Symbol: symbol, Name: field.ScalarInfo.Name, Field: field, Rules: field.ScalarRules, CoreErrors: field.CoreScalarErrors}
+			bySymbol[symbol] = ScalarValueCheck{Symbol: symbol, Name: field.ScalarInfo.Name, Field: field, Rules: field.ScalarRules, ScalarErrors: field.ScalarErrors}
 		}
 	}
 	checks := make([]ScalarValueCheck, 0, len(bySymbol))
