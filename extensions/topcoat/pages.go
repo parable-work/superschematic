@@ -352,6 +352,9 @@ type pageResource struct {
 	// InlineCompose reports whether a D157 conversation timeline renders an
 	// inline reply/send form backed by r.Create directly below its messages.
 	InlineCompose bool
+	// ActivityFeedFn is the activity.rs component rendering a semantic
+	// Activity Feed with Polished/Raw toggle on an @agents("runs") detail page (#943).
+	ActivityFeedFn string
 }
 
 // NeedsHref reports whether pages.rs writes <ident>_href.

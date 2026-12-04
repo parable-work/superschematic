@@ -54,7 +54,7 @@ func wiredCORSMethods(w *apigen.DepsWiring) []string {
 		out = append(out, "GET", "POST")
 	}
 	if w.Agents != "" {
-		out = append(out, "POST")
+		out = append(out, "GET", "POST")
 	}
 	if w.Calendar {
 		out = append(out, "GET", "POST", "DELETE")

@@ -362,6 +362,14 @@ type Options struct {
 	TranscriptRetentionDays int
 	// Redact are more texts a transcript entry is redacted of.
 	Redact []string
+	// LifecycleHooks are hidden protocol lifecycle hooks (_Stop, _PostCompact) invoked exclusively by the dispatcher (#941).
+	LifecycleHooks []LifecycleHookProvider
+	// Memory configures optional two-tier durable agent memory (@agents("memory")) (#942).
+	Memory *MemoryOptions
+	// Activity configures optional semantic activity-feed display metadata and VFS metrics (#943).
+	Activity *ActivityOptions
+	// OnSilentTurn is called when a turn finishes silently with minimal tokens (#941).
+	OnSilentTurn func(SilentTurnWarning)
 	// Now is the clock; time.Now unless set.
 	Now func() time.Time
 	// Logger logs what the dispatcher skips; a no-op unless set.
@@ -386,6 +394,7 @@ type Agents struct {
 
 	actionStore   ActionStore
 	actionSecrets EphemeralSecretStore
+	memoryStore   MemoryStore
 
 	mu       sync.RWMutex
 	notifier *notify.Notifier
@@ -445,6 +454,11 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 			return nil, err
 		}
 		a.actionSecrets = secrets
+	}
+	if opts.Memory != nil && opts.Memory.Store != nil {
+		a.memoryStore = opts.Memory.Store
+	} else if memPart, ok := defs.PartOf("memory"); ok {
+		a.memoryStore = NewORMAgentMemoryStore(host, orchestration.Table{Part: memPart}, opts.Now)
 	}
 	endpoint := strings.TrimRight(opts.Endpoint, "/")
 	if endpoint == "" {

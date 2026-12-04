@@ -1296,6 +1296,18 @@
           "name": "ck_agent_run_attempts"
         },
         {
+          "column": "cache_read_tokens",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_cache_read_tokens"
+        },
+        {
+          "column": "cache_write_tokens",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_cache_write_tokens"
+        },
+        {
           "column": "cost",
           "max": 9007199254740991,
           "min": -9007199254740991,
@@ -1674,6 +1686,31 @@
           "name": "output_tokens",
           "origin": "AgentRun.outputTokens",
           "type": "INTEGER"
+        },
+        {
+          "name": "cache_read_tokens",
+          "nullable": true,
+          "origin": "AgentRun.cacheReadTokens",
+          "type": "INTEGER"
+        },
+        {
+          "name": "cache_write_tokens",
+          "nullable": true,
+          "origin": "AgentRun.cacheWriteTokens",
+          "type": "INTEGER"
+        },
+        {
+          "name": "usage_integrity",
+          "nullable": true,
+          "origin": "AgentRun.usageIntegrity",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "pricing_identity",
+          "nullable": true,
+          "origin": "AgentRun.pricingIdentity",
+          "type": "TEXT"
         },
         {
           "default": "0",

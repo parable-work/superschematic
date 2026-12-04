@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { Hono } from 'hono';
+import { InMemoryAgentMemoryStore } from '../agents-memory.js';
 import { createRouterMcpBridge, type McpRouteTool, type McpTool, type McpToolSet } from '../mcp.js';
 import { mountOperation } from '../hono.js';
 import type { OperationSpec } from '../operation.js';
@@ -10,6 +11,7 @@ import {
   parseApiCliArgs,
   projectMcpOps,
   summarizeToolParams,
+  type CreateVfsSessionOptions,
 } from './index.js';
 
 function makeMockToolSet(
@@ -307,7 +309,7 @@ describe('parseApiCliArgs', () => {
 describe('createVfsSession', () => {
   const makeSession = async (
     allowedTools: readonly McpTool[] = SAMPLE_TOOLS,
-    opts: { readonly mode?: 'thin' | 'full'; readonly maxOutputChars?: number } = {}
+    opts: Partial<Omit<CreateVfsSessionOptions, 'toolSet'>> = {}
   ) => {
     const mock = makeMockToolSet(
       allowedTools,
@@ -363,30 +365,32 @@ describe('createVfsSession', () => {
     );
 
     const session = await createVfsSession({
+      ...opts,
       toolSet: mock.set,
       mode: opts.mode ?? 'full',
       data:
-        opts.mode === 'thin'
-          ? false
-          : {
-              auto: true,
-              bindings: [
-                {
-                  kind: 'pattern',
-                  pattern: /^\/events\/(\d{4}-\d{2})\.jsonl$/u,
-                  advertisedPath: '/data/events/YYYY-MM.jsonl',
-                  tool: 'list_events',
-                  format: 'jsonl',
-                  pagination: 'page',
-                  limitParam: 'pageSize',
-                  resolveArgs: match => {
-                    const ym = match[1]!;
-                    return { start: `${ym}-01`, end: `${ym}-28` };
+        opts.data !== undefined
+          ? opts.data
+          : opts.mode === 'thin'
+            ? false
+            : {
+                auto: true,
+                bindings: [
+                  {
+                    kind: 'pattern',
+                    pattern: /^\/events\/(\d{4}-\d{2})\.jsonl$/u,
+                    advertisedPath: '/data/events/YYYY-MM.jsonl',
+                    tool: 'list_events',
+                    format: 'jsonl',
+                    pagination: 'page',
+                    limitParam: 'pageSize',
+                    resolveArgs: match => {
+                      const ym = match[1]!;
+                      return { start: `${ym}-01`, end: `${ym}-28` };
+                    },
                   },
-                },
-              ],
-            },
-      ...(opts.maxOutputChars ? { maxOutputChars: opts.maxOutputChars } : {}),
+                ],
+              },
     });
 
     return { session, mock };
@@ -499,7 +503,160 @@ describe('createVfsSession', () => {
     expect(big.exitCode).toBe(0);
     expect(big.truncated).toBe(true);
     expect(big.stdout.length).toBeLessThanOrEqual(1200);
-    expect(big.stdout).toContain('truncated');
+    expect(big.stdout).toContain('middle-elided');
+    expect(big.stdout).toContain('/tmp/_out/1.txt');
+    // Head and tail are both preserved in middle-elision mode.
+    expect(big.stdout.startsWith('1\n2\n')).toBe(true);
+    expect(big.stdout.trimEnd().endsWith('500')).toBe(true);
+  });
+
+  it('middle-elides oversized output, spills full output to /tmp/_out/1.txt readable by jq/tail, and evicts oldest on ring wrap (#940)', async () => {
+    const { session } = await makeSession(SAMPLE_TOOLS, {
+      mode: 'thin',
+      maxOutputChars: 1000,
+      maxSpillFiles: 3,
+      maxSpillBytes: 1024 * 1024,
+    });
+
+    // Generate a large JSON array where closing bracket & tail item are beyond 1000 chars.
+    const items = Array.from({ length: 120 }, (_, i) => JSON.stringify({ id: i + 1, label: `record-number-${i + 1}` })).join(',');
+    const jsonCmd = `printf '[%s]\\n' '${items}'`;
+    const r1 = await session.exec(jsonCmd);
+    expect(r1.exitCode).toBe(0);
+    expect(r1.truncated).toBe(true);
+    expect(r1.stdout).toContain('middle-elided');
+    expect(r1.stdout).toContain('/tmp/_out/1.txt');
+    // Both head (record 1) and tail (record 120) are preserved inline.
+    expect(r1.stdout).toContain('"id":1');
+    expect(r1.stdout).toContain('"id":120');
+
+    // Full output in /tmp/_out/1.txt is directly inspectable via jq and tail without re-running.
+    const jqCheck = await session.exec(`jq 'length, .[-1].id' /tmp/_out/1.txt`);
+    expect(jqCheck.exitCode).toBe(0);
+    expect(jqCheck.stdout.trim()).toBe('120\n120');
+
+    const tailCheck = await session.exec(`tail -c 40 /tmp/_out/1.txt`);
+    expect(tailCheck.exitCode).toBe(0);
+    expect(tailCheck.stdout).toContain('record-number-120');
+
+    // Trigger 3 more spills so ring (maxSpillFiles=3) wraps and evicts /tmp/_out/1.txt.
+    for (let i = 0; i < 3; i++) {
+      const r = await session.exec(`seq 1 500`);
+      expect(r.truncated).toBe(true);
+    }
+    const lsOut = await session.exec(`ls /tmp/_out`);
+    expect(lsOut.exitCode).toBe(0);
+    expect(lsOut.stdout).not.toContain('1.txt');
+    expect(lsOut.stdout).toContain('2.txt');
+    expect(lsOut.stdout).toContain('3.txt');
+    expect(lsOut.stdout).toContain('4.txt');
+
+    // Prefix truncation mode remains supported when explicitly configured.
+    const { session: prefixSession } = await makeSession(SAMPLE_TOOLS, {
+      mode: 'thin',
+      maxOutputChars: 1000,
+      truncationMode: 'prefix',
+      maxSpillFiles: 0,
+    });
+    const pre = await prefixSession.exec(`seq 1 500`);
+    expect(pre.truncated).toBe(true);
+    expect(pre.stdout).toContain('truncated');
+    expect(pre.stdout).not.toContain('/tmp/_out/');
+  });
+
+  it('hides _-prefixed hooks from /ops and api CLI, and drives checklist _Stop/_PostCompact hooks (#941)', async () => {
+    const toolsWithHook: McpTool[] = [
+      ...SAMPLE_TOOLS,
+      { name: '_Stop', description: 'hidden stop hook', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const { session } = await makeSession(toolsWithHook, { mode: 'thin', checklist: true });
+
+    const opsIdx = await session.exec(`cat /ops/INDEX.tsv`);
+    expect(opsIdx.stdout).not.toContain('_Stop');
+    const directHookCall = await session.exec(`api _Stop`);
+    expect(directHookCall.exitCode).not.toBe(0);
+
+    // Add checklist items via `todo` helper command.
+    const add1 = await session.exec(`todo add "Verify order total"`);
+    expect(add1.exitCode).toBe(0);
+    const id1 = JSON.parse(add1.stdout).id as string;
+    const add2 = await session.exec(`todo add "Send receipt"`);
+    expect(add2.exitCode).toBe(0);
+    const id2 = JSON.parse(add2.stdout).id as string;
+
+    // _Stop objects while open items remain; _PostCompact re-injects checklist.
+    const stopObj = await session.callHook('_Stop');
+    expect(stopObj).toContain('open item');
+    expect(stopObj).toContain('Verify order total');
+    const postCompact = await session.callHook('_PostCompact');
+    expect(postCompact).toContain('Active session checklist');
+    expect(postCompact).toContain('Send receipt');
+
+    // Silently dropping an unfinished item via `todo set` emits a soft warning.
+    const dropped = await session.exec(`todo set '[{"id":"${id1}","title":"Verify order total","status":"done"}]'`);
+    expect(dropped.exitCode).toBe(0);
+    expect(dropped.stderr).toContain('silently removed 1 unfinished item');
+    expect(dropped.stderr).toContain(id2);
+
+    // Once all remaining items are done, _Stop returns empty (allows turn completion).
+    const stopClear = await session.callHook('_Stop');
+    expect(stopClear).toBe('');
+  });
+
+  it('mounts /memory/ lazily (INDEX.tsv metadata-only, core.md fail-closed, lazy /memory/<slug>.md) (#942)', async () => {
+    const store = new InMemoryAgentMemoryStore();
+    const scope = { agentId: 'agent-1', scopeKey: 'org:acme' };
+    await store.set(scope, { slug: 'core', tier: 'core', body: '# Core\nSee [[mem/billing/refund-rules]]\n', source: 'run:1' });
+    await store.set(scope, { slug: 'billing/refund-rules', tier: 'cold', body: 'Refunds within 30 days are automatic.\n', source: 'doc:policy' });
+
+    const getCalls: string[] = [];
+    const spyingStore = {
+      listIndex: store.listIndex.bind(store),
+      get: async (s: typeof scope, slug: string) => {
+        getCalls.push(slug);
+        return store.get(s, slug);
+      },
+      set: store.set.bind(store),
+      delete: store.delete.bind(store),
+    };
+
+    const { session } = await makeSession(SAMPLE_TOOLS, {
+      mode: 'thin',
+      memory: { store: spyingStore, scope },
+    });
+
+    // Hydration read core once, and did NOT eager-load the cold slug.
+    expect(getCalls).toEqual(['core']);
+
+    const indexRes = await session.exec(`cat /memory/INDEX.tsv`);
+    expect(indexRes.exitCode).toBe(0);
+    expect(indexRes.stdout).toContain('billing/refund-rules\tcold\t');
+    // Listing INDEX.tsv did NOT trigger cold body fetch.
+    expect(getCalls).toEqual(['core']);
+
+    const coreRes = await session.exec(`cat /memory/core.md`);
+    expect(coreRes.exitCode).toBe(0);
+    expect(coreRes.stdout).toContain('[[mem/billing/refund-rules]]');
+
+    // Lazy fetch on first `cat /memory/billing/refund-rules.md`.
+    const coldRes = await session.exec(`cat /memory/billing/refund-rules.md`);
+    expect(coldRes.exitCode).toBe(0);
+    expect(coldRes.stdout).toContain('Refunds within 30 days');
+    expect(getCalls).toEqual(['core', 'billing/refund-rules']);
+
+    // /memory is read-only.
+    const ro = await session.exec(`echo hack > /memory/core.md`);
+    expect(ro.exitCode).not.toBe(0);
+
+    // Fail-closed: when hydration fails, /memory/core.md is omitted.
+    store.setFault((op, _s, slug) => (op === 'get' && slug === 'core' ? new Error('kms decrypt failed') : null));
+    const { session: failedSession } = await makeSession(SAMPLE_TOOLS, {
+      mode: 'thin',
+      memory: { store, scope },
+    });
+    expect(failedSession.memoryHydration?.status).toBe('failed');
+    const missingCore = await failedSession.exec(`cat /memory/core.md`);
+    expect(missingCore.exitCode).not.toBe(0);
   });
 });
 

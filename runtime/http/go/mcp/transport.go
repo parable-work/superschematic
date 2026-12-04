@@ -287,10 +287,14 @@ func (s *server) list(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tools == nil {
-		tools = []Tool{}
+	visible := make([]Tool, 0, len(tools))
+	for _, t := range tools {
+		if IsHiddenLifecycleHookName(t.Name) {
+			continue
+		}
+		visible = append(visible, t)
 	}
-	return map[string]any{"tools": tools}, nil
+	return map[string]any{"tools": visible}, nil
 }
 
 // call runs a tool: its result as text and, for an object, structured
@@ -301,6 +305,9 @@ func (s *server) call(ctx context.Context, params any, modern bool) (any, error)
 	name, ok := message["name"].(string)
 	if !ok {
 		return nil, newRPCError(invalidParams, "Invalid params for tools/call: name must be a string", nil)
+	}
+	if IsHiddenLifecycleHookName(name) {
+		return nil, newRPCError(invalidParams, fmt.Sprintf("Unknown tool: %q", name), nil)
 	}
 	raw, present := message["arguments"]
 	args, isObject := raw.(map[string]any)

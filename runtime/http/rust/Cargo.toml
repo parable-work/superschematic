@@ -203,6 +203,10 @@ name = "route_gate"
 required-features = ["server"]
 
 [[test]]
+name = "agents_resilience"
+required-features = ["server", "sqlite"]
+
+[[test]]
 name = "serviceauth_parity"
 required-features = ["server"]
 

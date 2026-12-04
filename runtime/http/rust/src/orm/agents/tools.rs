@@ -2,7 +2,7 @@
 //! calls held to the run's autonomy, and the model turn the instance posts
 //! its tool results to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,17 +16,39 @@ use super::super::search_tables::search_mcp_tool;
 use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
 use super::actions::ActionSpec;
 use super::dispatcher::{
-    as_number, number, obj, opt, string, targets_of, AgentRunRequest, AgentToolContext, Agents,
-    AgentsError, GateOutcome,
+    as_number, number, obj, opt, string, targets_of, AgentRunRequest, AgentTool, AgentToolContext,
+    Agents, AgentsError, GateOutcome,
+};
+use super::lifecycle::{
+    build_reply_guard_reminder, call_lifecycle_hooks, combine_stop_feedback,
+    compute_usage_integrity, exact_count_or_none, fold_pricing_identity, fold_tri_state_count,
+    is_hidden_lifecycle_hook_name, is_silent_turn, read_stored_tri_state_usage,
+    LifecycleHookProvider, RunTriStateUsage, SilentTurnWarning, DEFAULT_HOOK_TIMEOUT_MS,
+    DEFAULT_MAX_HOOK_RESULT_BYTES, DEFAULT_MAX_REPLY_REMINDERS, DEFAULT_REPLY_TOOL_NAMES,
+    DEFAULT_STOP_MAX_REJECTIONS, HOOK_POST_COMPACT, HOOK_STOP,
+};
+use super::memory::{
+    find_broken_core_links, format_core_memory_message, hydrate_core_memory, validate_memory_slug,
+    MemorySetInput, MEMORY_FENCE_CORE_UNAVAILABLE, MEMORY_FENCE_NONE,
 };
 use super::plane::{
     is_platform_tool_name, platform_permissions, require_plane2_caller, AgentPlane,
+};
+use super::recovery::{
+    escape_semantic_text, recover_from_context_overflow, semantic_section,
+    DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN, DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN,
+    DEFAULT_MIN_COMPACTION_BUDGET_BYTES, ERROR_REFLECTION_HINT, MAX_TOKENS_RECOVERY_MESSAGE,
 };
 use super::{is_tool_allowed, params_hash, Autonomy, OperationClass};
 use crate::auth::{covers, Principal};
 use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
 use crate::orm::routes::acting;
-use crate::providers::{ModelMessage, ModelRole, ModelTool, ModelToolCall, ModelTurn};
+use crate::providers::{
+    is_context_overflow_error, is_unsupported_image_error, strip_unsupported_images,
+    ModelCompletion, ModelContentBlock, ModelMessage, ModelRole, ModelStop, ModelTool,
+    ModelToolCall, ModelTurn,
+};
+use crate::BoxError;
 
 /// What a tool of the run's set is.
 #[derive(Clone)]
@@ -36,6 +58,11 @@ enum Kind {
     MessageParty,
     AskPrincipal,
     RequestAction,
+    MemoryList,
+    MemoryGet,
+    MemorySet,
+    MemoryPatch,
+    MemoryDelete,
     Bridged {
         set: Arc<dyn ToolSet>,
         class: OperationClass,
@@ -51,15 +78,22 @@ struct Offered {
 
 /// The MCP tool set a run's principal is served: the app's tools its
 /// definition and role allow, search, `message_party`, `ask_principal`,
-/// `request_action`, any bridged generated API CRUD tools, and lazy `search_tools`.
+/// `request_action`, optional memory tools, any bridged generated API CRUD
+/// tools, and lazy `search_tools`. `_`-prefixed lifecycle hooks are kept in
+/// `hooks` and never exposed to the model (#941).
 pub(super) struct RunTools {
     agents: Agents,
     principal: Principal,
     run: Values,
+    definition: Values,
     /// Tools advertised in `tools/list` (curated subset when lazy discovery is active).
     listed: Vec<Tool>,
-    /// All callable tools permitted for this run.
+    /// All callable model-visible tools permitted for this run.
     offered: Vec<Offered>,
+    /// Hidden `_`-prefixed lifecycle hooks callable exclusively by the dispatcher (#941).
+    hooks: BTreeMap<String, AgentTool>,
+    /// Outbound reply tool names that disarm `requireReply` (#941).
+    reply_tools: BTreeSet<String>,
 }
 
 fn problem(status: u16, code: &str, detail: &str, approval: Option<&str>) -> CallOutcome {
@@ -124,7 +158,13 @@ impl Agents {
             .await?
             .unwrap_or_default();
         let mut offered = Vec::new();
+        let mut hooks = BTreeMap::new();
         for (name, tool) in &self.inner.tools {
+            // `_`-prefixed tools are hidden lifecycle hooks (#941), never model-visible.
+            if is_hidden_lifecycle_hook_name(name) {
+                hooks.insert(name.clone(), tool.clone());
+                continue;
+            }
             if !allowed(&definition, name) {
                 continue;
             }
@@ -216,6 +256,9 @@ impl Agents {
                 kind: Kind::RequestAction,
             });
         }
+        if self.inner.memory_store.is_some() {
+            register_memory_tools_offered(&definition, &mut offered);
+        }
         // Merge attached generated API MCP CRUD tools, filtered by per-agent allowlists.
         if let Some(bridge) = self.inner.mcp.get() {
             let bridged_set = bridge
@@ -225,7 +268,10 @@ impl Agents {
             let bridged_tools = bridged_set.list().await.map_err(AgentsError::failed)?;
             let existing: BTreeSet<String> = offered.iter().map(|o| o.tool.name.clone()).collect();
             for tool in bridged_tools {
-                if existing.contains(&tool.name) || !allowed(&definition, &tool.name) {
+                if is_hidden_lifecycle_hook_name(&tool.name)
+                    || existing.contains(&tool.name)
+                    || !allowed(&definition, &tool.name)
+                {
                     continue;
                 }
                 let (class, mode) = tool
@@ -293,7 +339,15 @@ impl Agents {
                 .filter(|o| {
                     matches!(
                         o.tool.name.as_str(),
-                        "search" | "message_party" | "ask_principal" | "request_action"
+                        "search"
+                            | "message_party"
+                            | "ask_principal"
+                            | "request_action"
+                            | "memory_list"
+                            | "memory_get"
+                            | "memory_set"
+                            | "memory_patch"
+                            | "memory_delete"
                     )
                 })
                 .map(|o| o.tool.clone())
@@ -307,12 +361,16 @@ impl Agents {
         } else {
             offered.iter().map(|o| o.tool.clone()).collect()
         };
+        let reply_tools = reply_tool_names_of(&definition);
         Ok(RunTools {
             agents: self.clone(),
             principal: principal.clone(),
             run,
+            definition,
             listed,
             offered,
+            hooks,
+            reply_tools,
         })
     }
 
@@ -373,17 +431,20 @@ impl Agents {
         .await
     }
 
-    /// The tools offered to the model: the run's MCP tools and the
-    /// sandbox's own, and the names of those whose results are untrusted.
-    async fn model_tools(
+    /// The tools offered to the model from `set` plus the sandbox's own,
+    /// filtering `_`-prefixed hidden lifecycle hooks (#941), and returning the
+    /// names of tools whose results are untrusted.
+    fn model_tools_from_set(
         &self,
-        principal: &Principal,
+        set: &RunTools,
         definition: &Values,
-    ) -> Result<(Vec<ModelTool>, BTreeSet<String>), AgentsError> {
-        let set = self.mcp_tools(principal).await?;
+    ) -> (Vec<ModelTool>, BTreeSet<String>) {
         let mut untrusted = BTreeSet::new();
         let mut list = Vec::new();
         for tool in &set.listed {
+            if is_hidden_lifecycle_hook_name(&tool.name) {
+                continue;
+            }
             if tool
                 .meta
                 .as_ref()
@@ -403,7 +464,7 @@ impl Agents {
             });
         }
         for tool in &self.inner.sandbox_tools {
-            if !allowed(definition, &tool.name) {
+            if is_hidden_lifecycle_hook_name(&tool.name) || !allowed(definition, &tool.name) {
                 continue;
             }
             if tool.untrusted {
@@ -415,13 +476,79 @@ impl Agents {
                 input_schema: tool.input_schema.as_object().cloned().unwrap_or_default(),
             });
         }
-        Ok((list, untrusted))
+        (list, untrusted)
+    }
+
+    async fn set_run_input_fields(
+        &self,
+        run_id: &str,
+        updates: &[(&str, Value)],
+    ) -> Result<(), AgentsError> {
+        let mut client = self.store().client().await?;
+        let tx = client.transaction().await?;
+        {
+            let repositories = self.sys_tx(tx.db(), None)?;
+            let runs = repositories.table(&self.parts().runs)?;
+            let current = runs
+                .find_one(
+                    Some(&obj(json!({ "id": { "eq": run_id } }))),
+                    &FindOptions::default(),
+                )
+                .await?
+                .unwrap_or_default();
+            let mut next_input = current
+                .get("input")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in updates {
+                next_input.insert((*k).to_owned(), v.clone());
+            }
+            runs.update_one(
+                &json!(run_id),
+                &obj(json!({ "input": Value::Object(next_input) })),
+                &WriteOptions::default(),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn hydrate_run_core_memory(&self, run_id: &str, run: &Values) -> Option<ModelMessage> {
+        let store = self.inner.memory_store.as_ref()?;
+        let scope = self.memory_scope_of(run);
+        let hydration = hydrate_core_memory(store.as_ref(), &scope).await;
+        let fence = if hydration.status == "failed" {
+            tracing::warn!(
+                run_id,
+                reason = hydration.reason.as_deref().unwrap_or("unknown"),
+                "agent core memory hydration failed; omitting memory section and fencing core writes"
+            );
+            MEMORY_FENCE_CORE_UNAVAILABLE
+        } else {
+            MEMORY_FENCE_NONE
+        };
+        let _ = self
+            .set_run_input_fields(
+                run_id,
+                &[
+                    ("_memoryWriteFence", json!(fence)),
+                    (
+                        "_memoryHydration",
+                        serde_json::to_value(&hydration).unwrap_or(Value::Null),
+                    ),
+                ],
+            )
+            .await;
+        format_core_memory_message(&hydration, self.inner.memory_onboarding_nudge)
     }
 
     /// A turn the instance posts its tool results to (D158): the model
-    /// provider completes it with the run's tools, its usage is metered on
-    /// the run and the budget, and the transcript written. Answers the
-    /// status and body of the route.
+    /// provider completes it with the run's tools, runs in-loop self-healing
+    /// recovery (#940), hidden lifecycle hooks & reply guard (#941), and
+    /// fail-closed core memory hydration (#942), meters usage with tri-state
+    /// accumulators, and writes the transcript.
     pub(super) async fn turn(&self, principal: &Principal, body: &Value) -> (u16, Value) {
         match self.turn_of(principal, body).await {
             Ok(answer) => answer,
@@ -465,44 +592,93 @@ impl Agents {
             ));
         }
         let definition = self.definition_row(&agent).await?.unwrap_or_default();
-        let limits = definition
-            .get("limits")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(max) = limits.get("maxTurns") {
-            if number(&run, "turns") >= as_number(Some(max)) {
+        let limits = TurnLimits::from_definition(&definition);
+        if let Some(max) = limits.max_turns {
+            if number(&run, "turns") >= max {
                 return Ok((
                     409,
                     refusal_body(409, "max_turns", "the run took its turns"),
                 ));
             }
         }
-        let (tools, untrusted) = self.model_tools(principal, &definition).await?;
+
+        let run_tools = self.mcp_tools(principal).await?;
+        let registered_tool_names: BTreeSet<String> = run_tools
+            .offered
+            .iter()
+            .map(|o| o.tool.name.clone())
+            .collect();
+        let mut hook_providers: Vec<Arc<dyn LifecycleHookProvider>> =
+            self.inner.lifecycle_hooks.clone();
+        if !run_tools.hooks.is_empty() {
+            hook_providers.push(Arc::new(RunToolsHookAdapter {
+                agents: self.clone(),
+                principal: principal.clone(),
+                run: run.clone(),
+                hooks: run_tools.hooks.clone(),
+            }));
+        }
+        let (tools, untrusted) = self.model_tools_from_set(&run_tools, &definition);
         let recorded: Vec<Value> = run
             .get("transcript")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut untrusted_calls: BTreeSet<String> = run
-            .get("untrustedCalls")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|i| match i {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut untrusted_calls = untrusted_calls_of(&run);
+        let call_names_by_id = call_names_from_history(&recorded);
+
         let mut incoming = Vec::new();
+        let mut has_explicit_compaction = false;
         if let Some(compaction) = body.get("compaction").filter(|v| !v.is_null()) {
-            incoming.push(json!({ "kind": "compaction", "compaction": compaction }));
+            has_explicit_compaction = true;
+            let prior_untrusted = recorded
+                .iter()
+                .any(|e| e.get("untrusted").and_then(Value::as_bool).unwrap_or(false));
+            let summary_text = compaction
+                .as_str()
+                .or_else(|| compaction.get("summary").and_then(Value::as_str))
+                .unwrap_or_default();
+            let mut ce = json!({
+                "kind": "compaction",
+                "content": summary_text,
+                "compaction": compaction,
+            });
+            if prior_untrusted {
+                ce["untrusted"] = json!(true);
+            }
+            incoming.push(ce);
         }
-        incoming.extend(incoming_of(body, &untrusted_calls));
-        self.append(&run_id, incoming.clone()).await?;
+        if has_explicit_compaction && !hook_providers.is_empty() {
+            let payload = obj(json!({ "runId": run_id, "agent": string(&definition, "name") }));
+            if let Some(post_text) = call_lifecycle_hooks(
+                &hook_providers,
+                HOOK_POST_COMPACT,
+                &payload,
+                Duration::from_millis(DEFAULT_HOOK_TIMEOUT_MS),
+                DEFAULT_MAX_HOOK_RESULT_BYTES,
+            )
+            .await
+            {
+                let framed = semantic_section("post-compact-context", &post_text, true, None);
+                incoming.push(json!({
+                    "kind": "message",
+                    "role": "user",
+                    "content": framed,
+                    "untrusted": true,
+                }));
+            }
+        }
+        let incoming_parsed = incoming_of(
+            body,
+            &untrusted_calls,
+            &call_names_by_id,
+            &registered_tool_names,
+            &run_tools.reply_tools,
+        );
+        incoming.extend(incoming_parsed.entries);
+        if !incoming.is_empty() {
+            self.append(&run_id, incoming.clone()).await?;
+        }
         let outside = incoming
             .iter()
             .filter(|e| e["untrusted"] == json!(true) && e["role"] == json!("tool"))
@@ -515,63 +691,404 @@ impl Agents {
             )
             .await?;
         }
+        if incoming_parsed.disarmed_reply {
+            let _ = self
+                .set_run_input_fields(&run_id, &[("_replyAttempted", json!(true))])
+                .await;
+        }
+
+        let core_memory_msg = self.hydrate_run_core_memory(&run_id, &run).await;
+
         let history: Vec<Value> = recorded
-            .into_iter()
+            .iter()
+            .cloned()
             .chain(incoming.iter().map(|e| self.redact(e)))
             .collect();
-        let messages = messages_of(opt(&definition, "instructions"), &history);
+        let any_history_untrusted = history
+            .iter()
+            .any(|e| e.get("untrusted").and_then(Value::as_bool).unwrap_or(false));
+        let mut messages = messages_of(
+            opt(&definition, "instructions"),
+            core_memory_msg.clone(),
+            &history,
+        );
+        if limits.error_reflection_hint && incoming_parsed.saw_tool_error {
+            messages.push(message_of(
+                ModelRole::User,
+                ERROR_REFLECTION_HINT.to_owned(),
+            ));
+        }
+
         let slot = self.model_slot_of(&definition)?;
         let provider = self.providers().model(&slot)?;
-        let turn = ModelTurn {
-            model: opt(&definition, "model"),
+        let mut state = TurnLoopState {
+            run_id: &run_id,
+            agent: &agent,
+            slot: &slot,
+            definition: &definition,
+            limits: &limits,
+            tools: &tools,
+            untrusted: &untrusted,
+            untrusted_calls: &mut untrusted_calls,
+            hook_providers: &hook_providers,
+            core_memory_msg: core_memory_msg.as_ref(),
+            any_history_untrusted,
+            incoming_disarmed_reply: incoming_parsed.disarmed_reply,
             messages,
-            tools,
-            max_tokens: None,
+            context_recoveries_used: 0,
+            token_recoveries_used: 0,
+            stop_rejections_used: 0,
+            reply_reminders_used: 0,
+            images_stripped: false,
         };
-        let completion = match provider.complete(&turn).await {
-            Ok(completion) => completion,
-            Err(err) => {
-                let detail = self.redact_text(&err.to_string());
+        self.execute_turn_loop(provider.as_ref(), &mut state).await
+    }
+
+    async fn execute_turn_loop(
+        &self,
+        provider: &dyn crate::providers::ModelProvider,
+        st: &mut TurnLoopState<'_>,
+    ) -> Result<(u16, Value), AgentsError> {
+        loop {
+            let turn = ModelTurn {
+                model: opt(st.definition, "model"),
+                messages: st.messages.clone(),
+                tools: st.tools.to_vec(),
+                max_tokens: None,
+            };
+            let completion = match provider.complete(&turn).await {
+                Ok(c) => c,
+                Err(err) => {
+                    let unsupported_img = is_unsupported_image_error(err.as_ref());
+                    let context_overflow = is_context_overflow_error(err.as_ref());
+                    let err_msg = err.to_string();
+                    drop(err);
+                    if self
+                        .try_recover_turn_error(provider, st, unsupported_img, context_overflow)
+                        .await?
+                    {
+                        continue;
+                    }
+                    let detail = self.redact_text(&err_msg);
+                    let _ = self
+                        .append(
+                            st.run_id,
+                            vec![json!({ "kind": "note", "content": format!("model_failed: {detail}") })],
+                        )
+                        .await;
+                    let short: String = format!("model_failed: {detail}")
+                        .chars()
+                        .take(2000)
+                        .collect();
+                    let _ = self
+                        .update(&self.parts().runs, st.run_id, json!({ "detail": short }))
+                        .await;
+                    return Ok((502, refusal_body(502, "model_failed", &detail)));
+                }
+            };
+
+            // 3. stop == MaxTokens truncation recovery (#940).
+            if completion.stop == ModelStop::MaxTokens {
+                let dropped = completion.tool_calls.len();
+                let mut safe = completion;
+                safe.tool_calls.clear();
+                let resp = self.commit_turn_completion(st, &safe).await?;
+                if dropped > 0 {
+                    let _ = self
+                        .append(
+                            st.run_id,
+                            vec![json!({
+                                "kind": "note",
+                                "content": format!("maxTokens reached: discarded {dropped} partial tool call(s)"),
+                            })],
+                        )
+                        .await;
+                }
+                if st.token_recoveries_used < st.limits.max_token_recoveries {
+                    st.token_recoveries_used += 1;
+                    let _ = self
+                        .append(
+                            st.run_id,
+                            vec![json!({
+                                "kind": "message",
+                                "role": "user",
+                                "content": MAX_TOKENS_RECOVERY_MESSAGE,
+                            })],
+                        )
+                        .await;
+                    st.messages
+                        .push(message_of(ModelRole::Assistant, safe.content));
+                    st.messages.push(message_of(
+                        ModelRole::User,
+                        MAX_TOKENS_RECOVERY_MESSAGE.to_owned(),
+                    ));
+                    continue;
+                }
+                return Ok((200, resp));
+            }
+
+            // 4. Hidden _Stop lifecycle hook + advisory requireReply guard (#941).
+            if completion.stop == ModelStop::End
+                && completion.tool_calls.is_empty()
+                && self.handle_stop_guards(st, &completion).await?
+            {
+                continue;
+            }
+
+            let resp = self.commit_turn_completion(st, &completion).await?;
+            return Ok((200, resp));
+        }
+    }
+
+    async fn try_recover_turn_error(
+        &self,
+        provider: &dyn crate::providers::ModelProvider,
+        st: &mut TurnLoopState<'_>,
+        unsupported_img: bool,
+        context_overflow: bool,
+    ) -> Result<bool, AgentsError> {
+        // 1. Unsupported-image graceful stripping (#940).
+        if !st.images_stripped && unsupported_img {
+            let (stripped_msgs, count) = strip_unsupported_images(&st.messages);
+            if count > 0 {
+                st.images_stripped = true;
+                st.messages = stripped_msgs;
                 let _ = self
                     .append(
-                        &run_id,
-                        vec![
-                            json!({ "kind": "note", "content": format!("model_failed: {detail}") }),
-                        ],
+                        st.run_id,
+                        vec![json!({
+                            "kind": "note",
+                            "content": format!("stripped {count} unsupported image block(s) and retried turn"),
+                        })],
                     )
                     .await;
-                let short: String = format!("model_failed: {detail}")
-                    .chars()
-                    .take(2000)
-                    .collect();
-                let _ = self
-                    .update(&self.parts().runs, &run_id, json!({ "detail": short }))
-                    .await;
-                return Ok((502, refusal_body(502, "model_failed", &detail)));
-            }
-        };
-        for call in &completion.tool_calls {
-            if untrusted.contains(&call.name) {
-                untrusted_calls.insert(call.id.clone());
+                return Ok(true);
             }
         }
+        // 2. Reactive context-overflow halving ladder (#940) + _PostCompact hook (#941).
+        if context_overflow && st.context_recoveries_used < st.limits.max_context_recoveries {
+            let remaining = st.limits.max_context_recoveries - st.context_recoveries_used;
+            let model_opt = opt(st.definition, "model");
+            let rec = recover_from_context_overflow(
+                provider,
+                model_opt.as_deref(),
+                &st.messages,
+                remaining,
+                st.limits.min_compaction_budget,
+            )
+            .await;
+            st.context_recoveries_used += rec.attempts.max(1);
+            if rec.recovered {
+                let comp_untrusted = rec.untrusted || st.any_history_untrusted;
+                let mut new_entries = vec![json!({
+                    "kind": "compaction",
+                    "content": rec.summary,
+                    "untrusted": comp_untrusted,
+                    "compaction": {
+                        "summary": rec.summary,
+                        "reactive": true,
+                        "attempt": rec.attempt,
+                        "budgetBytes": rec.budget_bytes,
+                        "rejectedBytes": rec.rejected_bytes,
+                    },
+                })];
+                let mut next_messages = Vec::new();
+                if let Some(instructions) = opt(st.definition, "instructions") {
+                    next_messages.push(message_of(ModelRole::System, instructions));
+                }
+                if let Some(core_msg) = st.core_memory_msg {
+                    next_messages.push(core_msg.clone());
+                }
+                let summary_body = if comp_untrusted {
+                    semantic_section("compacted-summary", &rec.summary, true, None)
+                } else {
+                    rec.summary.clone()
+                };
+                let mut comp_msg = message_of(
+                    ModelRole::User,
+                    format!("[Compacted earlier conversation summary]\n{summary_body}"),
+                );
+                comp_msg.untrusted = comp_untrusted;
+                next_messages.push(comp_msg);
+                if !st.hook_providers.is_empty() {
+                    let payload = obj(json!({
+                        "runId": st.run_id,
+                        "agent": string(st.definition, "name"),
+                        "reactive": true,
+                    }));
+                    if let Some(post_text) = call_lifecycle_hooks(
+                        st.hook_providers,
+                        HOOK_POST_COMPACT,
+                        &payload,
+                        Duration::from_millis(DEFAULT_HOOK_TIMEOUT_MS),
+                        DEFAULT_MAX_HOOK_RESULT_BYTES,
+                    )
+                    .await
+                    {
+                        let framed =
+                            semantic_section("post-compact-context", &post_text, true, None);
+                        new_entries.push(json!({
+                            "kind": "message",
+                            "role": "user",
+                            "content": framed,
+                            "untrusted": true,
+                        }));
+                        let mut post_msg = message_of(ModelRole::User, framed);
+                        post_msg.untrusted = true;
+                        next_messages.push(post_msg);
+                    }
+                }
+                let _ = self.append(st.run_id, new_entries).await;
+                st.messages = next_messages;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn handle_stop_guards(
+        &self,
+        st: &mut TurnLoopState<'_>,
+        completion: &ModelCompletion,
+    ) -> Result<bool, AgentsError> {
+        let latest_run = self.run_row(st.run_id).await.ok().flatten();
+        let reply_attempted = st.incoming_disarmed_reply
+            || latest_run
+                .as_ref()
+                .and_then(|r| r.get("input"))
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("_replyAttempted"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        if st.stop_rejections_used < st.limits.stop_max_rejections {
+            let hook_obj = if !st.hook_providers.is_empty() {
+                let payload = obj(json!({
+                    "runId": st.run_id,
+                    "agent": string(st.definition, "name"),
+                    "content": completion.content,
+                    "replyAttempted": reply_attempted,
+                }));
+                call_lifecycle_hooks(
+                    st.hook_providers,
+                    HOOK_STOP,
+                    &payload,
+                    Duration::from_millis(DEFAULT_HOOK_TIMEOUT_MS),
+                    DEFAULT_MAX_HOOK_RESULT_BYTES,
+                )
+                .await
+            } else {
+                None
+            };
+            let reply_rem = if st.limits.require_reply
+                && !reply_attempted
+                && st.reply_reminders_used < st.limits.max_reply_reminders
+            {
+                Some(build_reply_guard_reminder(&st.limits.reply_tool_names))
+            } else {
+                None
+            };
+            if let Some(combined) = combine_stop_feedback(hook_obj.as_deref(), reply_rem.as_deref())
+            {
+                st.stop_rejections_used += 1;
+                if reply_rem.is_some() {
+                    st.reply_reminders_used += 1;
+                }
+                let _ = self.commit_turn_completion(st, completion).await?;
+                let _ = self
+                    .append(
+                        st.run_id,
+                        vec![json!({
+                            "kind": "message",
+                            "role": "user",
+                            "content": combined,
+                            "untrusted": true,
+                        })],
+                    )
+                    .await;
+                st.messages
+                    .push(message_of(ModelRole::Assistant, completion.content.clone()));
+                let mut fb_msg = message_of(ModelRole::User, combined);
+                fb_msg.untrusted = true;
+                st.messages.push(fb_msg);
+                return Ok(true);
+            }
+        }
+        if is_silent_turn(
+            reply_attempted,
+            &completion.content,
+            completion.usage.output_tokens,
+        ) {
+            let turn_num = latest_run.as_ref().map_or(1, |r| number(r, "turns") + 1);
+            let agent_name = string(st.definition, "name");
+            tracing::warn!(
+                run_id = st.run_id,
+                agent = agent_name.as_str(),
+                output_tokens = completion.usage.output_tokens,
+                turn = turn_num,
+                "silent_turn_warning"
+            );
+            if let Some(cb) = &self.inner.on_silent_turn {
+                cb(SilentTurnWarning {
+                    run_id: st.run_id.to_owned(),
+                    agent: agent_name,
+                    output_tokens: completion.usage.output_tokens,
+                    turn: turn_num,
+                });
+            }
+            let _ = self
+                .append(
+                    st.run_id,
+                    vec![json!({
+                        "kind": "note",
+                        "content": format!("silent_turn_warning: outputTokens={}", completion.usage.output_tokens),
+                    })],
+                )
+                .await;
+        }
+        Ok(false)
+    }
+
+    async fn commit_turn_completion(
+        &self,
+        st: &mut TurnLoopState<'_>,
+        completion: &ModelCompletion,
+    ) -> Result<Value, AgentsError> {
+        for call in &completion.tool_calls {
+            if st.untrusted.contains(&call.name) {
+                st.untrusted_calls.insert(call.id.clone());
+            }
+        }
+        let answered_model = completion
+            .model
+            .clone()
+            .or_else(|| completion.usage.model.clone())
+            .or_else(|| opt(st.definition, "model"));
         let spent = (self.inner.cost_of)(&completion.usage);
-        self.record_turn_usage(&run_id, &slot, &completion.usage, spent, &untrusted_calls)
-            .await?;
-        let response = self
-            .finalize_turn_completion(&run_id, &agent, &definition, &completion, spent)
-            .await?;
-        Ok((200, response))
+        self.record_turn_usage(
+            st.run_id,
+            st.slot,
+            answered_model.as_deref(),
+            &completion.usage,
+            spent,
+            st.untrusted_calls,
+        )
+        .await?;
+        self.finalize_turn_completion(st.run_id, st.agent, st.definition, completion, spent)
+            .await
     }
 
     async fn record_turn_usage(
         &self,
         run_id: &str,
         slot: &str,
+        answered_model: Option<&str>,
         usage: &crate::providers::ModelUsage,
         spent: i64,
         untrusted_calls: &BTreeSet<String>,
     ) -> Result<(), AgentsError> {
+        let runs_table = self.inner.definition.table(&self.parts().runs).ok();
+        let has_col =
+            |name: &str| runs_table.is_some_and(|t| t.columns.iter().any(|c| c.name == name));
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         {
@@ -584,19 +1101,76 @@ impl Agents {
                 )
                 .await?
                 .unwrap_or_default();
-            runs.update_one(
-                &json!(run_id),
-                &obj(json!({
-                    "turns": number(&current, "turns") + 1,
-                    "inputTokens": number(&current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
-                    "outputTokens": number(&current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
-                    "cost": number(&current, "cost") + spent,
-                    "untrustedCalls": untrusted_calls.iter().collect::<Vec<_>>(),
-                    "modelSlot": slot,
-                })),
-                &WriteOptions::default(),
-            )
-            .await?;
+            let prev = read_stored_tri_state_usage(&current);
+            let is_usage_bearing = usage.input_tokens > 0
+                || usage.output_tokens > 0
+                || usage.cache_read_tokens.is_some()
+                || usage.cache_write_tokens.is_some();
+            let next_cache_read = fold_tri_state_count(
+                &prev.cache_read_tokens,
+                usage.cache_read_tokens,
+                is_usage_bearing,
+            );
+            let next_cache_write = fold_tri_state_count(
+                &prev.cache_write_tokens,
+                usage.cache_write_tokens,
+                is_usage_bearing,
+            );
+            let next_pricing = fold_pricing_identity(
+                &prev.pricing_identity,
+                Some(slot),
+                answered_model,
+                is_usage_bearing,
+            );
+            let integrity =
+                compute_usage_integrity(&next_cache_read, &next_cache_write, &next_pricing);
+            let next_tri = RunTriStateUsage {
+                cache_read_tokens: next_cache_read.clone(),
+                cache_write_tokens: next_cache_write.clone(),
+                pricing_identity: next_pricing.clone(),
+                usage_integrity: integrity.to_owned(),
+            };
+            let mut next_input = current
+                .get("input")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            next_input.insert(
+                "_usageTriState".to_owned(),
+                serde_json::to_value(&next_tri).unwrap_or(Value::Null),
+            );
+            let mut update = obj(json!({
+                "turns": number(&current, "turns") + 1,
+                "inputTokens": number(&current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
+                "outputTokens": number(&current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
+                "cost": number(&current, "cost") + spent,
+                "untrustedCalls": untrusted_calls.iter().collect::<Vec<_>>(),
+                "modelSlot": slot,
+                "input": Value::Object(next_input),
+            }));
+            if has_col("cacheReadTokens") {
+                update.insert(
+                    "cacheReadTokens".to_owned(),
+                    exact_count_or_none(&next_cache_read).map_or(Value::Null, |v| json!(v)),
+                );
+            }
+            if has_col("cacheWriteTokens") {
+                update.insert(
+                    "cacheWriteTokens".to_owned(),
+                    exact_count_or_none(&next_cache_write).map_or(Value::Null, |v| json!(v)),
+                );
+            }
+            if has_col("usageIntegrity") {
+                update.insert("usageIntegrity".to_owned(), json!(integrity));
+            }
+            if has_col("pricingIdentity") {
+                update.insert(
+                    "pricingIdentity".to_owned(),
+                    serde_json::to_value(&next_pricing).unwrap_or(Value::Null),
+                );
+            }
+            runs.update_one(&json!(run_id), &update, &WriteOptions::default())
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -653,11 +1227,181 @@ impl Agents {
     }
 }
 
+struct TurnLimits {
+    max_turns: Option<i64>,
+    max_context_recoveries: usize,
+    max_token_recoveries: usize,
+    min_compaction_budget: usize,
+    stop_max_rejections: usize,
+    require_reply: bool,
+    max_reply_reminders: usize,
+    error_reflection_hint: bool,
+    reply_tool_names: Vec<String>,
+}
+
+impl TurnLimits {
+    fn from_definition(definition: &Values) -> Self {
+        let limits = definition.get("limits").and_then(Value::as_object);
+        let u_or = |k: &str, default: usize| -> usize {
+            limits
+                .and_then(|l| l.get(k))
+                .and_then(Value::as_u64)
+                .map_or(default, |v| v as usize)
+        };
+        Self {
+            max_turns: limits
+                .and_then(|l| l.get("maxTurns"))
+                .map(|v| as_number(Some(v))),
+            max_context_recoveries: u_or(
+                "maxContextRecoveriesPerTurn",
+                DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN,
+            ),
+            max_token_recoveries: u_or(
+                "maxTokenRecoveriesPerTurn",
+                DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN,
+            ),
+            min_compaction_budget: u_or(
+                "minCompactionBudgetBytes",
+                DEFAULT_MIN_COMPACTION_BUDGET_BYTES,
+            ),
+            stop_max_rejections: u_or("stopMaxRejections", DEFAULT_STOP_MAX_REJECTIONS),
+            require_reply: limits
+                .and_then(|l| l.get("requireReply"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            max_reply_reminders: u_or("maxReplyReminders", DEFAULT_MAX_REPLY_REMINDERS),
+            error_reflection_hint: limits
+                .and_then(|l| l.get("errorReflectionHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            reply_tool_names: reply_tool_list_of(definition),
+        }
+    }
+}
+
+struct TurnLoopState<'a> {
+    run_id: &'a str,
+    agent: &'a str,
+    slot: &'a str,
+    definition: &'a Values,
+    limits: &'a TurnLimits,
+    tools: &'a [ModelTool],
+    untrusted: &'a BTreeSet<String>,
+    untrusted_calls: &'a mut BTreeSet<String>,
+    hook_providers: &'a [Arc<dyn LifecycleHookProvider>],
+    core_memory_msg: Option<&'a ModelMessage>,
+    any_history_untrusted: bool,
+    incoming_disarmed_reply: bool,
+    messages: Vec<ModelMessage>,
+    context_recoveries_used: usize,
+    token_recoveries_used: usize,
+    stop_rejections_used: usize,
+    reply_reminders_used: usize,
+    images_stripped: bool,
+}
+
+fn reply_tool_list_of(definition: &Values) -> Vec<String> {
+    if let Some(arr) = definition
+        .get("limits")
+        .and_then(Value::as_object)
+        .and_then(|l| l.get("replyToolNames"))
+        .and_then(Value::as_array)
+    {
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    DEFAULT_REPLY_TOOL_NAMES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+fn reply_tool_names_of(definition: &Values) -> BTreeSet<String> {
+    reply_tool_list_of(definition).into_iter().collect()
+}
+
+fn untrusted_calls_of(run: &Values) -> BTreeSet<String> {
+    run.get("untrustedCalls")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|i| match i {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn call_names_from_history(history: &[Value]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for entry in history {
+        if entry.get("kind").and_then(Value::as_str) != Some("completion") {
+            continue;
+        }
+        for call in entry
+            .get("toolCalls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(name)) = (
+                call.get("id").and_then(Value::as_str),
+                call.get("name").and_then(Value::as_str),
+            ) {
+                map.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+    map
+}
+
+struct ParsedIncoming {
+    entries: Vec<Value>,
+    disarmed_reply: bool,
+    saw_tool_error: bool,
+}
+
+fn tool_result_looks_like_error(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+        if obj.get("isError").and_then(Value::as_bool).unwrap_or(false)
+            || obj.get("error").is_some_and(|v| !v.is_null())
+            || obj.get("status").and_then(Value::as_u64).unwrap_or(0) >= 400
+        {
+            return true;
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("error") || lower.starts_with("failed")
+}
+
 /// The messages a runner posts with a turn, as transcript entries: its
 /// tool results and user messages, each a tool result of a call marked
 /// untrusted, and anything it sends as a user, marked untrusted: data.
-fn incoming_of(body: &Value, untrusted_calls: &BTreeSet<String>) -> Vec<Value> {
-    let mut incoming = Vec::new();
+fn incoming_of(
+    body: &Value,
+    untrusted_calls: &BTreeSet<String>,
+    call_names_by_id: &BTreeMap<String, String>,
+    registered_tools: &BTreeSet<String>,
+    reply_tools: &BTreeSet<String>,
+) -> ParsedIncoming {
+    let mut entries = Vec::new();
+    let mut disarmed_reply = false;
+    let mut saw_tool_error = false;
     for message in body
         .get("messages")
         .and_then(Value::as_array)
@@ -671,21 +1415,49 @@ fn incoming_of(body: &Value, untrusted_calls: &BTreeSet<String>) -> Vec<Value> {
         if role != "tool" && role != "user" {
             continue;
         }
+        let content_str = message
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let mut entry = json!({
             "kind": "message",
             "role": role,
-            "content": message.get("content").and_then(Value::as_str).unwrap_or_default(),
+            "content": content_str,
         });
+        if let Some(blocks) = message.get("blocks").and_then(Value::as_array) {
+            if !blocks.is_empty() {
+                entry["blocks"] = Value::Array(blocks.clone());
+            }
+        } else if let Some(blocks) = message.get("content").and_then(Value::as_array) {
+            if !blocks.is_empty() {
+                entry["blocks"] = Value::Array(blocks.clone());
+            }
+        }
         let call = message.get("toolCallId").and_then(Value::as_str);
         if let Some(call) = call {
             entry["toolCallId"] = json!(call);
         }
-        if let Some(tool_name) = message
+        let resolved_tool = message
             .get("toolName")
             .or_else(|| message.get("tool"))
             .and_then(Value::as_str)
-        {
+            .map(str::to_owned)
+            .or_else(|| call.and_then(|c| call_names_by_id.get(c).cloned()));
+        if let Some(tool_name) = &resolved_tool {
             entry["tool"] = json!(tool_name);
+        }
+        if role == "tool" {
+            if tool_result_looks_like_error(content_str) {
+                saw_tool_error = true;
+            } else if let Some(tool_name) = &resolved_tool {
+                // Only real registered non-hook reply tools disarm requireReply (#941).
+                if !is_hidden_lifecycle_hook_name(tool_name)
+                    && registered_tools.contains(tool_name)
+                    && reply_tools.contains(tool_name)
+                {
+                    disarmed_reply = true;
+                }
+            }
         }
         let explicit_untrusted = message
             .get("untrusted")
@@ -695,32 +1467,96 @@ fn incoming_of(body: &Value, untrusted_calls: &BTreeSet<String>) -> Vec<Value> {
         {
             entry["untrusted"] = json!(true);
         }
-        incoming.push(entry);
+        entries.push(entry);
     }
-    incoming
+    ParsedIncoming {
+        entries,
+        disarmed_reply,
+        saw_tool_error,
+    }
 }
 
-/// A turn's messages: the definition's instructions, then the run's
-/// transcript, its task, its messages and its earlier completions, each
-/// with the tool calls the tool messages after it answer and the provider's
-/// state of it, as the provider returned it (D158).
-fn messages_of(instructions: Option<String>, history: &[Value]) -> Vec<ModelMessage> {
+/// A turn's messages: standing `definition.instructions` byte-for-byte verbatim (#940),
+/// optional hydrated `<core-memory>` untrusted user message (#942), compaction replay
+/// from the last `kind == "compaction"` entry preserving `untrusted` taint (#940),
+/// and subsequent transcript entries with untrusted delimiter escaping.
+fn messages_of(
+    instructions: Option<String>,
+    core_memory_msg: Option<ModelMessage>,
+    history: &[Value],
+) -> Vec<ModelMessage> {
     let mut messages = Vec::new();
+    // Standing definition.instructions MUST stay byte-for-byte verbatim (#940).
     if let Some(instructions) = instructions {
         messages.push(message_of(ModelRole::System, instructions));
     }
-    for entry in history {
+    if let Some(core_msg) = core_memory_msg {
+        messages.push(core_msg);
+    }
+    let last_compaction = history
+        .iter()
+        .rposition(|e| e.get("kind").and_then(Value::as_str) == Some("compaction"));
+    let active = if let Some(idx) = last_compaction {
+        let comp = &history[idx];
+        let comp_untrusted = history[..=idx]
+            .iter()
+            .any(|e| e.get("untrusted").and_then(Value::as_bool).unwrap_or(false));
+        let summary = comp
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                comp.get("compaction").and_then(|c| {
+                    c.as_str()
+                        .or_else(|| c.get("summary").and_then(Value::as_str))
+                })
+            })
+            .unwrap_or_default();
+        if !summary.is_empty() {
+            let body = if comp_untrusted {
+                semantic_section("compacted-summary", summary, true, None)
+            } else {
+                summary.to_owned()
+            };
+            let mut m = message_of(
+                ModelRole::User,
+                format!("[Compacted earlier conversation summary]\n{body}"),
+            );
+            m.untrusted = comp_untrusted;
+            messages.push(m);
+        }
+        &history[idx + 1..]
+    } else {
+        history
+    };
+
+    for entry in active {
         let untrusted = entry
             .get("untrusted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let content = entry
+        let raw_content = entry
             .get("content")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+            .unwrap_or_default();
+        let blocks: Vec<ModelContentBlock> = entry
+            .get("blocks")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| serde_json::from_value::<ModelContentBlock>(b.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut message = match entry.get("kind").and_then(Value::as_str) {
-            Some("task") => message_of(ModelRole::User, content),
+            Some("task") => {
+                let text = if untrusted {
+                    escape_semantic_text(raw_content)
+                } else {
+                    raw_content.to_owned()
+                };
+                message_of(ModelRole::User, text)
+            }
             Some("message") => {
                 let role = match entry.get("role").and_then(Value::as_str) {
                     Some("user") => ModelRole::User,
@@ -728,7 +1564,15 @@ fn messages_of(instructions: Option<String>, history: &[Value]) -> Vec<ModelMess
                     Some("system") => ModelRole::System,
                     _ => ModelRole::Tool,
                 };
-                let mut m = message_of(role, content);
+                let already_framed = raw_content.starts_with("<post-compact-context")
+                    || raw_content.starts_with("<core-memory");
+                let text = if untrusted && !already_framed {
+                    escape_semantic_text(raw_content)
+                } else {
+                    raw_content.to_owned()
+                };
+                let mut m = message_of(role, text);
+                m.blocks = blocks;
                 m.tool_call_id = entry
                     .get("toolCallId")
                     .and_then(Value::as_str)
@@ -737,7 +1581,7 @@ fn messages_of(instructions: Option<String>, history: &[Value]) -> Vec<ModelMess
                 m
             }
             Some("completion") => {
-                let mut m = message_of(ModelRole::Assistant, content);
+                let mut m = message_of(ModelRole::Assistant, raw_content.to_owned());
                 m.tool_calls = entry
                     .get("toolCalls")
                     .and_then(Value::as_array)
@@ -764,11 +1608,161 @@ fn message_of(role: ModelRole, content: String) -> ModelMessage {
     ModelMessage {
         role,
         content,
+        blocks: Vec::new(),
         tool_call_id: None,
         tool_name: None,
         tool_calls: Vec::new(),
         provider_state: None,
         untrusted: false,
+    }
+}
+
+fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>) {
+    if allowed(definition, "memory_list") {
+        let mut t = tool_of(
+            "memory_list",
+            "Lists available durable memory slugs (metadata only).",
+            json!({ "type": "object", "properties": {} }),
+            false,
+        );
+        t.annotations = Some(obj(json!({ "readOnlyHint": true })));
+        offered.push(Offered {
+            tool: t,
+            kind: Kind::MemoryList,
+        });
+    }
+    if allowed(definition, "memory_get") {
+        let mut t = tool_of(
+            "memory_get",
+            "Reads a durable memory entry by slug, returning body and optimistic _version.",
+            json!({
+                "type": "object",
+                "required": ["slug"],
+                "properties": { "slug": { "type": "string" } }
+            }),
+            false,
+        );
+        t.annotations = Some(obj(json!({ "readOnlyHint": true })));
+        offered.push(Offered {
+            tool: t,
+            kind: Kind::MemoryGet,
+        });
+    }
+    if allowed(definition, "memory_set") {
+        offered.push(Offered {
+            tool: tool_of(
+                "memory_set",
+                "Creates or updates a durable memory entry with optional expectedVersion CAS.",
+                json!({
+                    "type": "object",
+                    "required": ["slug", "body"],
+                    "properties": {
+                        "slug": { "type": "string" },
+                        "body": { "type": "string" },
+                        "tier": { "type": "string" },
+                        "source": { "type": "string" },
+                        "expectedVersion": { "type": "integer" }
+                    }
+                }),
+                false,
+            ),
+            kind: Kind::MemorySet,
+        });
+    }
+    if allowed(definition, "memory_patch") {
+        offered.push(Offered {
+            tool: tool_of(
+                "memory_patch",
+                "Applies a targeted substring replacement to an existing durable memory entry with CAS.",
+                json!({
+                    "type": "object",
+                    "required": ["slug", "find", "replace"],
+                    "properties": {
+                        "slug": { "type": "string" },
+                        "find": { "type": "string" },
+                        "replace": { "type": "string" },
+                        "source": { "type": "string" },
+                        "expectedVersion": { "type": "integer" }
+                    }
+                }),
+                false,
+            ),
+            kind: Kind::MemoryPatch,
+        });
+    }
+    if allowed(definition, "memory_delete") {
+        offered.push(Offered {
+            tool: tool_of(
+                "memory_delete",
+                "Soft-deletes a durable memory entry (defaults to 'ask' autonomy unless overridden by policy).",
+                json!({
+                    "type": "object",
+                    "required": ["slug"],
+                    "properties": {
+                        "slug": { "type": "string" },
+                        "expectedVersion": { "type": "integer" }
+                    }
+                }),
+                false,
+            ),
+            kind: Kind::MemoryDelete,
+        });
+    }
+}
+
+struct RunToolsHookAdapter {
+    agents: Agents,
+    principal: Principal,
+    run: Values,
+    hooks: BTreeMap<String, AgentTool>,
+}
+
+#[async_trait]
+impl LifecycleHookProvider for RunToolsHookAdapter {
+    async fn call_hook(
+        &self,
+        hook_name: &str,
+        payload: &Map<String, Value>,
+    ) -> Result<Option<String>, BoxError> {
+        let Some(tool) = self.hooks.get(hook_name) else {
+            return Ok(None);
+        };
+        let mut client = self.agents.store().client().await?;
+        let tx = client.transaction().await?;
+        let result = {
+            let repositories =
+                self.agents
+                    .as_principal(tx.db(), &self.principal, run_channel(&self.run))?;
+            let ctx = AgentToolContext {
+                repositories: &repositories,
+                principal: &self.principal,
+                run: &self.run,
+                args: payload,
+            };
+            tool.run.run(&ctx).await?
+        };
+        tx.commit().await?;
+        Ok(extract_hook_text(&result))
+    }
+}
+
+fn extract_hook_text(val: &Value) -> Option<String> {
+    match val {
+        Value::Null => None,
+        Value::String(s) => (!s.trim().is_empty()).then(|| s.clone()),
+        Value::Object(map) => {
+            for k in ["text", "message", "objection", "content"] {
+                if let Some(s) = map.get(k).and_then(Value::as_str) {
+                    return (!s.trim().is_empty()).then(|| s.to_owned());
+                }
+            }
+            let raw = serde_json::to_string(val).ok()?;
+            (!raw.trim().is_empty()).then_some(raw)
+        }
+        other => {
+            let raw = other.to_string();
+            (!raw.trim().is_empty()).then_some(raw)
+        }
     }
 }
 
@@ -1250,6 +2244,302 @@ impl RunTools {
         Ok(outcome)
     }
 
+    async fn is_core_memory_fenced(&self, slug: &str) -> Result<bool, AgentsError> {
+        if slug != "core" {
+            return Ok(false);
+        }
+        let run_id = string(&self.run, "id");
+        Ok(self
+            .agents
+            .run_row(&run_id)
+            .await?
+            .and_then(|cur| cur.get("input").cloned())
+            .and_then(|v| v.as_object().cloned())
+            .and_then(|m| {
+                m.get("_memoryWriteFence")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .as_deref()
+            == Some(MEMORY_FENCE_CORE_UNAVAILABLE))
+    }
+
+    async fn exec_memory_set(
+        &self,
+        store: &dyn super::memory::AgentMemoryStore,
+        scope: &super::memory::MemoryScope,
+        limits: super::memory::MemorySizeLimits,
+        run_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Result<Value, super::memory::MemoryError>, AgentsError> {
+        let slug = match validate_memory_slug(
+            args.get("slug").and_then(Value::as_str).unwrap_or_default(),
+        ) {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        if self.is_core_memory_fenced(&slug).await? {
+            return Ok(Err(super::memory::MemoryError::new(
+                409,
+                "core_memory_unavailable",
+                "core memory hydration failed for this run; overwriting core is fenced to prevent data loss",
+            )));
+        }
+        let expected = args.get("expectedVersion").and_then(Value::as_i64);
+        let src = args
+            .get("source")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("run:{run_id}"));
+        let res = store
+            .set(
+                scope,
+                MemorySetInput {
+                    slug,
+                    body: args
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    tier: args.get("tier").and_then(Value::as_str).map(str::to_owned),
+                    source: Some(src),
+                    updated_by_run_id: Some(run_id.to_owned()),
+                    expected_version: expected,
+                },
+                limits,
+            )
+            .await
+            .map(|rec| {
+                json!({
+                    "slug": rec.slug,
+                    "tier": rec.tier,
+                    "_version": rec.version,
+                    "bytes": rec.body.len(),
+                    "updatedAt": rec.updated_at,
+                })
+            });
+        Ok(res)
+    }
+
+    async fn exec_memory_patch(
+        &self,
+        store: &dyn super::memory::AgentMemoryStore,
+        scope: &super::memory::MemoryScope,
+        limits: super::memory::MemorySizeLimits,
+        run_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Result<Value, super::memory::MemoryError>, AgentsError> {
+        let slug = match validate_memory_slug(
+            args.get("slug").and_then(Value::as_str).unwrap_or_default(),
+        ) {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        if self.is_core_memory_fenced(&slug).await? {
+            return Ok(Err(super::memory::MemoryError::new(
+                409,
+                "core_memory_unavailable",
+                "core memory hydration failed for this run; overwriting core is fenced to prevent data loss",
+            )));
+        }
+        let cur = match store.get(scope, &slug).await {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return Ok(Err(super::memory::MemoryError::new(
+                    404,
+                    "memory_not_found",
+                    format!("memory slug {slug:?} not found"),
+                )));
+            }
+            Err(e) => return Ok(Err(e)),
+        };
+        let ev = args
+            .get("expectedVersion")
+            .and_then(Value::as_i64)
+            .unwrap_or(cur.version);
+        if ev != cur.version {
+            return Ok(Err(super::memory::MemoryError::new(
+                409,
+                "version_conflict",
+                format!(
+                    "memory {slug:?} version conflict: expected _version={ev}, actual _version={}",
+                    cur.version
+                ),
+            )));
+        }
+        let find = args.get("find").and_then(Value::as_str).unwrap_or_default();
+        let replace = args
+            .get("replace")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if find.is_empty() || !cur.body.contains(find) {
+            return Ok(Err(super::memory::MemoryError::new(
+                422,
+                "memory_patch_not_found",
+                format!("substring not found in memory {slug:?}"),
+            )));
+        }
+        let src = args
+            .get("source")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("run:{run_id}"));
+        let res = store
+            .set(
+                scope,
+                MemorySetInput {
+                    slug,
+                    body: cur.body.replacen(find, replace, 1),
+                    tier: Some(cur.tier),
+                    source: Some(src),
+                    updated_by_run_id: Some(run_id.to_owned()),
+                    expected_version: Some(ev),
+                },
+                limits,
+            )
+            .await
+            .map(|rec| {
+                json!({
+                    "slug": rec.slug,
+                    "tier": rec.tier,
+                    "_version": rec.version,
+                    "bytes": rec.body.len(),
+                    "updatedAt": rec.updated_at,
+                })
+            });
+        Ok(res)
+    }
+
+    async fn exec_memory_delete(
+        &self,
+        store: &dyn super::memory::AgentMemoryStore,
+        scope: &super::memory::MemoryScope,
+        run_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Result<Value, super::memory::MemoryError>, AgentsError> {
+        let slug = match validate_memory_slug(
+            args.get("slug").and_then(Value::as_str).unwrap_or_default(),
+        ) {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        if self.is_core_memory_fenced(&slug).await? {
+            return Ok(Err(super::memory::MemoryError::new(
+                409,
+                "core_memory_unavailable",
+                "core memory hydration failed for this run; overwriting core is fenced to prevent data loss",
+            )));
+        }
+        let expected = args.get("expectedVersion").and_then(Value::as_i64);
+        let deleted = match store.delete(scope, &slug, expected, Some(run_id)).await {
+            Ok(d) => d,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut res = json!({ "slug": slug, "deleted": deleted });
+        if deleted && slug != "core" {
+            if let Ok(Some(core)) = store.get(scope, "core").await {
+                let warnings = find_broken_core_links(&core.body, &slug);
+                if !warnings.is_empty() {
+                    res["warnings"] = json!(warnings);
+                }
+            }
+        }
+        Ok(Ok(res))
+    }
+
+    async fn call_memory(
+        &self,
+        kind: &Kind,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<CallOutcome, AgentsError> {
+        let Some(store) = self.agents.memory_store() else {
+            return Ok(problem(404, "not_found", &format!("no tool {name}"), None));
+        };
+        let (class, mode) = match kind {
+            Kind::MemoryList | Kind::MemoryGet => (OperationClass::Read, None),
+            Kind::MemoryDelete => (OperationClass::InternalWrite, Some(Autonomy::Ask)),
+            _ => (OperationClass::InternalWrite, None),
+        };
+        let run_id = string(&self.run, "id");
+        let gated = self
+            .agents
+            .gate(
+                &self.principal,
+                name,
+                &Value::Object(args.clone()),
+                Some(class),
+                mode,
+            )
+            .await?;
+        if let GateOutcome::Refused {
+            status,
+            code,
+            detail,
+            approval,
+        } = &gated
+        {
+            self.agents.record(&run_id, name, args, code, &[]).await?;
+            return Ok(problem(*status, code, detail, approval.as_deref()));
+        }
+        let scope = self.agents.memory_scope_of(&self.run);
+        let limits = self.agents.memory_limits_of(&self.definition);
+        let outcome = match kind {
+            Kind::MemoryList => store
+                .list_index(&scope)
+                .await
+                .map(|entries| json!({ "entries": entries })),
+            Kind::MemoryGet => match validate_memory_slug(
+                args.get("slug").and_then(Value::as_str).unwrap_or_default(),
+            ) {
+                Ok(slug) => match store.get(&scope, &slug).await {
+                    Ok(Some(rec)) => Ok(serde_json::to_value(rec).unwrap_or(Value::Null)),
+                    Ok(None) => Err(super::memory::MemoryError::new(
+                        404,
+                        "memory_not_found",
+                        format!("memory slug {slug:?} not found"),
+                    )),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            },
+            Kind::MemorySet => {
+                self.exec_memory_set(store.as_ref(), &scope, limits, &run_id, args)
+                    .await?
+            }
+            Kind::MemoryPatch => {
+                self.exec_memory_patch(store.as_ref(), &scope, limits, &run_id, args)
+                    .await?
+            }
+            Kind::MemoryDelete => {
+                self.exec_memory_delete(store.as_ref(), &scope, &run_id, args)
+                    .await?
+            }
+            _ => unreachable!(),
+        };
+        match outcome {
+            Ok(val) => {
+                self.agents
+                    .record(&run_id, name, args, "done", &[(counter(class), 1)])
+                    .await?;
+                Ok(CallOutcome::Result(val))
+            }
+            Err(err) => {
+                self.agents
+                    .record(&run_id, name, args, &format!("failed {}", err.status), &[])
+                    .await?;
+                Ok(problem(
+                    err.status,
+                    &err.code,
+                    &self.agents.redact_text(&err.message),
+                    None,
+                ))
+            }
+        }
+    }
+
     fn call_search_tools(&self, args: &Map<String, Value>) -> CallOutcome {
         let query = args
             .get("query")
@@ -1297,6 +2587,10 @@ impl ToolSet for RunTools {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
+        // `_`-prefixed hidden lifecycle hooks are never directly callable by the model (#941).
+        if is_hidden_lifecycle_hook_name(name) {
+            return Ok(problem(404, "not_found", &format!("no tool {name}"), None));
+        }
         if self.agents.plane() == AgentPlane::Product && is_platform_tool_name(name) {
             return Ok(problem(
                 403,
@@ -1321,11 +2615,24 @@ impl ToolSet for RunTools {
             Kind::MessageParty => self.call_message_party(arguments).await,
             Kind::AskPrincipal => self.call_ask_principal(arguments).await,
             Kind::RequestAction => self.call_request_action(arguments).await,
+            k @ (Kind::MemoryList
+            | Kind::MemoryGet
+            | Kind::MemorySet
+            | Kind::MemoryPatch
+            | Kind::MemoryDelete) => self.call_memory(k, name, arguments).await,
             Kind::Bridged { set, class, mode } => {
                 self.call_bridged(name, set, *class, *mode, arguments).await
             }
             Kind::SearchTools => Ok(self.call_search_tools(arguments)),
         };
-        answer.map_err(|err| ToolError::Failed(Box::new(err)))
+        let outcome = answer.map_err(|err| ToolError::Failed(Box::new(err)))?;
+        if matches!(outcome, CallOutcome::Result(_)) && self.reply_tools.contains(name) {
+            let run_id = string(&self.run, "id");
+            let _ = self
+                .agents
+                .set_run_input_fields(&run_id, &[("_replyAttempted", json!(true))])
+                .await;
+        }
+        Ok(outcome)
     }
 }

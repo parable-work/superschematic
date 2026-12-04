@@ -432,11 +432,14 @@ impl Server<'_> {
     }
 
     async fn list(&self) -> Result<Value, RpcError> {
-        let tools = self
+        let tools: Vec<Tool> = self
             .tools
             .list()
             .await
-            .map_err(|error| RpcError::failure("tools/list", &error))?;
+            .map_err(|error| RpcError::failure("tools/list", &error))?
+            .into_iter()
+            .filter(|t| !super::is_hidden_lifecycle_hook_name(&t.name))
+            .collect();
         let tools =
             serde_json::to_value(tools).map_err(|error| RpcError::failure("tools/list", &error))?;
         Ok(json!({"tools": tools}))
@@ -452,6 +455,12 @@ impl Server<'_> {
                 "Invalid params for tools/call: name must be a string",
             ));
         };
+        if super::is_hidden_lifecycle_hook_name(name) {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("Unknown tool: {name:?}"),
+            ));
+        }
         let none = Map::new();
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => &none,

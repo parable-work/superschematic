@@ -195,6 +195,12 @@ export class McpUnknownToolError extends Error {
   }
 }
 
+/** Reports whether a tool name is a hidden internal lifecycle hook (bare name prefixed with `_`, e.g. `_Stop`, `_PostCompact`) (#941). */
+export function isHiddenLifecycleHookName(name: string): boolean {
+  const bare = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
+  return bare.startsWith('_');
+}
+
 /** The tools one request is served: those its caller is offered, and how a call runs. */
 export interface McpToolSet {
   /** Optional server-level domain instructions (e.g., `outputs.api.mcpInstructions`). */
@@ -203,6 +209,16 @@ export interface McpToolSet {
   readonly openAPI?: string | Readonly<Record<string, unknown>>;
   list(): readonly McpTool[] | Promise<readonly McpTool[]>;
   call(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallOutcome>;
+  /**
+   * Optional hidden lifecycle hooks (`_Stop`, `_PostCompact`, etc.) registered on this tool set (#941).
+   * Never returned to the model in `tools/list` and never callable via model-facing `tools/call`.
+   */
+  hooks?(): readonly McpTool[] | Promise<readonly McpTool[]>;
+  /**
+   * Invokes a registered hidden lifecycle hook by name (`_Stop`, `_PostCompact`) exclusively from
+   * the internal agent dispatcher (#941). Returns undefined if this tool set has no such hook.
+   */
+  callHook?(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallOutcome | undefined>;
   /**
    * The tool name names when a call of it runs only once the person
    * confirms it, its invocation policy being ask (D93); undefined for a
@@ -431,7 +447,8 @@ class Server {
 
   async list(): Promise<Record<string, unknown>> {
     try {
-      return { tools: await this.tools.list() };
+      const listed = await this.tools.list();
+      return { tools: listed.filter(tool => !isHiddenLifecycleHookName(tool.name)) };
     } catch (error) {
       throw failure(error);
     }
@@ -444,6 +461,9 @@ class Server {
     const name = isObject(params) ? params.name : undefined;
     if (typeof name !== 'string') {
       throw rpcError(INVALID_PARAMS, 'Invalid params for tools/call: name must be a string');
+    }
+    if (isHiddenLifecycleHookName(name)) {
+      throw rpcError(INVALID_PARAMS, `Unknown tool: ${JSON.stringify(name)}`);
     }
     const message = params as Record<string, unknown>;
     const args = message.arguments;
@@ -1177,7 +1197,7 @@ function buildRouterToolSet<E extends Env>(
   return {
     list: () =>
       [...byName.values()]
-        .filter(({ spec }) => offered(spec))
+        .filter(({ tool, spec }) => !isHiddenLifecycleHookName(tool.name) && offered(spec))
         .map(({ tool, spec }) => {
           const autonomy = tool.autonomy ?? defaultAutonomyForSpec(spec);
           const meta = includeAutonomyMeta
@@ -1194,11 +1214,23 @@ function buildRouterToolSet<E extends Env>(
             ...(tool.title !== undefined ? { title: tool.title } : {}),
             ...(tool.description !== undefined ? { description: tool.description } : {}),
             inputSchema: listedSchema(tool, spec),
+            ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
             ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
             ...(meta !== undefined ? { _meta: meta } : {}),
           };
         }),
+    hooks: () =>
+      [...byName.values()]
+        .filter(({ tool, spec }) => isHiddenLifecycleHookName(tool.name) && offered(spec))
+        .map(({ tool, spec }) => ({
+          name: tool.name,
+          ...(tool.title !== undefined ? { title: tool.title } : {}),
+          ...(tool.description !== undefined ? { description: tool.description } : {}),
+          inputSchema: listedSchema(tool, spec),
+          ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
+        })),
     confirms: name => {
+      if (isHiddenLifecycleHookName(name)) return undefined;
       const entry = byName.get(name);
       return entry?.tool.confirm && offered(entry.spec) ? entry.tool : undefined;
     },
@@ -1206,6 +1238,7 @@ function buildRouterToolSet<E extends Env>(
     // request call makes, and every step of the route before the
     // implementation but its rate limit, peeking @idempotent stores read-only.
     check: async (name, args) => {
+      if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const entry = byName.get(name);
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
@@ -1218,12 +1251,21 @@ function buildRouterToolSet<E extends Env>(
       return { problem: await problemOf(checked, ctx.requestId) };
     },
     call: async (name, args) => {
+      if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const entry = byName.get(name);
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
       if (request instanceof HttpProblem) return { problem: problemBody(request, ctx.requestId) };
       const gated = gate ? await gate(ctx, entry.tool, args) : undefined;
       if (gated) return { problem: gated };
+      return outcomeOf(await dispatch(() => app.fetch(request, env)), ctx.requestId, new URL(request.url).pathname);
+    },
+    callHook: async (name, args) => {
+      if (!isHiddenLifecycleHookName(name)) return undefined;
+      const entry = byName.get(name);
+      if (!entry || !offered(entry.spec)) return undefined;
+      const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
+      if (request instanceof HttpProblem) return { problem: problemBody(request, ctx.requestId) };
       return outcomeOf(await dispatch(() => app.fetch(request, env)), ctx.requestId, new URL(request.url).pathname);
     },
   };
@@ -1347,17 +1389,47 @@ export function createRouterMcpToolSet<E extends Env = any>(
  */
 function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServedTool>, ctx: RequestContext): McpToolSet {
   if (served.size === 0) return tools;
+  const visibleServed = new Map<string, McpServedTool>();
+  const hiddenServed = new Map<string, McpServedTool>();
+  for (const [name, entry] of served) {
+    if (isHiddenLifecycleHookName(name)) hiddenServed.set(name, entry);
+    else visibleServed.set(name, entry);
+  }
   return {
-    list: async () => [...(await tools.list()), ...[...served.values()].map(extra => extra.tool)],
-    confirms: name => (served.has(name) ? undefined : tools.confirms?.(name)),
-    check: (name, args) => (served.has(name) ? undefined : tools.check?.(name, args)),
+    ...(tools.instructions !== undefined ? { instructions: tools.instructions } : {}),
+    ...(tools.openAPI !== undefined ? { openAPI: tools.openAPI } : {}),
+    list: async () => [
+      ...(await tools.list()).filter(t => !isHiddenLifecycleHookName(t.name)),
+      ...[...visibleServed.values()].map(extra => extra.tool),
+    ],
+    hooks: async () => [
+      ...((await tools.hooks?.()) ?? []),
+      ...[...hiddenServed.values()].map(extra => extra.tool),
+    ],
+    confirms: name => (visibleServed.has(name) || isHiddenLifecycleHookName(name) ? undefined : tools.confirms?.(name)),
+    check: (name, args) => {
+      if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`Unknown tool: ${JSON.stringify(name)}`);
+      return visibleServed.has(name) ? undefined : tools.check?.(name, args);
+    },
     call: async (name, args) => {
-      const extra = served.get(name);
+      if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`Unknown tool: ${JSON.stringify(name)}`);
+      const extra = visibleServed.get(name);
       if (!extra) return tools.call(name, args);
       const outcome = await extra.call(ctx.principal, args);
       if ('result' in outcome) return { result: outcome.result };
       const { status, title, detail } = outcome.problem;
       return { problem: { type: 'about:blank', title, status, detail, requestId: ctx.requestId } };
+    },
+    callHook: async (name, args) => {
+      if (!isHiddenLifecycleHookName(name)) return undefined;
+      const extra = hiddenServed.get(name);
+      if (extra) {
+        const outcome = await extra.call(ctx.principal, args);
+        if ('result' in outcome) return { result: outcome.result };
+        const { status, title, detail } = outcome.problem;
+        return { problem: { type: 'about:blank', title, status, detail, requestId: ctx.requestId } };
+      }
+      return tools.callHook?.(name, args);
     },
   };
 }

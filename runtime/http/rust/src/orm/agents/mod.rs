@@ -77,11 +77,15 @@
 //! by the Postgres one, and its request queue claims on the file.
 
 pub mod actions;
+pub use crate::agent_activity as activity;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod dispatcher;
+pub mod lifecycle;
+pub mod memory;
 pub mod plane;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod queue;
+pub mod recovery;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod routes;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
@@ -94,12 +98,44 @@ pub use actions::{
     MemoryEphemeralSecretStore, RunEphemeralCredentialProvider, SealSecretInput,
     EPHEMERAL_CREDENTIAL_PREFIX,
 };
+pub use activity::{
+    project_run_activity, ActivityApprovalRow, ActivityItem, ActivityLiveState, ActivityObject,
+    ActivityOperationMeta, ActivityQueryOptions, ActivityRunRecord, ActivitySchemaDisplay,
+    ActivityTranscriptEntry, ActivityVfsApiCallRecord, ActivityVfsMetrics, ProjectRunActivityInput,
+    ProjectRunActivityResult, ACTIVITY_CLASS_API_OP, ACTIVITY_CLASS_APPROVAL, ACTIVITY_CLASS_BASH,
+    ACTIVITY_CLASS_ERROR, ACTIVITY_CLASS_FILE_EDIT, ACTIVITY_CLASS_GENERIC,
+    ACTIVITY_CLASS_LIFECYCLE, ACTIVITY_CLASS_MESSAGE, ACTIVITY_CLASS_PLAN,
+    ACTIVITY_CLASS_SUPPRESSED, ACTIVITY_CLASS_THOUGHT, ACTIVITY_STATUS_DENIED,
+    ACTIVITY_STATUS_FAILED, ACTIVITY_STATUS_PENDING, ACTIVITY_STATUS_RUNNING,
+    ACTIVITY_STATUS_SUCCEEDED, ACTIVITY_STATUS_WAITING, DEFAULT_MAX_ACTIVITY_DETAIL_BYTES,
+    SALIENCE_LOUD, SALIENCE_NORMAL, SALIENCE_QUIET, SALIENCE_SUPPRESSED,
+};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use dispatcher::{
-    AgentRunRequest, AgentSandboxTool, AgentTool, AgentToolContext, AgentToolRun, Agents,
-    AgentsError, AskDeadline, AskThread, Clock, FollowUp, GateOutcome, McpBridge, OnReturn,
-    PendingToolCall, PrincipalRef, RunAuthenticator, RunCheckpoint, SandboxExtra, SandboxSpecOf,
-    SteeringMessage, TranscriptEntry, TranscriptStore,
+    ActivityTargetResolver, ActivityVfsMetricsLookup, AgentRunRequest, AgentSandboxTool, AgentTool,
+    AgentToolContext, AgentToolRun, Agents, AgentsError, AskDeadline, AskThread, Clock, FollowUp,
+    GateOutcome, McpBridge, OnReturn, PendingToolCall, PrincipalRef, RunAuthenticator,
+    RunCheckpoint, SandboxExtra, SandboxSpecOf, SteeringMessage, TranscriptEntry, TranscriptStore,
+};
+#[cfg(any(feature = "server", feature = "postgres", feature = "sqlite"))]
+pub use lifecycle::call_lifecycle_hooks;
+pub use lifecycle::{
+    build_reply_guard_reminder, combine_stop_feedback, compute_usage_integrity,
+    exact_count_or_none, fold_pricing_identity, fold_tri_state_count,
+    is_hidden_lifecycle_hook_name, is_silent_turn, read_stored_tri_state_usage,
+    LifecycleHookProvider, OnSilentTurn, PricingIdentityState, RunTriStateUsage, SilentTurnWarning,
+    TriStateCount, DEFAULT_HOOK_TIMEOUT_MS, DEFAULT_MAX_HOOK_RESULT_BYTES,
+    DEFAULT_MAX_REPLY_REMINDERS, DEFAULT_REPLY_TOOL_NAMES, DEFAULT_STOP_MAX_REJECTIONS,
+    HOOK_POST_COMPACT, HOOK_STOP, SILENT_TURN_MAX_OUTPUT_TOKENS,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use memory::StoreAgentMemoryStore;
+pub use memory::{
+    extract_memory_links, find_broken_core_links, format_core_memory_message, hydrate_core_memory,
+    validate_memory_body_size, validate_memory_slug, AgentMemoryStore, CoreMemoryHydrationResult,
+    InMemoryAgentMemoryStore, MemoryEntryRecord, MemoryError, MemoryFaultHook, MemoryIndexEntry,
+    MemoryScope, MemorySetInput, MemorySizeLimits, DEFAULT_COLD_MAX_BYTES, DEFAULT_CORE_MAX_BYTES,
+    MEMORY_FENCE_CORE_UNAVAILABLE, MEMORY_FENCE_NONE,
 };
 pub use plane::{
     has_explicit_platform_permission, is_blocked_builder_secret_name, is_platform_permission,
@@ -108,6 +144,12 @@ pub use plane::{
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use queue::AgentsQueue;
+pub use recovery::{
+    build_bounded_compaction_prompt, escape_semantic_text, measure_history_pressure_bytes,
+    recover_from_context_overflow, semantic_section, ContextOverflowRecoveryResult,
+    DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN, DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN,
+    DEFAULT_MIN_COMPACTION_BUDGET_BYTES, ERROR_REFLECTION_HINT, MAX_TOKENS_RECOVERY_MESSAGE,
+};
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 pub use routes::{ActionRoutesOptions, AgentRoutes};
 

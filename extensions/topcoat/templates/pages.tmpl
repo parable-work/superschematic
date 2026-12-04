@@ -69,6 +69,9 @@ use crate::choices::Choices;
 {{- if .PagesUseConversations }}
 use crate::conversations;
 {{- end }}
+{{- if .PagesUseActivity }}
+use crate::activity;
+{{- end }}
 use crate::forms::{ {{- .Pages.Imports "forms" -}} };
 {{- if .Pages.Resources }}
 use crate::operations;
@@ -1682,7 +1685,10 @@ async fn {{ $r.Ident }}_item(
 {{- if $r.TriageCardFn }}
                 conversations::{{ $r.TriageCardFn }}(record: record.clone())
 {{- end }}
-                {{ $r.DetailView }}(record: record, choices: {{ if $r.DetailLabels }}labels{{ else }}choices.clone(){{ end }})
+                {{ $r.DetailView }}(record: {{ if $r.ActivityFeedFn }}record.clone(){{ else }}record{{ end }}, choices: {{ if $r.DetailLabels }}labels{{ else }}choices.clone(){{ end }})
+{{- if $r.ActivityFeedFn }}
+                activity::{{ $r.ActivityFeedFn }}(record: record)
+{{- end }}
 {{- if or $r.Update $r.Delete }}
                 if {{ if and $r.Update $r.Delete }}edits || deletes{{ else if $r.Update }}edits{{ else }}deletes{{ end }} {
                     <p class="ss-actions">

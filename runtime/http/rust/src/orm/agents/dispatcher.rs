@@ -26,16 +26,24 @@ use super::super::store::{
     Db, PartQueue, PgClient, PoolClient, PoolTransaction, Store, StoreGrants, StoreRepositories,
     TxRepositories,
 };
-#[cfg(feature = "server")]
-use super::super::AccessCaller;
 use super::super::{
-    rfc3339_millis, Caller, Definition, Error, FindOptions, OrderBy, Values, WriteOptions,
-    ACCESS_ROLES,
+    rfc3339_millis, AccessCaller, Caller, Definition, Error, FindOptions, OrderBy, Values,
+    WriteOptions, ACCESS_ROLES,
 };
 use super::actions::{
     build_action_record, ActionError, ActionRecord, ActionSpec, ActionStore, ActionTarget,
     EphemeralSecretStore, MemoryActionStore, MemoryEphemeralSecretStore,
     RunEphemeralCredentialProvider,
+};
+use super::activity::{
+    project_run_activity, ActivityApprovalRow, ActivityQueryOptions, ActivityRunRecord,
+    ActivitySchemaDisplay, ActivityTranscriptEntry, ActivityVfsMetrics, ProjectRunActivityInput,
+    ProjectRunActivityResult,
+};
+use super::lifecycle::{LifecycleHookProvider, OnSilentTurn};
+use super::memory::{
+    AgentMemoryStore, MemoryError, MemoryScope, MemorySizeLimits, StoreAgentMemoryStore,
+    DEFAULT_COLD_MAX_BYTES, DEFAULT_CORE_MAX_BYTES,
 };
 use super::plane::{
     is_platform_tool_name, platform_permissions, require_plane2_caller, strip_builder_prod_secrets,
@@ -50,7 +58,6 @@ use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREF
 use crate::auth::{covers, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{canonical_json, ToolSet};
-#[cfg(feature = "server")]
 use crate::orm::routes::acting;
 use crate::providers::{
     default_internet_for_profile, profile_allows_bash, sandbox_size_preset, ModelUsage, Providers,
@@ -263,6 +270,12 @@ fn wire_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<S
 
 impl From<ActionError> for AgentsError {
     fn from(err: ActionError) -> Self {
+        Self::new(err.status, err.code, err.message)
+    }
+}
+
+impl From<MemoryError> for AgentsError {
+    fn from(err: MemoryError) -> Self {
         Self::new(err.status, err.code, err.message)
     }
 }
@@ -514,6 +527,13 @@ pub struct SandboxExtra {
 /// definition.
 pub type SandboxSpecOf = Arc<dyn Fn(&Values, &Values) -> SandboxExtra + Send + Sync>;
 
+/// Lookup returning optional `./vfs` metrics for a run ID (#943).
+pub type ActivityVfsMetricsLookup = Arc<dyn Fn(&str) -> Option<ActivityVfsMetrics> + Send + Sync>;
+
+/// Viewer-scoped target label resolver for the semantic activity feed (#943).
+pub type ActivityTargetResolver =
+    Arc<dyn Fn(&Principal, &str, &str) -> Option<String> + Send + Sync>;
+
 /// The clock.
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
@@ -613,6 +633,14 @@ pub(super) struct Inner {
     pub plane: AgentPlane,
     pub blocked_platform_secret_keys: Vec<String>,
     pub mcp: OnceLock<Arc<dyn McpBridge>>,
+    pub lifecycle_hooks: Vec<Arc<dyn LifecycleHookProvider>>,
+    pub memory_store: Option<Arc<dyn AgentMemoryStore>>,
+    pub memory_onboarding_nudge: bool,
+    pub memory_limits: MemorySizeLimits,
+    pub on_silent_turn: Option<OnSilentTurn>,
+    pub activity_schema_display: Option<ActivitySchemaDisplay>,
+    pub activity_vfs_metrics_of: Option<ActivityVfsMetricsLookup>,
+    pub activity_resolve_target: Option<ActivityTargetResolver>,
 }
 
 /// The agent orchestration (D158). Build one with [`Agents::new`] and its
@@ -782,6 +810,17 @@ impl Agents {
             .iter()
             .find(|table| table.conversations.as_deref() == Some("messages"))
             .map(|table| table.name.clone());
+        let auto_memory_store: Option<Arc<dyn AgentMemoryStore>> = definition
+            .tables
+            .iter()
+            .find(|table| table.agents.as_deref() == Some("memory"))
+            .map(|table| {
+                Arc::new(StoreAgentMemoryStore::new(
+                    tables.clone(),
+                    table.name.clone(),
+                    None,
+                )) as Arc<dyn AgentMemoryStore>
+            });
         let endpoint = endpoint.trim_end_matches('/').to_owned();
         let base = endpoint
             .split_once("://")
@@ -845,6 +884,17 @@ impl Agents {
                 plane: AgentPlane::Product,
                 blocked_platform_secret_keys: Vec::new(),
                 mcp: OnceLock::new(),
+                lifecycle_hooks: Vec::new(),
+                memory_store: auto_memory_store,
+                memory_onboarding_nudge: true,
+                memory_limits: MemorySizeLimits {
+                    core_max_bytes: DEFAULT_CORE_MAX_BYTES,
+                    cold_max_bytes: DEFAULT_COLD_MAX_BYTES,
+                },
+                on_silent_turn: None,
+                activity_schema_display: None,
+                activity_vfs_metrics_of: None,
+                activity_resolve_target: None,
             }),
         })
     }
@@ -1090,6 +1140,59 @@ impl Agents {
         self.edit(|inner| inner.now = Some(now))
     }
 
+    /// Registers a hidden lifecycle hook provider (`_Stop`, `_PostCompact`, #941).
+    #[must_use]
+    pub fn with_lifecycle_hook(self, provider: Arc<dyn LifecycleHookProvider>) -> Self {
+        self.edit(|inner| inner.lifecycle_hooks.push(provider))
+    }
+
+    /// Sets the two-tier durable agent memory store (`@agents("memory")`, #942).
+    #[must_use]
+    pub fn with_memory_store(self, store: Arc<dyn AgentMemoryStore>) -> Self {
+        self.edit(|inner| inner.memory_store = Some(store))
+    }
+
+    /// Configures whether an absent `core` memory emits an onboarding nudge (#942).
+    #[must_use]
+    pub fn with_memory_onboarding_nudge(self, enabled: bool) -> Self {
+        self.edit(|inner| inner.memory_onboarding_nudge = enabled)
+    }
+
+    /// Configures hard byte caps for `core` and `cold` memory entries (#942).
+    #[must_use]
+    pub fn with_memory_limits(self, limits: MemorySizeLimits) -> Self {
+        self.edit(|inner| inner.memory_limits = limits)
+    }
+
+    /// Configures a callback invoked when a silent-death turn is detected (#941).
+    #[must_use]
+    pub fn with_on_silent_turn(self, cb: OnSilentTurn) -> Self {
+        self.edit(|inner| inner.on_silent_turn = Some(cb))
+    }
+
+    /// Configures schema display hints for the semantic activity feed (#943).
+    #[must_use]
+    pub fn with_activity_schema_display(self, display: ActivitySchemaDisplay) -> Self {
+        self.edit(|inner| inner.activity_schema_display = Some(display))
+    }
+
+    /// Configures optional `./vfs` metrics lookup per run ID for the semantic activity feed (#943).
+    #[must_use]
+    pub fn with_activity_vfs_metrics(self, lookup: ActivityVfsMetricsLookup) -> Self {
+        self.edit(|inner| inner.activity_vfs_metrics_of = Some(lookup))
+    }
+
+    /// Configures an optional viewer-scoped target label resolver for the semantic activity feed (#943).
+    #[must_use]
+    pub fn with_activity_target_resolver(self, resolver: ActivityTargetResolver) -> Self {
+        self.edit(|inner| inner.activity_resolve_target = Some(resolver))
+    }
+
+    /// Returns the configured durable agent memory store, if any (#942).
+    pub fn memory_store(&self) -> Option<Arc<dyn AgentMemoryStore>> {
+        self.inner.memory_store.clone()
+    }
+
     /// Gives the orchestration the notifier an approval's request, a budget
     /// warning and a tell are raised through, once: the notifier is built
     /// with the orchestration's reply actions, so it comes after it. A
@@ -1191,7 +1294,6 @@ impl Agents {
     /// The repositories of `tx` acting as `principal`: its reads and writes
     /// keep to its reach, and its behaviors' commands run with its
     /// permissions and, when set, the inbound channel (`via`) it came over.
-    #[cfg(feature = "server")]
     pub(super) fn as_principal<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
@@ -4375,6 +4477,227 @@ impl Agents {
         };
         self.control_of(Some(&string(&written, "id"))).await?;
         Ok(written)
+    }
+
+    /// Projects a run's semantic activity feed (`Verb -> Object -> Outcome`) while
+    /// enforcing viewer-scoped `@audience` reference resolution (never `as_system()`) (#943).
+    pub async fn activity(
+        &self,
+        principal: &Principal,
+        run_id: &str,
+        opts: ActivityQueryOptions,
+    ) -> Result<ProjectRunActivityResult> {
+        if principal.kind == PrincipalKind::Agent {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                "an agent run may not read run activity feeds",
+            ));
+        }
+        let Some(run) = self.run_row(run_id).await? else {
+            return Err(AgentsError::new(
+                404,
+                "not_found",
+                format!("run {run_id} not found"),
+            ));
+        };
+        let has_admin = [
+            permissions::APPROVE,
+            permissions::DEFINE,
+            permissions::PAUSE,
+            permissions::AUTONOMY,
+            permissions::BUDGETS,
+        ]
+        .iter()
+        .any(|need| principal.permissions.iter().any(|p| covers(p, need)));
+        let is_requester = opt(&run, "requestedBy")
+            .as_deref()
+            .is_some_and(|req| req == principal.subject);
+
+        let mut resolved_labels = self
+            .inner
+            .activity_schema_display
+            .as_ref()
+            .map(|d| d.resolved_labels.clone())
+            .unwrap_or_default();
+        let mut can_view_target = false;
+        let targets = targets_of(&run);
+        if !targets.is_empty() {
+            for target in &targets {
+                if target.table.is_empty() || target.key.is_empty() {
+                    continue;
+                }
+                let ref_key = format!("{}:{}", target.table, target.key);
+                if let Some(resolver) = &self.inner.activity_resolve_target {
+                    match resolver(principal, &target.table, &target.key) {
+                        Some(label) => {
+                            can_view_target = true;
+                            resolved_labels.insert(ref_key, Some(label));
+                        }
+                        None => {
+                            resolved_labels.insert(ref_key, None);
+                        }
+                    }
+                    continue;
+                }
+                if self.inner.definition.table(&target.table).is_err() {
+                    resolved_labels.insert(ref_key, None);
+                    continue;
+                }
+                // Resolve strictly as the viewing principal (never as_system) so restricted titles never leak!
+                let resolved = async {
+                    let mut client = self.store().client().await?;
+                    let tx = client.transaction().await?;
+                    let repos = self.as_principal(tx.db(), principal, None)?;
+                    let tbl = repos.table(&target.table)?;
+                    let row = tbl
+                        .find_one(
+                            Some(&obj(json!({ "id": { "eq": target.key } }))),
+                            &FindOptions::default(),
+                        )
+                        .await?;
+                    Ok::<Option<Values>, AgentsError>(row)
+                }
+                .await;
+                match resolved {
+                    Ok(Some(row)) => {
+                        can_view_target = true;
+                        let lbl = opt(&row, "title")
+                            .or_else(|| opt(&row, "name"))
+                            .unwrap_or_else(|| format!("{} #{}", target.table, target.key));
+                        resolved_labels.insert(ref_key, Some(lbl));
+                    }
+                    _ => {
+                        resolved_labels.insert(ref_key, None);
+                    }
+                }
+            }
+        }
+
+        if !has_admin && !is_requester && !can_view_target {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                "not authorized to inspect this run activity",
+            ));
+        }
+
+        let transcript: Vec<ActivityTranscriptEntry> = self
+            .transcript(run_id)
+            .await?
+            .iter()
+            .map(ActivityTranscriptEntry::from)
+            .collect();
+        let approval_rows = self
+            .find_many(
+                &self.inner.parts.approvals,
+                json!({ "run": { "eq": run_id } }),
+                &many(200),
+            )
+            .await?;
+        let approvals: Vec<ActivityApprovalRow> = approval_rows
+            .iter()
+            .map(|r| ActivityApprovalRow {
+                id: string(r, "id"),
+                operation: string(r, "operation"),
+                operation_class: opt(r, "operationClass"),
+                params: r.get("params").filter(|v| !v.is_null()).cloned(),
+                summary: opt(r, "summary"),
+                state: string(r, "state"),
+                requested_at: opt(r, "requestedAt"),
+                decided_by: opt(r, "decidedBy"),
+                decided_via: opt(r, "decidedVia"),
+                decided_at: opt(r, "decidedAt"),
+            })
+            .collect();
+
+        let mut display = self
+            .inner
+            .activity_schema_display
+            .clone()
+            .unwrap_or_default();
+        display.resolved_labels = resolved_labels;
+        let vfs_metrics = self
+            .inner
+            .activity_vfs_metrics_of
+            .as_ref()
+            .and_then(|f| f(run_id));
+        let in_map = run.get("input").and_then(Value::as_object).cloned();
+        let waiting_for = in_map
+            .as_ref()
+            .and_then(|m| m.get("_checkpoint"))
+            .and_then(Value::as_object)
+            .and_then(|cp| cp.get("waitingFor"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+
+        Ok(project_run_activity(ProjectRunActivityInput {
+            run: ActivityRunRecord {
+                id: string(&run, "id"),
+                status: string(&run, "status"),
+                outcome: opt(&run, "outcome"),
+                detail: opt(&run, "detail"),
+                agent_name: opt(&run, "agentName"),
+                waiting_for,
+                input: in_map,
+                created_at: opt(&run, "createdAt"),
+                started_at: opt(&run, "startedAt"),
+                ended_at: opt(&run, "endedAt"),
+                lease_heartbeat_at: opt(&run, "leaseHeartbeatAt"),
+                lease_expires_at: opt(&run, "leaseExpiresAt"),
+            },
+            transcript,
+            approvals,
+            vfs_metrics,
+            schema_display: Some(display),
+            visible_records: None,
+            include_suppressed: opts.include_suppressed,
+            raw: opts.raw,
+            limit: opts.limit,
+            before: opts.before,
+            max_detail_bytes: None,
+            redact_secrets: self.inner.redact.clone(),
+            now: Some(self.now()),
+        }))
+    }
+
+    /// Computes the `(agentId, scopeKey)` memory isolation key for a run (#942).
+    #[cfg(feature = "server")]
+    pub(super) fn memory_scope_of(&self, run: &Values) -> MemoryScope {
+        let in_map = run.get("input").and_then(Value::as_object);
+        let scope_key = in_map
+            .and_then(|m| m.get("scopeKey"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "global".to_owned());
+        MemoryScope {
+            agent_id: string(run, "agent"),
+            scope_key,
+        }
+    }
+
+    /// Resolves effective memory tier byte caps from dispatcher defaults + definition `limits` (#942).
+    #[cfg(feature = "server")]
+    pub(super) fn memory_limits_of(&self, definition: &Values) -> MemorySizeLimits {
+        let mut out = self.inner.memory_limits;
+        if let Some(limits) = definition.get("limits").and_then(Value::as_object) {
+            if let Some(n) = limits
+                .get("coreMaxBytes")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                out.core_max_bytes = n as usize;
+            }
+            if let Some(n) = limits
+                .get("coldMaxBytes")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                out.cold_max_bytes = n as usize;
+            }
+        }
+        out
     }
 
     /// A run's redacted transcript: the bucket's once the run ended, else

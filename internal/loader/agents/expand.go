@@ -25,6 +25,12 @@ const (
 	sha256Scalar   = "Crypto.SHA256"
 )
 
+// Default byte caps for @agents("memory") tiers (#942).
+const (
+	DefaultMemoryCoreMaxBytes = 65535
+	DefaultMemoryColdMaxBytes = 262144
+)
+
 // Expand adds the fields of every @agents class's part that the class does
 // not declare. It returns the scalar names the added fields use, so the
 // caller can hydrate any the schema did not already reference.
@@ -126,6 +132,8 @@ func PartFields(part string) ([]*ir.FieldDef, []ir.IndexDef) {
 		return controlFields()
 	case ir.AgentActions:
 		return actionFields()
+	case ir.AgentMemory:
+		return memoryFields()
 	}
 	return nil, nil
 }
@@ -198,6 +206,10 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("untrusted", int64Scalar, "How many tool results it read that carried outside content, marked untrusted."), &zero),
 		fielddef.WithDefault(fielddef.Required("inputTokens", int64Scalar, "The model's input tokens."), &zero),
 		fielddef.WithDefault(fielddef.Required("outputTokens", int64Scalar, "The model's output tokens."), &zero),
+		fielddef.Optional("cacheReadTokens", int64Scalar, "Exact sum of prompt-cache read tokens across usage-bearing rounds; null when unseen or poisoned (#941)."),
+		fielddef.Optional("cacheWriteTokens", int64Scalar, "Exact sum of prompt-cache write tokens across usage-bearing rounds; null when unseen or poisoned (#941)."),
+		fielddef.Optional("usageIntegrity", "string", "Tri-state usage integrity across rounds: exact, partial, or poisoned (#941)."),
+		fielddef.Optional("pricingIdentity", jsonScalar, "Tri-state billing/pricing identity state: { state: 'unseen' | 'proven' | 'poisoned', provider?, model?, reason? } (#941)."),
 		fielddef.WithDefault(fielddef.Required("cost", int64Scalar, "What the run cost, in the budget's units."), &zero),
 		fielddef.Optional("credentialUses", jsonScalar, "Each credential the sandbox used: its reference, provider, target and time; never its value."),
 		fielddef.Optional("untrustedCalls", jsonScalar, "The tool calls whose results carried outside content, by id."),
@@ -337,5 +349,48 @@ func actionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	}, []ir.IndexDef{
 		{Keys: []string{"run"}, Name: "run"},
 		{Keys: []string{"state", "expiresAt"}, Name: "state_expires"},
+	}
+}
+
+// memoryFields are two-tier durable agent memory entries (#942): a hot core
+// index and cold named slugs scoped by (agentId, scopeKey, slug), with
+// soft-delete tombstones, provenance, and SQL CHECK size caps.
+func memoryFields() ([]*ir.FieldDef, []ir.IndexDef) {
+	global := "global"
+	cold := "cold"
+	one := 1
+	maxKeyLen := 255
+	maxBodyLen := DefaultMemoryColdMaxBytes
+
+	scopeKey := fielddef.WithDefault(fielddef.Required("scopeKey", "string", "Scope key isolating memory (e.g., global, workspace, organization, or principal scope)."), &global)
+	scopeKey.ValidateMinLength = &one
+	scopeKey.ValidateMaxLength = &maxKeyLen
+
+	slug := fielddef.Required("slug", "string", "Memory slug: 'core' or hierarchical cold slug (e.g. 'billing/refund-rules').")
+	slug.ValidateMinLength = &one
+	slug.ValidateMaxLength = &maxKeyLen
+	slug.ValidatePattern = `^[a-z0-9]+(?:[-_/][a-z0-9]+)*$`
+
+	tier := fielddef.WithDefault(fielddef.Required("tier", "string", "Memory tier: 'core' or 'cold'."), &cold)
+	tier.ValidatePattern = `^(core|cold)$`
+
+	body := fielddef.Required("body", "string", "Memory content (Markdown/text). Declare as Encrypted<string> when outputs.sql.encryption is enabled.")
+	body.ValidateMaxLength = &maxBodyLen
+
+	return []*ir.FieldDef{
+		fielddef.Key(),
+		fielddef.Required("agentId", uuidScalar, "The agent definition's key."),
+		scopeKey,
+		slug,
+		tier,
+		body,
+		fielddef.Optional("source", "string", "Provenance URI, row ref, or run ID."),
+		fielddef.Optional("updatedByRunId", uuidScalar, "The run that last updated this memory entry."),
+		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
+		fielddef.WithDefault(fielddef.Required("updatedAt", dateTimeScalar, ""), fielddef.Now()),
+		fielddef.Optional("deletedAt", dateTimeScalar, "Soft-delete tombstone timestamp."),
+	}, []ir.IndexDef{
+		{Keys: []string{"agentId", "scopeKey", "slug"}, Unique: true, Name: "agent_scope_slug"},
+		{Keys: []string{"agentId", "scopeKey", "tier"}, Name: "agent_scope_tier"},
 	}
 }

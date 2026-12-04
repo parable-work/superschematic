@@ -1,0 +1,4 @@
+# Agent Run semantic Activity Feed console fixture (#943).
+name: fixture-agent-activity-api
+kind: API
+outputs: {}

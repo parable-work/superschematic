@@ -3,6 +3,10 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 )
 
 // The model provider (D159): completes one turn of an agent run (D158)
@@ -20,6 +24,18 @@ const (
 	RoleTool      = "tool"
 )
 
+// ModelContentBlock is one multimodal content block of a ModelMessage.
+type ModelContentBlock struct {
+	Type       string `json:"type"`
+	Text       string `json:"text,omitempty"`
+	MediaType  string `json:"mediaType,omitempty"`
+	DataBase64 string `json:"dataBase64,omitempty"`
+	Title      string `json:"title,omitempty"`
+	FileID     string `json:"fileId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Bytes      int64  `json:"bytes,omitempty"`
+}
+
 // ModelMessage is one message of a turn. An assistant message is an
 // earlier completion of the run, replayed: its content, the tool calls it
 // made, which the tool messages after it answer, and the provider's own
@@ -28,6 +44,8 @@ const (
 type ModelMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Blocks holds optional multimodal content blocks (text, image, document, document_ref).
+	Blocks []ModelContentBlock `json:"blocks,omitempty"`
 	// ToolCallID is, for a tool message, the call it answers.
 	ToolCallID string `json:"toolCallId,omitempty"`
 	// ToolName is, for a tool message, the name of the tool it answers.
@@ -69,15 +87,20 @@ type ModelToolCall struct {
 }
 
 // ModelUsage is what a turn used, for the Budget behavior (D104).
+// CacheReadTokens and CacheWriteTokens are pointers so explicit 0 (Exact(0))
+// stays distinct from nil (omitted by the provider, #941).
 type ModelUsage struct {
 	InputTokens      int    `json:"inputTokens"`
 	OutputTokens     int    `json:"outputTokens"`
-	CacheReadTokens  int    `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens int    `json:"cacheWriteTokens,omitempty"`
+	CacheReadTokens  *int   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *int   `json:"cacheWriteTokens,omitempty"`
 	Model            string `json:"model,omitempty"`
 	// Amount is what the provider charges, when it says.
 	Amount *Amount `json:"amount,omitempty"`
 }
+
+// IntPtr returns a pointer to n for setting optional ModelUsage cache counters.
+func IntPtr(n int) *int { return &n }
 
 // The stops of a completion.
 const (
@@ -85,6 +108,172 @@ const (
 	StopToolUse   = "toolUse"
 	StopMaxTokens = "maxTokens"
 )
+
+// ModelProviderErrorKind classifies model provider failures for in-loop turn recovery (#940).
+type ModelProviderErrorKind string
+
+const (
+	ErrContextOverflow  ModelProviderErrorKind = "contextOverflow"
+	ErrUnsupportedImage ModelProviderErrorKind = "unsupportedImage"
+	ErrRateLimit        ModelProviderErrorKind = "rateLimit"
+	ErrProviderError    ModelProviderErrorKind = "providerError"
+)
+
+// ModelProviderError is a structured error returned by ModelProvider.Complete (#940).
+type ModelProviderError struct {
+	Kind      ModelProviderErrorKind
+	Message   string
+	Status    int
+	Code      string
+	Retryable bool
+	Cause     error
+}
+
+func (e *ModelProviderError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("model provider error: %s", e.Kind)
+}
+
+func (e *ModelProviderError) Unwrap() error { return e.Cause }
+
+var contextOverflowPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)context_length_exceeded`),
+	regexp.MustCompile(`(?i)context[_ -]?window[_ -]?exceeded`),
+	regexp.MustCompile(`(?i)maximum context length`),
+	regexp.MustCompile(`(?i)prompt is too long`),
+	regexp.MustCompile(`(?i)input is too long`),
+	regexp.MustCompile(`(?i)request too large`),
+	regexp.MustCompile(`(?i)exceeds the (?:model(?:'s)? )?(?:maximum )?(?:context|token) (?:length|limit|window)`),
+	regexp.MustCompile(`(?i)too many (?:input )?tokens`),
+	regexp.MustCompile(`(?i)token limit exceeded`),
+}
+
+var unsupportedImagePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)unsupported[_ -]?image`),
+	regexp.MustCompile(`(?i)does not support image`),
+	regexp.MustCompile(`(?i)images? (?:are|is) not supported`),
+	regexp.MustCompile(`(?i)image[_ -]?input[_ -]?not[_ -]?supported`),
+	regexp.MustCompile(`(?i)vision (?:is )?not supported`),
+	regexp.MustCompile(`(?i)multimodal.*not supported`),
+	regexp.MustCompile(`(?i)cannot process image`),
+	regexp.MustCompile(`(?i)model does not accept image`),
+}
+
+// IsContextOverflowError reports whether err represents a provider context-window overflow (#940).
+func IsContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var mpe *ModelProviderError
+	if errors.As(err, &mpe) {
+		return mpe.Kind == ErrContextOverflow
+	}
+	msg := err.Error()
+	for _, re := range contextOverflowPatterns {
+		if re.MatchString(msg) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsUnsupportedImageError reports whether err indicates the active model rejects image input blocks (#940).
+func IsUnsupportedImageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var mpe *ModelProviderError
+	if errors.As(err, &mpe) {
+		return mpe.Kind == ErrUnsupportedImage
+	}
+	msg := err.Error()
+	for _, re := range unsupportedImagePatterns {
+		if re.MatchString(msg) {
+			return true
+		}
+	}
+	return false
+}
+
+// Visual-token pressure byte weights used when estimating history pressure (#940).
+const (
+	VisualImagePressureBytes    = 4800
+	VisualDocumentPressureBytes = 12000
+)
+
+// UnsupportedImagePlaceholder replaces image blocks when the active model rejects images (#940).
+const UnsupportedImagePlaceholder = "The active model does not support image input; the image was removed so this turn can continue."
+
+// EstimateMessageBytes estimates context-pressure bytes for a ModelMessage, weighting
+// image/document blocks by visual-token equivalent rather than raw base64 length (#940).
+func EstimateMessageBytes(msg ModelMessage) int {
+	total := len(msg.Content)
+	for _, b := range msg.Blocks {
+		switch b.Type {
+		case "text":
+			total += len(b.Text)
+		case "image":
+			total += VisualImagePressureBytes
+		case "document":
+			total += VisualDocumentPressureBytes
+		case "document_ref":
+			total += len(b.MediaType) + len(b.Name) + 24
+		}
+	}
+	if len(msg.ToolCalls) > 0 {
+		if data, err := json.Marshal(msg.ToolCalls); err == nil {
+			total += len(data)
+		}
+	}
+	total += len(msg.ToolCallID) + len(msg.ToolName)
+	return total
+}
+
+// StripUnsupportedImages walks messages and replaces image blocks inside user/tool entries
+// with UnsupportedImagePlaceholder while preserving ToolCallID and ToolName pairing (#940).
+func StripUnsupportedImages(messages []ModelMessage) ([]ModelMessage, int) {
+	stripped := 0
+	out := make([]ModelMessage, len(messages))
+	for i, msg := range messages {
+		if (msg.Role != RoleTool && msg.Role != RoleUser) || len(msg.Blocks) == 0 {
+			out[i] = msg
+			continue
+		}
+		changed := false
+		nextBlocks := make([]ModelContentBlock, len(msg.Blocks))
+		for j, b := range msg.Blocks {
+			if b.Type == "image" {
+				stripped++
+				changed = true
+				nextBlocks[j] = ModelContentBlock{Type: "text", Text: UnsupportedImagePlaceholder}
+			} else {
+				nextBlocks[j] = b
+			}
+		}
+		if !changed {
+			out[i] = msg
+			continue
+		}
+		clone := msg
+		clone.Blocks = nextBlocks
+		if clone.Content == "" {
+			var parts []string
+			for _, b := range nextBlocks {
+				if b.Type == "text" && b.Text != "" {
+					parts = append(parts, b.Text)
+				}
+			}
+			clone.Content = strings.Join(parts, "\n")
+		}
+		out[i] = clone
+	}
+	return out, stripped
+}
 
 // ModelCompletion is a completed turn.
 type ModelCompletion struct {

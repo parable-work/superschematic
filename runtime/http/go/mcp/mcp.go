@@ -43,6 +43,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // InitializeVersions are the 2025 revisions initialize negotiates, the
@@ -161,6 +162,16 @@ type ToolSet interface {
 	// or nil when the call would reach the implementation and needs
 	// confirmation. An *UnknownToolError for a tool the set has not got.
 	Check(ctx context.Context, name string, args map[string]any) (*CallOutcome, error)
+}
+
+// IsHiddenLifecycleHookName reports whether name is a hidden internal lifecycle
+// hook (bare name prefixed with "_", e.g. "_Stop", "_PostCompact") (#941).
+func IsHiddenLifecycleHookName(name string) bool {
+	bare := name
+	if i := strings.LastIndexByte(bare, '.'); i >= 0 {
+		bare = bare[i+1:]
+	}
+	return strings.HasPrefix(bare, "_")
 }
 
 // isUnknown reports whether err is a tool the set has not got.

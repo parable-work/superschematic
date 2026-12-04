@@ -66,8 +66,11 @@ pub use files::{
     reads_media_type, ExtractedText, FileInput, FileProcessor, Preview, PreviewOptions,
 };
 pub use model::{
-    ModelCompletion, ModelEmbedRequest, ModelEmbedding, ModelMessage, ModelProvider, ModelRole,
-    ModelStop, ModelTool, ModelToolCall, ModelTurn, ModelUsage,
+    estimate_message_bytes, is_context_overflow_error, is_unsupported_image_error,
+    strip_unsupported_images, ModelCompletion, ModelContentBlock, ModelEmbedRequest,
+    ModelEmbedding, ModelMessage, ModelProvider, ModelProviderError, ModelProviderErrorKind,
+    ModelRole, ModelStop, ModelTool, ModelToolCall, ModelTurn, ModelUsage,
+    UNSUPPORTED_IMAGE_PLACEHOLDER, VISUAL_DOCUMENT_PRESSURE_BYTES, VISUAL_IMAGE_PRESSURE_BYTES,
 };
 pub use registry::{
     providers_from, ConfiguredProvider, ProviderConfigError, ProviderNotConfiguredError, Providers,

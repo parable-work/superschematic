@@ -32,15 +32,18 @@ func pathOf(endpoint string) string {
 }
 
 // modelTools are the tools offered to the model: the run's MCP tools and
-// the sandbox's own, and which of them are untrusted.
-func (a *Agents) modelTools(ctx context.Context, principal RunPrincipal, definition orchestration.Row) ([]providers.ModelTool, map[string]bool, error) {
+// the sandbox's own, and which of them are untrusted (never `_`-prefixed hooks, #941).
+func (a *Agents) modelTools(ctx context.Context, principal RunPrincipal, definition orchestration.Row) ([]providers.ModelTool, map[string]bool, *ToolSet, error) {
 	set, err := a.MCPTools(ctx, principal)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	untrusted := map[string]bool{}
 	var list []providers.ModelTool
 	for _, t := range set.List() {
+		if IsHiddenLifecycleHookName(t.Name) {
+			continue
+		}
 		if u, _ := t.Meta["untrusted"].(bool); u {
 			untrusted[t.Name] = true
 		}
@@ -51,7 +54,7 @@ func (a *Agents) modelTools(ctx context.Context, principal RunPrincipal, definit
 		list = append(list, providers.ModelTool{Name: t.Name, Description: description, InputSchema: t.InputSchema})
 	}
 	for _, tool := range a.opts.SandboxTools {
-		if !allowed(definition, tool.Name) {
+		if IsHiddenLifecycleHookName(tool.Name) || !allowed(definition, tool.Name) {
 			continue
 		}
 		if tool.Untrusted {
@@ -59,7 +62,7 @@ func (a *Agents) modelTools(ctx context.Context, principal RunPrincipal, definit
 		}
 		list = append(list, providers.ModelTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
 	}
-	return list, untrusted, nil
+	return list, untrusted, set, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -110,13 +113,14 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	if status := run.Str("status"); status != "running" && status != "waiting" {
 		return refusalBody(409, "run_ended", "the run has ended")
 	}
+	runID := run.Str("id")
 	agent := run.Str("agent")
 	stand, err := a.standingOf(ctx, agent)
 	if err != nil {
 		return a.failure(err)
 	}
 	if stand.paused {
-		if err := a.Cancel(ctx, run.Str("id"), "paused", "the agent is paused ("+stand.reason+")"); err != nil {
+		if err := a.Cancel(ctx, runID, "paused", "the agent is paused ("+stand.reason+")"); err != nil {
 			return a.failure(err)
 		}
 		return refusalBody(409, "agent_paused", "the agent is paused")
@@ -135,71 +139,243 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	if v, ok := limits["maxTurns"]; ok && v != nil && run.Int("turns") >= orchestration.IntOf(v) {
 		return refusalBody(409, "max_turns", "the run took its turns")
 	}
-	tools, untrusted, err := a.modelTools(ctx, principal, definition)
+	tools, untrusted, toolSet, err := a.modelTools(ctx, principal, definition)
 	if err != nil {
 		return a.failure(err)
 	}
+
+	hookProviders := append([]LifecycleHookProvider(nil), a.opts.LifecycleHooks...)
+	if toolSet != nil && len(toolSet.hooks) > 0 {
+		hookProviders = append(hookProviders, toolSet)
+	}
+	warnHook := func(msg string) {
+		a.log.Warn(msg)
+	}
+
 	recorded := entriesOf(run["transcript"])
+	toolNamesByID := map[string]string{}
+	for _, e := range recorded {
+		if e.Kind != "completion" {
+			continue
+		}
+		for _, tc := range e.ToolCalls {
+			toolNamesByID[tc.ID] = tc.Name
+		}
+	}
 	untrustedCalls := map[string]bool{}
 	for _, id := range run.Strings("untrustedCalls") {
 		untrustedCalls[id] = true
 	}
-	var incoming []TranscriptEntry
-	if body.Compaction != nil {
-		incoming = append(incoming, TranscriptEntry{Kind: "compaction", Compaction: body.Compaction})
+
+	replyToolsSet := replyToolNamesOf(definition)
+	replyToolsList := replyToolListOf(definition)
+	registeredTools := map[string]bool{}
+	for _, t := range tools {
+		if !IsHiddenLifecycleHookName(t.Name) {
+			registeredTools[t.Name] = true
+		}
 	}
+
+	var compactionEntries []TranscriptEntry
+	if body.Compaction != nil {
+		summary := orchestration.TextOf(body.Compaction["summary"])
+		compactionEntries = append(compactionEntries, TranscriptEntry{Kind: "compaction", Content: summary, Compaction: body.Compaction})
+	}
+
 	outside := int64(0)
+	incomingDisarmedReply := false
+	incomingHasToolError := false
+	type incomingPair struct {
+		entry TranscriptEntry
+		live  providers.ModelMessage
+	}
+	var pairs []incomingPair
 	for _, m := range body.Messages {
 		if m.Role != providers.RoleTool && m.Role != providers.RoleUser {
 			continue
 		}
-		entry := TranscriptEntry{Kind: "message", Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, Tool: m.ToolName}
-		// A tool result of a call marked untrusted, and anything a runner
-		// sends as a user, is data.
-		if (m.ToolCallID != "" && untrustedCalls[m.ToolCallID]) || m.Role == providers.RoleUser || m.Untrusted {
-			entry.Untrusted = true
-			if m.Role == providers.RoleTool {
-				outside++
+		resolvedTool := m.ToolName
+		if m.Role == providers.RoleTool && m.ToolCallID != "" {
+			if prevName, ok := toolNamesByID[m.ToolCallID]; ok {
+				resolvedTool = prevName
 			}
 		}
-		incoming = append(incoming, entry)
+		if m.Role == providers.RoleTool && resolvedTool != "" && registeredTools[resolvedTool] && replyToolsSet[resolvedTool] {
+			incomingDisarmedReply = true
+		}
+		isUntrusted := (m.ToolCallID != "" && untrustedCalls[m.ToolCallID]) || m.Role == providers.RoleUser || m.Untrusted || (resolvedTool != "" && untrusted[resolvedTool])
+		if isUntrusted && m.Role == providers.RoleTool {
+			outside++
+		}
+		if m.Role == providers.RoleTool {
+			lower := strings.ToLower(m.Content)
+			if strings.Contains(lower, `"iserror":true`) || strings.Contains(lower, `"error":`) || strings.HasPrefix(lower, "error:") {
+				incomingHasToolError = true
+			}
+		}
+		entry := TranscriptEntry{Kind: "message", Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, Tool: resolvedTool, Untrusted: isUntrusted}
+		liveContent := a.redactText(m.Content)
+		if isUntrusted {
+			liveContent = EscapeSemanticText(liveContent)
+		}
+		liveMsg := providers.ModelMessage{
+			Role:       m.Role,
+			Content:    liveContent,
+			Blocks:     m.Blocks,
+			ToolCallID: m.ToolCallID,
+			ToolName:   resolvedTool,
+			Untrusted:  isUntrusted,
+		}
+		pairs = append(pairs, incomingPair{entry: entry, live: liveMsg})
 	}
-	if len(incoming) > 0 {
-		if err := a.appendEntries(ctx, run.Str("id"), incoming...); err != nil {
+
+	var explicitPostCompact *providers.ModelMessage
+	var postCompactEntries []TranscriptEntry
+	if len(compactionEntries) > 0 && len(hookProviders) > 0 {
+		postText := CallLifecycleHooks(ctx, hookProviders, HookPostCompact, map[string]any{"runId": runID, "agent": definition.Str("name")}, DefaultHookTimeout, DefaultMaxHookResultBytes, warnHook)
+		if postText != "" {
+			framed := SemanticSection("post-compact-context", postText, true, nil)
+			explicitPostCompact = &providers.ModelMessage{Role: providers.RoleUser, Content: framed, Untrusted: true}
+			postCompactEntries = append(postCompactEntries, TranscriptEntry{Kind: "message", Role: providers.RoleUser, Content: framed, Untrusted: true})
+		}
+	}
+
+	var toAppend []TranscriptEntry
+	toAppend = append(toAppend, compactionEntries...)
+	toAppend = append(toAppend, postCompactEntries...)
+	for _, p := range pairs {
+		toAppend = append(toAppend, p.entry)
+	}
+	if len(toAppend) > 0 {
+		if err := a.appendEntries(ctx, runID, toAppend...); err != nil {
 			return a.failure(err)
 		}
 	}
 	if outside > 0 {
-		if err := a.write(a.self(ctx), a.host, a.runs, run.Str("id"), map[string]any{"untrusted": run.Int("untrusted") + outside}); err != nil {
+		if err := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"untrusted": run.Int("untrusted") + outside}); err != nil {
 			return a.failure(err)
 		}
 	}
-	history := append([]TranscriptEntry{}, recorded...)
-	for _, e := range incoming {
-		var redacted TranscriptEntry
-		if json.Unmarshal(a.redactJSON(e), &redacted) == nil {
-			e = redacted
-		}
-		history = append(history, e)
+	if incomingDisarmedReply {
+		_ = a.inTransaction(ctx, func(h orchestration.Host) error {
+			cur, err := a.run(ctx, h, runID)
+			if err != nil || cur == nil {
+				return err
+			}
+			inMap := cur.Object("input")
+			next := map[string]any{}
+			for k, v := range inMap {
+				next[k] = v
+			}
+			next["_replyAttempted"] = true
+			return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"input": next})
+		})
 	}
+
+	// Fail-closed core memory hydration (#942).
+	var coreMemoryMsg *providers.ModelMessage
+	if a.memoryStore != nil {
+		scope := a.memoryScopeOf(run, principal)
+		hydration := HydrateCoreMemory(ctx, a.memoryStore, scope)
+		fence := MemoryFenceNone
+		if hydration.Status == "failed" {
+			fence = MemoryFenceCoreUnavailable
+			a.log.Warn("agent core memory hydration failed; omitting memory section and fencing core writes")
+		}
+		_ = a.inTransaction(ctx, func(h orchestration.Host) error {
+			cur, err := a.run(ctx, h, runID)
+			if err != nil || cur == nil {
+				return err
+			}
+			inMap := cur.Object("input")
+			next := map[string]any{}
+			for k, v := range inMap {
+				next[k] = v
+			}
+			next["_memoryWriteFence"] = fence
+			next["_memoryHydration"] = hydration
+			return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"input": next})
+		})
+		nudge := true
+		if a.opts.Memory != nil && a.opts.Memory.OnboardingNudge != nil {
+			nudge = *a.opts.Memory.OnboardingNudge
+		}
+		coreMemoryMsg = FormatCoreMemoryMessage(hydration, nudge)
+	}
+
+	replayEntries := append([]TranscriptEntry{}, recorded...)
+	for _, ce := range compactionEntries {
+		var redacted TranscriptEntry
+		if json.Unmarshal(a.redactJSON(ce), &redacted) == nil {
+			ce = redacted
+		}
+		replayEntries = append(replayEntries, ce)
+	}
+
 	var messages []providers.ModelMessage
+	// Standing definition.instructions stays byte-for-byte verbatim (#940).
 	if instructions := definition.Str("instructions"); instructions != "" {
 		messages = append(messages, providers.ModelMessage{Role: providers.RoleSystem, Content: instructions})
 	}
-	for _, entry := range history {
+	if coreMemoryMsg != nil {
+		messages = append(messages, *coreMemoryMsg)
+	}
+
+	// Compaction replay: slice after the last compaction entry and preserve untrusted taint (#940).
+	lastCompactionIdx := -1
+	for i := len(replayEntries) - 1; i >= 0; i-- {
+		if replayEntries[i].Kind == "compaction" {
+			lastCompactionIdx = i
+			break
+		}
+	}
+	activeHistory := replayEntries
+	if lastCompactionIdx >= 0 {
+		compactedEntry := replayEntries[lastCompactionIdx]
+		compactedUntrusted := compactedEntry.Untrusted
+		for i := 0; i < lastCompactionIdx; i++ {
+			if replayEntries[i].Untrusted {
+				compactedUntrusted = true
+				break
+			}
+		}
+		summary := compactedEntry.Content
+		if summary == "" && compactedEntry.Compaction != nil {
+			summary = orchestration.TextOf(compactedEntry.Compaction["summary"])
+		}
+		if compactedUntrusted {
+			summary = SemanticSection("compacted-summary", summary, true, nil)
+		}
+		messages = append(messages, providers.ModelMessage{
+			Role:      providers.RoleUser,
+			Content:   "[Compacted earlier conversation summary]\n" + summary,
+			Untrusted: compactedUntrusted,
+		})
+		if explicitPostCompact != nil {
+			messages = append(messages, *explicitPostCompact)
+		}
+		activeHistory = replayEntries[lastCompactionIdx+1:]
+	}
+
+	for _, entry := range activeHistory {
 		switch entry.Kind {
 		case "task":
-			messages = append(messages, providers.ModelMessage{Role: providers.RoleUser, Content: entry.Content, Untrusted: entry.Untrusted})
+			content := entry.Content
+			if entry.Untrusted {
+				content = EscapeSemanticText(content)
+			}
+			messages = append(messages, providers.ModelMessage{Role: providers.RoleUser, Content: content, Untrusted: entry.Untrusted})
 		case "message":
 			role := entry.Role
 			if role == "" {
 				role = providers.RoleTool
 			}
-			messages = append(messages, providers.ModelMessage{Role: role, Content: entry.Content, ToolCallID: entry.ToolCallID, ToolName: entry.Tool, Untrusted: entry.Untrusted})
+			content := entry.Content
+			if entry.Untrusted {
+				content = EscapeSemanticText(content)
+			}
+			messages = append(messages, providers.ModelMessage{Role: role, Content: content, ToolCallID: entry.ToolCallID, ToolName: entry.Tool, Untrusted: entry.Untrusted})
 		case "completion":
-			// An earlier completion, with the tool calls the tool messages
-			// after it answer and the provider's state of it, as the
-			// provider returned it (D158).
 			message := providers.ModelMessage{Role: providers.RoleAssistant, Content: entry.Content, ProviderState: entry.ProviderState}
 			for _, c := range entry.ToolCalls {
 				message.ToolCalls = append(message.ToolCalls, providers.ModelToolCall{ID: c.ID, Name: c.Name, Input: c.Input})
@@ -207,95 +383,318 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 			messages = append(messages, message)
 		}
 	}
+	for _, p := range pairs {
+		messages = append(messages, p.live)
+	}
+	if errHint, _ := limits["errorReflectionHint"].(bool); errHint && incomingHasToolError {
+		messages = append(messages, providers.ModelMessage{Role: providers.RoleUser, Content: ErrorReflectionHint})
+	}
+
 	slot, provider, err := a.modelOf(ctx, definition)
 	if err != nil {
 		return a.failure(err)
 	}
-	completion, err := provider.Complete(ctx, providers.ModelTurn{Model: definition.Str("model"), Messages: messages, Tools: tools})
-	if err != nil {
-		detail := a.redactText(err.Error())
-		// Persist 502 model_failed errors into both the transcript and run.detail so failures are never dropped.
-		_ = a.appendEntries(ctx, run.Str("id"), TranscriptEntry{Kind: "note", Content: "model_failed: " + detail})
-		short := detail
-		if len(short) > 2000 {
-			short = short[:2000]
+
+	limitInt := func(key string, fallback int) int {
+		if v, ok := limits[key]; ok && v != nil {
+			n := int(orchestration.IntOf(v))
+			if n >= 0 {
+				return n
+			}
 		}
-		_ = a.write(a.self(ctx), a.host, a.runs, run.Str("id"), map[string]any{"detail": "model_failed: " + short})
-		return refusalBody(502, "model_failed", detail)
+		return fallback
 	}
-	for _, call := range completion.ToolCalls {
-		if untrusted[call.Name] {
-			untrustedCalls[call.ID] = true
+	maxContextRecoveries := limitInt("maxContextRecoveriesPerTurn", DefaultMaxContextRecoveriesPerTurn)
+	maxTokenRecoveries := limitInt("maxTokenRecoveriesPerTurn", DefaultMaxTokenRecoveriesPerTurn)
+	minCompactionBudget := limitInt("minCompactionBudgetBytes", DefaultMinCompactionBudgetBytes)
+	stopMaxRejections := limitInt("stopMaxRejections", DefaultStopMaxRejections)
+	maxReplyReminders := limitInt("maxReplyReminders", DefaultMaxReplyReminders)
+	requireReply, _ := limits["requireReply"].(bool)
+
+	recordCompletion := func(completion providers.ModelCompletion) (map[string]any, error) {
+		for _, call := range completion.ToolCalls {
+			if untrusted[call.Name] {
+				untrustedCalls[call.ID] = true
+			}
 		}
-	}
-	calls := make([]string, 0, len(untrustedCalls))
-	for id := range untrustedCalls {
-		calls = append(calls, id)
-	}
-	spent := a.opts.CostOf(completion.Usage)
-	if err := a.inTransaction(ctx, func(h orchestration.Host) error {
-		current, err := a.run(ctx, h, run.Str("id"))
-		if err != nil || current == nil {
-			return err
+		calls := make([]string, 0, len(untrustedCalls))
+		for id := range untrustedCalls {
+			calls = append(calls, id)
 		}
-		return a.write(a.self(ctx), h, a.runs, run.Str("id"), map[string]any{
-			"turns":          current.Int("turns") + 1,
-			"inputTokens":    current.Int("inputTokens") + int64(completion.Usage.InputTokens),
-			"outputTokens":   current.Int("outputTokens") + int64(completion.Usage.OutputTokens),
-			"cost":           current.Int("cost") + spent,
-			"untrustedCalls": calls,
-			"modelSlot":      slot,
-		})
-	}); err != nil {
-		return a.failure(err)
+		answeredModel := completion.Model
+		if answeredModel == "" {
+			answeredModel = completion.Usage.Model
+		}
+		if answeredModel == "" {
+			answeredModel = definition.Str("model")
+		}
+		spent := a.opts.CostOf(completion.Usage)
+		isUsageBearing := completion.Usage.InputTokens > 0 || completion.Usage.OutputTokens > 0 || completion.Usage.CacheReadTokens != nil || completion.Usage.CacheWriteTokens != nil
+
+		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
+			current, err := a.run(ctx, h, runID)
+			if err != nil || current == nil {
+				return err
+			}
+			prevTri := ReadStoredTriStateUsage(current)
+			nextRead := FoldTriStateCount(prevTri.CacheReadTokens, completion.Usage.CacheReadTokens, isUsageBearing)
+			nextWrite := FoldTriStateCount(prevTri.CacheWriteTokens, completion.Usage.CacheWriteTokens, isUsageBearing)
+			nextPricing := FoldPricingIdentity(prevTri.PricingIdentity, slot, answeredModel, isUsageBearing)
+			nextIntegrity := ComputeUsageIntegrity(nextRead, nextWrite, nextPricing)
+			prevIn := current.Object("input")
+			nextIn := map[string]any{}
+			for k, v := range prevIn {
+				nextIn[k] = v
+			}
+			nextIn["_usageTriState"] = RunTriStateUsage{
+				CacheReadTokens:  nextRead,
+				CacheWriteTokens: nextWrite,
+				PricingIdentity:  nextPricing,
+				UsageIntegrity:   nextIntegrity,
+			}
+			patch := map[string]any{
+				"turns":          current.Int("turns") + 1,
+				"inputTokens":    current.Int("inputTokens") + int64(completion.Usage.InputTokens),
+				"outputTokens":   current.Int("outputTokens") + int64(completion.Usage.OutputTokens),
+				"cost":           current.Int("cost") + spent,
+				"untrustedCalls": calls,
+				"modelSlot":      slot,
+				"input":          nextIn,
+			}
+			if _, ok := a.runs.Columns["cacheReadTokens"]; ok {
+				patch["cacheReadTokens"] = ExactCountOrNil(nextRead)
+			}
+			if _, ok := a.runs.Columns["cacheWriteTokens"]; ok {
+				patch["cacheWriteTokens"] = ExactCountOrNil(nextWrite)
+			}
+			if _, ok := a.runs.Columns["usageIntegrity"]; ok {
+				patch["usageIntegrity"] = nextIntegrity
+			}
+			if _, ok := a.runs.Columns["pricingIdentity"]; ok {
+				patch["pricingIdentity"] = nextPricing
+			}
+			return a.write(a.self(ctx), h, a.runs, runID, patch)
+		}); err != nil {
+			return nil, err
+		}
+		usageCopy := completion.Usage
+		if usageCopy.Model == "" {
+			usageCopy.Model = answeredModel
+		}
+		entry := TranscriptEntry{
+			Kind:          "completion",
+			Role:          providers.RoleAssistant,
+			Content:       completion.Content,
+			Thinking:      completion.Thinking,
+			Model:         answeredModel,
+			Usage:         &usageCopy,
+			ToolCalls:     []TranscriptCall{},
+			ProviderState: completion.ProviderState,
+		}
+		for _, c := range completion.ToolCalls {
+			entry.ToolCalls = append(entry.ToolCalls, TranscriptCall{ID: c.ID, Name: c.Name, Input: c.Input})
+		}
+		if err := a.appendEntries(ctx, runID, entry); err != nil {
+			return nil, err
+		}
+		if err := a.meterUsage(ctx, agent, spent); err != nil {
+			return nil, err
+		}
+		toolCalls := completion.ToolCalls
+		if toolCalls == nil {
+			toolCalls = []providers.ModelToolCall{}
+		}
+		resp := map[string]any{
+			"content":   a.redactText(completion.Content),
+			"toolCalls": json.RawMessage(a.redactJSON(toolCalls)),
+			"stop":      completion.Stop,
+			"usage":     usageCopy,
+		}
+		if answeredModel != "" {
+			resp["model"] = answeredModel
+		}
+		if completion.Thinking != "" {
+			resp["thinking"] = a.redactText(completion.Thinking)
+		}
+		return resp, nil
 	}
-	answeredModel := completion.Model
-	if answeredModel == "" {
-		answeredModel = completion.Usage.Model
+
+	contextRecoveriesUsed := 0
+	tokenRecoveriesUsed := 0
+	stopRejectionsUsed := 0
+	replyRemindersUsed := 0
+	imagesStripped := false
+
+	for {
+		completion, err := provider.Complete(ctx, providers.ModelTurn{Model: definition.Str("model"), Messages: messages, Tools: tools})
+		if err != nil {
+			// 1. Unsupported-image graceful stripping (#940).
+			if !imagesStripped && providers.IsUnsupportedImageError(err) {
+				if strippedMsgs, count := providers.StripUnsupportedImages(messages); count > 0 {
+					imagesStripped = true
+					messages = strippedMsgs
+					_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "note", Content: fmt.Sprintf("stripped %d unsupported image block(s) and retried turn", count)})
+					continue
+				}
+			}
+			// 2. Reactive context-overflow halving ladder (#940) + _PostCompact hook (#941).
+			if providers.IsContextOverflowError(err) && contextRecoveriesUsed < maxContextRecoveries {
+				rec := RecoverFromContextOverflow(ctx, provider, definition.Str("model"), messages, maxContextRecoveries-contextRecoveriesUsed, minCompactionBudget)
+				if rec.Attempts > 0 {
+					contextRecoveriesUsed += rec.Attempts
+				} else {
+					contextRecoveriesUsed++
+				}
+				if rec.Recovered {
+					compUntrusted := rec.Untrusted
+					for _, e := range recorded {
+						if e.Untrusted {
+							compUntrusted = true
+							break
+						}
+					}
+					for _, p := range pairs {
+						if p.entry.Untrusted {
+							compUntrusted = true
+							break
+						}
+					}
+					newEntries := []TranscriptEntry{{
+						Kind:      "compaction",
+						Content:   rec.Summary,
+						Untrusted: compUntrusted,
+						Compaction: map[string]any{
+							"summary":       rec.Summary,
+							"reactive":      true,
+							"attempt":       rec.Attempt,
+							"budgetBytes":   rec.BudgetBytes,
+							"rejectedBytes": rec.RejectedBytes,
+						},
+					}}
+					var nextMessages []providers.ModelMessage
+					if instructions := definition.Str("instructions"); instructions != "" {
+						nextMessages = append(nextMessages, providers.ModelMessage{Role: providers.RoleSystem, Content: instructions})
+					}
+					if coreMemoryMsg != nil {
+						nextMessages = append(nextMessages, *coreMemoryMsg)
+					}
+					summaryBody := rec.Summary
+					if compUntrusted {
+						summaryBody = SemanticSection("compacted-summary", rec.Summary, true, nil)
+					}
+					nextMessages = append(nextMessages, providers.ModelMessage{
+						Role:      providers.RoleUser,
+						Content:   "[Compacted earlier conversation summary]\n" + summaryBody,
+						Untrusted: compUntrusted,
+					})
+					if len(hookProviders) > 0 {
+						postText := CallLifecycleHooks(ctx, hookProviders, HookPostCompact, map[string]any{"runId": runID, "agent": definition.Str("name"), "reactive": true}, DefaultHookTimeout, DefaultMaxHookResultBytes, warnHook)
+						if postText != "" {
+							framed := SemanticSection("post-compact-context", postText, true, nil)
+							newEntries = append(newEntries, TranscriptEntry{Kind: "message", Role: providers.RoleUser, Content: framed, Untrusted: true})
+							nextMessages = append(nextMessages, providers.ModelMessage{Role: providers.RoleUser, Content: framed, Untrusted: true})
+						}
+					}
+					_ = a.appendEntries(ctx, runID, newEntries...)
+					messages = nextMessages
+					continue
+				}
+			}
+			detail := a.redactText(err.Error())
+			_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "note", Content: "model_failed: " + detail})
+			short := detail
+			if len(short) > 2000 {
+				short = short[:2000]
+			}
+			_ = a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"detail": "model_failed: " + short})
+			return refusalBody(502, "model_failed", detail)
+		}
+
+		// 3. stop === "maxTokens" truncation recovery (#940): drop partial toolCalls, keep text, inject continuation prompt.
+		if completion.Stop == providers.StopMaxTokens {
+			dropped := len(completion.ToolCalls)
+			safe := completion
+			safe.ToolCalls = []providers.ModelToolCall{}
+			resp, err := recordCompletion(safe)
+			if err != nil {
+				return a.failure(err)
+			}
+			if dropped > 0 {
+				_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "note", Content: fmt.Sprintf("maxTokens reached: discarded %d partial tool call(s)", dropped)})
+			}
+			if tokenRecoveriesUsed < maxTokenRecoveries {
+				tokenRecoveriesUsed++
+				_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "message", Role: providers.RoleUser, Content: MaxTokensRecoveryMessage})
+				messages = append(messages,
+					providers.ModelMessage{Role: providers.RoleAssistant, Content: safe.Content},
+					providers.ModelMessage{Role: providers.RoleUser, Content: MaxTokensRecoveryMessage},
+				)
+				continue
+			}
+			return 200, resp
+		}
+
+		// 4. Hidden _Stop lifecycle hook + advisory requireReply guard (#941).
+		if completion.Stop == providers.StopEnd && len(completion.ToolCalls) == 0 {
+			latestRun, _ := a.run(ctx, a.host, runID)
+			replyAttempted := incomingDisarmedReply
+			if latestRun != nil && latestRun.Object("input")["_replyAttempted"] == true {
+				replyAttempted = true
+			}
+			if stopRejectionsUsed < stopMaxRejections {
+				hookObj := ""
+				if len(hookProviders) > 0 {
+					hookObj = CallLifecycleHooks(ctx, hookProviders, HookStop, map[string]any{
+						"runId":          runID,
+						"agent":          definition.Str("name"),
+						"content":        completion.Content,
+						"replyAttempted": replyAttempted,
+					}, DefaultHookTimeout, DefaultMaxHookResultBytes, warnHook)
+				}
+				replyRem := ""
+				if requireReply && !replyAttempted && replyRemindersUsed < maxReplyReminders {
+					replyRem = BuildReplyGuardReminder(replyToolsList)
+				}
+				if combined := CombineStopFeedback(hookObj, replyRem); combined != "" {
+					stopRejectionsUsed++
+					if replyRem != "" {
+						replyRemindersUsed++
+					}
+					if _, err := recordCompletion(completion); err != nil {
+						return a.failure(err)
+					}
+					_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "message", Role: providers.RoleUser, Content: combined, Untrusted: true})
+					messages = append(messages,
+						providers.ModelMessage{Role: providers.RoleAssistant, Content: completion.Content},
+						providers.ModelMessage{Role: providers.RoleUser, Content: combined, Untrusted: true},
+					)
+					continue
+				}
+			}
+			if IsSilentTurn(replyAttempted, completion.Content, completion.Usage.OutputTokens) {
+				turnNum := run.Int("turns") + 1
+				if latestRun != nil {
+					turnNum = latestRun.Int("turns") + 1
+				}
+				a.log.Warn("silent_turn_warning")
+				if a.opts.OnSilentTurn != nil {
+					a.opts.OnSilentTurn(SilentTurnWarning{
+						RunID:        runID,
+						Agent:        definition.Str("name"),
+						OutputTokens: completion.Usage.OutputTokens,
+						Turn:         turnNum,
+					})
+				}
+				_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "note", Content: fmt.Sprintf("silent_turn_warning: outputTokens=%d", completion.Usage.OutputTokens)})
+			}
+		}
+
+		resp, err := recordCompletion(completion)
+		if err != nil {
+			return a.failure(err)
+		}
+		return 200, resp
 	}
-	if answeredModel == "" {
-		answeredModel = definition.Str("model")
-	}
-	usageCopy := completion.Usage
-	if usageCopy.Model == "" {
-		usageCopy.Model = answeredModel
-	}
-	entry := TranscriptEntry{
-		Kind:          "completion",
-		Role:          providers.RoleAssistant,
-		Content:       completion.Content,
-		Thinking:      completion.Thinking,
-		Model:         answeredModel,
-		Usage:         &usageCopy,
-		ToolCalls:     []TranscriptCall{},
-		ProviderState: completion.ProviderState,
-	}
-	for _, c := range completion.ToolCalls {
-		entry.ToolCalls = append(entry.ToolCalls, TranscriptCall{ID: c.ID, Name: c.Name, Input: c.Input})
-	}
-	if err := a.appendEntries(ctx, run.Str("id"), entry); err != nil {
-		return a.failure(err)
-	}
-	if err := a.meterUsage(ctx, agent, spent); err != nil {
-		return a.failure(err)
-	}
-	toolCalls := completion.ToolCalls
-	if toolCalls == nil {
-		toolCalls = []providers.ModelToolCall{}
-	}
-	resp := map[string]any{
-		"content":   a.redactText(completion.Content),
-		"toolCalls": json.RawMessage(a.redactJSON(toolCalls)),
-		"stop":      completion.Stop,
-		"usage":     usageCopy,
-	}
-	if answeredModel != "" {
-		resp["model"] = answeredModel
-	}
-	if completion.Thinking != "" {
-		resp["thinking"] = a.redactText(completion.Thinking)
-	}
-	return 200, resp
 }
 
 func writeTurnSSE(w http.ResponseWriter, status int, answer any) {
@@ -400,6 +799,45 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 				return
 			}
 			writeJSON(w, 200, map[string]any{"state": state})
+			return
+		}
+		if parts := strings.Split(rest, "/"); len(parts) == 3 && parts[0] == "runs" && parts[2] == "activity" {
+			if r.Method != http.MethodGet {
+				refusal(w, 405, "method_not_allowed", "reading run activity is a GET")
+				return
+			}
+			var who *orchestration.Principal
+			if opts.Authenticate != nil {
+				var err error
+				if who, err = opts.Authenticate(r); err != nil {
+					status, body := a.failure(err)
+					writeJSON(w, status, body)
+					return
+				}
+			}
+			if who == nil {
+				refusal(w, 401, "unauthorized", "Authentication required")
+				return
+			}
+			runID, _ := url.PathUnescape(parts[1])
+			q := r.URL.Query()
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			projected, err := a.Activity(ctx, *who, runID, ActivityQueryOptions{
+				IncludeSuppressed: q.Get("includeSuppressed") == "true",
+				Raw:               q.Get("raw") == "true",
+				Limit:             limit,
+				Before:            q.Get("before"),
+			})
+			if err != nil {
+				status, body := a.failure(err)
+				writeJSON(w, status, body)
+				return
+			}
+			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") || q.Get("stream") == "1" {
+				writeActivitySSE(w, projected)
+				return
+			}
+			writeJSON(w, 200, projected)
 			return
 		}
 		if parts := strings.Split(rest, "/"); len(parts) == 3 && parts[0] == "runs" && parts[2] == "steer" {

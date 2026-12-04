@@ -102,6 +102,10 @@ pub mod deriver;
 // The runtime extension points (D159, D185): the five provider interfaces
 // and the providers an environment configures.
 pub mod providers;
+// Pure semantic activity-feed projection (`Verb -> Object -> Outcome`) for
+// `@agents("runs")` transcripts (#943); always compiled so hostless/API crates
+// and Topcoat apps can project runs without enabling DB features.
+pub mod agent_activity;
 // The words, LIKE patterns and case folding of a SearchQuery (D62).
 pub mod search;
 mod service_auth;

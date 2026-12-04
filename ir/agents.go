@@ -57,6 +57,9 @@ const (
 	// AgentActions is the optional durable table of ephemeral dynamic
 	// secure UI links (/a/<id>) created by request_action.
 	AgentActions = "actions"
+	// AgentMemory is the optional two-tier durable agent memory table
+	// (hot core index + cold named slugs) hydrated fail-closed at run start.
+	AgentMemory = "memory"
 )
 
 // AgentParts are the required parts, in order. Every one is required when a
@@ -64,10 +67,10 @@ const (
 var AgentParts = []string{AgentDefinitions, AgentRuns, AgentRequests, AgentPolicies, AgentApprovals, AgentControls}
 
 // OptionalAgentParts are optional parts a schema may declare beside AgentParts.
-var OptionalAgentParts = []string{AgentActions}
+var OptionalAgentParts = []string{AgentActions, AgentMemory}
 
 // AllAgentParts are every valid @agents("<part>") name (required and optional).
-var AllAgentParts = []string{AgentDefinitions, AgentRuns, AgentRequests, AgentPolicies, AgentApprovals, AgentControls, AgentActions}
+var AllAgentParts = []string{AgentDefinitions, AgentRuns, AgentRequests, AgentPolicies, AgentApprovals, AgentControls, AgentActions, AgentMemory}
 
 // IsAgentPart reports whether part is a valid @agents("<part>") name.
 func IsAgentPart(part string) bool {

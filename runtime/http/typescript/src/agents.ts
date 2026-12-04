@@ -30,7 +30,58 @@ import { principalCaller } from './behavior-routes.js';
 import type { BucketBody } from './bucket.js';
 import { withCaller } from './caller.js';
 import { createLogger, type Logger } from './logger.js';
-import { serveMcp, type McpCallGate, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
+import { serveMcp, isHiddenLifecycleHookName, type McpCallGate, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
+import {
+  DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN,
+  DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN,
+  DEFAULT_MIN_COMPACTION_BUDGET_BYTES,
+  ERROR_REFLECTION_HINT,
+  MAX_TOKENS_RECOVERY_MESSAGE,
+  escapeSemanticText,
+  recoverFromContextOverflow,
+  semanticSection,
+} from './agents-recovery.js';
+import {
+  DEFAULT_MAX_REPLY_REMINDERS,
+  DEFAULT_REPLY_TOOL_NAMES,
+  DEFAULT_STOP_MAX_REJECTIONS,
+  buildReplyGuardReminder,
+  callLifecycleHooks,
+  combineStopFeedback,
+  computeUsageIntegrity,
+  exactCountOrNull,
+  foldPricingIdentity,
+  foldTriStateCount,
+  isSilentTurn,
+  lifecycleProviderFromMcp,
+  readStoredTriStateUsage,
+  type LifecycleHookProvider,
+  type PricingIdentityState,
+  type TriStateCount,
+  type UsageIntegrity,
+} from './agents-lifecycle.js';
+import {
+  DEFAULT_COLD_MAX_BYTES,
+  DEFAULT_CORE_MAX_BYTES,
+  MemoryError,
+  createMemoryTools,
+  createOrmAgentMemoryStore,
+  formatCoreMemoryMessage,
+  hydrateCoreMemory,
+  type AgentMemoryStore,
+  type CoreMemoryHydrationResult,
+  type MemoryScope,
+  type MemoryWriteFence,
+} from './agents-memory.js';
+import {
+  projectRunActivity,
+  type ActivityApprovalRow,
+  type ActivityItem,
+  type ActivityLiveState,
+  type ActivitySchemaDisplay,
+  type ProjectRunActivityResult,
+} from './agents-activity.js';
+import type { VfsSessionMetrics } from './vfs/index.js';
 import { canonicalJson } from './mcpconfirm.js';
 import type { Inbound, SendDecision, SendInput } from './inbound.js';
 import type { Notifier, ReplyAction } from './notify.js';
@@ -50,8 +101,11 @@ import { useCredential, type CredentialProvider, type CredentialWriteResult } fr
 import { readsMediaType, type ExtractedText, type FileProcessor } from './providers/files.js';
 import type { SearchProvider } from './providers/search.js';
 import {
+  isContextOverflowError,
+  isUnsupportedImageError,
   modelContentText,
   stripBinaryContentBlocks,
+  stripUnsupportedImages,
   type ModelCompletion,
   type ModelContentBlock,
   type ModelMessage,
@@ -777,6 +831,28 @@ export interface AgentsOptions {
   }) => Promise<string | null>;
   /** More patterns a transcript entry's text is redacted of. */
   readonly redact?: readonly RegExp[];
+  /** Hidden lifecycle hook providers (`_Stop`, `_PostCompact`) invoked exclusively by the dispatcher (#941). */
+  readonly lifecycleHooks?: readonly LifecycleHookProvider[];
+  /** Optional durable agent memory configuration (`@agents("memory")`) (#942). */
+  readonly memory?: {
+    readonly store?: AgentMemoryStore;
+    readonly scopeKey?: (run: Readonly<Record<string, unknown>>, principal: Principal) => string;
+    readonly onboardingNudge?: boolean;
+    readonly coreMaxBytes?: number;
+    readonly coldMaxBytes?: number;
+  };
+  /** Optional activity-feed display metadata and VFS metrics lookup (#943). */
+  readonly activity?: {
+    readonly schemaDisplay?: ActivitySchemaDisplay;
+    readonly vfsMetricsOf?: (runId: string) => VfsSessionMetrics | undefined | Promise<VfsSessionMetrics | undefined>;
+  };
+  /** Optional diagnostic callback emitted when a conversational turn ends silently with minimal output (#941). */
+  readonly onSilentTurn?: (warning: {
+    readonly runId: string;
+    readonly agent: string;
+    readonly outputTokens: number;
+    readonly turn: number;
+  }) => void;
   readonly now?: () => Date;
   readonly log?: Logger;
 }
@@ -928,6 +1004,19 @@ export interface Agents {
   cancel(run: string, outcome?: string, detail?: string): Promise<void>;
   /** A run's redacted transcript. */
   transcript(run: string): Promise<TranscriptEntry[]>;
+  /** Semantic activity-feed projection for a run, enforcing viewer `@audience` visibility (#943). */
+  activity(
+    principal: Principal,
+    runId: string,
+    options?: {
+      readonly includeSuppressed?: boolean;
+      readonly raw?: boolean;
+      readonly limit?: number;
+      readonly before?: string;
+    }
+  ): Promise<ProjectRunActivityResult>;
+  /** Optional configured durable agent memory store (`@agents("memory")` or `options.memory.store`) (#942). */
+  readonly memoryStore: AgentMemoryStore | null;
   /** Deletes up to limit transcripts past their retention; resolves to how many. */
   prune(limit: number): Promise<number>;
   /** What createNotifier's agents option takes: a route's agent recipient enqueues a request. */
@@ -1703,6 +1792,7 @@ export function createAgents(options: AgentsOptions): Agents {
   const all = repositoriesOf(orm);
   const memberOf = (part: string): string | undefined => all.find(([, r]) => r.def.agents === part)?.[0];
   const actionsMember = memberOf('actions');
+  const memoryMember = memberOf('memory');
   const actionStore: ActionStore = options.actions?.store ?? (actionsMember ? createOrmActionStore(orm, actionsMember) : new MemoryActionStore());
   const parts = {
     definitions: memberOf('definitions'),
@@ -1724,6 +1814,23 @@ export function createAgents(options: AgentsOptions): Agents {
   const defs = (db: any = orm) => repo(self(db), parts.definitions);
   const runs = (db: any = orm) => repo(self(db), parts.runs);
   const runsDef = all.find(([m]) => m === parts.runs)![1].def;
+  const runColumnFields = new Set<string>(
+    ((runsDef as { columns?: readonly { readonly field: string }[] }).columns ?? []).map(c => c.field)
+  );
+  const memoryStore: AgentMemoryStore | null =
+    options.memory?.store ?? (memoryMember ? createOrmAgentMemoryStore(() => repo(self(orm), memoryMember), { now }) : null);
+  const memoryScopeOf = (run: Values, principal: Principal): MemoryScope => {
+    const runInput = (run.input as Values | null) ?? {};
+    const claimScope = (principal.claims as Values | undefined)?.scopeKey;
+    const scopeKey =
+      options.memory?.scopeKey?.(run, principal) ??
+      (typeof runInput.scopeKey === 'string' && runInput.scopeKey
+        ? runInput.scopeKey
+        : typeof claimScope === 'string' && claimScope
+          ? claimScope
+          : 'global');
+    return { agentId: String(run.agent), scopeKey };
+  };
   const controlsDef = all.find(([m]) => m === parts.controls)![1].def;
   /** The relation of the controls to the table of every agent's budget, its Budget meter's scope. */
   const totalRelation = controlsDef.relations?.find(r => r.target !== parts.controls);
@@ -4213,8 +4320,15 @@ export function createAgents(options: AgentsOptions): Agents {
     const caller = runChannel ? { ...callerOf(principal), channel: runChannel } : callerOf(principal);
     const offered: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
     const offeredNames = new Set<string>();
+    const hiddenHooks = new Map<string, { tool: McpTool; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }>();
     const addOffered = (entry: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }) => {
       if (plane === 'product' && isPlatformToolName(entry.tool.name)) return;
+      if (isHiddenLifecycleHookName(entry.tool.name)) {
+        if (!hiddenHooks.has(entry.tool.name)) {
+          hiddenHooks.set(entry.tool.name, { tool: entry.tool, call: entry.call });
+        }
+        return;
+      }
       if (offeredNames.has(entry.tool.name)) return;
       offeredNames.add(entry.tool.name);
       offered.push(entry);
@@ -6042,6 +6156,66 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     }
 
+    // Register built-in durable memory tools when @agents("memory") or options.memory.store is configured (#942).
+    if (memoryStore) {
+      const limits = (definition.limits as Values | null) ?? {};
+      const memLimits = {
+        coreMaxBytes: typeof limits.coreMaxBytes === 'number' ? limits.coreMaxBytes : (options.memory?.coreMaxBytes ?? DEFAULT_CORE_MAX_BYTES),
+        coldMaxBytes: typeof limits.coldMaxBytes === 'number' ? limits.coldMaxBytes : (options.memory?.coldMaxBytes ?? DEFAULT_COLD_MAX_BYTES),
+      };
+      const memTools = createMemoryTools({
+        store: memoryStore,
+        scope: memoryScopeOf(run, principal),
+        runId: String(run.id),
+        limits: memLimits,
+        getWriteFence: () => {
+          const latestInput = (run.input as Values | null) ?? {};
+          return latestInput._memoryWriteFence === 'core_unavailable' ? 'core_unavailable' : 'none';
+        },
+      });
+      for (const mt of memTools) {
+        if (!allowed(definition, mt.name)) continue;
+        addOffered({
+          eager: true,
+          tool: {
+            name: mt.name,
+            description: mt.description,
+            inputSchema: mt.inputSchema,
+            ...(mt.class === 'read' ? { annotations: { readOnlyHint: true } } : {}),
+          },
+          call: async args => {
+            const gated = await gate(principal, mt.name, args, {
+              class: mt.class,
+              ...(mt.defaultMode ? { mode: mt.defaultMode } : {}),
+            });
+            if (!gated.run) {
+              await record(mt.name, args, gated.code, {}, gated.approval);
+              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+            }
+            try {
+              // Refresh write fence from latest persisted run row in case hydration happened during turn().
+              const latestRun = await runs().findOne({ id: { eq: run.id } });
+              if (latestRun?.input && typeof latestRun.input === 'object') {
+                (run as Record<string, unknown>).input = latestRun.input;
+              }
+              const result = await mt.execute(args);
+              await record(mt.name, args, 'done', { [counter(mt.class)]: 1 });
+              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: mt.name }));
+              return { result };
+            } catch (err) {
+              if (err instanceof MemoryError) {
+                await record(mt.name, args, `failed ${err.status}`, {});
+                return problem(err.status, err.code, redactText(err.message));
+              }
+              const detail = err instanceof Error ? err.message : String(err);
+              await record(mt.name, args, 'failed 500', {});
+              return problem(500, 'memory_error', redactText(detail));
+            }
+          },
+        });
+      }
+    }
+
     const isListed = (entry: (typeof offered)[number]): boolean => {
       if (!lazyActive) return true;
       if (entry.eager) return true;
@@ -6049,9 +6223,54 @@ export function createAgents(options: AgentsOptions): Agents {
       return alwaysInclude.some(pattern => matchesToolPattern(pattern, entry.tool.name));
     };
 
+    const replyToolNamesForRun = (): Set<string> => {
+      const defLimits = (definition.limits as Values | null) ?? {};
+      const custom = Array.isArray(defLimits.replyToolNames)
+        ? (defLimits.replyToolNames as unknown[]).map(v => String(v).trim()).filter(Boolean)
+        : [];
+      return new Set(custom.length > 0 ? custom : DEFAULT_REPLY_TOOL_NAMES);
+    };
+
     return {
       list: () => offered.filter(isListed).map(o => o.tool),
+      hooks: async () => {
+        const out = [...hiddenHooks.values()].map(h => h.tool);
+        if (attachedMcp) {
+          const bridgeSet =
+            typeof attachedMcp === 'function'
+              ? await attachedMcp({ principal, run, ...(request ? { request } : {}) })
+              : attachedMcp;
+          if (typeof bridgeSet.hooks === 'function') {
+            const seen = new Set(out.map(t => t.name));
+            for (const t of await bridgeSet.hooks()) {
+              if (!seen.has(t.name)) {
+                seen.add(t.name);
+                out.push(t);
+              }
+            }
+          }
+        }
+        return out;
+      },
+      callHook: async (name, args) => {
+        if (!isHiddenLifecycleHookName(name)) return undefined;
+        const hook = hiddenHooks.get(name);
+        if (hook) return hook.call(args);
+        if (attachedMcp) {
+          const bridgeSet =
+            typeof attachedMcp === 'function'
+              ? await attachedMcp({ principal, run, ...(request ? { request } : {}) })
+              : attachedMcp;
+          if (typeof bridgeSet.callHook === 'function') {
+            return bridgeSet.callHook(name, args);
+          }
+        }
+        return undefined;
+      },
       call: async (name, args) => {
+        if (isHiddenLifecycleHookName(name)) {
+          return problem(404, 'not_found', `no tool ${name}`);
+        }
         if (plane === 'product' && isPlatformToolName(name)) {
           return problem(403, 'plane_escalation_forbidden', `Plane 1 product agent cannot invoke Plane 2 tool ${name}`);
         }
@@ -6060,26 +6279,45 @@ export function createAgents(options: AgentsOptions): Agents {
           entry = offered.find(o => o.tool.name === discoveryToolName);
         }
         if (!entry) return problem(404, 'not_found', `no tool ${name}`);
-        return entry.call(args);
+        const outcome = await entry.call(args);
+        // Real, authorized, non-hook reply tool disarms requireReply (#941).
+        if (!('problem' in outcome) && replyToolNamesForRun().has(entry.tool.name)) {
+          await orm.transaction(async (tx: any) => {
+            const latest = await runs(tx).findOne({ id: { eq: run.id } });
+            if (!latest) return;
+            const prevInput = (latest.input && typeof latest.input === 'object' ? (latest.input as Values) : {}) as Values;
+            if (!prevInput._replyAttempted) {
+              await runs(tx).updateOne(run.id, { input: { ...prevInput, _replyAttempted: true } });
+            }
+          });
+        }
+        return outcome;
       },
     };
   };
 
-  /** The tools offered to the model: the run's MCP tools and the sandbox's own. */
-  const modelTools = async (principal: Principal, definition: Values, request?: Request): Promise<{ list: ModelTool[]; untrusted: Set<string> }> => {
+  /** The tools offered to the model: the run's MCP tools and the sandbox's own (never `_`-prefixed hooks). */
+  const modelTools = async (
+    principal: Principal,
+    definition: Values,
+    request?: Request
+  ): Promise<{ list: ModelTool[]; untrusted: Set<string>; toolSet: McpToolSet }> => {
     const set = await mcpTools(principal, request);
     const listed = await set.list();
     const untrusted = new Set<string>();
-    const list: ModelTool[] = listed.map(t => {
-      if ((t._meta as Values | undefined)?.untrusted) untrusted.add(t.name);
-      return { name: t.name, description: t.description ?? t.name, inputSchema: t.inputSchema as Record<string, unknown> };
-    });
+    const list: ModelTool[] = listed
+      .filter(t => !isHiddenLifecycleHookName(t.name))
+      .map(t => {
+        if ((t._meta as Values | undefined)?.untrusted) untrusted.add(t.name);
+        return { name: t.name, description: t.description ?? t.name, inputSchema: t.inputSchema as Record<string, unknown> };
+      });
     for (const tool of sandboxTools) {
+      if (isHiddenLifecycleHookName(tool.name)) continue;
       if (!allowed(definition, tool.name)) continue;
       if (tool.untrusted) untrusted.add(tool.name);
       list.push({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema });
     }
-    return { list, untrusted };
+    return { list, untrusted, toolSet: set };
   };
 
   // ---- the agent routes ----
@@ -6104,14 +6342,14 @@ export function createAgents(options: AgentsOptions): Agents {
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const limits = (definition.limits as Values | null) ?? {};
     if (limits.maxTurns !== undefined && Number(run.turns ?? 0) >= Number(limits.maxTurns)) return refusal(409, 'max_turns', 'the run took its turns');
-    const { list: serverTools, untrusted: serverUntrusted } = await modelTools(principal, definition, request);
+    const { list: serverTools, untrusted: serverUntrusted, toolSet: runMcpToolSet } = await modelTools(principal, definition, request);
     const list: ModelTool[] = [...serverTools];
     const untrusted = new Set<string>(serverUntrusted);
     const existingToolNames = new Set(list.map(t => t.name));
     if (Array.isArray(body.localTools)) {
       for (const candidate of body.localTools as Values[]) {
         const name = typeof candidate?.name === 'string' ? candidate.name.trim() : '';
-        if (!name || existingToolNames.has(name)) continue;
+        if (!name || isHiddenLifecycleHookName(name) || existingToolNames.has(name)) continue;
         const known = LOCAL_TOOL_POLICY[name];
         if (!known || !localToolAllowed(definition, name)) continue;
         existingToolNames.add(name);
@@ -6123,6 +6361,15 @@ export function createAgents(options: AgentsOptions): Agents {
         });
       }
     }
+
+    const hookProviders: LifecycleHookProvider[] = [...(options.lifecycleHooks ?? [])];
+    const runMcpHooks = typeof runMcpToolSet.hooks === 'function' ? await runMcpToolSet.hooks() : [];
+    const runMcpHookProvider = runMcpHooks.length > 0 ? lifecycleProviderFromMcp(runMcpToolSet, 'run-mcp') : null;
+    if (runMcpHookProvider) hookProviders.push(runMcpHookProvider);
+    const warnHook = (msg: string, details?: Readonly<Record<string, unknown>>) => {
+      log.warn(msg, details);
+    };
+
     const recorded = await loadTranscript(run);
     const toolNames = new Map<string, string>();
     for (const entry of recorded) {
@@ -6142,6 +6389,15 @@ export function createAgents(options: AgentsOptions): Agents {
         return block;
       });
     };
+
+    const replyToolNamesList = Array.isArray(limits.replyToolNames)
+      ? (limits.replyToolNames as unknown[]).map(v => String(v).trim()).filter(Boolean)
+      : [...DEFAULT_REPLY_TOOL_NAMES];
+    const replyToolNamesSet = new Set<string>(replyToolNamesList.length > 0 ? replyToolNamesList : DEFAULT_REPLY_TOOL_NAMES);
+    const registeredNonHookToolNames = new Set<string>(list.map(t => t.name).filter(n => !isHiddenLifecycleHookName(n)));
+    let incomingDisarmedReply = false;
+    let incomingHasToolError = false;
+
     const incomingPairs = ((body.messages as ModelMessage[] | undefined) ?? [])
       .filter(m => m.role === 'tool' || m.role === 'user')
       .map(m => {
@@ -6150,6 +6406,9 @@ export function createAgents(options: AgentsOptions): Agents {
           m.role === 'tool'
             ? (callId ? toolNames.get(callId) : undefined) ?? (typeof m.toolName === 'string' && m.toolName ? String(m.toolName) : undefined)
             : undefined;
+        if (m.role === 'tool' && resolvedTool && registeredNonHookToolNames.has(resolvedTool) && replyToolNamesSet.has(resolvedTool)) {
+          incomingDisarmedReply = true;
+        }
         const localPolicy = resolvedTool ? LOCAL_TOOL_POLICY[resolvedTool] : undefined;
         const sandboxMatch = resolvedTool ? sandboxTools.find(s => s.name === resolvedTool) : undefined;
         const isUntrusted =
@@ -6160,6 +6419,12 @@ export function createAgents(options: AgentsOptions): Agents {
           Boolean(localPolicy?.untrusted) ||
           Boolean(sandboxMatch?.untrusted);
         const liveContent = extractLiveModelContent(m.content, m.role);
+        if (m.role === 'tool') {
+          const textPreview = modelContentText(liveContent);
+          if (/"isError"\s*:\s*true|"error"\s*:|"status"\s*:\s*(?:4\d\d|5\d\d)|^error:/iu.test(textPreview)) {
+            incomingHasToolError = true;
+          }
+        }
         const storedContent = stripBinaryContentBlocks(liveContent);
         const entry: Omit<TranscriptEntry, 'at'> = {
           kind: 'message' as const,
@@ -6170,9 +6435,10 @@ export function createAgents(options: AgentsOptions): Agents {
           // A tool result of a call marked untrusted, and anything a runner sends as a user, is data.
           ...(isUntrusted ? { untrusted: true } : {}),
         };
+        const sanitizedLive = isUntrusted && typeof liveContent === 'string' ? escapeSemanticText(redactText(liveContent)) : redactLiveContent(liveContent);
         const liveMessage: ModelMessage = {
           role: m.role,
-          content: redactLiveContent(liveContent),
+          content: sanitizedLive,
           ...(callId ? { toolCallId: callId } : {}),
           ...(resolvedTool ? { toolName: resolvedTool } : {}),
           ...(isUntrusted ? { untrusted: true } : {}),
@@ -6180,49 +6446,152 @@ export function createAgents(options: AgentsOptions): Agents {
         return { entry, liveMessage };
       });
     const incoming = incomingPairs.map(p => p.entry);
-    await append(orm, String(run.id), [...compactionEntries, ...incoming]);
+
+    // If runner submitted an explicit compaction, invoke _PostCompact hooks and inject as untrusted user-role block (#941).
+    let explicitPostCompactMsg: ModelMessage | null = null;
+    const postCompactEntries: Omit<TranscriptEntry, 'at'>[] = [];
+    if (compactionEntries.length > 0 && hookProviders.length > 0) {
+      const postCompactText = await callLifecycleHooks(
+        hookProviders,
+        '_PostCompact',
+        { runId: String(run.id), agent: String(definition.name ?? agent) },
+        { onWarn: warnHook }
+      );
+      if (postCompactText) {
+        const framed = semanticSection('post-compact-context', postCompactText, { escape: true });
+        explicitPostCompactMsg = { role: 'user', content: framed, untrusted: true };
+        postCompactEntries.push({ kind: 'message', role: 'user', content: framed, untrusted: true });
+      }
+    }
+
+    await append(orm, String(run.id), [...compactionEntries, ...postCompactEntries, ...incoming]);
     const outside = incoming.filter(m => m.untrusted && m.role === 'tool').length;
     if (outside > 0) await runs().updateOne(run.id, { untrusted: Number(run.untrusted ?? 0) + outside });
+    if (incomingDisarmedReply) {
+      await orm.transaction(async (tx: any) => {
+        const latest = await runs(tx).findOne({ id: { eq: run.id } });
+        if (!latest) return;
+        const prevInput = (latest.input && typeof latest.input === 'object' ? (latest.input as Values) : {}) as Values;
+        if (!prevInput._replyAttempted) {
+          await runs(tx).updateOne(run.id, { input: { ...prevInput, _replyAttempted: true } });
+          (run as Record<string, unknown>).input = { ...prevInput, _replyAttempted: true };
+        }
+      });
+    }
+
+    // Fail-closed two-tier core memory hydration on first turn when @agents("memory") is configured (#942).
+    let coreMemoryMsg: ModelMessage | undefined;
+    if (memoryStore) {
+      const scope = memoryScopeOf(run, principal);
+      const hydration: CoreMemoryHydrationResult = await hydrateCoreMemory(memoryStore, scope);
+      const fence: MemoryWriteFence = hydration.status === 'failed' ? 'core_unavailable' : 'none';
+      if (hydration.status === 'failed') {
+        log.warn('agent core memory hydration failed; omitting memory section and fencing core writes', {
+          runId: String(run.id),
+          agent: String(definition.name ?? agent),
+          reason: hydration.reason,
+        });
+      }
+      await orm.transaction(async (tx: any) => {
+        const latest = await runs(tx).findOne({ id: { eq: run.id } });
+        if (!latest) return;
+        const prevInput = (latest.input && typeof latest.input === 'object' ? (latest.input as Values) : {}) as Values;
+        const nextInput = {
+          ...prevInput,
+          _memoryWriteFence: fence,
+          _memoryHydration: {
+            status: hydration.status,
+            ...(hydration.status === 'present' ? { version: hydration.version } : {}),
+            ...(hydration.status === 'failed' ? { reason: hydration.reason } : {}),
+          },
+        };
+        await runs(tx).updateOne(run.id, { input: nextInput });
+        (run as Record<string, unknown>).input = nextInput;
+      });
+      coreMemoryMsg = formatCoreMemoryMessage(hydration, {
+        ...(options.memory?.onboardingNudge !== undefined ? { onboardingNudge: options.memory.onboardingNudge } : {}),
+      });
+    }
+
     const replayEntries = [...recorded, ...compactionEntries.map(e => redact(e))];
-    const messages: ModelMessage[] = [];
+    let messages: ModelMessage[] = [];
+    // Standing operator-authored definition.instructions MUST stay byte-for-byte verbatim (#940).
     if (definition.instructions) messages.push({ role: 'system', content: String(definition.instructions) });
+    if (coreMemoryMsg) messages.push(coreMemoryMsg);
+
     const lastCompactionIdx = findLastIndex(replayEntries, e => e.kind === 'compaction');
     const activeHistory = lastCompactionIdx >= 0 ? replayEntries.slice(lastCompactionIdx + 1) : replayEntries;
     if (lastCompactionIdx >= 0) {
       const compactedEntry = replayEntries[lastCompactionIdx]!;
       const compactedUntrusted = Boolean(compactedEntry.untrusted) || replayEntries.slice(0, lastCompactionIdx).some(e => Boolean(e.untrusted));
+      const rawSummary = modelContentText(compactedEntry.content ?? '');
+      const summaryText = compactedUntrusted ? semanticSection('compacted-summary', rawSummary, { escape: true }) : rawSummary;
       messages.push({
         role: 'user',
-        content: `[Compacted earlier conversation summary]\n${modelContentText(compactedEntry.content ?? '')}`,
+        content: `[Compacted earlier conversation summary]\n${summaryText}`,
         ...(compactedUntrusted ? { untrusted: true } : {}),
       });
+      if (explicitPostCompactMsg) {
+        messages.push(explicitPostCompactMsg);
+      }
     }
     for (const entry of activeHistory) {
-      if (entry.kind === 'task') messages.push({ role: 'user', content: modelContentText(entry.content ?? ''), ...(entry.untrusted ? { untrusted: true } : {}) });
-      else if (entry.kind === 'message')
+      if (entry.kind === 'task') {
+        const rawText = modelContentText(entry.content ?? '');
+        const text = entry.untrusted ? escapeSemanticText(rawText) : rawText;
+        messages.push({ role: 'user', content: text, ...(entry.untrusted ? { untrusted: true } : {}) });
+      } else if (entry.kind === 'message') {
+        const rawText = modelContentText(entry.content ?? '');
+        const text = entry.untrusted ? escapeSemanticText(rawText) : rawText;
         messages.push({
           role: entry.role ?? 'tool',
-          content: modelContentText(entry.content ?? ''),
+          content: text,
           ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
           ...(entry.tool ? { toolName: entry.tool } : {}),
           ...(entry.untrusted ? { untrusted: true } : {}),
         });
+      }
       // An earlier completion, with the tool calls the tool messages after
       // it answer and the provider's state of it, as the provider returned
       // it (D158).
-      else if (entry.kind === 'completion')
+      else if (entry.kind === 'completion') {
         messages.push({
           role: 'assistant',
           content: modelContentText(entry.content ?? ''),
           ...(entry.toolCalls && entry.toolCalls.length > 0 ? { toolCalls: entry.toolCalls.map(c => ({ id: c.id, name: c.name, input: c.input })) } : {}),
           ...(entry.providerState !== undefined ? { providerState: entry.providerState } : {}),
         });
+      }
     }
     // Current turn's incoming messages keep live multimodal ModelContentBlock[] intact while
     // the persisted transcript holds only compact document_ref placeholders.
     for (const pair of incomingPairs) messages.push(pair.liveMessage);
+    if (limits.errorReflectionHint === true && incomingHasToolError) {
+      messages.push({ role: 'user', content: ERROR_REFLECTION_HINT });
+    }
+
     const { provider, slot } = await modelOf(definition);
-    const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list };
+    const maxContextRecoveries =
+      typeof limits.maxContextRecoveriesPerTurn === 'number' && Number.isFinite(limits.maxContextRecoveriesPerTurn)
+        ? Math.max(0, Math.floor(limits.maxContextRecoveriesPerTurn))
+        : DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN;
+    const maxTokenRecoveries =
+      typeof limits.maxTokenRecoveriesPerTurn === 'number' && Number.isFinite(limits.maxTokenRecoveriesPerTurn)
+        ? Math.max(0, Math.floor(limits.maxTokenRecoveriesPerTurn))
+        : DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN;
+    const minCompactionBudgetBytes =
+      typeof limits.minCompactionBudgetBytes === 'number' && Number.isFinite(limits.minCompactionBudgetBytes)
+        ? Math.max(1, Math.floor(limits.minCompactionBudgetBytes))
+        : DEFAULT_MIN_COMPACTION_BUDGET_BYTES;
+    const stopMaxRejections =
+      typeof limits.stopMaxRejections === 'number' && Number.isFinite(limits.stopMaxRejections)
+        ? Math.max(0, Math.floor(limits.stopMaxRejections))
+        : DEFAULT_STOP_MAX_REJECTIONS;
+    const maxReplyReminders =
+      typeof limits.maxReplyReminders === 'number' && Number.isFinite(limits.maxReplyReminders)
+        ? Math.max(0, Math.floor(limits.maxReplyReminders))
+        : DEFAULT_MAX_REPLY_REMINDERS;
+    const requireReply = limits.requireReply === true;
 
     const recordFailure = async (rawMessage: string): Promise<string> => {
       const message = redactText(rawMessage);
@@ -6237,16 +6606,42 @@ export function createAgents(options: AgentsOptions): Agents {
       const rawThinking = extractThinking(completion);
       const redactedThinking = rawThinking ? redactText(rawThinking) : undefined;
       const answeredModel = completion.model ?? completion.usage.model ?? (definition.model ? String(definition.model) : undefined);
+      const isUsageBearingRound =
+        completion.usage.inputTokens > 0 ||
+        completion.usage.outputTokens > 0 ||
+        completion.usage.cacheReadTokens !== undefined ||
+        completion.usage.cacheWriteTokens !== undefined;
+
       await orm.transaction(async (tx: any) => {
         const current = (await runs(tx).findOne({ id: { eq: run.id } }))!;
-        await runs(tx).updateOne(run.id, {
+        const prevTri = readStoredTriStateUsage(current);
+        const nextCacheRead: TriStateCount = foldTriStateCount(prevTri.cacheReadTokens, completion.usage.cacheReadTokens, isUsageBearingRound);
+        const nextCacheWrite: TriStateCount = foldTriStateCount(prevTri.cacheWriteTokens, completion.usage.cacheWriteTokens, isUsageBearingRound);
+        const nextPricing: PricingIdentityState = foldPricingIdentity(prevTri.pricingIdentity, slot, answeredModel, isUsageBearingRound);
+        const nextIntegrity: UsageIntegrity = computeUsageIntegrity(nextCacheRead, nextCacheWrite, nextPricing);
+        const prevInput = (current.input && typeof current.input === 'object' ? (current.input as Values) : {}) as Values;
+        const patch: Values = {
           turns: Number(current.turns ?? 0) + 1,
           inputTokens: Number(current.inputTokens ?? 0) + completion.usage.inputTokens,
           outputTokens: Number(current.outputTokens ?? 0) + completion.usage.outputTokens,
           cost: Number(current.cost ?? 0) + spent,
           untrustedCalls: [...untrustedCalls],
           modelSlot: slot,
-        });
+          input: {
+            ...prevInput,
+            _usageTriState: {
+              cacheReadTokens: nextCacheRead,
+              cacheWriteTokens: nextCacheWrite,
+              pricingIdentity: nextPricing,
+              usageIntegrity: nextIntegrity,
+            },
+          },
+        };
+        if (runColumnFields.has('cacheReadTokens')) patch.cacheReadTokens = exactCountOrNull(nextCacheRead);
+        if (runColumnFields.has('cacheWriteTokens')) patch.cacheWriteTokens = exactCountOrNull(nextCacheWrite);
+        if (runColumnFields.has('usageIntegrity')) patch.usageIntegrity = nextIntegrity;
+        if (runColumnFields.has('pricingIdentity')) patch.pricingIdentity = nextPricing;
+        await runs(tx).updateOne(run.id, patch);
       });
       await append(orm, String(run.id), [
         {
@@ -6301,9 +6696,12 @@ export function createAgents(options: AgentsOptions): Agents {
       return new Response(chunks.join(''), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });
     };
 
-    if (streamRequested && typeof provider.stream === 'function') {
+    // Fast path: live SSE streaming when requested and no server-side stop hooks/reply guard require buffering.
+    const needsPostTurnChecks = hookProviders.length > 0 || requireReply;
+    if (streamRequested && typeof provider.stream === 'function' && !needsPostTurnChecks) {
       const encoder = new TextEncoder();
       const streamFn = provider.stream.bind(provider);
+      const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list };
       const bodyStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           const send = (event: string, data: unknown) => controller.enqueue(encoder.encode(sseFrame(event, data)));
@@ -6349,9 +6747,15 @@ export function createAgents(options: AgentsOptions): Agents {
       return new Response(bodyStream, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });
     }
 
-    let completion: ModelCompletion | undefined;
-    try {
-      if (typeof provider.complete === 'function') {
+    const invokeModelOnce = async (turnMessages: readonly ModelMessage[]): Promise<ModelCompletion> => {
+      const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages: turnMessages, tools: list };
+      let completion: ModelCompletion | undefined;
+      if (streamRequested && typeof provider.stream === 'function') {
+        for await (const ev of provider.stream(modelTurn)) {
+          if (ev.type === 'done') completion = ev.completion;
+          else if (ev.type === 'error') throw new Error(ev.message);
+        }
+      } else if (typeof provider.complete === 'function') {
         completion = await provider.complete(modelTurn);
       } else if (typeof provider.stream === 'function') {
         for await (const ev of provider.stream(modelTurn)) {
@@ -6360,12 +6764,175 @@ export function createAgents(options: AgentsOptions): Agents {
         }
       }
       if (!completion) throw new Error('model returned no completion');
-    } catch (err) {
-      const msg = await recordFailure(err instanceof Error ? err.message : String(err));
-      return refusal(502, 'model_failed', msg);
+      return completion;
+    };
+
+    let contextRecoveriesUsed = 0;
+    let tokenRecoveriesUsed = 0;
+    let stopRejectionsUsed = 0;
+    let replyRemindersUsed = 0;
+    let imagesStripped = false;
+
+    while (true) {
+      let completion: ModelCompletion;
+      try {
+        completion = await invokeModelOnce(messages);
+      } catch (err) {
+        // 1. Unsupported-image graceful stripping (#940): strip image blocks in place preserving toolCallId/toolName pairing.
+        if (!imagesStripped && isUnsupportedImageError(err)) {
+          const stripped = stripUnsupportedImages(messages);
+          if (stripped.stripped > 0) {
+            imagesStripped = true;
+            messages = stripped.messages;
+            await append(orm, String(run.id), [
+              { kind: 'note', content: `stripped ${stripped.stripped} unsupported image block(s) and retried turn` },
+            ]);
+            continue;
+          }
+        }
+        // 2. Reactive context-overflow halving ladder (#940): anchor on actual rejected history size and refund turn slot.
+        if (isContextOverflowError(err) && contextRecoveriesUsed < maxContextRecoveries) {
+          const remaining = maxContextRecoveries - contextRecoveriesUsed;
+          const rec = await recoverFromContextOverflow({
+            provider,
+            ...(definition.model ? { model: String(definition.model) } : {}),
+            historyMessages: messages,
+            maxRecoveries: remaining,
+            minBudgetBytes: minCompactionBudgetBytes,
+          });
+          contextRecoveriesUsed += rec.recovered ? rec.attempt : rec.attempts;
+          if (rec.recovered) {
+            const compactionUntrusted = rec.untrusted || recorded.some(e => Boolean(e.untrusted)) || incoming.some(e => Boolean(e.untrusted));
+            const compactionEntry: Omit<TranscriptEntry, 'at'> = {
+              kind: 'compaction',
+              content: rec.summary,
+              ...(compactionUntrusted ? { untrusted: true } : {}),
+              args: {
+                reactive: true,
+                attempt: rec.attempt,
+                budgetBytes: rec.budgetBytes,
+                rejectedBytes: rec.rejectedBytes,
+              },
+            };
+            const newEntries: Omit<TranscriptEntry, 'at'>[] = [compactionEntry];
+            const summaryBody = compactionUntrusted ? semanticSection('compacted-summary', rec.summary, { escape: true }) : rec.summary;
+            const nextMessages: ModelMessage[] = [];
+            if (definition.instructions) nextMessages.push({ role: 'system', content: String(definition.instructions) });
+            if (coreMemoryMsg) nextMessages.push(coreMemoryMsg);
+            nextMessages.push({
+              role: 'user',
+              content: `[Compacted earlier conversation summary]\n${summaryBody}`,
+              ...(compactionUntrusted ? { untrusted: true } : {}),
+            });
+            // Invoke _PostCompact hidden hooks and inject right after compaction summary as untrusted user-role block (#941).
+            if (hookProviders.length > 0) {
+              const postCompactText = await callLifecycleHooks(
+                hookProviders,
+                '_PostCompact',
+                { runId: String(run.id), agent: String(definition.name ?? agent), reactive: true },
+                { onWarn: warnHook }
+              );
+              if (postCompactText) {
+                const framed = semanticSection('post-compact-context', postCompactText, { escape: true });
+                newEntries.push({ kind: 'message', role: 'user', content: framed, untrusted: true });
+                nextMessages.push({ role: 'user', content: framed, untrusted: true });
+              }
+            }
+            await append(orm, String(run.id), newEntries);
+            messages = nextMessages;
+            continue;
+          }
+        }
+        const msg = await recordFailure(err instanceof Error ? err.message : String(err));
+        return refusal(502, 'model_failed', msg);
+      }
+
+      // 3. stop === 'maxTokens' truncation recovery (#940): drop partial toolCalls, keep text, inject continuation prompt.
+      if (completion.stop === 'maxTokens') {
+        const droppedCalls = completion.toolCalls.length;
+        const safeCompletion: ModelCompletion = { ...completion, toolCalls: [] };
+        const payload = await recordCompletion(safeCompletion);
+        if (droppedCalls > 0) {
+          await append(orm, String(run.id), [
+            { kind: 'note', content: `maxTokens reached: discarded ${droppedCalls} partial tool call(s)` },
+          ]);
+        }
+        if (tokenRecoveriesUsed < maxTokenRecoveries) {
+          tokenRecoveriesUsed += 1;
+          await append(orm, String(run.id), [{ kind: 'message', role: 'user', content: MAX_TOKENS_RECOVERY_MESSAGE }]);
+          messages = [
+            ...messages,
+            { role: 'assistant', content: safeCompletion.content },
+            { role: 'user', content: MAX_TOKENS_RECOVERY_MESSAGE },
+          ];
+          continue;
+        }
+        return streamRequested ? emitCompletedSse(payload) : json(200, payload);
+      }
+
+      // 4. Hidden _Stop lifecycle hook + requireReply advisory reply guard on stop === 'end' with zero toolCalls (#941).
+      if (completion.stop === 'end' && completion.toolCalls.length === 0) {
+        const latestForGuard = await runs().findOne({ id: { eq: run.id } });
+        const latestInput = (latestForGuard?.input && typeof latestForGuard.input === 'object' ? (latestForGuard.input as Values) : {}) as Values;
+        const replyAttempted = Boolean(latestInput._replyAttempted || incomingDisarmedReply);
+
+        if (stopRejectionsUsed < stopMaxRejections) {
+          const hookObjection =
+            hookProviders.length > 0
+              ? await callLifecycleHooks(
+                  hookProviders,
+                  '_Stop',
+                  {
+                    runId: String(run.id),
+                    agent: String(definition.name ?? agent),
+                    content: completion.content,
+                    replyAttempted,
+                  },
+                  { onWarn: warnHook }
+                )
+              : '';
+          const replyReminder =
+            requireReply && !replyAttempted && replyRemindersUsed < maxReplyReminders
+              ? buildReplyGuardReminder(replyToolNamesList)
+              : '';
+          const combined = combineStopFeedback(hookObjection, replyReminder);
+          if (combined) {
+            stopRejectionsUsed += 1;
+            if (replyReminder) replyRemindersUsed += 1;
+            await recordCompletion(completion);
+            await append(orm, String(run.id), [{ kind: 'message', role: 'user', content: combined, untrusted: true }]);
+            messages = [
+              ...messages,
+              { role: 'assistant', content: completion.content },
+              { role: 'user', content: combined, untrusted: true },
+            ];
+            continue;
+          }
+        }
+
+        // Emit structured silent_turn_warning diagnostic if turn ended silently with minimal tokens (#941).
+        if (
+          isSilentTurn({
+            replyAttempted,
+            content: completion.content,
+            outputTokens: completion.usage.outputTokens,
+          })
+        ) {
+          const warning = {
+            runId: String(run.id),
+            agent: String(definition.name ?? agent),
+            outputTokens: completion.usage.outputTokens,
+            turn: Number(latestForGuard?.turns ?? run.turns ?? 0) + 1,
+          };
+          log.warn('silent_turn_warning', warning);
+          options.onSilentTurn?.(warning);
+          await append(orm, String(run.id), [{ kind: 'note', content: `silent_turn_warning: outputTokens=${completion.usage.outputTokens}` }]);
+        }
+      }
+
+      const payload = await recordCompletion(completion);
+      return streamRequested ? emitCompletedSse(payload) : json(200, payload);
     }
-    const payload = await recordCompletion(completion);
-    return streamRequested ? emitCompletedSse(payload) : json(200, payload);
   };
 
   /** Gates local/sandbox tools (bash, write, edit, browser, fetch, etc.) through the run's autonomy policy. */
@@ -7878,6 +8445,45 @@ export function createAgents(options: AgentsOptions): Agents {
         throw err;
       }
     }
+    const activityRunMatch = /^runs\/([^/]+)\/activity$/u.exec(rest);
+    if (activityRunMatch) {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'reading run activity is a GET');
+      const who = routeOptions.authenticate ? await routeOptions.authenticate(req) : null;
+      if (!who) return refusal(401, 'unauthorized', 'Authentication required');
+      const runId = decodeURIComponent(activityRunMatch[1]!);
+      const includeSuppressed = url.searchParams.get('includeSuppressed') === 'true';
+      const raw = url.searchParams.get('raw') === 'true';
+      const rawLimit = url.searchParams.get('limit');
+      const limit = rawLimit !== null && rawLimit !== '' && Number.isFinite(Number(rawLimit)) ? Math.max(1, Math.floor(Number(rawLimit))) : undefined;
+      const before = url.searchParams.get('before') ?? undefined;
+      try {
+        const projected = await activity(who, runId, {
+          includeSuppressed,
+          raw,
+          ...(limit !== undefined ? { limit } : {}),
+          ...(before ? { before } : {}),
+        });
+        const accept = (req.headers.get('accept') ?? '').toLowerCase();
+        if (accept.includes('text/event-stream') || url.searchParams.get('stream') === '1') {
+          const chunks: string[] = [];
+          for (const item of projected.items) {
+            chunks.push(`event: upsert\ndata: ${JSON.stringify(item)}\n\n`);
+          }
+          chunks.push(`event: state\ndata: ${JSON.stringify(projected.liveState)}\n\n`);
+          return new Response(chunks.join(''), {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache',
+            },
+          });
+        }
+        return json(200, projected);
+      } catch (err) {
+        if (err instanceof AgentsError) return refusal(err.status, err.code, err.message);
+        throw err;
+      }
+    }
     const actionMatch = /^actions\/([^/]+)(?:\/(submit|cancel))?$/u.exec(rest);
     if (actionMatch) {
       return handleActionRequest(req, decodeURIComponent(actionMatch[1]!), (actionMatch[2] ?? '') as '' | 'submit' | 'cancel', routeOptions.authenticate);
@@ -8214,6 +8820,22 @@ export function createAgents(options: AgentsOptions): Agents {
         }
       }
     }
+    for (const [k, rawVal] of [
+      ['maxContextRecoveriesPerTurn', mergedLimits.maxContextRecoveriesPerTurn],
+      ['maxTokenRecoveriesPerTurn', mergedLimits.maxTokenRecoveriesPerTurn],
+      ['minCompactionBudgetBytes', mergedLimits.minCompactionBudgetBytes],
+      ['stopMaxRejections', mergedLimits.stopMaxRejections],
+      ['maxReplyReminders', mergedLimits.maxReplyReminders],
+      ['coreMaxBytes', mergedLimits.coreMaxBytes],
+      ['coldMaxBytes', mergedLimits.coldMaxBytes],
+    ] as const) {
+      if (rawVal !== undefined && rawVal !== null) {
+        const n = Number(rawVal);
+        if (!Number.isInteger(n) || n < 0) {
+          throw new AgentsError(400, 'invalid_limits', `${k} must be a non-negative integer`);
+        }
+      }
+    }
     const written = existing ? await defs().updateOne(existing.id, input as Values) : await defs().createOne(input as Values);
     await controlOf(orm, String(written.id));
     return written;
@@ -8225,6 +8847,102 @@ export function createAgents(options: AgentsOptions): Agents {
     // A live run's completions keep their providerState unredacted for the
     // turns after them (inline or in a live bucket object); a reader always gets it redacted.
     return redact(await loadTranscript(run));
+  };
+
+  /** Semantic activity-feed projection for a run, strictly enforcing caller auth and viewer @audience visibility (#943). */
+  const activity: Agents['activity'] = async (principal, runId, actOpts = {}) => {
+    if (principal.kind === 'agent') {
+      throw new AgentsError(403, 'forbidden', 'an agent run may not read run activity feeds');
+    }
+    const run = await runs().findOne({ id: { eq: runId } });
+    if (!run) {
+      throw new AgentsError(404, 'not_found', `run ${runId} not found`);
+    }
+
+    const targets = Array.isArray(run.targets) ? (run.targets as RowRef[]) : [];
+    const hasAdminPerm = principal.permissions.some(
+      p =>
+        covers(p, AGENT_PERMISSIONS.approve) ||
+        covers(p, AGENT_PERMISSIONS.define) ||
+        covers(p, AGENT_PERMISSIONS.pause) ||
+        covers(p, AGENT_PERMISSIONS.autonomy) ||
+        covers(p, AGENT_PERMISSIONS.budgets)
+    );
+    const isRequester = run.requestedBy !== undefined && run.requestedBy !== null && String(run.requestedBy) === principal.subject;
+    const coord = coordinatorOf(run);
+    const isParticipant = Boolean(coord?.participants?.some(p => p.subject === principal.subject));
+
+    // Resolve referenced targets strictly as the viewing principal (NEVER asSystem()) so restricted titles never leak!
+    const resolvedLabels: Record<string, string | null> = {
+      ...(options.activity?.schemaDisplay?.resolvedLabels ?? {}),
+    };
+    let canViewAnyTarget = false;
+    for (const t of targets) {
+      if (!t?.table || !t?.key) continue;
+      const refKey = `${t.table}:${t.key}`;
+      const member = tableMember(t.table);
+      if (!member) continue;
+      try {
+        const defObj = all.find(([m]) => m === member)![1].def as { key?: string; display?: { title?: string } };
+        const keyField = defObj.key ?? 'id';
+        const visibleRow = await orm.as(principal)[member].findOne({ [keyField]: { eq: t.key } });
+        if (visibleRow) {
+          canViewAnyTarget = true;
+          const titleField = defObj.display?.title;
+          const label =
+            (titleField && visibleRow[titleField] ? String(visibleRow[titleField]) : null) ??
+            (visibleRow.title ? String(visibleRow.title) : null) ??
+            (visibleRow.name ? String(visibleRow.name) : null) ??
+            `${t.table} #${t.key}`;
+          resolvedLabels[refKey] = label;
+        } else {
+          resolvedLabels[refKey] = null;
+        }
+      } catch {
+        resolvedLabels[refKey] = null;
+      }
+    }
+
+    if (!hasAdminPerm && !isRequester && !isParticipant && !canViewAnyTarget) {
+      throw new AgentsError(403, 'forbidden', 'not authorized to inspect this run activity');
+    }
+
+    const entries = redact(await loadTranscript(run)) as TranscriptEntry[];
+    const apprRows = (
+      await repo(self(orm), parts.approvals).findMany({ run: { eq: runId } }, { limit: 200, count: false })
+    ).rows as unknown as ActivityApprovalRow[];
+    const vfsMetrics = options.activity?.vfsMetricsOf ? await options.activity.vfsMetricsOf(runId) : undefined;
+    const cp = checkpointOf(run);
+    const schemaDisplay: ActivitySchemaDisplay = {
+      ...(options.activity?.schemaDisplay ?? {}),
+      resolvedLabels,
+    };
+
+    return projectRunActivity({
+      run: {
+        id: String(run.id),
+        status: String(run.status),
+        outcome: run.outcome !== undefined && run.outcome !== null ? String(run.outcome) : null,
+        detail: run.detail !== undefined && run.detail !== null ? String(run.detail) : null,
+        agentName: run.agentName ? String(run.agentName) : undefined,
+        waitingFor: cp?.waitingFor ?? null,
+        input: (run.input as Values | null) ?? null,
+        createdAt: run.createdAt as string | Date | undefined,
+        startedAt: run.startedAt as string | Date | null | undefined,
+        endedAt: run.endedAt as string | Date | null | undefined,
+      },
+      transcript: entries,
+      approvals: apprRows,
+      ...(vfsMetrics ? { vfsMetrics } : {}),
+      schemaDisplay,
+      viewerPrincipal: { subject: principal.subject, kind: principal.kind, permissions: principal.permissions },
+      ...(actOpts.includeSuppressed !== undefined ? { includeSuppressed: actOpts.includeSuppressed } : {}),
+      ...(actOpts.raw !== undefined ? { raw: actOpts.raw } : {}),
+      ...(actOpts.limit !== undefined ? { limit: actOpts.limit } : {}),
+      ...(actOpts.before !== undefined ? { before: actOpts.before } : {}),
+      redact: v => redact(v),
+      now: now(),
+    });
   };
 
   const expireDueActions = async (): Promise<number> => {
@@ -8330,6 +9048,8 @@ export function createAgents(options: AgentsOptions): Agents {
     define,
     cancel,
     transcript,
+    activity,
+    memoryStore,
     prune,
     notifierAgents: {
       request: async (tx, input) => {

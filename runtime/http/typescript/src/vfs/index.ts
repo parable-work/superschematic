@@ -5,10 +5,18 @@
 // Cloudflare Workers under nodejs_compat), MountableFs (read-only /skills and
 // /ops, optional lazy read-only /data, writable /tmp), and the `api` CLI
 // command wired directly into McpToolSet.call(...).
-import { Bash, InMemoryFs, MountableFs, type InitialFiles } from 'just-bash/browser';
-import type { McpTool, McpToolSet } from '../mcp.js';
+import { Bash, InMemoryFs, MountableFs, type CustomCommand, type InitialFiles } from 'just-bash/browser';
+import { isHiddenLifecycleHookName, type McpTool, type McpToolSet } from '../mcp.js';
 import type { ModelTool } from '../providers/model.js';
+import {
+  callLifecycleHooks,
+  lifecycleProviderFromMcp,
+  type LifecycleHookName,
+  type LifecycleHookProvider,
+} from '../agents-lifecycle.js';
+import type { CoreMemoryHydrationResult } from '../agents-memory.js';
 import { createApiCommand, parseApiCliArgs, type VfsApiCallRecord, type VfsExtraApiTool } from './api-command.js';
+import { createVfsChecklist, type VfsTodoItem } from './checklist.js';
 import {
   createVfsDataFs,
   inferDataBindings,
@@ -16,6 +24,7 @@ import {
   type VfsDataBinding,
   type VfsDataReadRecord,
 } from './data-projection.js';
+import { createVfsMemoryFs, type VfsMemoryConfig } from './memory-projection.js';
 import {
   defaultToolArea,
   extractOpenApiResponseShapes,
@@ -132,6 +141,16 @@ export interface CreateVfsSessionOptions {
   readonly executionLimits?: VfsExecutionLimits;
   /** Max combined stdout/stderr characters returned to the model per bash call (defaults to `24_000`). */
   readonly maxOutputChars?: number;
+  /** Truncation strategy for oversized stdout/stderr: `'middle'` (head + tail, default) or `'prefix'` (#940). */
+  readonly truncationMode?: 'middle' | 'prefix';
+  /** Bounded ring size of full-output spill files under `/tmp/_out/<seq>.txt` (default: `8`, `0` disables) (#940). */
+  readonly maxSpillFiles?: number;
+  /** Max bytes written to any single `/tmp/_out/<seq>.txt` spill file (default: `2 * 1024 * 1024`) (#940). */
+  readonly maxSpillBytes?: number;
+  /** Enable built-in `/tmp/todo.json` checklist helper command and `_Stop`/`_PostCompact` lifecycle hooks (#941). */
+  readonly checklist?: boolean;
+  /** Optional `@agents("memory")` mount projecting `/memory/INDEX.tsv`, `/memory/core.md`, and lazy `/memory/<slug>.md` (#942). */
+  readonly memory?: VfsMemoryConfig;
 }
 
 export interface VfsSystemPromptOptions {
@@ -147,23 +166,76 @@ export interface VfsSession {
   readonly mode: VfsMode;
   readonly ops: ProjectedOps;
   readonly dataPaths: readonly string[];
+  readonly memoryPaths: readonly string[];
+  readonly memoryHydration?: CoreMemoryHydrationResult;
   readonly bashTool: ModelTool;
   exec(command: string): Promise<VfsExecResult>;
+  /** Invokes hidden lifecycle hooks (`_Stop`, `_PostCompact`) registered by `./vfs` (e.g. checklist) and `toolSet` (#941). */
+  callHook(hookName: LifecycleHookName, payload?: Readonly<Record<string, unknown>>): Promise<string>;
+  /** Returns a `LifecycleHookProvider` adapter suitable for passing into `@agents` turn-loop dispatchers (#941). */
+  lifecycleHookProvider(): LifecycleHookProvider;
+  /** Reads the current `/tmp/todo.json` items when `checklist: true` is enabled. */
+  readChecklist?(): Promise<VfsTodoItem[]>;
   systemPrompt(options?: VfsSystemPromptOptions): string;
   metrics(): VfsSessionMetrics;
 }
 
 const DEFAULT_MAX_OUTPUT_CHARS = 24_000;
+const DEFAULT_MAX_SPILL_FILES = 8;
+const DEFAULT_MAX_SPILL_BYTES = 2 * 1024 * 1024;
 
 function byteLengthUtf8(text: string): number {
   return textEncoder.encode(text).byteLength;
 }
 
-function truncateOutput(text: string, maxChars: number): { value: string; truncated: boolean } {
+function sliceUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (byteLengthUtf8(text) <= maxBytes) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (byteLengthUtf8(text.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo);
+}
+
+export function truncateOutput(
+  text: string,
+  maxChars: number,
+  options?: { readonly mode?: 'middle' | 'prefix'; readonly spillPath?: string }
+): { value: string; truncated: boolean } {
   if (text.length <= maxChars) return { value: text, truncated: false };
-  const omitted = text.length - maxChars;
-  const notice = `\n... [truncated ${omitted} chars — narrow output with jq, grep, head, or tail]`;
-  return { value: `${text.slice(0, Math.max(0, maxChars - notice.length))}${notice}`, truncated: true };
+  const mode = options?.mode ?? 'middle';
+  const spillPath = options?.spillPath;
+  if (mode === 'prefix') {
+    const omitted = text.length - maxChars;
+    const notice = spillPath
+      ? `\n... [truncated ${omitted} chars; full output saved to ${spillPath} — inspect with jq, grep, head, or tail]`
+      : `\n... [truncated ${omitted} chars — narrow output with jq, grep, head, or tail]`;
+    return { value: `${text.slice(0, Math.max(0, maxChars - notice.length))}${notice}`, truncated: true };
+  }
+  const buildMarker = (elided: number): string =>
+    spillPath
+      ? `\n... [middle-elided ${elided} chars; full output saved to ${spillPath} — inspect with jq, grep, head, or tail] ...\n`
+      : `\n... [middle-elided ${elided} chars — narrow output with jq, grep, head, or tail] ...\n`;
+  // Compute marker length iteratively so final string stays strictly <= maxChars.
+  let marker = buildMarker(Math.max(1, text.length - maxChars));
+  let keep = Math.max(0, maxChars - marker.length);
+  let elided = Math.max(0, text.length - keep);
+  marker = buildMarker(elided);
+  keep = Math.max(0, maxChars - marker.length);
+  elided = Math.max(0, text.length - keep);
+  marker = buildMarker(elided);
+  if (marker.length >= maxChars) {
+    return { value: marker.slice(0, maxChars), truncated: true };
+  }
+  const headChars = Math.floor(keep * 0.4);
+  const tailChars = keep - headChars;
+  const head = headChars > 0 ? text.slice(0, headChars) : '';
+  const tail = tailChars > 0 ? text.slice(text.length - tailChars) : '';
+  return { value: `${head}${marker}${tail}`, truncated: true };
 }
 
 function buildSkillsFiles(skills: readonly VfsSkillDoc[]): Record<string, string> {
@@ -273,8 +345,17 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
   const commandName = options.commandName ?? 'api';
   const toolName = options.toolName ?? 'bash';
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
-  const extras = options.extraTools ?? new Map<string, VfsExtraApiTool>();
-  const listedTools = options.tools ?? (await options.toolSet.list());
+  const truncationMode = options.truncationMode ?? 'middle';
+  const maxSpillFiles = Math.max(0, Math.floor(options.maxSpillFiles ?? DEFAULT_MAX_SPILL_FILES));
+  const maxSpillBytes = Math.max(0, Math.floor(options.maxSpillBytes ?? DEFAULT_MAX_SPILL_BYTES));
+  const rawExtras = options.extraTools ?? new Map<string, VfsExtraApiTool>();
+  const extras = new Map<string, VfsExtraApiTool>();
+  for (const [k, v] of rawExtras) {
+    if (!isHiddenLifecycleHookName(k) && !isHiddenLifecycleHookName(v.tool.name)) {
+      extras.set(k, v);
+    }
+  }
+  const listedTools = (options.tools ?? (await options.toolSet.list())).filter(t => !isHiddenLifecycleHookName(t.name));
 
   const toolsByName = new Map<string, McpTool>();
   for (const t of listedTools) toolsByName.set(t.name, t);
@@ -350,9 +431,20 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       }),
   };
 
+  const tmpFs = new InMemoryFs();
+  const memoryMount = options.memory ? await createVfsMemoryFs(options.memory) : null;
+  const memoryPaths = memoryMount?.advertisedPaths ?? [];
+
+  const checklist = options.checklist ? createVfsChecklist(tmpFs) : null;
+  const hookProviders: LifecycleHookProvider[] = [];
+  if (checklist) hookProviders.push(checklist.hookProvider);
+  const mcpHookProvider = lifecycleProviderFromMcp(options.toolSet, 'toolSet');
+  if (mcpHookProvider) hookProviders.push(mcpHookProvider);
+
   const mounts = [
     ...(dataMount ? [{ mountPoint: '/data', filesystem: dataMount.fs }] : []),
-    { mountPoint: '/tmp', filesystem: new InMemoryFs() },
+    ...(memoryMount ? [{ mountPoint: '/memory', filesystem: memoryMount.fs }] : []),
+    { mountPoint: '/tmp', filesystem: tmpFs },
   ];
 
   const rootFs = new MountableFs({
@@ -363,6 +455,8 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     mounts,
   });
 
+  const customCommands: CustomCommand[] = [apiCmd, ...(checklist ? [checklist.command] : [])];
+
   const bash = new Bash({
     fs: rootFs,
     cwd: '/',
@@ -370,7 +464,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       HOME: '/tmp',
       ...(options.env ?? {}),
     },
-    customCommands: [apiCmd],
+    customCommands,
     executionLimits: {
       maxCommandCount: options.executionLimits?.maxCommandCount ?? 150,
       maxLoopIterations: options.executionLimits?.maxLoopIterations ?? 5_000,
@@ -379,6 +473,28 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       maxInputBytes: options.executionLimits?.maxInputBytes ?? 2 * 1024 * 1024,
     },
   });
+
+  let spillSeq = 0;
+  const spillRing: string[] = [];
+  const spillToTmpOut = async (content: string): Promise<string | undefined> => {
+    if (maxSpillFiles <= 0 || maxSpillBytes <= 0) return undefined;
+    spillSeq += 1;
+    const relPath = `/_out/${spillSeq}.txt`;
+    const fullPath = `/tmp${relPath}`;
+    if (!(await tmpFs.exists('/_out'))) {
+      await tmpFs.mkdir('/_out', { recursive: true });
+    }
+    const capped = sliceUtf8Bytes(content, maxSpillBytes);
+    await tmpFs.writeFile(relPath, capped);
+    spillRing.push(relPath);
+    while (spillRing.length > maxSpillFiles) {
+      const oldest = spillRing.shift();
+      if (oldest) {
+        await tmpFs.rm(oldest, { force: true }).catch(() => undefined);
+      }
+    }
+    return fullPath;
+  };
 
   const hasDataFiles = mode === 'full' && dataPaths.length > 0;
   const sampleDataPath = dataPaths.find(p => !p.includes('(') && !p.includes('YYYY')) ?? '/data/README.md';
@@ -431,8 +547,16 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     const stderrBytes = byteLengthUtf8(stderrRaw);
 
     const outBudget = Math.max(1000, maxOutputChars - Math.min(4000, stderrRaw.length));
-    const truncOut = truncateOutput(stdoutRaw, outBudget);
-    const truncErr = truncateOutput(stderrRaw, 4000);
+    const stdoutSpillPath = stdoutRaw.length > outBudget ? await spillToTmpOut(stdoutRaw) : undefined;
+    const stderrSpillPath = stderrRaw.length > 4000 ? await spillToTmpOut(stderrRaw) : undefined;
+    const truncOut = truncateOutput(stdoutRaw, outBudget, {
+      mode: truncationMode,
+      ...(stdoutSpillPath ? { spillPath: stdoutSpillPath } : {}),
+    });
+    const truncErr = truncateOutput(stderrRaw, 4000, {
+      mode: truncationMode,
+      ...(stderrSpillPath ? { spillPath: stderrSpillPath } : {}),
+    });
     const truncated = truncOut.truncated || truncErr.truncated;
 
     bashCalls.push({
@@ -473,13 +597,26 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
           `- Call any authorized operation via \`${commandName} <handle> --param val\` (or JSON arg) and pipe into \`jq\` / \`grep\` / \`sort\`. (Note: \`/data/\` is not mounted in this workspace — use \`${commandName} <handle>\`.)`,
         ];
 
+    const memoryLines =
+      memoryMount && memoryMount.hydration.status !== 'failed'
+        ? [
+            '- `/memory/` — durable agent memory (read-only mount; use `memory_set`/`memory_patch`/`memory_delete` to write):',
+            '  - `/memory/INDEX.tsv` — metadata index of all slugs (slug, tier, bytes, updatedAt, source)',
+            ...(memoryMount.hydration.status === 'present'
+              ? ['  - `/memory/core.md` — hot core memory index (follow `[[mem/<slug>]]` via `cat /memory/<slug>.md`)']
+              : []),
+            '  - `/memory/<slug>.md` — lazy cold memory notes fetched on demand',
+          ]
+        : [];
+
     sections.push(
       '[VIRTUAL_WORKSPACE]',
       `You operate inside a read-only virtual workspace accessed through the \`${toolName}\` tool (with \`jq\`, \`grep\`, \`rg\`, \`awk\`, \`sort\`, \`head\`, \`tail\`, \`cat\`, \`ls\`, \`find\`, and \`${commandName}\`):`,
       ...skillLines,
       `- \`/ops/\` — all ${allDocumentedTools.length} authorized API operations (\`/ops/INDEX.tsv\` includes \`params\` with \`*\` = required; full docs and response shapes in \`/ops/<area>/<handle>.md\` or \`${commandName} help <handle>\`)`,
       ...dataLines,
-      '- `/tmp/` — writable scratchpad (nothing in `/data`, `/ops`, or `/skills` is writable).',
+      ...memoryLines,
+      '- `/tmp/` — writable scratchpad (nothing in `/data`, `/ops`, `/memory`, or `/skills` is writable).',
       '',
       '[FAST_EXECUTION_RULES]',
       `- **Minimize turns:** Do NOT spend separate turns running \`ls\` before reading files. You already know the layout above — chain guide reads, data reads, \`${commandName}\` calls, and \`jq\` aggregations into **one compound \`${toolName}\` call** whenever possible.`,
@@ -496,12 +633,25 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     return sections.join('\n');
   };
 
+  const callHook = async (hookName: LifecycleHookName, payload: Readonly<Record<string, unknown>> = {}): Promise<string> =>
+    callLifecycleHooks(hookProviders, hookName, payload);
+
+  const lifecycleHookProvider = (): LifecycleHookProvider => ({
+    name: 'vfs',
+    callHook: (hookName, payload) => callHook(hookName, payload),
+  });
+
   return {
     mode,
     ops,
     dataPaths,
+    memoryPaths,
+    ...(memoryMount ? { memoryHydration: memoryMount.hydration } : {}),
     bashTool,
     exec,
+    callHook,
+    lifecycleHookProvider,
+    ...(checklist ? { readChecklist: checklist.readItems } : {}),
     systemPrompt,
     metrics: () => ({
       mode,
@@ -511,6 +661,9 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     }),
   };
 }
+
+export { createVfsChecklist, VFS_TODO_PATH, type TodoItemStatus, type VfsChecklistController, type VfsTodoItem } from './checklist.js';
+export { createVfsMemoryFs, type BuiltVfsMemoryFs, type VfsMemoryConfig } from './memory-projection.js';
 
 export {
   createApiCommand,

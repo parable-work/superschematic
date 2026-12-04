@@ -1,0 +1,94 @@
+name: fixture-agent-activity-api
+kind: API
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+  Temporal.DateTime:
+    name: Temporal.DateTime
+    languagePrimitive: string
+  Generic.JSON:
+    name: Generic.JSON
+    languagePrimitive: object
+types:
+  OrderView:
+    name: OrderView
+    role: APIView
+    display:
+      noun: Order
+      plural: Orders
+      titleField: title
+      summaryFields: [title]
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: title
+        typeRef: { name: string }
+        required: true
+  UpdateOrderInput:
+    name: UpdateOrderInput
+    role: APIInput
+    fields:
+      - name: status
+        typeRef: { name: string }
+        required: true
+  AgentRunView:
+    name: AgentRunView
+    role: APIView
+    display:
+      noun: Agent Run
+      plural: Agent Runs
+      titleField: agentName
+      summaryFields: [agentName, status, outcome]
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: agentName
+        typeRef: { name: string }
+        required: true
+      - name: status
+        typeRef: { name: string }
+        required: true
+      - name: outcome
+        typeRef: { name: string }
+      - name: usageIntegrity
+        typeRef: { name: string }
+      - name: startedAt
+        typeRef: { name: Temporal.DateTime }
+      - name: endedAt
+        typeRef: { name: Temporal.DateTime }
+      - name: transcript
+        typeRef: { name: Generic.JSON }
+operationSets:
+  - name: AgentRuns
+    operations:
+      - name: listAgentRuns
+        typeRef: { name: AgentRunView, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: agent-runs
+      - name: getAgentRun
+        typeRef: { name: AgentRunView }
+        required: true
+        httpMethod: GET
+        restPath: agent-runs/{id}
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+  - name: Orders
+    operations:
+      - name: updateOrder
+        typeRef: { name: OrderView }
+        required: true
+        httpMethod: PATCH
+        restPath: orders/{id}
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: input
+            typeRef: { name: UpdateOrderInput }
+            required: true

@@ -50,6 +50,148 @@ export function stripBinaryContentBlocks(content: string | readonly ModelContent
   });
 }
 
+/** Typed classification of model provider failures for in-loop turn self-healing (#940). */
+export type ModelProviderErrorKind = 'contextOverflow' | 'unsupportedImage' | 'rateLimit' | 'providerError';
+
+/** Structured error thrown by ModelProvider implementations to trigger typed recovery paths (#940). */
+export class ModelProviderError extends Error {
+  readonly kind: ModelProviderErrorKind;
+  readonly status?: number;
+  readonly code?: string;
+  readonly retryable: boolean;
+
+  constructor(
+    kind: ModelProviderErrorKind,
+    message: string,
+    options?: { readonly status?: number; readonly code?: string; readonly retryable?: boolean; readonly cause?: unknown }
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ModelProviderError';
+    this.kind = kind;
+    if (options?.status !== undefined) this.status = options.status;
+    if (options?.code !== undefined) this.code = options.code;
+    this.retryable = options?.retryable ?? (kind === 'rateLimit');
+  }
+}
+
+const CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
+  /context_length_exceeded/iu,
+  /context[_ -]?window[_ -]?exceeded/iu,
+  /maximum context length/iu,
+  /prompt is too long/iu,
+  /input is too long/iu,
+  /request too large/iu,
+  /exceeds the (?:model(?:'s)? )?(?:maximum )?(?:context|token) (?:length|limit|window)/iu,
+  /too many (?:input )?tokens/iu,
+  /token limit exceeded/iu,
+];
+
+const UNSUPPORTED_IMAGE_PATTERNS: readonly RegExp[] = [
+  /unsupported[_ -]?image/iu,
+  /does not support image/iu,
+  /images? (?:are|is) not supported/iu,
+  /image[_ -]?input[_ -]?not[_ -]?supported/iu,
+  /vision (?:is )?not supported/iu,
+  /multimodal.*not supported/iu,
+  /cannot process image/iu,
+  /model does not accept image/iu,
+];
+
+function errorTextAndCode(err: unknown): { text: string; code: string; status?: number } {
+  if (!err || typeof err !== 'object') return { text: String(err ?? ''), code: '' };
+  const rec = err as Record<string, unknown>;
+  const nested = rec.error && typeof rec.error === 'object' ? (rec.error as Record<string, unknown>) : undefined;
+  const parts: string[] = [];
+  if (typeof rec.message === 'string') parts.push(rec.message);
+  if (typeof nested?.message === 'string') parts.push(nested.message);
+  if (typeof rec.code === 'string') parts.push(rec.code);
+  if (typeof nested?.code === 'string') parts.push(nested.code);
+  if (typeof nested?.type === 'string') parts.push(nested.type);
+  const code = String(rec.code ?? nested?.code ?? nested?.type ?? '');
+  const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
+  return { text: parts.join(' '), code, ...(status !== undefined ? { status } : {}) };
+}
+
+/** Reports whether a provider error represents a context-window overflow (HTTP 400 context_length_exceeded, etc.). */
+export function isContextOverflowError(err: unknown): boolean {
+  if (err instanceof ModelProviderError) return err.kind === 'contextOverflow';
+  if (err && typeof err === 'object' && (err as Record<string, unknown>).kind === 'contextOverflow') return true;
+  const { text, code } = errorTextAndCode(err);
+  const combined = `${code} ${text}`;
+  return CONTEXT_OVERFLOW_PATTERNS.some(re => re.test(combined));
+}
+
+/** Reports whether a provider error indicates the active model does not support image input blocks. */
+export function isUnsupportedImageError(err: unknown): boolean {
+  if (err instanceof ModelProviderError) return err.kind === 'unsupportedImage';
+  if (err && typeof err === 'object' && (err as Record<string, unknown>).kind === 'unsupportedImage') return true;
+  const { text, code } = errorTextAndCode(err);
+  const combined = `${code} ${text}`;
+  return UNSUPPORTED_IMAGE_PATTERNS.some(re => re.test(combined));
+}
+
+/** Visual-token byte weight used when estimating context pressure for image blocks (~1200 tokens * 4 bytes/token). */
+export const VISUAL_IMAGE_PRESSURE_BYTES = 4800;
+/** Visual-token byte weight used when estimating context pressure for PDF document blocks. */
+export const VISUAL_DOCUMENT_PRESSURE_BYTES = 12_000;
+
+const modelTextEncoder = new TextEncoder();
+
+/** Estimates context-pressure bytes for message content, weighting images/documents by visual-token equivalent rather than base64 length. */
+export function estimateModelContentBytes(content: string | readonly ModelContentBlock[] | undefined): number {
+  if (content === undefined) return 0;
+  if (typeof content === 'string') return modelTextEncoder.encode(content).byteLength;
+  let total = 0;
+  for (const block of content) {
+    if (block.type === 'text') total += modelTextEncoder.encode(block.text).byteLength;
+    else if (block.type === 'image') total += VISUAL_IMAGE_PRESSURE_BYTES;
+    else if (block.type === 'document') total += VISUAL_DOCUMENT_PRESSURE_BYTES;
+    else if (block.type === 'document_ref') total += modelTextEncoder.encode(`[${block.mediaType}: ${block.name} (${block.bytes} bytes)]`).byteLength;
+  }
+  return total;
+}
+
+/** Estimates context-pressure bytes for a single ModelMessage including tool calls and metadata. */
+export function estimateMessageBytes(msg: ModelMessage): number {
+  let bytes = estimateModelContentBytes(msg.content);
+  if (msg.toolCalls && msg.toolCalls.length > 0) {
+    bytes += modelTextEncoder.encode(JSON.stringify(msg.toolCalls)).byteLength;
+  }
+  if (msg.toolCallId) bytes += msg.toolCallId.length;
+  if (msg.toolName) bytes += msg.toolName.length;
+  return bytes;
+}
+
+/** Placeholder text inserted in place of image blocks when the active model rejects multimodal images (#940). */
+export const UNSUPPORTED_IMAGE_PLACEHOLDER =
+  'The active model does not support image input; the image was removed so this turn can continue.';
+
+/**
+ * Walks messages and replaces `type: 'image'` blocks inside `role: 'tool'` and `role: 'user'`
+ * entries with a text placeholder while preserving `toolCallId` and `toolName` pairing.
+ */
+export function stripUnsupportedImages(messages: readonly ModelMessage[]): { readonly messages: ModelMessage[]; readonly stripped: number } {
+  let stripped = 0;
+  const out: ModelMessage[] = messages.map(msg => {
+    if ((msg.role !== 'tool' && msg.role !== 'user') || typeof msg.content === 'string') return msg;
+    let changed = false;
+    const nextBlocks: ModelContentBlock[] = msg.content.map(block => {
+      if (block.type === 'image') {
+        stripped += 1;
+        changed = true;
+        return { type: 'text' as const, text: UNSUPPORTED_IMAGE_PLACEHOLDER };
+      }
+      return block;
+    });
+    if (!changed) return msg;
+    return {
+      ...msg,
+      content: nextBlocks,
+    };
+  });
+  return { messages: out, stripped };
+}
+
 /**
  * One message of a turn. An assistant message is an earlier completion of
  * the run, replayed: its content, the tool calls it made, which the tool
@@ -147,7 +289,7 @@ export type ModelStreamEvent =
   | { readonly type: 'toolcall_delta'; readonly id: string; readonly delta: string }
   | { readonly type: 'toolcall_end'; readonly call: ModelToolCall }
   | { readonly type: 'done'; readonly completion: ModelCompletion }
-  | { readonly type: 'error'; readonly message: string };
+  | { readonly type: 'error'; readonly message: string; readonly kind?: ModelProviderErrorKind; readonly code?: string; readonly status?: number };
 
 /** Texts to embed (D155): each becomes one vector, under model or the provider's default. */
 export interface ModelEmbedRequest {

@@ -4,12 +4,216 @@
 //! mark on in the way its API takes it. No credential value is ever in a
 //! message: a credential reaches only the runner.
 
+use std::fmt;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::Amount;
 use crate::BoxError;
+
+/// One multimodal content block of a [`ModelMessage`] (#940).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(rename = "dataBase64")]
+        data_base64: String,
+    },
+    Document {
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(rename = "dataBase64")]
+        data_base64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    DocumentRef {
+        #[serde(rename = "fileId", default, skip_serializing_if = "Option::is_none")]
+        file_id: Option<String>,
+        name: String,
+        bytes: u64,
+        #[serde(rename = "mediaType")]
+        media_type: String,
+    },
+}
+
+/// Typed classification of model provider failures for in-loop turn recovery (#940).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelProviderErrorKind {
+    ContextOverflow,
+    UnsupportedImage,
+    RateLimit,
+    ProviderError,
+}
+
+/// Structured error returned by [`ModelProvider::complete`] for typed self-healing recovery (#940).
+#[derive(Clone, Debug)]
+pub struct ModelProviderError {
+    pub kind: ModelProviderErrorKind,
+    pub message: String,
+    pub status: Option<u16>,
+    pub code: Option<String>,
+    pub retryable: bool,
+}
+
+impl ModelProviderError {
+    pub fn new(kind: ModelProviderErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            status: None,
+            code: None,
+            retryable: kind == ModelProviderErrorKind::RateLimit,
+        }
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+}
+
+impl fmt::Display for ModelProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ModelProviderError {}
+
+/// Visual-token pressure byte weight for image blocks (~1200 tokens * 4 bytes/token) (#940).
+pub const VISUAL_IMAGE_PRESSURE_BYTES: usize = 4800;
+/// Visual-token pressure byte weight for PDF document blocks (#940).
+pub const VISUAL_DOCUMENT_PRESSURE_BYTES: usize = 12_000;
+/// Placeholder inserted when stripping unsupported image blocks (#940).
+pub const UNSUPPORTED_IMAGE_PLACEHOLDER: &str =
+    "The active model does not support image input; the image was removed so this turn can continue.";
+
+/// Reports whether an error represents a provider context-window overflow (#940).
+pub fn is_context_overflow_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(mpe) = err.downcast_ref::<ModelProviderError>() {
+        return mpe.kind == ModelProviderErrorKind::ContextOverflow;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context window exceeded",
+        "context_window_exceeded",
+        "maximum context length",
+        "prompt is too long",
+        "input is too long",
+        "request too large",
+        "too many tokens",
+        "too many input tokens",
+        "token limit exceeded",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Reports whether an error indicates the active model does not support image input blocks (#940).
+pub fn is_unsupported_image_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(mpe) = err.downcast_ref::<ModelProviderError>() {
+        return mpe.kind == ModelProviderErrorKind::UnsupportedImage;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    [
+        "unsupported_image",
+        "unsupported image",
+        "does not support image",
+        "image input not supported",
+        "image_input_not_supported",
+        "images are not supported",
+        "image is not supported",
+        "vision is not supported",
+        "vision not supported",
+        "cannot process image",
+        "model does not accept image",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Estimates context-pressure bytes for a [`ModelMessage`], weighting image/document blocks
+/// by visual-token equivalent rather than raw base64 length (#940).
+pub fn estimate_message_bytes(msg: &ModelMessage) -> usize {
+    let mut total = msg.content.len();
+    for block in &msg.blocks {
+        match block {
+            ModelContentBlock::Text { text } => total += text.len(),
+            ModelContentBlock::Image { .. } => total += VISUAL_IMAGE_PRESSURE_BYTES,
+            ModelContentBlock::Document { .. } => total += VISUAL_DOCUMENT_PRESSURE_BYTES,
+            ModelContentBlock::DocumentRef {
+                media_type, name, ..
+            } => total += media_type.len() + name.len() + 24,
+        }
+    }
+    if !msg.tool_calls.is_empty() {
+        if let Ok(raw) = serde_json::to_string(&msg.tool_calls) {
+            total += raw.len();
+        }
+    }
+    if let Some(id) = &msg.tool_call_id {
+        total += id.len();
+    }
+    if let Some(name) = &msg.tool_name {
+        total += name.len();
+    }
+    total
+}
+
+/// Walks messages and replaces `Image` blocks inside `User`/`Tool` messages with
+/// [`UNSUPPORTED_IMAGE_PLACEHOLDER`] while preserving `tool_call_id` and `tool_name` pairing (#940).
+pub fn strip_unsupported_images(messages: &[ModelMessage]) -> (Vec<ModelMessage>, usize) {
+    let mut stripped = 0usize;
+    let mut out = Vec::with_capacity(messages.len());
+    for msg in messages {
+        if !matches!(msg.role, ModelRole::Tool | ModelRole::User) || msg.blocks.is_empty() {
+            out.push(msg.clone());
+            continue;
+        }
+        let mut changed = false;
+        let mut next_blocks = Vec::with_capacity(msg.blocks.len());
+        for block in &msg.blocks {
+            if matches!(block, ModelContentBlock::Image { .. }) {
+                stripped += 1;
+                changed = true;
+                next_blocks.push(ModelContentBlock::Text {
+                    text: UNSUPPORTED_IMAGE_PLACEHOLDER.to_owned(),
+                });
+            } else {
+                next_blocks.push(block.clone());
+            }
+        }
+        if !changed {
+            out.push(msg.clone());
+            continue;
+        }
+        let mut clone = msg.clone();
+        clone.blocks = next_blocks;
+        if clone.content.is_empty() {
+            clone.content = clone
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ModelContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        out.push(clone);
+    }
+    (out, stripped)
+}
 
 /// Who a message of a turn is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +235,9 @@ pub enum ModelRole {
 pub struct ModelMessage {
     pub role: ModelRole,
     pub content: String,
+    /// Optional multimodal content blocks (`text`, `image`, `document`, `document_ref`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ModelContentBlock>,
     /// For a tool message: the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,

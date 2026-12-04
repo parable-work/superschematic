@@ -2809,6 +2809,14 @@ pub struct AgentRunRow {
     pub input_tokens: GenericInt64,
     /// The model's output tokens.
     pub output_tokens: GenericInt64,
+    /// Exact sum of prompt-cache read tokens across usage-bearing rounds; null when unseen or poisoned (#941).
+    pub cache_read_tokens: Option<GenericInt64>,
+    /// Exact sum of prompt-cache write tokens across usage-bearing rounds; null when unseen or poisoned (#941).
+    pub cache_write_tokens: Option<GenericInt64>,
+    /// Tri-state usage integrity across rounds: exact, partial, or poisoned (#941).
+    pub usage_integrity: Option<String>,
+    /// Tri-state billing/pricing identity state: { state: 'unseen' | 'proven' | 'poisoned', provider?, model?, reason? } (#941).
+    pub pricing_identity: Option<GenericJSON>,
     /// What the run cost, in the budget's units.
     pub cost: GenericInt64,
     /// Each credential the sandbox used: its reference, provider, target and time; never its value.
@@ -2841,7 +2849,7 @@ impl Serialize for AgentRunRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRunRow", 62)?;
+        let mut state = serializer.serialize_struct("AgentRunRow", 66)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("leaseHolder", &self.lease_holder)?;
         state.serialize_field("leaseToken", &self.lease_token)?;
@@ -2891,6 +2899,10 @@ impl Serialize for AgentRunRow {
         state.serialize_field("untrusted", &self.untrusted)?;
         state.serialize_field("inputTokens", &self.input_tokens)?;
         state.serialize_field("outputTokens", &self.output_tokens)?;
+        state.serialize_field("cacheReadTokens", &self.cache_read_tokens)?;
+        state.serialize_field("cacheWriteTokens", &self.cache_write_tokens)?;
+        state.serialize_field("usageIntegrity", &self.usage_integrity)?;
+        state.serialize_field("pricingIdentity", &self.pricing_identity)?;
         state.serialize_field("cost", &self.cost)?;
         state.serialize_field("credentialUses", &self.credential_uses)?;
         state.serialize_field("untrustedCalls", &self.untrusted_calls)?;
@@ -2913,7 +2925,7 @@ impl<'de> Deserialize<'de> for AgentRunRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -2979,6 +2991,10 @@ impl<'de> Deserialize<'de> for AgentRunRow {
             F59,
             F60,
             F61,
+            F62,
+            F63,
+            F64,
+            F65,
             Ignore,
         }
 
@@ -3044,19 +3060,23 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     "untrusted" => Ok(Field::F46),
                     "inputTokens" => Ok(Field::F47),
                     "outputTokens" => Ok(Field::F48),
-                    "cost" => Ok(Field::F49),
-                    "credentialUses" => Ok(Field::F50),
-                    "untrustedCalls" => Ok(Field::F51),
-                    "transcript" => Ok(Field::F52),
-                    "transcriptObject" => Ok(Field::F53),
-                    "transcriptPrunedAt" => Ok(Field::F54),
-                    "parentRunId" => Ok(Field::F55),
-                    "rootRunId" => Ok(Field::F56),
-                    "depth" => Ok(Field::F57),
-                    "createdAt" => Ok(Field::F58),
-                    "startedAt" => Ok(Field::F59),
-                    "endedAt" => Ok(Field::F60),
-                    "_version" => Ok(Field::F61),
+                    "cacheReadTokens" => Ok(Field::F49),
+                    "cacheWriteTokens" => Ok(Field::F50),
+                    "usageIntegrity" => Ok(Field::F51),
+                    "pricingIdentity" => Ok(Field::F52),
+                    "cost" => Ok(Field::F53),
+                    "credentialUses" => Ok(Field::F54),
+                    "untrustedCalls" => Ok(Field::F55),
+                    "transcript" => Ok(Field::F56),
+                    "transcriptObject" => Ok(Field::F57),
+                    "transcriptPrunedAt" => Ok(Field::F58),
+                    "parentRunId" => Ok(Field::F59),
+                    "rootRunId" => Ok(Field::F60),
+                    "depth" => Ok(Field::F61),
+                    "createdAt" => Ok(Field::F62),
+                    "startedAt" => Ok(Field::F63),
+                    "endedAt" => Ok(Field::F64),
+                    "_version" => Ok(Field::F65),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3133,19 +3153,23 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let mut f_46: Option<GenericInt64> = None;
                 let mut f_47: Option<GenericInt64> = None;
                 let mut f_48: Option<GenericInt64> = None;
-                let mut f_49: Option<GenericInt64> = None;
-                let mut f_50: Option<Option<GenericJSON>> = None;
-                let mut f_51: Option<Option<GenericJSON>> = None;
+                let mut f_49: Option<Option<GenericInt64>> = None;
+                let mut f_50: Option<Option<GenericInt64>> = None;
+                let mut f_51: Option<Option<String>> = None;
                 let mut f_52: Option<Option<GenericJSON>> = None;
-                let mut f_53: Option<Option<String>> = None;
-                let mut f_54: Option<Option<TemporalDateTime>> = None;
-                let mut f_55: Option<Option<IdentityUUID>> = None;
-                let mut f_56: Option<Option<IdentityUUID>> = None;
-                let mut f_57: Option<GenericInt64> = None;
-                let mut f_58: Option<TemporalDateTime> = None;
-                let mut f_59: Option<Option<TemporalDateTime>> = None;
-                let mut f_60: Option<Option<TemporalDateTime>> = None;
-                let mut f_61: Option<i64> = None;
+                let mut f_53: Option<GenericInt64> = None;
+                let mut f_54: Option<Option<GenericJSON>> = None;
+                let mut f_55: Option<Option<GenericJSON>> = None;
+                let mut f_56: Option<Option<GenericJSON>> = None;
+                let mut f_57: Option<Option<String>> = None;
+                let mut f_58: Option<Option<TemporalDateTime>> = None;
+                let mut f_59: Option<Option<IdentityUUID>> = None;
+                let mut f_60: Option<Option<IdentityUUID>> = None;
+                let mut f_61: Option<GenericInt64> = None;
+                let mut f_62: Option<TemporalDateTime> = None;
+                let mut f_63: Option<Option<TemporalDateTime>> = None;
+                let mut f_64: Option<Option<TemporalDateTime>> = None;
+                let mut f_65: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -3444,81 +3468,105 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                         }
                         Field::F49 => {
                             if f_49.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cost"));
+                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
                             }
                             f_49 = Some(map.next_value()?);
                         }
                         Field::F50 => {
                             if f_50.is_some() {
-                                return Err(serde::de::Error::duplicate_field("credentialUses"));
+                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
                             }
                             f_50 = Some(map.next_value()?);
                         }
                         Field::F51 => {
                             if f_51.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
+                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
                             }
                             f_51 = Some(map.next_value()?);
                         }
                         Field::F52 => {
                             if f_52.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcript"));
+                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
                             }
                             f_52 = Some(map.next_value()?);
                         }
                         Field::F53 => {
                             if f_53.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
+                                return Err(serde::de::Error::duplicate_field("cost"));
                             }
                             f_53 = Some(map.next_value()?);
                         }
                         Field::F54 => {
                             if f_54.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
+                                return Err(serde::de::Error::duplicate_field("credentialUses"));
                             }
                             f_54 = Some(map.next_value()?);
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("parentRunId"));
+                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
                             }
                             f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("rootRunId"));
+                                return Err(serde::de::Error::duplicate_field("transcript"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("depth"));
+                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
                             }
                             f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
                             }
                             f_58 = Some(map.next_value()?);
                         }
                         Field::F59 => {
                             if f_59.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_59 = Some(map.next_value()?);
                         }
                         Field::F60 => {
                             if f_60.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_60 = Some(map.next_value()?);
                         }
                         Field::F61 => {
                             if f_61.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_61 = Some(map.next_value()?);
+                        }
+                        Field::F62 => {
+                            if f_62.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_62 = Some(map.next_value()?);
+                        }
+                        Field::F63 => {
+                            if f_63.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_63 = Some(map.next_value()?);
+                        }
+                        Field::F64 => {
+                            if f_64.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_64 = Some(map.next_value()?);
+                        }
+                        Field::F65 => {
+                            if f_65.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_65 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -3574,19 +3622,23 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let f_46 = f_46.ok_or_else(|| serde::de::Error::missing_field("untrusted"))?;
                 let f_47 = f_47.ok_or_else(|| serde::de::Error::missing_field("inputTokens"))?;
                 let f_48 = f_48.ok_or_else(|| serde::de::Error::missing_field("outputTokens"))?;
-                let f_49 = f_49.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
+                let f_49 = f_49.unwrap_or_default();
                 let f_50 = f_50.unwrap_or_default();
                 let f_51 = f_51.unwrap_or_default();
                 let f_52 = f_52.unwrap_or_default();
-                let f_53 = f_53.unwrap_or_default();
+                let f_53 = f_53.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
                 let f_54 = f_54.unwrap_or_default();
                 let f_55 = f_55.unwrap_or_default();
                 let f_56 = f_56.unwrap_or_default();
-                let f_57 = f_57.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
-                let f_58 = f_58.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_57 = f_57.unwrap_or_default();
+                let f_58 = f_58.unwrap_or_default();
                 let f_59 = f_59.unwrap_or_default();
                 let f_60 = f_60.unwrap_or_default();
-                let f_61 = f_61.unwrap_or_default();
+                let f_61 = f_61.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
+                let f_62 = f_62.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_63 = f_63.unwrap_or_default();
+                let f_64 = f_64.unwrap_or_default();
+                let f_65 = f_65.unwrap_or_default();
                 Ok(AgentRunRow {
                     id: f_0,
                     lease_holder: f_1,
@@ -3637,19 +3689,23 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     untrusted: f_46,
                     input_tokens: f_47,
                     output_tokens: f_48,
-                    cost: f_49,
-                    credential_uses: f_50,
-                    untrusted_calls: f_51,
-                    transcript: f_52,
-                    transcript_object: f_53,
-                    transcript_pruned_at: f_54,
-                    parent_run_id: f_55,
-                    root_run_id: f_56,
-                    depth: f_57,
-                    created_at: f_58,
-                    started_at: f_59,
-                    ended_at: f_60,
-                    version: f_61,
+                    cache_read_tokens: f_49,
+                    cache_write_tokens: f_50,
+                    usage_integrity: f_51,
+                    pricing_identity: f_52,
+                    cost: f_53,
+                    credential_uses: f_54,
+                    untrusted_calls: f_55,
+                    transcript: f_56,
+                    transcript_object: f_57,
+                    transcript_pruned_at: f_58,
+                    parent_run_id: f_59,
+                    root_run_id: f_60,
+                    depth: f_61,
+                    created_at: f_62,
+                    started_at: f_63,
+                    ended_at: f_64,
+                    version: f_65,
                 })
             }
         }
@@ -3723,6 +3779,14 @@ pub struct AgentRunCreate {
     pub input_tokens: Option<GenericInt64>,
     /// The model's output tokens.
     pub output_tokens: Option<GenericInt64>,
+    /// Exact sum of prompt-cache read tokens across usage-bearing rounds; null when unseen or poisoned (#941).
+    pub cache_read_tokens: Option<GenericInt64>,
+    /// Exact sum of prompt-cache write tokens across usage-bearing rounds; null when unseen or poisoned (#941).
+    pub cache_write_tokens: Option<GenericInt64>,
+    /// Tri-state usage integrity across rounds: exact, partial, or poisoned (#941).
+    pub usage_integrity: Option<String>,
+    /// Tri-state billing/pricing identity state: { state: 'unseen' | 'proven' | 'poisoned', provider?, model?, reason? } (#941).
+    pub pricing_identity: Option<GenericJSON>,
     /// What the run cost, in the budget's units.
     pub cost: Option<GenericInt64>,
     /// Each credential the sandbox used: its reference, provider, target and time; never its value.
@@ -3830,6 +3894,18 @@ impl Serialize for AgentRunCreate {
             len += 1;
         }
         if self.output_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_read_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_write_tokens.is_some() {
+            len += 1;
+        }
+        if self.usage_integrity.is_some() {
+            len += 1;
+        }
+        if self.pricing_identity.is_some() {
             len += 1;
         }
         if self.cost.is_some() {
@@ -3949,6 +4025,18 @@ impl Serialize for AgentRunCreate {
         if let Some(ref value) = self.output_tokens {
             state.serialize_field("outputTokens", value)?;
         }
+        if let Some(ref value) = self.cache_read_tokens {
+            state.serialize_field("cacheReadTokens", value)?;
+        }
+        if let Some(ref value) = self.cache_write_tokens {
+            state.serialize_field("cacheWriteTokens", value)?;
+        }
+        if let Some(ref value) = self.usage_integrity {
+            state.serialize_field("usageIntegrity", value)?;
+        }
+        if let Some(ref value) = self.pricing_identity {
+            state.serialize_field("pricingIdentity", value)?;
+        }
         if let Some(ref value) = self.cost {
             state.serialize_field("cost", value)?;
         }
@@ -4049,6 +4137,14 @@ pub struct AgentRunUpdate {
     pub input_tokens: Option<GenericInt64>,
     /// The model's output tokens.
     pub output_tokens: Option<GenericInt64>,
+    /// Exact sum of prompt-cache read tokens across usage-bearing rounds; null when unseen or poisoned (#941). `Some(None)` sets the column NULL.
+    pub cache_read_tokens: Option<Option<GenericInt64>>,
+    /// Exact sum of prompt-cache write tokens across usage-bearing rounds; null when unseen or poisoned (#941). `Some(None)` sets the column NULL.
+    pub cache_write_tokens: Option<Option<GenericInt64>>,
+    /// Tri-state usage integrity across rounds: exact, partial, or poisoned (#941). `Some(None)` sets the column NULL.
+    pub usage_integrity: Option<Option<String>>,
+    /// Tri-state billing/pricing identity state: { state: 'unseen' | 'proven' | 'poisoned', provider?, model?, reason? } (#941). `Some(None)` sets the column NULL.
+    pub pricing_identity: Option<Option<GenericJSON>>,
     /// What the run cost, in the budget's units.
     pub cost: Option<GenericInt64>,
     /// Each credential the sandbox used: its reference, provider, target and time; never its value. `Some(None)` sets the column NULL.
@@ -4168,6 +4264,18 @@ impl Serialize for AgentRunUpdate {
             len += 1;
         }
         if self.output_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_read_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_write_tokens.is_some() {
+            len += 1;
+        }
+        if self.usage_integrity.is_some() {
+            len += 1;
+        }
+        if self.pricing_identity.is_some() {
             len += 1;
         }
         if self.cost.is_some() {
@@ -4294,6 +4402,18 @@ impl Serialize for AgentRunUpdate {
         if let Some(ref value) = self.output_tokens {
             state.serialize_field("outputTokens", value)?;
         }
+        if let Some(ref value) = self.cache_read_tokens {
+            state.serialize_field("cacheReadTokens", value)?;
+        }
+        if let Some(ref value) = self.cache_write_tokens {
+            state.serialize_field("cacheWriteTokens", value)?;
+        }
+        if let Some(ref value) = self.usage_integrity {
+            state.serialize_field("usageIntegrity", value)?;
+        }
+        if let Some(ref value) = self.pricing_identity {
+            state.serialize_field("pricingIdentity", value)?;
+        }
         if let Some(ref value) = self.cost {
             state.serialize_field("cost", value)?;
         }
@@ -4384,6 +4504,10 @@ pub struct AgentRunFilter {
     pub untrusted: Option<orm::Ordered<GenericInt64>>,
     pub input_tokens: Option<orm::Ordered<GenericInt64>>,
     pub output_tokens: Option<orm::Ordered<GenericInt64>>,
+    pub cache_read_tokens: Option<orm::Ordered<GenericInt64>>,
+    pub cache_write_tokens: Option<orm::Ordered<GenericInt64>>,
+    pub usage_integrity: Option<orm::Text<String>>,
+    pub pricing_identity: Option<orm::Equals<GenericJSON>>,
     pub cost: Option<orm::Ordered<GenericInt64>>,
     pub credential_uses: Option<orm::Equals<GenericJSON>>,
     pub untrusted_calls: Option<orm::Equals<GenericJSON>>,
@@ -4557,6 +4681,18 @@ impl Serialize for AgentRunFilter {
             len += 1;
         }
         if self.output_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_read_tokens.is_some() {
+            len += 1;
+        }
+        if self.cache_write_tokens.is_some() {
+            len += 1;
+        }
+        if self.usage_integrity.is_some() {
+            len += 1;
+        }
+        if self.pricing_identity.is_some() {
             len += 1;
         }
         if self.cost.is_some() {
@@ -4754,6 +4890,18 @@ impl Serialize for AgentRunFilter {
         }
         if let Some(ref value) = self.output_tokens {
             state.serialize_field("outputTokens", value)?;
+        }
+        if let Some(ref value) = self.cache_read_tokens {
+            state.serialize_field("cacheReadTokens", value)?;
+        }
+        if let Some(ref value) = self.cache_write_tokens {
+            state.serialize_field("cacheWriteTokens", value)?;
+        }
+        if let Some(ref value) = self.usage_integrity {
+            state.serialize_field("usageIntegrity", value)?;
+        }
+        if let Some(ref value) = self.pricing_identity {
+            state.serialize_field("pricingIdentity", value)?;
         }
         if let Some(ref value) = self.cost {
             state.serialize_field("cost", value)?;
@@ -34121,6 +34269,73 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "cacheReadTokens",
+          "column": "cache_read_tokens",
+          "field": "cacheReadTokens",
+          "qualified": "agent_run.cache_read_tokens",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "cacheWriteTokens",
+          "column": "cache_write_tokens",
+          "field": "cacheWriteTokens",
+          "qualified": "agent_run.cache_write_tokens",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "usageIntegrity",
+          "column": "usage_integrity",
+          "field": "usageIntegrity",
+          "qualified": "agent_run.usage_integrity",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "pricingIdentity",
+          "column": "pricing_identity",
+          "field": "pricingIdentity",
+          "qualified": "agent_run.pricing_identity",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "cost",
           "column": "cost",
           "field": "cost",
@@ -34355,9 +34570,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -34376,11 +34591,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = $1",
@@ -34391,7 +34606,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
         }
       },
       "behaviors": {
@@ -43429,6 +43644,73 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "cacheReadTokens",
+          "column": "cache_read_tokens",
+          "field": "cacheReadTokens",
+          "qualified": "agent_run.cache_read_tokens",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "cacheWriteTokens",
+          "column": "cache_write_tokens",
+          "field": "cacheWriteTokens",
+          "qualified": "agent_run.cache_write_tokens",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "usageIntegrity",
+          "column": "usage_integrity",
+          "field": "usageIntegrity",
+          "qualified": "agent_run.usage_integrity",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "pricingIdentity",
+          "column": "pricing_identity",
+          "field": "pricingIdentity",
+          "qualified": "agent_run.pricing_identity",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "cost",
           "column": "cost",
           "field": "cost",
@@ -43663,9 +43945,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -43684,11 +43966,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = ?1",
@@ -43699,7 +43981,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
         }
       },
       "behaviors": {

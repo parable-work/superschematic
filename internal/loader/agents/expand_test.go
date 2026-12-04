@@ -314,3 +314,75 @@ func TestAgentsOptionalActionsTableLoads(t *testing.T) {
 		t.Fatalf("duplicate actions load = %v, want duplicate part refusal", err)
 	}
 }
+
+// TestAgentsOptionalMemoryTableLoads verifies that adding an optional
+// @versioned @agents("memory") table expands all two-tier memory fields,
+// CHECK constraints, unique index, and scopeKey scoping.
+func TestAgentsOptionalMemoryTableLoads(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join(fixtures, fixture, "src", "agents.schema.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(fixtures, "tmp-agents-memory-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	copyDir(t, filepath.Join(fixtures, fixture), dir)
+	withMemory := string(base) + "\n\n@versioned\n@agents(\"memory\")\nexport abstract class AgentMemory {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "src", "agents.schema.ts"), []byte(withMemory), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := loader.LoadService(dir, loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatalf("load with @agents(\"memory\"): %v", err)
+	}
+	td := db.AgentsTable(ir.AgentMemory)
+	if td == nil {
+		t.Fatal("expected @agents(\"memory\") table to be present")
+	}
+	if !td.Versioned {
+		t.Error("expected AgentMemory.Versioned to be true")
+	}
+	wantFields := []string{
+		"id", "agentId", "scopeKey", "slug", "tier", "body",
+		"source", "updatedByRunId", "createdAt", "updatedAt", "deletedAt",
+	}
+	if names := fieldNames(td); !containsAll(names, wantFields) {
+		t.Errorf("AgentMemory fields = %v, want all of %v", names, wantFields)
+	}
+	var bodyField *ir.FieldDef
+	for _, fd := range td.Fields {
+		if fd.Name == "body" {
+			bodyField = fd
+		}
+	}
+	if bodyField == nil || bodyField.ValidateMaxLength == nil || *bodyField.ValidateMaxLength != 262144 {
+		t.Errorf("AgentMemory.body ValidateMaxLength = %v, want 262144", bodyField)
+	}
+	foundUnique := false
+	for _, idx := range td.Indexes {
+		if idx.Name == "agent_scope_slug" && idx.Unique && slices.Equal(idx.Keys, []string{"agentId", "scopeKey", "slug"}) {
+			foundUnique = true
+		}
+	}
+	if !foundUnique {
+		t.Errorf("AgentMemory indexes = %+v, want unique agent_scope_slug on (agentId, scopeKey, slug)", td.Indexes)
+	}
+
+	// Verify @agents("runs") carries tri-state usage accounting fields (#941).
+	runs := db.AgentsTable(ir.AgentRuns)
+	wantRunFields := []string{"cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity"}
+	if names := fieldNames(runs); !containsAll(names, wantRunFields) {
+		t.Errorf("AgentRun fields = %v, want all of %v", names, wantRunFields)
+	}
+
+	// Duplicate @agents("memory") is refused.
+	dup := withMemory + "\n@agents(\"memory\")\nexport abstract class SecondMemory {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "src", "agents.schema.ts"), []byte(dup), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.LoadService(dir, loader.WithRegistry(registry.New(naming.Default()))); err == nil || !strings.Contains(err.Error(), "marks AgentMemory and SecondMemory") {
+		t.Fatalf("duplicate memory load = %v, want duplicate part refusal", err)
+	}
+}

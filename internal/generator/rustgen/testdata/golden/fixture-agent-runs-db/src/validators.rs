@@ -1791,7 +1791,7 @@ pub fn parse_agent_control_budget_meters_bytes(bytes: &[u8], unknown_fields: rt:
 }
 
 /// The fields `AgentRun` declares, by their wire names.
-pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
 /// Validates a JSON value as `AgentRun`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -2036,6 +2036,28 @@ pub fn validate_agent_run(value: &Value) -> ValidationErrors {
     {
         let field = value.get("outputTokens");
         errors.set_result("outputTokens", scalars::validate_generic_int64_required(field));
+    }
+    {
+        let field = value.get("cacheReadTokens");
+        if !rt::is_absent(field) {
+            errors.set_result("cacheReadTokens", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("cacheWriteTokens");
+        if !rt::is_absent(field) {
+            errors.set_result("cacheWriteTokens", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("usageIntegrity");
+        rt::expect_string(&mut errors, "usageIntegrity", field);
+    }
+    {
+        let field = value.get("pricingIdentity");
+        if !rt::is_absent(field) {
+            errors.set_result("pricingIdentity", scalars::validate_generic_json(field));
+        }
     }
     {
         let field = value.get("cost");

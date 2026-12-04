@@ -87,6 +87,15 @@ func checkAgentFields(td *ir.TypeDef, decorator string, r *Result) {
 		if td.Agents.Part == ir.AgentRuns && fd.Name == "status" {
 			continue
 		}
+		if td.Agents.Part == ir.AgentMemory && fd.Name == "slug" && (fd.TypeRef.Name == "string" || fd.TypeRef.Name == "Identity.Slug") && !fd.TypeRef.IsArray {
+			continue
+		}
+		if td.Agents.Part == ir.AgentMemory && fd.Name == "body" && fd.TypeRef.Name == "string" && !fd.TypeRef.IsArray {
+			if fd.ValidateMaxLength != nil && (*fd.ValidateMaxLength <= 0 || *fd.ValidateMaxLength > agents.DefaultMemoryColdMaxBytes) {
+				r.errorf(td.Owner, "%s on %s: body maxLength (%d) must be between 1 and %d bytes", decorator, td.Name, *fd.ValidateMaxLength, agents.DefaultMemoryColdMaxBytes)
+			}
+			continue
+		}
 		if fd.TypeRef.Name != want.TypeRef.Name || fd.TypeRef.IsArray != want.TypeRef.IsArray {
 			r.errorf(td.Owner, "%s on %s: %s is the orchestration's field, a %s; declare it as one or leave it to the build", decorator, td.Name, fd.Name, want.TypeRef.Name)
 		}

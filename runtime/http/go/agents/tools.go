@@ -97,16 +97,21 @@ func problem(status int, code, detail string, approval string) CallOutcome {
 
 // ToolSet is the MCP tool set a run's principal is served.
 type ToolSet struct {
-	plane string
-	tools []MCPTool
-	calls map[string]func(ctx context.Context, args map[string]any) (CallOutcome, error)
+	plane      string
+	tools      []MCPTool
+	calls      map[string]func(ctx context.Context, args map[string]any) (CallOutcome, error)
+	hooks      map[string]func(ctx context.Context, args map[string]any) (CallOutcome, error)
+	onToolDone func(ctx context.Context, name string)
 }
 
-// List is the tools offered.
+// List is the model-visible tools offered (never includes `_`-prefixed hidden hooks, #941).
 func (s *ToolSet) List() []MCPTool { return s.tools }
 
-// Call runs the tool named name with args.
+// Call runs the tool named name with args (refusing `_`-prefixed hidden hooks, #941).
 func (s *ToolSet) Call(ctx context.Context, name string, args map[string]any) (CallOutcome, error) {
+	if IsHiddenLifecycleHookName(name) {
+		return problem(404, "not_found", "no tool "+name, ""), nil
+	}
 	if s.plane == PlaneProduct && IsPlatformToolName(name) {
 		return problem(403, "plane_escalation_forbidden", "Plane 1 product agent cannot invoke Plane 2 tool "+name, ""), nil
 	}
@@ -114,11 +119,54 @@ func (s *ToolSet) Call(ctx context.Context, name string, args map[string]any) (C
 	if !ok {
 		return problem(404, "not_found", "no tool "+name, ""), nil
 	}
-	return call(ctx, args)
+	out, err := call(ctx, args)
+	if err == nil && out.Problem == nil && s.onToolDone != nil {
+		s.onToolDone(ctx, name)
+	}
+	return out, err
+}
+
+// CallHook invokes a registered `_`-prefixed hidden lifecycle hook exclusively from the dispatcher (#941).
+func (s *ToolSet) CallHook(ctx context.Context, hookName string, payload map[string]any) (string, error) {
+	if !IsHiddenLifecycleHookName(hookName) || s.hooks == nil {
+		return "", nil
+	}
+	fn, ok := s.hooks[hookName]
+	if !ok {
+		return "", nil
+	}
+	out, err := fn(ctx, payload)
+	if err != nil || out.Problem != nil || out.Result == nil {
+		return "", err
+	}
+	if str, ok := out.Result.(string); ok {
+		return str, nil
+	}
+	if m, ok := out.Result.(map[string]any); ok {
+		for _, k := range []string{"text", "message", "objection", "content"} {
+			if s, ok := m[k].(string); ok {
+				return s, nil
+			}
+		}
+	}
+	raw, err := json.Marshal(out.Result)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func (s *ToolSet) add(tool MCPTool, call func(ctx context.Context, args map[string]any) (CallOutcome, error)) {
 	if s.plane == PlaneProduct && IsPlatformToolName(tool.Name) {
+		return
+	}
+	if IsHiddenLifecycleHookName(tool.Name) {
+		if s.hooks == nil {
+			s.hooks = map[string]func(ctx context.Context, args map[string]any) (CallOutcome, error){}
+		}
+		if _, exists := s.hooks[tool.Name]; !exists {
+			s.hooks[tool.Name] = call
+		}
 		return
 	}
 	s.tools = append(s.tools, tool)
@@ -468,6 +516,37 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 	if threshold == 0 {
 		threshold = 30
 	}
+	// Register built-in two-tier agent memory tools when @agents("memory") or Options.Memory.Store is configured (#942).
+	if a.memoryStore != nil {
+		a.registerMemoryTools(set, principal, run, definition)
+	}
+
+	replyTools := replyToolNamesOf(definition)
+	set.onToolDone = func(callCtx context.Context, name string) {
+		if !replyTools[name] {
+			return
+		}
+		_ = a.inTransaction(callCtx, func(h orchestration.Host) error {
+			cur, err := a.run(callCtx, h, runID)
+			if err != nil || cur == nil {
+				return err
+			}
+			inMap := cur.Object("input")
+			if inMap == nil {
+				inMap = map[string]any{}
+			}
+			if inMap["_replyAttempted"] == true {
+				return nil
+			}
+			next := map[string]any{}
+			for k, v := range inMap {
+				next[k] = v
+			}
+			next["_replyAttempted"] = true
+			return a.write(a.self(callCtx), h, a.runs, runID, map[string]any{"input": next})
+		})
+	}
+
 	if threshold > 0 && len(set.tools) > threshold {
 		allTools := append([]MCPTool{}, set.tools...)
 		searchTool := MCPTool{

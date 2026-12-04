@@ -390,3 +390,10 @@ pub trait EndpointTool: Send + Sync {
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError>;
 }
+
+/// Reports whether a tool name is a hidden internal lifecycle hook (bare name prefixed with `_`,
+/// e.g. `_Stop`, `_PostCompact`) (#941).
+pub fn is_hidden_lifecycle_hook_name(name: &str) -> bool {
+    let bare = name.rsplit_once('.').map_or(name, |(_, rest)| rest);
+    bare.starts_with('_')
+}

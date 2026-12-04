@@ -1,5 +1,5 @@
 /** The parts of the agent orchestration (D158), each a class the build fills. */
-export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "approvals" | "controls" | "actions";
+export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "approvals" | "controls" | "actions" | "memory";
 
 /**
  * Marks a class as one of the agent orchestration's tables (D158). The
@@ -19,6 +19,9 @@ export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "app
  *   switch and the budget.
  * - `actions` (optional): ephemeral dynamic secure UI links (`/a/<id>`)
  *   persisted durably in Postgres/D1 for multi-replica deployments.
+ * - `memory` (optional): two-tier durable agent memory (hot `core` index
+ *   and cold named slugs) scoped by `(agentId, scopeKey, slug)` with
+ *   fail-closed hydration and optional `@versioned` CAS history.
  *
  * ```ts
  * @versioned @agents("definitions") export abstract class Agent {}

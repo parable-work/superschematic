@@ -22,6 +22,7 @@ use super::actions::{
     SealSecretInput, ACTION_CANCELLED, ACTION_EXPIRED, ACTION_OPEN, ACTION_SUBMITTED,
     EPHEMERAL_CREDENTIAL_PREFIX,
 };
+use super::activity::{ActivityQueryOptions, ProjectRunActivityResult};
 use super::dispatcher::{
     at_text, number, obj, opt, string, Agents, PendingToolCall, RunCheckpoint,
 };
@@ -150,6 +151,10 @@ impl Agents {
                 any(approval_route),
             )
             .route(&format!("{base}/runs/{{id}}/steer"), any(steer_run_route))
+            .route(
+                &format!("{base}/runs/{{id}}/activity"),
+                any(activity_run_route),
+            )
             .with_state(state)
     }
 
@@ -1028,6 +1033,96 @@ async fn serve_steer_run(routes: Arc<AgentRoutes>, request: Request) -> Response
         .await
     {
         Ok(saved) => json_response(200, &json!(saved)),
+        Err(err) => refusal(err.status, &err.code, &err.message),
+    }
+}
+
+fn parse_activity_query(query: Option<&str>) -> (ActivityQueryOptions, bool) {
+    let mut opts = ActivityQueryOptions::default();
+    let mut stream_param = false;
+    let Some(query) = query else {
+        return (opts, false);
+    };
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "includeSuppressed" => opts.include_suppressed = v == "true" || v == "1",
+            "raw" => opts.raw = v == "true" || v == "1",
+            "limit" => {
+                if let Ok(n) = v.parse::<usize>() {
+                    if n > 0 {
+                        opts.limit = Some(n);
+                    }
+                }
+            }
+            "before" if !v.is_empty() => opts.before = Some(v.to_owned()),
+            "stream" => stream_param = v == "1" || v == "true",
+            _ => {}
+        }
+    }
+    (opts, stream_param)
+}
+
+fn activity_sse_response(res: &ProjectRunActivityResult) -> Response {
+    let mut out = String::new();
+    for item in &res.items {
+        if let Ok(line) = serde_json::to_string(item) {
+            out.push_str("event: upsert\ndata: ");
+            out.push_str(&line);
+            out.push_str("\n\n");
+        }
+    }
+    if let Ok(line) = serde_json::to_string(&res.live_state) {
+        out.push_str("event: state\ndata: ");
+        out.push_str(&line);
+        out.push_str("\n\n");
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        out,
+    )
+        .into_response()
+}
+
+async fn activity_run_route(State(routes): State<Arc<AgentRoutes>>, request: Request) -> Response {
+    detached(serve_activity_run(routes, request)).await
+}
+
+async fn serve_activity_run(routes: Arc<AgentRoutes>, request: Request) -> Response {
+    if request.method() != Method::GET {
+        return refusal(405, "method_not_allowed", "reading run activity is a GET");
+    }
+    let path = request.uri().path().to_owned();
+    let mut segments = path.rsplit('/');
+    let _activity = segments.next();
+    let run_id = segments.next().unwrap_or_default().to_owned();
+    let (opts, stream_param) = parse_activity_query(request.uri().query());
+    let wants_sse = stream_param
+        || request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("text/event-stream"));
+    let (parts, _) = request.into_parts();
+    let who = match &routes.authenticate {
+        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        None => None,
+    };
+    let Some(who) = who else {
+        return refusal(401, "unauthorized", "Authentication required");
+    };
+    match routes.agents.activity(&who, &run_id, opts).await {
+        Ok(result) => {
+            if wants_sse {
+                activity_sse_response(&result)
+            } else {
+                json_response(200, &json!(result))
+            }
+        }
         Err(err) => refusal(err.status, &err.code, &err.message),
     }
 }

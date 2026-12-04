@@ -87,6 +87,9 @@ type crate struct {
 	// conversation cards, and D157 inbound/outbound message timelines
 	// (conversations.go).
 	Conversations *conversationsModel
+	// Activity holds semantic Activity Feed components for @agents("runs")
+	// detail pages (activity.go, #943).
+	Activity *activityModel
 	// Money reports that a display component shows an amount by its
 	// currency, or a form reads one as a decimal (money.go). ScalarCrate is the scalar crate, which gives each
 	// currency's minor units, and ScalarPath its directory from the
@@ -582,6 +585,7 @@ func (c *crate) consoleModules(ctx registry.GenerateContext, api *registry.RustA
 	if c.Conversations, err = conversationsOf(api, schemas, c); err != nil {
 		return err
 	}
+	c.Activity = activityOf(api, schemas, c)
 	if c.Money, err = moneyOf(ctx, schemas, c); err != nil {
 		return err
 	}
@@ -599,6 +603,24 @@ func (c *crate) consoleModules(ctx registry.GenerateContext, api *registry.RustA
 // HasConversations reports whether the crate emits conversations.rs.
 func (c *crate) HasConversations() bool {
 	return c.Conversations != nil && !c.Conversations.Empty()
+}
+
+// HasActivity reports whether the crate emits activity.rs (#943).
+func (c *crate) HasActivity() bool {
+	return c.Activity != nil && !c.Activity.Empty()
+}
+
+// PagesUseActivity reports whether pages.rs calls components in activity.rs (#943).
+func (c *crate) PagesUseActivity() bool {
+	if c.Pages == nil || !c.HasActivity() {
+		return false
+	}
+	for _, r := range c.Pages.Resources {
+		if r.ActivityFeedFn != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // HasConversationPages reports whether conversations.rs mounts standalone or
@@ -1015,6 +1037,9 @@ func (c *crate) write(dir string) error {
 	if c.HasConversations() {
 		files = append(files, struct{ template, path string }{"conversations.tmpl", filepath.Join("src", "conversations.rs")})
 	}
+	if c.HasActivity() {
+		files = append(files, struct{ template, path string }{"activity.tmpl", filepath.Join("src", "activity.rs")})
+	}
 	tmpl, err := parseTemplates()
 	if err != nil {
 		return err
@@ -1023,7 +1048,7 @@ func (c *crate) write(dir string) error {
 	// arg_forms.rs among them, which argument forms were once written to,
 	// and the engine console's modules, which a crate wrote for a
 	// database's engine types (D58) before a DB type was a table (D103).
-	for _, stale := range []string{"records.rs", "wire.rs", "choices.rs", "forms.rs", "arg_forms.rs", "procedures.rs", "views.rs", "references.rs", "pages.rs", "engine.rs", "engine_pages.rs", "engine_panels.rs", "identity_pages.rs", "conversations.rs"} {
+	for _, stale := range []string{"records.rs", "wire.rs", "choices.rs", "forms.rs", "arg_forms.rs", "procedures.rs", "views.rs", "references.rs", "pages.rs", "engine.rs", "engine_pages.rs", "engine_panels.rs", "identity_pages.rs", "conversations.rs", "activity.rs"} {
 		if err := os.Remove(filepath.Join(dir, "src", stale)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
