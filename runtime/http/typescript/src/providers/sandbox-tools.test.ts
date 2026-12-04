@@ -497,4 +497,155 @@ describe('capability profiles, sizing tiers, egress control, credential broker, 
     expect(JSON.stringify(transcript)).not.toContain('portal-pass-secret-777');
     expect(transcript.some(e => e.kind === 'credential' && e.ref === 'op://vault/vendor/pass')).toBe(true);
   });
+
+  test('WS4: upgraded browser tool supports snapshot, screenshot contentBlocks, wait_for, select_option, press, scroll, list_frames, frameSelector iframe fills, fill_card, and storageState hooks', async () => {
+    let currentUrl = '';
+    const calls: Array<{ op: string; args: unknown }> = [];
+    let savedStorageState: unknown = { cookies: [{ name: 'cart', value: 'tix-42' }], origins: [] };
+    let restoredStorageState: unknown = null;
+
+    const richDriver: BrowserDriver = {
+      currentUrl: () => currentUrl,
+      async goto(url) {
+        currentUrl = url;
+        calls.push({ op: 'goto', args: { url } });
+        return { url, title: 'AMC Checkout', status: 200 };
+      },
+      async click(selector, opts) {
+        calls.push({ op: 'click', args: { selector, opts } });
+      },
+      async fill(selector, value, opts) {
+        calls.push({ op: 'fill', args: { selector, value, opts } });
+      },
+      async textContent(selector) {
+        calls.push({ op: 'textContent', args: { selector } });
+        return 'Order total $38.00';
+      },
+      async snapshot(opts) {
+        calls.push({ op: 'snapshot', args: opts });
+        return {
+          url: currentUrl,
+          title: 'AMC Checkout',
+          tree: '[e1] button "Complete Order" (#pay-btn)',
+          elements: [{ ref: 'e1', role: 'button', name: 'Complete Order', selector: '#pay-btn' }],
+        };
+      },
+      async screenshot(opts) {
+        calls.push({ op: 'screenshot', args: opts });
+        return { mediaType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', width: 1280, height: 720 };
+      },
+      async waitFor(opts) {
+        calls.push({ op: 'waitFor', args: opts });
+      },
+      async selectOption(selector, value, opts) {
+        calls.push({ op: 'selectOption', args: { selector, value, opts } });
+      },
+      async press(key, selector, opts) {
+        calls.push({ op: 'press', args: { key, selector, opts } });
+      },
+      async scroll(opts) {
+        calls.push({ op: 'scroll', args: opts });
+      },
+      async listFrames() {
+        calls.push({ op: 'listFrames', args: {} });
+        return [
+          { name: 'main', url: currentUrl },
+          { name: 'stripe-card', url: 'https://js.stripe.com/v3/elements-inner-card.html' },
+        ];
+      },
+      async exportStorageState() {
+        return savedStorageState;
+      },
+      async restoreStorageState(state) {
+        restoredStorageState = state;
+      },
+    };
+
+    const browserPack = createBrowserTool({ driver: richDriver });
+    const usedRefs: Array<{ ref: string; target: unknown }> = [];
+    const cardSecrets: Record<string, string> = {
+      'ephemeral://act-1/card#number': '4111111111111111',
+      'ephemeral://act-1/card#expiry': '08/29',
+      'ephemeral://act-1/card#cvv': '424',
+    };
+    const mockCtx = {
+      enableInternet: true,
+      credentials: Object.keys(cardSecrets).map(ref => ({ ref, site: 'https://www.amctheatres.com' })),
+      async useCredential(ref: string, target: any, runner: any) {
+        usedRefs.push({ ref, target });
+        const val = cardSecrets[ref];
+        if (!val) throw new Error(`missing secret ${ref}`);
+        await runner.fill(target.selector, val, target.frameSelector ? { frameSelector: target.frameSelector } : undefined);
+        return { ref, provider: 'ephemeral', target, usedAt: new Date() };
+      },
+    };
+
+    // Restore storageState queued before lazy driver init executes cleanly on first tool call.
+    await browserPack.restoreStorageState({ cookies: [{ name: 'pref', value: 'imax' }] });
+
+    const nav = (await browserPack.handlers.browser!({ action: 'navigate', url: 'https://www.amctheatres.com/checkout' }, mockCtx)) as any;
+    expect(nav.title).toBe('AMC Checkout');
+    expect(restoredStorageState).toEqual({ cookies: [{ name: 'pref', value: 'imax' }] });
+    expect(browserPack.currentUrl()).toBe('https://www.amctheatres.com/checkout');
+
+    const snap = (await browserPack.handlers.browser!({ action: 'snapshot', maxElements: 50 }, mockCtx)) as any;
+    expect(snap.untrusted).toBe(true);
+    expect(snap.elements[0]).toMatchObject({ ref: 'e1', selector: '#pay-btn' });
+
+    const shot = (await browserPack.handlers.browser!({ action: 'screenshot', fullPage: true }, mockCtx)) as any;
+    expect(shot.untrusted).toBe(true);
+    expect(shot.contentBlocks).toHaveLength(2);
+    expect(shot.contentBlocks[1]).toEqual({
+      type: 'image',
+      mediaType: 'image/png',
+      dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+    });
+
+    await browserPack.handlers.browser!({ action: 'wait_for', selector: 'input[name="cardnumber"]', frameSelector: 'iframe[name="stripe-card"]', timeoutMs: 5000 }, mockCtx);
+    await browserPack.handlers.browser!({ action: 'select_option', selector: '#state', value: 'NY', frameSelector: 'iframe[name="billing"]' }, mockCtx);
+    await browserPack.handlers.browser!({ action: 'press', key: 'Tab', selector: '#zip', frameSelector: 'iframe[name="billing"]' }, mockCtx);
+    await browserPack.handlers.browser!({ action: 'scroll', direction: 'down', amount: 400 }, mockCtx);
+    const frames = (await browserPack.handlers.browser!({ action: 'list_frames' }, mockCtx)) as any;
+    expect(frames.frames).toHaveLength(2);
+    expect(frames.frames[1].name).toBe('stripe-card');
+
+    // fill_card fills each sub-field inside the payment iframe without leaking plaintext in its result!
+    const fillCardRes = (await browserPack.handlers.browser!(
+      {
+        action: 'fill_card',
+        cardRef: 'ephemeral://act-1/card',
+        frameSelector: 'iframe[name="stripe-card"]',
+        fields: {
+          number: 'input[name="cardnumber"]',
+          expiry: 'input[name="exp-date"]',
+          cvv: 'input[name="cvc"]',
+        },
+      },
+      mockCtx
+    )) as any;
+    expect(fillCardRes).toEqual({
+      ok: true,
+      filled: ['number', 'expiry', 'cvv'],
+      cardRef: 'ephemeral://act-1/card',
+      frameSelector: 'iframe[name="stripe-card"]',
+      url: 'https://www.amctheatres.com/checkout',
+      untrusted: true,
+    });
+    expect(JSON.stringify(fillCardRes)).not.toContain('4111111111111111');
+    expect(JSON.stringify(fillCardRes)).not.toContain('424');
+    expect(usedRefs.map(u => u.ref)).toEqual([
+      'ephemeral://act-1/card#number',
+      'ephemeral://act-1/card#expiry',
+      'ephemeral://act-1/card#cvv',
+    ]);
+    const fillCalls = calls.filter(c => c.op === 'fill');
+    expect(fillCalls).toEqual([
+      { op: 'fill', args: { selector: 'input[name="cardnumber"]', value: '4111111111111111', opts: { frameSelector: 'iframe[name="stripe-card"]' } } },
+      { op: 'fill', args: { selector: 'input[name="exp-date"]', value: '08/29', opts: { frameSelector: 'iframe[name="stripe-card"]' } } },
+      { op: 'fill', args: { selector: 'input[name="cvc"]', value: '424', opts: { frameSelector: 'iframe[name="stripe-card"]' } } },
+    ]);
+
+    expect(await browserPack.exportStorageState()).toEqual(savedStorageState);
+    await browserPack.close();
+  });
 });

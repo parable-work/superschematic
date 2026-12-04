@@ -1,3 +1,4 @@
+import { parseFieldScopedRef } from '../agent-actions.js';
 import type { AgentSandboxTool } from '../agents.js';
 import type { SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
 
@@ -244,13 +245,59 @@ export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): 
   };
 }
 
+/** Interactive element summary returned by BrowserDriver.snapshot(). */
+export interface BrowserSnapshotElement {
+  readonly ref: string;
+  readonly role: string;
+  readonly name: string;
+  readonly selector: string;
+  readonly frame?: string;
+}
+
+/** Accessibility/DOM snapshot returned by BrowserDriver.snapshot(). */
+export interface BrowserSnapshotResult {
+  readonly url: string;
+  readonly title: string;
+  readonly tree: string;
+  readonly elements: readonly BrowserSnapshotElement[];
+}
+
+/** Encoded image returned by BrowserDriver.screenshot(). */
+export interface BrowserScreenshotResult {
+  readonly mediaType: 'image/jpeg' | 'image/png';
+  readonly dataBase64: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+/** Frame descriptor returned by BrowserDriver.listFrames(). */
+export interface BrowserFrameInfo {
+  readonly name: string;
+  readonly url: string;
+}
+
 /** Minimal Playwright-compatible page driver interface (injectable for tests or backed by lazy playwright). */
 export interface BrowserDriver {
   currentUrl(): string;
   goto(url: string): Promise<{ readonly url: string; readonly title: string; readonly status?: number }>;
-  click(selector: string): Promise<void>;
-  fill(selector: string, value: string): Promise<void>;
+  click(selector: string, opts?: { readonly frameSelector?: string }): Promise<void>;
+  fill(selector: string, value: string, opts?: { readonly frameSelector?: string }): Promise<void>;
   textContent(selector?: string): Promise<string>;
+  snapshot?(opts?: { readonly maxElements?: number }): Promise<BrowserSnapshotResult>;
+  screenshot?(opts?: { readonly fullPage?: boolean; readonly selector?: string; readonly quality?: number }): Promise<BrowserScreenshotResult>;
+  waitFor?(opts: {
+    readonly selector?: string;
+    readonly text?: string;
+    readonly state?: 'visible' | 'attached' | 'hidden';
+    readonly timeoutMs?: number;
+    readonly frameSelector?: string;
+  }): Promise<void>;
+  selectOption?(selector: string, value: string, opts?: { readonly frameSelector?: string }): Promise<void>;
+  press?(key: string, selector?: string, opts?: { readonly frameSelector?: string }): Promise<void>;
+  scroll?(opts: { readonly direction?: 'down' | 'up'; readonly amount?: number; readonly selector?: string }): Promise<void>;
+  listFrames?(): Promise<readonly BrowserFrameInfo[]>;
+  exportStorageState?(): Promise<unknown>;
+  restoreStorageState?(state: unknown): Promise<void>;
   close?(): Promise<void>;
 }
 
@@ -262,6 +309,22 @@ export interface BrowserToolOptions extends HardenedNetworkOptions {
   readonly maxTextChars?: number;
 }
 
+/** Return type of createBrowserTool including lifecycle and Playwright storageState hooks. */
+export interface BrowserToolPack extends SandboxToolPack {
+  currentUrl(): string;
+  exportStorageState(): Promise<unknown>;
+  restoreStorageState(state: unknown): Promise<void>;
+  close(): Promise<void>;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+  }
+  return btoa(bin);
+}
+
 async function createPlaywrightDriver(): Promise<BrowserDriver> {
   const modName = 'playwright';
   const pw = (await import(modName).catch(() => null)) as { chromium?: { launch(opts?: Record<string, unknown>): Promise<any> } } | null;
@@ -269,33 +332,128 @@ async function createPlaywrightDriver(): Promise<BrowserDriver> {
     throw new Error('playwright is not installed in this sandbox container; install playwright or supply a BrowserDriver');
   }
   const browser = await pw.chromium.launch({ headless: true });
-  const page = await browser.newPage();
+  let context = await browser.newContext();
+  let page = await context.newPage();
+
+  const locatorOf = (selector: string, frameSelector?: string) =>
+    frameSelector ? page.frameLocator(frameSelector).locator(selector) : page.locator(selector);
+
   return {
     currentUrl: () => String(page.url() || ''),
     async goto(url: string) {
       const resp = await page.goto(url, { waitUntil: 'domcontentloaded' });
       return { url: String(page.url()), title: String(await page.title()), ...(resp ? { status: Number(resp.status()) } : {}) };
     },
-    async click(selector: string) {
-      await page.click(selector);
+    async click(selector: string, opts?: { readonly frameSelector?: string }) {
+      await locatorOf(selector, opts?.frameSelector).click();
     },
-    async fill(selector: string, value: string) {
-      await page.fill(selector, value);
+    async fill(selector: string, value: string, opts?: { readonly frameSelector?: string }) {
+      await locatorOf(selector, opts?.frameSelector).fill(value);
     },
     async textContent(selector?: string) {
       const text = selector ? await page.textContent(selector) : await page.innerText('body');
       return String(text ?? '');
     },
+    async snapshot(opts?: { readonly maxElements?: number }): Promise<BrowserSnapshotResult> {
+      const maxElements = Math.max(1, Math.min(opts?.maxElements ?? 200, 500));
+      const url = String(page.url() || '');
+      const title = String(await page.title());
+      const elements = (await page.evaluate((limit: number) => {
+        const nodes = Array.from(
+          (globalThis as any).document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="radio"]')
+        );
+        const out: { ref: string; role: string; name: string; selector: string }[] = [];
+        for (let i = 0; i < nodes.length && out.length < limit; i++) {
+          const el = nodes[i] as any;
+          const tag = String(el.tagName || '').toLowerCase();
+          const role = el.getAttribute?.('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
+          const name = String(el.getAttribute?.('aria-label') || el.innerText || el.placeholder || el.name || el.id || '').trim().slice(0, 120);
+          const idAttr = el.id ? `#${el.id}` : el.name ? `${tag}[name="${el.name}"]` : `${tag}:nth-of-type(${i + 1})`;
+          out.push({ ref: `e${out.length + 1}`, role, name, selector: idAttr });
+        }
+        return out;
+      }, maxElements)) as BrowserSnapshotElement[];
+      const tree = elements.map(e => `[${e.ref}] ${e.role} ${JSON.stringify(e.name)} (${e.selector})`).join('\n');
+      return { url, title, tree, elements };
+    },
+    async screenshot(opts?: { readonly fullPage?: boolean; readonly selector?: string; readonly quality?: number }): Promise<BrowserScreenshotResult> {
+      const isJpeg = typeof opts?.quality === 'number';
+      const mediaType: 'image/jpeg' | 'image/png' = isJpeg ? 'image/jpeg' : 'image/png';
+      const shotOpts: Record<string, unknown> = {
+        type: isJpeg ? 'jpeg' : 'png',
+        ...(isJpeg ? { quality: Math.max(1, Math.min(100, Math.floor(opts!.quality!))) } : {}),
+        ...(opts?.fullPage !== undefined && !opts?.selector ? { fullPage: Boolean(opts.fullPage) } : {}),
+      };
+      const buf = (opts?.selector ? await page.locator(opts.selector).screenshot(shotOpts) : await page.screenshot(shotOpts)) as Uint8Array;
+      const viewport = typeof page.viewportSize === 'function' ? (page.viewportSize() as { width?: number; height?: number } | null) : null;
+      return {
+        mediaType,
+        dataBase64: uint8ToBase64(buf instanceof Uint8Array ? buf : new Uint8Array(buf)),
+        ...(viewport?.width ? { width: viewport.width } : {}),
+        ...(viewport?.height ? { height: viewport.height } : {}),
+      };
+    },
+    async waitFor(opts) {
+      const timeout = opts.timeoutMs ?? 15_000;
+      if (opts.selector) {
+        await locatorOf(opts.selector, opts.frameSelector).waitFor({ state: opts.state ?? 'visible', timeout });
+        return;
+      }
+      if (opts.text) {
+        const scope = opts.frameSelector ? page.frameLocator(opts.frameSelector) : page;
+        await scope.getByText(opts.text).first().waitFor({ state: opts.state ?? 'visible', timeout });
+        return;
+      }
+      await page.waitForLoadState('domcontentloaded', { timeout });
+    },
+    async selectOption(selector: string, value: string, opts?: { readonly frameSelector?: string }) {
+      await locatorOf(selector, opts?.frameSelector).selectOption(value);
+    },
+    async press(key: string, selector?: string, opts?: { readonly frameSelector?: string }) {
+      if (selector) {
+        await locatorOf(selector, opts?.frameSelector).press(key);
+      } else {
+        await page.keyboard.press(key);
+      }
+    },
+    async scroll(opts) {
+      const delta = (opts.amount ?? 600) * (opts.direction === 'up' ? -1 : 1);
+      if (opts.selector) {
+        await page.locator(opts.selector).scrollIntoViewIfNeeded();
+      } else {
+        await page.mouse.wheel(0, delta);
+      }
+    },
+    async listFrames(): Promise<readonly BrowserFrameInfo[]> {
+      const frames = (typeof page.frames === 'function' ? page.frames() : []) as { name(): string; url(): string }[];
+      return frames.map(f => ({ name: String(f.name() || ''), url: String(f.url() || '') }));
+    },
+    async exportStorageState(): Promise<unknown> {
+      return context.storageState();
+    },
+    async restoreStorageState(state: unknown): Promise<void> {
+      const prevUrl = String(page.url() || '');
+      const oldContext = context;
+      context = await browser.newContext(state ? { storageState: state } : undefined);
+      page = await context.newPage();
+      await oldContext.close().catch(() => undefined);
+      if (prevUrl && /^https?:\/\//iu.test(prevUrl)) {
+        await page.goto(prevUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+      }
+    },
     async close() {
+      await context.close().catch(() => undefined);
       await browser.close();
     },
   };
 }
 
-/** Builds a hardened Playwright-compatible `browser` sandbox tool with sealed credential form filling. */
-export function createBrowserTool(options: BrowserToolOptions = {}): SandboxToolPack & { close(): Promise<void> } {
+/** Builds a hardened Playwright-compatible `browser` sandbox tool with sealed credential/card form filling, snapshots, screenshots, iframe support, and storageState hooks. */
+export function createBrowserTool(options: BrowserToolOptions = {}): BrowserToolPack {
   const maxTextChars = options.maxTextChars ?? 65_536;
   let activeDriver: BrowserDriver | null = null;
+  let pendingRestoreState: unknown = undefined;
+  let hasPendingRestore = false;
 
   const getDriver = async (): Promise<BrowserDriver> => {
     if (activeDriver) return activeDriver;
@@ -306,6 +464,12 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
     } else {
       activeDriver = await createPlaywrightDriver();
     }
+    if (hasPendingRestore && activeDriver.restoreStorageState) {
+      const state = pendingRestoreState;
+      pendingRestoreState = undefined;
+      hasPendingRestore = false;
+      await activeDriver.restoreStorageState(state);
+    }
     return activeDriver;
   };
 
@@ -313,13 +477,58 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
     type: 'object',
     required: ['action'],
     properties: {
-      action: { type: 'string', enum: ['navigate', 'click', 'submit', 'fill', 'fill_credential', 'fill_secret', 'extract_text'] },
-      url: { type: 'string', description: 'Target http(s) URL for navigate.' },
-      selector: { type: 'string', description: 'CSS selector for click, submit, fill, fill_secret/fill_credential, or extract_text.' },
-      value: { type: 'string', description: 'Plain text value for fill.' },
+      action: {
+        type: 'string',
+        enum: [
+          'navigate',
+          'click',
+          'submit',
+          'fill',
+          'fill_credential',
+          'fill_secret',
+          'fill_card',
+          'extract_text',
+          'snapshot',
+          'screenshot',
+          'wait_for',
+          'select_option',
+          'press',
+          'scroll',
+          'list_frames',
+          'get_url',
+        ],
+      },
+      url: { type: 'string', description: 'Target http(s) URL for navigate (or current page origin hint for checkout gating).' },
+      origin: { type: 'string', description: 'Optional current page origin for checkout/payment authorization gating.' },
+      selector: { type: 'string', description: 'CSS selector for click, submit, fill, fill_secret/fill_credential, select_option, press, wait_for, scroll, screenshot, or extract_text.' },
+      frameSelector: { type: 'string', description: 'Optional iframe CSS selector (e.g. Stripe/Braintree payment iframe) for click, submit, fill, fill_credential, fill_secret, fill_card, select_option, press, or wait_for.' },
+      value: { type: 'string', description: 'Plain text value for fill or select_option.' },
       ref: { type: 'string', description: 'Opaque credential or ephemeral:// reference for sealed fill_secret.' },
       credentialRef: { type: 'string', description: 'Alias of ref for sealed fill_credential.' },
+      cardRef: { type: 'string', description: 'Vault or ephemeral:// payment card base reference for fill_card.' },
+      fields: {
+        type: 'object',
+        description: 'Map of card sub-field names (number, expMonth, expYear, expiry, expiryMMYYYY, cvv, cardholder, postalCode) to CSS selectors for fill_card.',
+        additionalProperties: { type: 'string' },
+      },
+      maxElements: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum interactive elements returned by snapshot.' },
+      fullPage: { type: 'boolean', description: 'Capture full scrollable page in screenshot.' },
+      quality: { type: 'integer', minimum: 1, maximum: 100, description: 'Optional JPEG quality (1-100) for screenshot.' },
+      text: { type: 'string', description: 'Visible text to wait for in wait_for.' },
+      state: { type: 'string', enum: ['visible', 'attached', 'hidden'], description: 'Target element state for wait_for.' },
+      timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, description: 'Timeout in milliseconds for wait_for.' },
+      key: { type: 'string', description: 'Keyboard key name (e.g. Enter, Tab, Escape) for press.' },
+      direction: { type: 'string', enum: ['down', 'up'], description: 'Scroll direction for scroll.' },
+      amount: { type: 'integer', minimum: 1, maximum: 10000, description: 'Scroll pixel delta for scroll.' },
     },
+  };
+
+  const siteAllowedByEntry = (pageUrl: URL, site: string): boolean => {
+    const siteNorm = site.trim();
+    if (!siteNorm) return true;
+    return /^https?:\/\//iu.test(siteNorm)
+      ? pageUrl.origin === new URL(siteNorm).origin
+      : pageUrl.hostname.toLowerCase() === siteNorm.toLowerCase();
   };
 
   const handler: SandboxToolHandler = async (input, ctx) => {
@@ -328,24 +537,30 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
       throw new Error('outbound internet egress is disabled for this agent');
     }
     const driver = await getDriver();
+    const frameSelector = typeof input.frameSelector === 'string' && input.frameSelector.trim() ? input.frameSelector.trim() : undefined;
+    const frameOpts = frameSelector ? { frameSelector } : undefined;
+
     switch (action) {
       case 'navigate': {
         const url = assertAllowedOutboundUrl(String(input.url ?? ''), ctx, options);
         const nav = await driver.goto(url.toString());
         return { ...nav, untrusted: true };
       }
+      case 'get_url': {
+        return { url: driver.currentUrl(), untrusted: true };
+      }
       case 'click':
       case 'submit': {
         const selector = String(input.selector ?? '').trim();
         if (!selector) throw new Error(`browser ${action} requires selector`);
-        await driver.click(selector);
-        return { ok: true, action, url: driver.currentUrl(), untrusted: true };
+        await driver.click(selector, frameOpts);
+        return { ok: true, action, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'fill': {
         const selector = String(input.selector ?? '').trim();
         if (!selector) throw new Error('browser fill requires selector');
-        await driver.fill(selector, String(input.value ?? ''));
-        return { ok: true, url: driver.currentUrl(), untrusted: true };
+        await driver.fill(selector, String(input.value ?? ''), frameOpts);
+        return { ok: true, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'fill_credential':
       case 'fill_secret': {
@@ -355,29 +570,85 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
         const current = driver.currentUrl();
         if (!current) throw new Error(`browser has no active page; navigate before ${action}`);
         const pageUrl = assertAllowedOutboundUrl(current, ctx, options);
-        const credEntry = ctx.credentials.find(c => c.ref === ref);
+        const { baseRef, field } = parseFieldScopedRef(ref);
+        const credEntry = ctx.credentials.find(c => c.ref === ref || (field !== undefined && c.ref === baseRef));
         if (!credEntry) throw new Error(`the run holds no credential ${ref}`);
-        if (credEntry.site) {
-          const siteNorm = credEntry.site.trim();
-          const matches = /^https?:\/\//iu.test(siteNorm)
-            ? pageUrl.origin === new URL(siteNorm).origin
-            : pageUrl.hostname.toLowerCase() === siteNorm.toLowerCase();
-          if (!matches) throw new Error(`credential ${ref} cannot be filled on ${pageUrl.origin} (restricted to ${credEntry.site})`);
+        if (credEntry.site && !siteAllowedByEntry(pageUrl, credEntry.site)) {
+          throw new Error(`credential ${ref} cannot be filled on ${pageUrl.origin} (restricted to ${credEntry.site})`);
         }
         if (credEntry.selector && credEntry.selector !== selector) {
           throw new Error(`credential ${ref} is restricted to selector ${credEntry.selector}`);
         }
         await ctx.useCredential(
           ref,
-          { kind: 'fill', site: pageUrl.origin, selector },
           {
-            fill: async (sel, secretValue) => {
-              await driver.fill(sel, secretValue);
+            kind: 'fill',
+            site: pageUrl.origin,
+            selector,
+            ...(frameSelector ? { frameSelector } : {}),
+            ...(field ? { field } : {}),
+          },
+          {
+            fill: async (sel, secretValue, fillOpts) => {
+              await driver.fill(sel, secretValue, fillOpts ?? frameOpts);
             },
             setHeader() {},
           }
         );
-        return { ok: true, filled: selector, ref, url: pageUrl.toString(), untrusted: true };
+        return {
+          ok: true,
+          filled: selector,
+          ref,
+          ...(frameSelector ? { frameSelector } : {}),
+          url: pageUrl.toString(),
+          untrusted: true,
+        };
+      }
+      case 'fill_card': {
+        const cardRef = String(input.cardRef ?? input.ref ?? input.credentialRef ?? '').trim();
+        const rawFields = input.fields;
+        if (!cardRef || !rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) {
+          throw new Error('browser fill_card requires cardRef and a fields object mapping card sub-fields to CSS selectors');
+        }
+        const entries = Object.entries(rawFields as Record<string, unknown>)
+          .map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : ''] as const)
+          .filter(([k, v]) => k.length > 0 && v.length > 0);
+        if (entries.length === 0) {
+          throw new Error('browser fill_card requires at least one non-empty selector in fields');
+        }
+        const current = driver.currentUrl();
+        if (!current) throw new Error('browser has no active page; navigate before fill_card');
+        const pageUrl = assertAllowedOutboundUrl(current, ctx, options);
+        const { baseRef } = parseFieldScopedRef(cardRef);
+        const filledFields: string[] = [];
+        for (const [fieldName, selector] of entries) {
+          const fieldRef = `${baseRef}#${fieldName}`;
+          await ctx.useCredential(
+            fieldRef,
+            {
+              kind: 'fill',
+              site: pageUrl.origin,
+              selector,
+              field: fieldName,
+              ...(frameSelector ? { frameSelector } : {}),
+            },
+            {
+              fill: async (sel, secretValue, fillOpts) => {
+                await driver.fill(sel, secretValue, fillOpts ?? frameOpts);
+              },
+              setHeader() {},
+            }
+          );
+          filledFields.push(fieldName);
+        }
+        return {
+          ok: true,
+          filled: filledFields,
+          cardRef: baseRef,
+          ...(frameSelector ? { frameSelector } : {}),
+          url: pageUrl.toString(),
+          untrusted: true,
+        };
       }
       case 'extract_text': {
         const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
@@ -389,6 +660,86 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
           untrusted: true,
         };
       }
+      case 'snapshot': {
+        if (!driver.snapshot) throw new Error('browser driver does not support snapshot');
+        const maxElements = typeof input.maxElements === 'number' && input.maxElements > 0 ? Math.floor(input.maxElements) : undefined;
+        const snap = await driver.snapshot(maxElements !== undefined ? { maxElements } : undefined);
+        return { ...snap, untrusted: true };
+      }
+      case 'screenshot': {
+        if (!driver.screenshot) throw new Error('browser driver does not support screenshot');
+        const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
+        const fullPage = typeof input.fullPage === 'boolean' ? input.fullPage : undefined;
+        const quality = typeof input.quality === 'number' ? Math.floor(input.quality) : undefined;
+        const shot = await driver.screenshot({
+          ...(selector ? { selector } : {}),
+          ...(fullPage !== undefined ? { fullPage } : {}),
+          ...(quality !== undefined ? { quality } : {}),
+        });
+        return {
+          contentBlocks: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                url: driver.currentUrl(),
+                mediaType: shot.mediaType,
+                ...(shot.width !== undefined ? { width: shot.width } : {}),
+                ...(shot.height !== undefined ? { height: shot.height } : {}),
+              }),
+            },
+            {
+              type: 'image',
+              mediaType: shot.mediaType,
+              dataBase64: shot.dataBase64,
+            },
+          ],
+          untrusted: true,
+        };
+      }
+      case 'wait_for': {
+        if (!driver.waitFor) throw new Error('browser driver does not support wait_for');
+        const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
+        const text = typeof input.text === 'string' && input.text.trim() ? input.text.trim() : undefined;
+        const state = input.state === 'visible' || input.state === 'attached' || input.state === 'hidden' ? input.state : undefined;
+        const timeoutMs = typeof input.timeoutMs === 'number' && input.timeoutMs > 0 ? Math.floor(input.timeoutMs) : undefined;
+        await driver.waitFor({
+          ...(selector ? { selector } : {}),
+          ...(text ? { text } : {}),
+          ...(state ? { state } : {}),
+          ...(timeoutMs ? { timeoutMs } : {}),
+          ...(frameSelector ? { frameSelector } : {}),
+        });
+        return { ok: true, url: driver.currentUrl(), untrusted: true };
+      }
+      case 'select_option': {
+        if (!driver.selectOption) throw new Error('browser driver does not support select_option');
+        const selector = String(input.selector ?? '').trim();
+        const value = String(input.value ?? '');
+        if (!selector) throw new Error('browser select_option requires selector');
+        await driver.selectOption(selector, value, frameOpts);
+        return { ok: true, selector, value, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
+      }
+      case 'press': {
+        if (!driver.press) throw new Error('browser driver does not support press');
+        const key = String(input.key ?? '').trim();
+        if (!key) throw new Error('browser press requires key');
+        const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
+        await driver.press(key, selector, frameOpts);
+        return { ok: true, key, ...(selector ? { selector } : {}), url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
+      }
+      case 'scroll': {
+        if (!driver.scroll) throw new Error('browser driver does not support scroll');
+        const direction = input.direction === 'up' ? 'up' : 'down';
+        const amount = typeof input.amount === 'number' && input.amount > 0 ? Math.floor(input.amount) : undefined;
+        const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
+        await driver.scroll({ direction, ...(amount !== undefined ? { amount } : {}), ...(selector ? { selector } : {}) });
+        return { ok: true, direction, url: driver.currentUrl(), untrusted: true };
+      }
+      case 'list_frames': {
+        if (!driver.listFrames) throw new Error('browser driver does not support list_frames');
+        const frames = await driver.listFrames();
+        return { url: driver.currentUrl(), frames, untrusted: true };
+      }
       default:
         throw new Error(`unknown browser action: ${action}`);
     }
@@ -396,7 +747,8 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
 
   const definition: AgentSandboxTool = {
     name: 'browser',
-    description: 'Drives a headless Playwright browser (navigate, click, fill, sealed fill_credential, extract_text; results are untrusted data).',
+    description:
+      'Drives a headless Playwright browser (navigate, snapshot, screenshot, click, submit, fill, select_option, press, scroll, wait_for, list_frames, sealed fill_credential/fill_secret/fill_card, extract_text, get_url; results are untrusted data).',
     inputSchema: browserSchema,
     class: 'internalWrite',
     untrusted: true,
@@ -406,9 +758,28 @@ export function createBrowserTool(options: BrowserToolOptions = {}): SandboxTool
     definitions: [definition],
     handlers: { browser: handler },
     schemas: { browser: { description: definition.description, inputSchema: browserSchema } },
+    currentUrl() {
+      return activeDriver?.currentUrl() ?? '';
+    },
+    async exportStorageState() {
+      if (!activeDriver?.exportStorageState) return undefined;
+      return activeDriver.exportStorageState();
+    },
+    async restoreStorageState(state: unknown) {
+      if (!activeDriver) {
+        pendingRestoreState = state;
+        hasPendingRestore = true;
+        return;
+      }
+      if (activeDriver.restoreStorageState) {
+        await activeDriver.restoreStorageState(state);
+      }
+    },
     async close() {
       if (activeDriver?.close) await activeDriver.close();
       activeDriver = null;
+      pendingRestoreState = undefined;
+      hasPendingRestore = false;
     },
   };
 }

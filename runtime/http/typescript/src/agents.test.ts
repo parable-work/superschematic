@@ -667,6 +667,12 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     tools?: Record<string, any>;
     onCoordinatorEvent?: (tx: any, envelope: CoordinatorEventEnvelope) => Promise<void> | void;
     omitNotifier?: boolean;
+    searchProvider?: any;
+    sandboxProvider?: any;
+    credentialBroker?: { readonly provider: CredentialProvider; readonly name: string; readonly allowSite?: (site: string, ref: string) => boolean };
+    onCredentialSaved?: (tx: any, event: any) => Promise<void> | void;
+    maxWarmHoldSeconds?: number;
+    maxBrowserStateBytes?: number;
   } = {}) {
     let seq = 0;
     const enqueued: Array<{ sql: string; values: unknown[] }> = [];
@@ -905,7 +911,10 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     let turnIdx = 0;
     const providers: any = {
       configured(iface: string) {
-        return iface === 'model' ? [{ slot: 'MODEL' }] : [];
+        if (iface === 'model') return [{ slot: 'MODEL' }];
+        if (iface === 'search' && opts.searchProvider) return [{ slot: 'SEARCH' }];
+        if (iface === 'sandbox' && opts.sandboxProvider) return [{ slot: 'SANDBOX' }];
+        return [];
       },
       async model() {
         return {
@@ -916,6 +925,14 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
             return { content: 'ok', toolCalls: [], stop: 'end', usage: { inputTokens: 10, outputTokens: 5 } };
           },
         };
+      },
+      async search() {
+        if (!opts.searchProvider) throw new Error('no search provider');
+        return opts.searchProvider;
+      },
+      async sandbox() {
+        if (!opts.sandboxProvider) throw new Error('no sandbox provider');
+        return opts.sandboxProvider;
       },
     };
 
@@ -963,6 +980,10 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
           }
         : {}),
       ...(bucket ? { bucket, fileProcessor: stubFileProcessor } : {}),
+      ...(opts.credentialBroker ? { credentialBroker: opts.credentialBroker } : {}),
+      ...(opts.onCredentialSaved ? { onCredentialSaved: opts.onCredentialSaved } : {}),
+      ...(opts.maxWarmHoldSeconds !== undefined ? { maxWarmHoldSeconds: opts.maxWarmHoldSeconds } : {}),
+      ...(opts.maxBrowserStateBytes !== undefined ? { maxBrowserStateBytes: opts.maxBrowserStateBytes } : {}),
       ...(opts.allowConfirmedInThreadWrites !== undefined ? { allowConfirmedInThreadWrites: opts.allowConfirmedInThreadWrites } : {}),
       ...(opts.disambiguateReply ? { disambiguateReply: opts.disambiguateReply } : {}),
       tools: opts.tools ?? {
@@ -1045,6 +1066,13 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
           body: JSON.stringify(body),
         })
       );
+    const getRoute = (path: string, token: string) =>
+      handler(
+        new Request(`http://app.test/api/agents/${path}`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+        })
+      );
 
     return {
       agents,
@@ -1063,6 +1091,7 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       nowRef,
       seedRun,
       postRoute,
+      getRoute,
     };
   }
 
@@ -2166,5 +2195,556 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     });
     expect(confirmedSolo.decision).toBe('approved');
     expect(confirmedSolo.paymentAuthorization?.allowedOrigin).toBe('https://bluebottlecoffee.com');
+  });
+
+  test('WS5: payment_card submission enforces zero-leak, vault write-back RBAC/allowSaveToVault, one-shot #<field> broker fills, PaymentAuthorization-backed vault fills, and bash_secret_wall', async () => {
+    const writtenInputs: any[] = [];
+    const savedCallbacks: any[] = [];
+    const resolveCalls: Array<{ ref: string; target: any }> = [];
+
+    const vaultProvider: CredentialProvider = {
+      async list() {
+        return [
+          {
+            ref: 'op://Household/Sapphire',
+            title: 'Sapphire Reserve',
+            sites: [],
+            kind: 'card',
+            brand: 'visa',
+            last4: '4242',
+            expMonth: 9,
+            expYear: 2029,
+            fields: ['number', 'expMonth', 'expYear', 'cvv'],
+          },
+        ];
+      },
+      async resolve(ref, target) {
+        resolveCalls.push({ ref, target });
+        const map: Record<string, string> = {
+          number: '4111111111114242',
+          cvv: '999',
+        };
+        const f = target.kind === 'fill' && target.field ? target.field : 'number';
+        return Injection.fill(ref, target as never, new SecretValue(map[f] ?? 'val'));
+      },
+      async write(input) {
+        writtenInputs.push({
+          kind: input.kind,
+          title: input.title,
+          existingRef: input.existingRef,
+          sites: input.sites,
+          metadata: input.metadata,
+          fieldNames: Object.keys(input.fields),
+          revealedNumber: input.fields.number?.reveal(),
+          revealedCvv: input.fields.cvv?.reveal(),
+          isSecretValue: input.fields.number instanceof SecretValue && input.fields.cvv instanceof SecretValue,
+        });
+        return {
+          ref: 'op://Household/NewCard-1',
+          listing: {
+            ref: 'op://Household/NewCard-1',
+            title: input.title,
+            sites: input.sites ?? [],
+            kind: 'card',
+            brand: String(input.metadata?.brand ?? 'visa'),
+            last4: String(input.metadata?.last4 ?? '1111'),
+            expMonth: Number(input.metadata?.expMonth ?? 8),
+            expYear: Number(input.metadata?.expYear ?? 2029),
+          },
+        };
+      },
+    };
+
+    const h = makeHarness({
+      definitionOverrides: { capabilityProfile: 'credentialed', tools: ['request_action', 'propose_approval', 'browser', 'web_search'] },
+      extraDefinitions: [
+        {
+          id: 'agent-bash',
+          name: 'coder-with-bash',
+          role: 'agent-assistant',
+          _version: 1,
+          capabilityProfile: 'coding',
+          tools: ['bash', 'browser'],
+        },
+      ],
+      credentialBroker: { provider: vaultProvider, name: 'onepassword' },
+      onCredentialSaved: (tx, event) => {
+        savedCallbacks.push({ hasTx: Boolean(tx), event });
+      },
+      policies: [
+        {
+          id: 'pol-conv-card',
+          agent: 'agent-assistant',
+          operation: 'propose_approval',
+          operationClass: null,
+          mode: 'ask',
+          permission: 'agents.approve',
+          confirmation: {
+            confirmationMode: 'conversational',
+            maxConversationalAmountCents: 10000,
+            requireRefundable: true,
+            minChannelTrust: 'high',
+          },
+        },
+      ],
+    });
+
+    const run = await h.seedRun({ id: 'run-ws5-1' });
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. Create action with payment_card block (allowSaveToVault: true)
+    const actRes = (await tools.call('request_action', {
+      spec: {
+        context: { reason: 'Enter card for AMC checkout' },
+        blocks: [
+          {
+            id: 'card',
+            type: 'payment_card',
+            label: 'Payment Card',
+            site: 'https://www.amctheatres.com',
+            allowSaveToVault: true,
+            collectCardholderName: true,
+            collectBillingPostalCode: true,
+            required: true,
+          },
+        ],
+      },
+    })) as { result: { actionId: string } };
+    const actionId = actRes.result.actionId;
+
+    const aliceNoCredPerm = { subject: 'user-alice', kind: 'user' as const, permissions: ['agents.approve'] };
+    const aliceFullPerm = { subject: 'user-alice', kind: 'user' as const, permissions: ['agents.approve', 'agents.credentials'] };
+    let currentWho = aliceNoCredPerm;
+    const actionHandler = h.agents.actionRoutes({ authenticate: async () => currentWho });
+
+    const cardBody = {
+      number: '4111 1111 1111 1111',
+      expMonth: 8,
+      expYear: 2029,
+      cvv: '731',
+      cardholder: 'Alice Smith',
+      postalCode: '10001',
+      saveToVault: true,
+    };
+
+    // Caller lacking agents.credentials is refused (403) when saveToVault: true!
+    const deniedWriteRes = await actionHandler(
+      new Request(`http://app.test/a/${actionId}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ values: { card: cardBody } }),
+      })
+    );
+    expect(deniedWriteRes?.status).toBe(403);
+    expect(writtenInputs).toHaveLength(0);
+
+    // Caller with agents.credentials succeeds -> seals bundle, invokes credentials.write with SecretValue, triggers onCredentialSaved!
+    currentWho = aliceFullPerm;
+    const okSubmitRes = await actionHandler(
+      new Request(`http://app.test/a/${actionId}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ values: { card: cardBody } }),
+      })
+    );
+    expect(okSubmitRes?.status).toBe(200);
+    const submitJson = (await okSubmitRes!.json()) as any;
+    expect(submitJson.values.card).toMatchObject({
+      sealed: true,
+      kind: 'payment_card',
+      ref: `ephemeral://${actionId}/card`,
+      brand: 'visa',
+      last4: '1111',
+      expMonth: 8,
+      expYear: 2029,
+      savedToVault: true,
+      vaultRef: 'op://Household/NewCard-1',
+    });
+
+    // Verify write-back received SecretValue fields and onCredentialSaved received non-secret metadata only!
+    expect(writtenInputs).toHaveLength(1);
+    expect(writtenInputs[0]).toMatchObject({
+      kind: 'card',
+      isSecretValue: true,
+      revealedNumber: '4111111111111111',
+      revealedCvv: '731',
+      metadata: { brand: 'visa', last4: '1111', expMonth: 8, expYear: 2029 },
+    });
+    expect(savedCallbacks).toHaveLength(1);
+    expect(savedCallbacks[0].hasTx).toBe(true);
+    expect(savedCallbacks[0].event.result.ref).toBe('op://Household/NewCard-1');
+    expect(JSON.stringify(savedCallbacks[0].event)).not.toContain('4111111111111111');
+    expect(JSON.stringify(savedCallbacks[0].event)).not.toContain('731');
+
+    // ZERO-LEAK ASSERTION: raw PAN and CVV never appear in AgentAction, run.input, steering, or transcript!
+    const storedAction = await h.agents.actions.get(actionId);
+    const transcript = await h.agents.transcript(run.id);
+    const serializedState = JSON.stringify({ storedAction, runInput: run.row.input, transcript });
+    expect(serializedState).not.toContain('4111111111111111');
+    expect(serializedState).not.toContain('731');
+
+    // Also verify block.allowSaveToVault === false fails closed with 403.
+    const noSaveAct = (await tools.call('request_action', {
+      spec: {
+        context: { reason: 'One-shot only' },
+        blocks: [{ id: 'card2', type: 'payment_card', label: 'Card', allowSaveToVault: false, required: true }],
+      },
+    })) as { result: { actionId: string } };
+    const noSaveSubmit = await actionHandler(
+      new Request(`http://app.test/a/${noSaveAct.result.actionId}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ values: { card2: cardBody } }),
+      })
+    );
+    expect(noSaveSubmit?.status).toBe(403);
+
+    // 2. Broker credential-fill consumes ephemeral://...#number and #cvv independently (one-shot each).
+    const fillNum = await h.postRoute('credential-fill', run.token, {
+      ref: `ephemeral://${actionId}/card#number`,
+      site: 'https://www.amctheatres.com/checkout',
+      selector: 'input[name="cc"]',
+      frameSelector: 'iframe[name="stripe"]',
+    });
+    expect(fillNum?.status).toBe(200);
+    expect(await fillNum!.json()).toMatchObject({ value: '4111111111111111', field: 'number' });
+
+    // Second consume of #number -> 410 ephemeral_credential_gone!
+    const replayNum = await h.postRoute('credential-fill', run.token, {
+      ref: `ephemeral://${actionId}/card#number`,
+      site: 'https://www.amctheatres.com/checkout',
+      selector: 'input[name="cc"]',
+    });
+    expect(replayNum?.status).toBe(410);
+
+    // #cvv is still consumable independently!
+    const fillCvv = await h.postRoute('credential-fill', run.token, {
+      ref: `ephemeral://${actionId}/card#cvv`,
+      site: 'https://www.amctheatres.com/checkout',
+      selector: 'input[name="cvc"]',
+    });
+    expect(fillCvv?.status).toBe(200);
+    expect(await fillCvv!.json()).toMatchObject({ value: '731', field: 'cvv' });
+
+    // 3. PaymentAuthorization-backed vault card fill (authorizedSiteOverride: true + field)
+    const prop = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 3800,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets',
+        paymentCardRef: 'op://Household/Sapphire',
+      },
+    })) as { result: { approvalId: string } };
+    await h.agents.confirmApproval(aliceFullPerm, prop.result.approvalId, {
+      decision: 'approved',
+      channel: 'imessage',
+      channelTrust: 'high',
+    });
+
+    const vaultFillOk = await h.postRoute('credential-fill', run.token, {
+      ref: 'op://Household/Sapphire#number',
+      site: 'https://www.amctheatres.com/checkout',
+      selector: '#cc-num',
+      frameSelector: 'iframe[name="pay"]',
+    });
+    expect(vaultFillOk?.status).toBe(200);
+    expect(await vaultFillOk!.json()).toMatchObject({ value: '4111111111114242', field: 'number' });
+    expect(resolveCalls.at(-1)).toMatchObject({
+      ref: 'op://Household/Sapphire',
+      target: {
+        kind: 'fill',
+        site: 'https://www.amctheatres.com',
+        selector: '#cc-num',
+        frameSelector: 'iframe[name="pay"]',
+        field: 'number',
+        authorizedSiteOverride: true,
+      },
+    });
+
+    // Wrong origin is strictly refused (403) even with an active PaymentAuthorization!
+    const wrongOriginFill = await h.postRoute('credential-fill', run.token, {
+      ref: 'op://Household/Sapphire#number',
+      site: 'https://phishing.example/checkout',
+      selector: '#cc-num',
+    });
+    expect(wrongOriginFill?.status).toBe(403);
+
+    // 4. Hard bash_secret_wall: bash-capable agent is ALWAYS refused 403 even with a PaymentAuthorization!
+    const bashRun = await h.seedRun({
+      id: 'run-bash-wall',
+      agent: 'agent-bash',
+      agentName: 'coder-with-bash',
+      input: {
+        task: 'Try fill',
+        _authorizedPayments: (run.row.input as any)._authorizedPayments,
+      },
+    });
+    const bashFillRes = await h.postRoute('credential-fill', bashRun.token, {
+      ref: 'op://Household/Sapphire#number',
+      site: 'https://www.amctheatres.com/checkout',
+      selector: '#cc-num',
+    });
+    expect(bashFillRes?.status).toBe(403);
+    expect((await bashFillRes!.json()).code).toBe('bash_secret_wall');
+
+    // Finishing the run wipes any unconsumed ephemeral card sub-fields (#postalCode, #expMonth, etc.)!
+    expect(await h.agents.actions.secrets.hasActiveForRun(run.id, h.nowRef.value)).toBe(true);
+    await h.agents.cancel(run.id, 'done', 'Checkout finished');
+    expect(await h.agents.actions.secrets.hasActiveForRun(run.id, h.nowRef.value)).toBe(false);
+  });
+
+  test('WS4: web_search & places_search work on credentialed no-bash runs (tainting untrusted) and /gate pre-authorized checkout bypass enforces strict origin + expiry', async () => {
+    const searchCalls: any[] = [];
+    const placesCalls: any[] = [];
+    const h = makeHarness({
+      definitionOverrides: {
+        capabilityProfile: 'credentialed',
+        tools: ['web_search', 'places_search', 'propose_approval', 'browser'],
+      },
+      searchProvider: {
+        async search(q: any) {
+          searchCalls.push(q);
+          return [{ title: 'AMC Empire 25 Showtimes', url: 'https://www.amctheatres.com/empire-25', snippet: 'The Odyssey 2:00 PM' }];
+        },
+        async places(q: any) {
+          placesCalls.push(q);
+          return [{ name: 'AMC Empire 25', address: '234 W 42nd St, New York, NY', rating: 4.5 }];
+        },
+      },
+      policies: [
+        {
+          id: 'pol-conv-ws4',
+          agent: 'agent-assistant',
+          operation: 'propose_approval',
+          operationClass: null,
+          mode: 'ask',
+          permission: 'agents.approve',
+          confirmation: {
+            confirmationMode: 'conversational',
+            maxConversationalAmountCents: 10000,
+            requireRefundable: true,
+            minChannelTrust: 'high',
+          },
+        },
+      ],
+    });
+
+    const run = await h.seedRun({ id: 'run-ws4-search' });
+    const tools = await h.agents.mcpTools(run.principal);
+
+    // 1. web_search and places_search are offered on credentialed profile and return untrusted: true, tainting run.untrusted.
+    const listed = await tools.list();
+    expect(listed.find(t => t.name === 'web_search')?._meta).toEqual({ untrusted: true });
+    expect(listed.find(t => t.name === 'places_search')?._meta).toEqual({ untrusted: true });
+
+    const webRes = (await tools.call('web_search', { query: 'AMC Odyssey Tuesday 2pm', limit: 3 })) as { result: any };
+    expect(webRes.result.untrusted).toBe(true);
+    expect(webRes.result.results[0].title).toBe('AMC Empire 25 Showtimes');
+    expect(searchCalls[0]).toEqual({ query: 'AMC Odyssey Tuesday 2pm', limit: 3 });
+
+    const placesRes = (await tools.call('places_search', { query: 'AMC theatre', location: 'Manhattan, NY' })) as { result: any };
+    expect(placesRes.result.untrusted).toBe(true);
+    expect(placesRes.result.places[0].name).toBe('AMC Empire 25');
+    expect(placesCalls[0]).toEqual({ query: 'AMC theatre', location: 'Manhattan, NY' });
+    expect(Number(run.row.untrusted)).toBe(2);
+
+    // 2. Without PaymentAuthorization, browser fill_card & submit require 428 approval (moneyMovement).
+    const gateBefore = await h.postRoute('gate', run.token, {
+      tool: 'browser',
+      input: { action: 'fill_card', url: 'https://www.amctheatres.com/checkout', cardRef: 'op://Personal/Card' },
+      phase: 'pre',
+      toolCallId: 'tc-before',
+    });
+    expect(gateBefore?.status).toBe(428);
+
+    // 3. Approve propose_approval -> mints PaymentAuthorization for https://www.amctheatres.com.
+    const alice = { subject: 'user-alice', kind: 'user' as const, permissions: ['agents.approve'] };
+    const prop = (await tools.call('propose_approval', {
+      checkout: {
+        merchant: 'AMC Theatres',
+        allowedOrigin: 'https://www.amctheatres.com',
+        amountCents: 3800,
+        currency: 'USD',
+        refundable: true,
+        description: '2 tickets',
+        paymentCardRef: 'op://Personal/Card',
+      },
+    })) as { result: { approvalId: string } };
+    await h.agents.confirmApproval(alice, prop.result.approvalId, {
+      decision: 'approved',
+      channel: 'imessage',
+      channelTrust: 'high',
+      openConfirmationCount: 2,
+      disambiguation: { explicitReference: 'AMC Theatres' },
+    });
+
+    // Matching origin + cardRef -> fill_card and submit pass WITHOUT double-prompting!
+    const gateFillOk = await h.postRoute('gate', run.token, {
+      tool: 'browser',
+      input: { action: 'fill_card', url: 'https://www.amctheatres.com/checkout', cardRef: 'op://Personal/Card' },
+      phase: 'pre',
+      toolCallId: 'tc-fill-ok',
+    });
+    expect(gateFillOk?.status).toBe(200);
+    expect(await gateFillOk!.json()).toMatchObject({ allowed: true, class: 'moneyMovement', authorizedByApprovalId: prop.result.approvalId });
+
+    const gateSubmitOk = await h.postRoute('gate', run.token, {
+      tool: 'browser',
+      input: { action: 'submit', url: 'https://www.amctheatres.com/checkout', selector: '#pay' },
+      phase: 'pre',
+      toolCallId: 'tc-submit-ok',
+    });
+    expect(gateSubmitOk?.status).toBe(200);
+    expect(await gateSubmitOk!.json()).toMatchObject({ allowed: true, class: 'moneyMovement', authorizedByApprovalId: prop.result.approvalId });
+
+    // Different origin -> still gated 428!
+    const gateWrongOrigin = await h.postRoute('gate', run.token, {
+      tool: 'browser',
+      input: { action: 'submit', url: 'https://other-merchant.example/checkout', selector: '#pay' },
+      phase: 'pre',
+      toolCallId: 'tc-wrong-origin',
+    });
+    expect(gateWrongOrigin?.status).toBe(428);
+
+    // Expired PaymentAuthorization -> gated 428!
+    h.nowRef.value = new Date(h.nowRef.value.getTime() + 20 * 60 * 1000);
+    const gateExpired = await h.postRoute('gate', run.token, {
+      tool: 'browser',
+      input: { action: 'submit', url: 'https://www.amctheatres.com/checkout', selector: '#pay' },
+      phase: 'pre',
+      toolCallId: 'tc-expired',
+    });
+    expect(gateExpired?.status).toBe(428);
+  });
+
+  test('WS3: encrypted browserState enforces size cap, decrypts via GET /browser-state, wipes on finish, watch() handles warm heartbeat & premature crash, and warm->cold race guard never drops replies', async () => {
+    let sandboxState: 'running' | 'failed' = 'running';
+    const h = makeHarness({
+      definitionOverrides: {
+        limits: { warmHoldSeconds: 900, maxTurns: 10 },
+      },
+      maxWarmHoldSeconds: 120,
+      maxBrowserStateBytes: 2048,
+      sandboxProvider: {
+        async status() {
+          return { state: sandboxState };
+        },
+        async cost() {
+          return { wallSeconds: 5 };
+        },
+        async cancel() {},
+      },
+      onCoordinatorEvent: () => {},
+    });
+
+    const coordinator = { sessionId: 'sess-warm-1', agent: 'coordinator', originChannel: 'imessage' };
+    const run = await h.seedRun({
+      id: 'run-ws3-1',
+      instance: 'inst-warm-1',
+      sandboxSlot: 'SANDBOX',
+      input: { task: 'Checkout with warm hold', _coordinator: coordinator },
+    });
+
+    // 1. GET /task clamps warmHoldSeconds to maxWarmHoldSeconds (120).
+    const taskRes = await h.getRoute('task', run.token);
+    expect(taskRes?.status).toBe(200);
+    const taskJson = (await taskRes!.json()) as any;
+    expect(taskJson.warmHoldSeconds).toBe(120);
+    expect(taskJson.limits.warmHoldSeconds).toBe(120);
+    expect(taskJson.hasBrowserState).toBe(false);
+
+    // 2. Oversized browserState (> 2048 bytes) is rejected with 413 browser_state_too_large.
+    const tools = await h.agents.mcpTools(run.principal);
+    await tools.call('report_to_coordinator', { kind: 'needs_input', message: 'Confirm row G?' });
+    const tooBig = await h.postRoute('suspend', run.token, {
+      mode: 'warm',
+      waitingFor: 'reply',
+      replyThreadId: 'sess-warm-1',
+      browserState: { cookies: 'x'.repeat(3000) },
+      sessionEntries: [],
+      pendingToolCalls: [],
+    });
+    expect(tooBig?.status).toBe(413);
+
+    // 3. Valid warm suspend keeps instance & token alive, encrypts browserState (zero plaintext in run row).
+    const secretState = { cookies: [{ name: 'amc_session', value: 'secret-cookie-token-999' }], origins: [] };
+    const warmRes = await h.postRoute('suspend', run.token, {
+      mode: 'warm',
+      waitingFor: 'reply',
+      replyThreadId: 'sess-warm-1',
+      browserState: secretState,
+      sessionEntries: [],
+      pendingToolCalls: [],
+    });
+    expect(warmRes?.status).toBe(200);
+    const warmJson = (await warmRes!.json()) as any;
+    expect(warmJson).toMatchObject({ ok: true, mode: 'warm', suspended: false });
+    expect(run.row.status).toBe('waiting');
+    expect(run.row.instance).toBe('inst-warm-1');
+    expect(JSON.stringify(run.row)).not.toContain('secret-cookie-token-999');
+
+    // GET /browser-state decrypts storageState for the live run token (with Cache-Control: no-store).
+    const stateRes = await h.getRoute('browser-state', run.token);
+    expect(stateRes?.status).toBe(200);
+    expect(stateRes?.headers.get('cache-control')).toBe('no-store');
+    expect(await stateRes!.json()).toEqual({ storageState: secretState });
+
+    // 4. watch() keeps re-enqueuing watch heartbeats while warm container is running.
+    const enqBeforeWatch = h.enqueued.length;
+    await h.agents.handle({ step: 'watch', run: run.id });
+    expect(h.enqueued.length).toBe(enqBeforeWatch + 1);
+    expect(h.enqueued.at(-1)!.values).toContain('watch');
+
+    // 5. Race test: reply arrives while warm (sets wakePending without enqueuing start), then container calls POST /suspend(mode: 'cold') -> detects wakePending and immediately enqueues { step: 'start' }!
+    const alice = { subject: 'user-alice', kind: 'user' as const, permissions: ['agents.approve'] };
+    const respWarm = await h.agents.respondToRun(alice, run.id, { body: 'Yes row G', channel: 'imessage' });
+    expect(respWarm.mode).toBe('woken_warm');
+    const enqBeforeRaceCold = h.enqueued.length;
+    const coldRaceRes = await h.postRoute('suspend', run.token, {
+      mode: 'cold',
+      waitingFor: 'reply',
+      replyThreadId: 'sess-warm-1',
+      sessionEntries: [],
+      pendingToolCalls: [],
+      lastSteeringSeq: 0,
+    });
+    expect(coldRaceRes?.status).toBe(200);
+    const coldRaceJson = (await coldRaceRes!.json()) as any;
+    expect(coldRaceJson).toMatchObject({ ok: true, mode: 'cold', suspended: true, resumedImmediately: true });
+    expect(h.enqueued.length).toBe(enqBeforeRaceCold + 1);
+    expect(h.enqueued.at(-1)!.values).toContain('start');
+
+    // 6. Premature container crash during warm-hold: watch() flips to cold & enqueues start if wakePending was set.
+    const runCrash = await h.seedRun({
+      id: 'run-ws3-crash',
+      instance: 'inst-crash-1',
+      sandboxSlot: 'SANDBOX',
+      input: { task: 'Warm crash test', _coordinator: coordinator },
+    });
+    const toolsCrash = await h.agents.mcpTools(runCrash.principal);
+    await toolsCrash.call('report_to_coordinator', { kind: 'needs_input', message: 'Pick seat?' });
+    await h.postRoute('suspend', runCrash.token, {
+      mode: 'warm',
+      waitingFor: 'reply',
+      replyThreadId: 'sess-warm-1',
+      browserState: secretState,
+      sessionEntries: [],
+      pendingToolCalls: [],
+    });
+    await h.agents.respondToRun(alice, runCrash.id, { body: 'Seat G4', channel: 'imessage' });
+    sandboxState = 'failed';
+    const enqBeforeCrashWatch = h.enqueued.length;
+    await h.agents.handle({ step: 'watch', run: runCrash.id });
+    expect(runCrash.row.instance).toBeNull();
+    expect((runCrash.row.input as any)._checkpoint.warm).toBe(false);
+    expect(h.enqueued.length).toBe(enqBeforeCrashWatch + 1);
+    expect(h.enqueued.at(-1)!.values).toContain('start');
+
+    // 7. Finishing a run hard-wipes its encrypted browserState so GET /browser-state can never read it again.
+    await h.agents.cancel(runCrash.id, 'done', 'All finished');
+    expect((runCrash.row.input as any)._checkpoint).toBeUndefined();
   });
 });

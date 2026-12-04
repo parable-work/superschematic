@@ -20,6 +20,7 @@ import {
   validateToolArguments,
   type AssistantMessage,
   type AssistantMessageEventStream,
+  type ImageContent,
   type JsonObject,
   type Model,
   type TextContent,
@@ -29,9 +30,9 @@ import {
   type TranscriptContext,
   type Usage,
 } from '@earendil-works/pi-ai';
-import { isToolAllowed, type RunCheckpoint, type SteeringDirective, type SuspendedToolCall } from '../agents.js';
+import { isToolAllowed, type PaymentAuthorization, type RunCheckpoint, type SteeringDirective, type SuspendedToolCall } from '../agents.js';
 import { useCredential } from './credentials.js';
-import type { ModelMessage, ModelToolCall } from './model.js';
+import type { ModelContentBlock, ModelMessage, ModelToolCall } from './model.js';
 import type { AgentInstanceOptions, AgentInstanceResult, BrokeredFetchResponse, SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
 
 /*
@@ -59,7 +60,7 @@ const ALL_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'
 const CODING_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'] as const;
 const READONLY_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
 const BROWSER_BUILTIN_TOOLS = ['read', 'ls'] as const;
-const LOCAL_UNTRUSTED_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request']);
+const LOCAL_UNTRUSTED_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
 
 /** Options for runPiAgentInstance. */
 export interface PiAgentInstanceOptions extends AgentInstanceOptions {
@@ -93,6 +94,12 @@ export interface PiAgentInstanceOptions extends AgentInstanceOptions {
    * Set to 0 to disable background polling (directives still drain after tool calls and turns).
    */
   readonly steerPollMs?: number;
+  /** Optional hook exporting Playwright BrowserContext storageState before warm/cold suspend. */
+  readonly exportBrowserState?: () => Promise<unknown>;
+  /** Optional hook restoring decrypted Playwright storageState on cold boot resume. */
+  readonly restoreBrowserState?: (state: unknown) => Promise<void>;
+  /** Poll interval (ms) for GET /steer while warm-held awaiting user reply/approval; defaults to 2000ms. */
+  readonly warmPollIntervalMs?: number;
 }
 
 interface TaskBootInfo {
@@ -102,6 +109,8 @@ interface TaskBootInfo {
   readonly turnsUsed: number;
   readonly recordedToolCallIds: readonly string[];
   readonly maxTurns: number;
+  readonly warmHoldSeconds: number;
+  readonly hasBrowserState: boolean;
   readonly allowedTools: readonly string[] | null;
   readonly capabilityProfile: string | null;
   readonly enableInternet: boolean;
@@ -111,6 +120,7 @@ interface TaskBootInfo {
   readonly checkpoint: RunCheckpoint | null;
   readonly pendingSteering: readonly SteeringDirective[];
   readonly latestSteeringSeq: number;
+  readonly authorizedPayments: readonly PaymentAuthorization[];
   readonly credentials: readonly { readonly ref: string; readonly site?: string; readonly header?: string; readonly selector?: string }[];
 }
 
@@ -194,12 +204,49 @@ function mapStopReason(stop: string | undefined, toolCalls: readonly unknown[]):
   return 'stop';
 }
 
-function joinContentText(content: string | readonly (TextContent | { readonly type: string; readonly text?: string })[]): string {
+function joinContentText(content: string | readonly (TextContent | ImageContent | { readonly type: string; readonly text?: string })[]): string {
   if (typeof content === 'string') return content;
   return content
     .filter((block): block is TextContent => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('\n');
+}
+
+function toModelToolContent(content: string | readonly (TextContent | ImageContent | { readonly type: string; readonly text?: string; readonly data?: string; readonly mimeType?: string })[]): string | readonly ModelContentBlock[] {
+  if (typeof content === 'string') return content;
+  const hasImage = content.some(b => b.type === 'image' && typeof (b as ImageContent).data === 'string' && typeof (b as ImageContent).mimeType === 'string');
+  if (!hasImage) return joinContentText(content);
+  const blocks: ModelContentBlock[] = [];
+  for (const part of content) {
+    if (part.type === 'text' && typeof part.text === 'string') {
+      blocks.push({ type: 'text', text: part.text });
+    } else if (part.type === 'image' && typeof (part as ImageContent).data === 'string' && typeof (part as ImageContent).mimeType === 'string') {
+      blocks.push({
+        type: 'image',
+        mediaType: (part as ImageContent).mimeType,
+        dataBase64: (part as ImageContent).data,
+      });
+    }
+  }
+  return blocks.length > 0 ? blocks : '';
+}
+
+function localResultToPiContent(result: unknown): (TextContent | ImageContent)[] {
+  if (result && typeof result === 'object' && !Array.isArray(result) && Array.isArray((result as { contentBlocks?: unknown }).contentBlocks)) {
+    const rawBlocks = (result as { contentBlocks: unknown[] }).contentBlocks;
+    const converted: (TextContent | ImageContent)[] = [];
+    for (const b of rawBlocks) {
+      if (!b || typeof b !== 'object') continue;
+      const rec = b as Record<string, unknown>;
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        converted.push({ type: 'text', text: rec.text });
+      } else if (rec.type === 'image' && typeof rec.mediaType === 'string' && typeof rec.dataBase64 === 'string') {
+        converted.push({ type: 'image', mimeType: rec.mediaType, data: rec.dataBase64 });
+      }
+    }
+    if (converted.length > 0) return converted;
+  }
+  return [{ type: 'text', text: JSON.stringify(result) }];
 }
 
 function parseRpcBody(text: string): unknown {
@@ -271,6 +318,8 @@ async function fetchTaskBoot(
       turnsUsed: 0,
       recordedToolCallIds: [],
       maxTurns: fallbackMaxTurns,
+      warmHoldSeconds: 0,
+      hasBrowserState: false,
       allowedTools: envAllowedTools,
       capabilityProfile: env.AGENT_CAPABILITY_PROFILE ?? null,
       enableInternet: envEnableInternet ?? true,
@@ -280,6 +329,7 @@ async function fetchTaskBoot(
       checkpoint: null,
       pendingSteering: [],
       latestSteeringSeq: 0,
+      authorizedPayments: [],
       credentials: envCredentials,
     };
   }
@@ -293,6 +343,9 @@ async function fetchTaskBoot(
     turnsUsed?: number;
     recordedToolCallIds?: string[];
     maxTurns?: number;
+    warmHoldSeconds?: number;
+    hasBrowserState?: boolean;
+    limits?: { warmHoldSeconds?: number; maxTurns?: number };
     allowedTools?: string[] | null;
     capabilityProfile?: string | null;
     enableInternet?: boolean;
@@ -302,8 +355,11 @@ async function fetchTaskBoot(
     checkpoint?: RunCheckpoint | null;
     pendingSteering?: SteeringDirective[];
     latestSteeringSeq?: number;
+    authorizedPayments?: PaymentAuthorization[];
     credentials?: TaskBootInfo['credentials'];
   };
+  const rawWarmHold = data.limits?.warmHoldSeconds ?? data.warmHoldSeconds;
+  const warmHoldSeconds = typeof rawWarmHold === 'number' && Number.isFinite(rawWarmHold) && rawWarmHold > 0 ? Math.floor(rawWarmHold) : 0;
   return {
     task: typeof data.task === 'string' && data.task.length > 0 ? data.task : fallbackTask,
     hasTaskInTranscript: Boolean(data.hasTaskInTranscript),
@@ -311,6 +367,8 @@ async function fetchTaskBoot(
     turnsUsed: typeof data.turnsUsed === 'number' && data.turnsUsed >= 0 ? Math.floor(data.turnsUsed) : 0,
     recordedToolCallIds: Array.isArray(data.recordedToolCallIds) ? data.recordedToolCallIds.map(String) : [],
     maxTurns: options.maxTurns ?? (typeof data.maxTurns === 'number' && data.maxTurns > 0 ? Math.floor(data.maxTurns) : fallbackMaxTurns),
+    warmHoldSeconds,
+    hasBrowserState: Boolean(data.hasBrowserState),
     allowedTools: Array.isArray(data.allowedTools) ? data.allowedTools.map(String) : envAllowedTools,
     capabilityProfile: data.capabilityProfile ?? env.AGENT_CAPABILITY_PROFILE ?? null,
     enableInternet: typeof data.enableInternet === 'boolean' ? data.enableInternet : (envEnableInternet ?? true),
@@ -320,6 +378,7 @@ async function fetchTaskBoot(
     checkpoint: data.checkpoint && typeof data.checkpoint === 'object' ? data.checkpoint : null,
     pendingSteering: Array.isArray(data.pendingSteering) ? data.pendingSteering : [],
     latestSteeringSeq: typeof data.latestSteeringSeq === 'number' ? data.latestSteeringSeq : 0,
+    authorizedPayments: Array.isArray(data.authorizedPayments) ? data.authorizedPayments : [],
     credentials: Array.isArray(data.credentials) ? data.credentials : envCredentials,
   };
 }
@@ -416,7 +475,12 @@ function buildCheckpointPayload(
   mcpNames: ReadonlySet<string>,
   triggerToolCallId: string,
   extraCompletedResult?: ToolResultMessage
-): { readonly sessionEntries: FileEntry[]; readonly pendingToolCalls: SuspendedToolCall[] } {
+): {
+  readonly sessionEntries: FileEntry[];
+  readonly pendingToolCalls: SuspendedToolCall[];
+  readonly assistantEntryId?: string;
+  readonly keptToolResults: readonly ToolResultMessage[];
+} {
   const header = sessionManager.getHeader();
   const branch = sessionManager.getBranch();
   let lastAssistantIdx = -1;
@@ -447,17 +511,19 @@ function buildCheckpointPayload(
     }
   }
   if (lastAssistantIdx < 0) {
-    return { sessionEntries: header ? [header, ...branch] : [...branch], pendingToolCalls: [] };
+    return { sessionEntries: header ? [header, ...branch] : [...branch], pendingToolCalls: [], keptToolResults: [] };
   }
   const assistantEntry = branch[lastAssistantIdx] as SessionMessageEntry;
   const head = branch.slice(0, lastAssistantIdx + 1);
   const keptPost: SessionEntry[] = [];
+  const keptToolResults: ToolResultMessage[] = [];
   const keptResultIds = new Set<string>();
   let prevId = assistantEntry.id;
   for (let i = lastAssistantIdx + 1; i < branch.length; i++) {
     const entry = branch[i]!;
     if (entry.type === 'message' && entry.message.role === 'toolResult' && completedIds.has(entry.message.toolCallId)) {
       keptPost.push({ ...entry, parentId: prevId });
+      keptToolResults.push(entry.message as ToolResultMessage);
       keptResultIds.add(entry.message.toolCallId);
       prevId = entry.id;
     }
@@ -471,6 +537,7 @@ function buildCheckpointPayload(
       timestamp: new Date(extraCompletedResult.timestamp).toISOString(),
       message: extraCompletedResult,
     });
+    keptToolResults.push(extraCompletedResult);
     keptResultIds.add(extraCompletedResult.toolCallId);
     prevId = id;
   }
@@ -487,7 +554,7 @@ function buildCheckpointPayload(
     }
   }
   const sessionEntries: FileEntry[] = header ? [header, ...head, ...keptPost] : [...head, ...keptPost];
-  return { sessionEntries, pendingToolCalls };
+  return { sessionEntries, pendingToolCalls, assistantEntryId: assistantEntry.id, keptToolResults };
 }
 
 /** Runs an agent inside its sandbox using the Pi SDK with superschematic security & turn control outside the container. */
@@ -529,6 +596,15 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       if (!runtimeCredentials.some(c => c.ref === item.ref)) runtimeCredentials.push(item);
     }
   };
+  const mergeAuthorizedPayments = (payments: readonly PaymentAuthorization[] | undefined): void => {
+    if (!Array.isArray(payments)) return;
+    for (const p of payments) {
+      if (p?.paymentCardRef) {
+        mergeRuntimeCredentials([{ ref: p.paymentCardRef, site: p.allowedOrigin }]);
+      }
+    }
+  };
+  mergeAuthorizedPayments(boot.authorizedPayments);
 
   const ctx: SandboxToolContext = {
     get credentials() {
@@ -539,8 +615,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       if (!options.credentials && target.kind !== 'fill') {
         throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
       }
-      if (!runtimeCredentials.some(c => c.ref === ref)) throw new Error(`the run holds no credential ${ref}`);
+      const hashIdx = ref.lastIndexOf('#');
+      const baseRef = hashIdx > 0 ? ref.slice(0, hashIdx) : ref;
       if (options.credentials) {
+        if (!runtimeCredentials.some(c => c.ref === ref || c.ref === baseRef)) throw new Error(`the run holds no credential ${ref}`);
         return useCredential({
           provider: options.credentials.provider,
           providerName: options.credentials.name,
@@ -555,11 +633,20 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       if (target.kind !== 'fill') {
         throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
       }
-      const response = await post('credential-fill', { ref, site: target.site, selector: target.selector });
+      if (!runtimeCredentials.some(c => c.ref === ref || c.ref === baseRef) && !target.field) {
+        throw new Error(`the run holds no credential ${ref}`);
+      }
+      const response = await post('credential-fill', {
+        ref,
+        site: target.site,
+        selector: target.selector,
+        ...(target.frameSelector ? { frameSelector: target.frameSelector } : {}),
+        ...(target.field ? { field: target.field } : {}),
+      });
       if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fill failed (${response.status})`));
       const payload = (await response.json()) as { ref?: string; provider?: string; value?: string };
       if (typeof payload.value !== 'string') throw new Error('credential-fill returned no value');
-      await runner.fill(target.selector, payload.value);
+      await runner.fill(target.selector, payload.value, target.frameSelector ? { frameSelector: target.frameSelector } : undefined);
       return {
         ref,
         provider: payload.provider ?? 'broker',
@@ -711,9 +798,11 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         directives?: SteeringDirective[];
         latestSeq?: number;
         ephemeralCredentials?: TaskBootInfo['credentials'];
+        authorizedPayments?: PaymentAuthorization[];
       } | null;
       if (!data) return;
       mergeRuntimeCredentials(data.ephemeralCredentials);
+      mergeAuthorizedPayments(data.authorizedPayments);
       if (Array.isArray(data.directives) && data.directives.length > 0) {
         injectSteeringDirectives(data.directives, 'live');
       } else if (typeof data.latestSeq === 'number' && data.latestSeq > lastSteeringSeq) {
@@ -772,7 +861,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             input: asJsonObject(params),
             source: 'mcp',
           };
-          sessionRef?.abort();
+          sessionRef?.agent.abort();
           return { content: [{ type: 'text', text: answer.text }], details: { suspended: true }, isError: true };
         }
         if (Date.now() > waitUntil || signal?.aborted) {
@@ -802,6 +891,33 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             });
           }
         }
+        if (name === 'propose_approval' && parsed?.waiting === true && typeof parsed?.approvalId === 'string') {
+          const completedResult: ToolResultMessage = {
+            role: 'toolResult',
+            toolCallId,
+            toolName: name,
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted },
+            isError: false,
+            timestamp: Date.now(),
+          };
+          const actId = typeof parsed.actionId === 'string' && parsed.actionId ? parsed.actionId : undefined;
+          suspendTrigger = {
+            approvalId: parsed.approvalId,
+            ...(actId ? { actionId: actId } : {}),
+            waitingFor: actId ? 'action' : 'approval',
+            toolCallId,
+            toolName: name,
+            input: asJsonObject(params),
+            source: 'mcp',
+            completedResult,
+          };
+          sessionRef?.agent.abort();
+          return {
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted, suspended: true, approvalId: parsed.approvalId, ...(actId ? { actionId: actId } : {}) },
+          };
+        }
         if ((name === 'request_action' || name === 'message_user') && parsed?.waitForAction === true && typeof parsed?.actionId === 'string') {
           const completedResult: ToolResultMessage = {
             role: 'toolResult',
@@ -822,13 +938,13 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             source: 'mcp',
             completedResult,
           };
-          sessionRef?.abort();
+          sessionRef?.agent.abort();
           return {
             content: [{ type: 'text', text: answer.text }],
             details: { untrusted, suspended: true, actionId: parsed.actionId },
           };
         }
-        if (name === 'message_user' && parsed?.awaitReply === true) {
+        if ((name === 'message_user' || name === 'report_to_coordinator') && (parsed?.awaitReply === true || parsed?.waitingFor === 'reply')) {
           const completedResult: ToolResultMessage = {
             role: 'toolResult',
             toolCallId,
@@ -838,10 +954,18 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             isError: false,
             timestamp: Date.now(),
           };
+          const replyThreadId =
+            typeof parsed.replyThreadId === 'string' && parsed.replyThreadId
+              ? parsed.replyThreadId
+              : typeof parsed.threadId === 'string' && parsed.threadId
+                ? parsed.threadId
+                : typeof parsed.sessionId === 'string' && parsed.sessionId
+                  ? parsed.sessionId
+                  : undefined;
           suspendTrigger = {
             approvalId: '',
             waitingFor: 'reply',
-            ...(typeof parsed.threadId === 'string' && parsed.threadId ? { replyThreadId: parsed.threadId } : {}),
+            ...(replyThreadId ? { replyThreadId } : {}),
             ...(typeof parsed.providerMessageId === 'string' && parsed.providerMessageId ? { replyMessageId: parsed.providerMessageId } : {}),
             ...(typeof parsed.followUpAfterSeconds === 'number' && parsed.followUpAfterSeconds > 0
               ? { followUpAfterSeconds: Math.floor(parsed.followUpAfterSeconds) }
@@ -852,7 +976,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             source: 'mcp',
             completedResult,
           };
-          sessionRef?.abort();
+          sessionRef?.agent.abort();
           return {
             content: [{ type: 'text', text: answer.text }],
             details: { untrusted, suspended: true, waitingFor: 'reply' },
@@ -875,7 +999,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     provider: 'superschematic',
     baseUrl: endpoint,
     reasoning: true,
-    input: ['text'],
+    input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200_000,
     maxTokens: 16_384,
@@ -905,7 +1029,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           role: 'tool',
           toolCallId: msg.toolCallId,
           toolName: msg.toolName,
-          content: joinContentText(msg.content),
+          content: toModelToolContent(msg.content),
           ...(untrustedFlag ? { untrusted: true } : {}),
         });
         continue;
@@ -1216,7 +1340,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       }
     })().catch(err => {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!terminalState) terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
+      if (!suspendTrigger && !terminalState) terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
       const errMsg: AssistantMessage = {
         role: 'assistant',
         content: [{ type: 'text', text: '' }],
@@ -1248,7 +1372,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           name: model.name,
           api: 'pi-messages',
           reasoning: true,
-          input: ['text'],
+          input: ['text', 'image'],
           cost: model.cost,
           contextWindow: model.contextWindow,
           maxTokens: model.maxTokens,
@@ -1283,7 +1407,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           try {
             const result = await handler(asJsonObject(params), ctx);
             return {
-              content: [{ type: 'text', text: JSON.stringify(result) }],
+              content: localResultToPiContent(result),
               details: { untrusted: LOCAL_UNTRUSTED_TOOLS.has(name) },
             };
           } catch (err) {
@@ -1313,7 +1437,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             input: asJsonObject(event.input),
             source: 'local',
           };
-          sessionRef?.abort();
+          sessionRef?.agent.abort();
           return { block: true, reason: gated.reason, terminate: true };
         }
         return { block: true, reason: gated.reason };
@@ -1413,156 +1537,325 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   ];
   session.setActiveToolsByName(desiredActive);
 
-  const steerPollMs = options.steerPollMs ?? 500;
-  const steerTimer = steerPollMs > 0 ? setInterval(() => void pollSteering(), steerPollMs) : undefined;
-
-  try {
-    if (hasCheckpoint) {
-      // Mark already-restored tool results and user messages so resumed /turn only sends new deltas.
-      for (const entry of sessionManager.getBranch()) {
-        if (entry.type === 'message' && entry.message.role === 'toolResult') {
-          completedToolCallIds.add(entry.message.toolCallId);
-        }
-      }
-      sentUserMessages = session.agent.state.messages.filter(m => m.role === 'user').length;
-
-      for (const pending of boot.checkpoint!.pendingToolCalls) {
-        if (completedToolCallIds.has(pending.id)) continue;
-        if (mcpToolNames.has(pending.name)) {
-          const mcpInfo = discoveredMcpByName.get(pending.name);
-          const result = await executeMcpCall(pending.name, pending.id, pending.arguments, Boolean(mcpInfo?.untrusted));
-          if (suspendTrigger) break;
-          const toolMsg: ToolResultMessage = {
-            role: 'toolResult',
-            toolCallId: pending.id,
-            toolName: pending.name,
-            content: result.content,
-            details: asJsonObject(result.details),
-            isError: Boolean(result.isError),
-            timestamp: Date.now(),
-          };
-          sessionManager.appendMessage(toolMsg);
-          continue;
-        }
-        const gated = await gatePre(pending.name, pending.arguments, pending.id);
-        if (!gated.allowed) {
-          if ('suspended' in gated && gated.suspended) {
-            suspendTrigger = {
-              approvalId: gated.approvalId,
-              toolCallId: pending.id,
-              toolName: pending.name,
-              input: asJsonObject(pending.arguments),
-              source: 'local',
-            };
-            break;
-          }
-          const deniedMsg: ToolResultMessage = {
-            role: 'toolResult',
-            toolCallId: pending.id,
-            toolName: pending.name,
-            content: [{ type: 'text', text: gated.reason }],
-            details: {},
-            isError: true,
-            timestamp: Date.now(),
-          };
-          sessionManager.appendMessage(deniedMsg);
-          completedToolCallIds.add(pending.id);
-          continue;
-        }
-        gatedUntrusted.set(pending.id, gated.untrusted);
-        const agentTool = session.agent.state.tools.find(t => t.name === pending.name);
-        let content: ToolResultMessage['content'];
-        let details: unknown = gated.untrusted ? { untrusted: true } : {};
-        let isError = false;
-        if (!agentTool) {
-          content = [{ type: 'text', text: `Tool "${pending.name}" is not available on resume` }];
-          isError = true;
-        } else {
-          try {
-            const validated = validateToolArguments(agentTool, {
-              type: 'toolCall',
-              id: pending.id,
-              name: pending.name,
-              arguments: asJsonObject(pending.arguments),
-            });
-            const executed = await agentTool.execute(pending.id, validated, undefined, undefined);
-            content = executed.content;
-            details = gated.untrusted
-              ? { ...(typeof executed.details === 'object' && executed.details !== null ? executed.details : {}), untrusted: true }
-              : executed.details;
-            isError = Boolean((executed as { isError?: boolean }).isError);
-          } catch (err) {
-            content = [{ type: 'text', text: err instanceof Error ? err.message : String(err) }];
-            isError = true;
-          }
-        }
-        await post('gate', {
-          tool: pending.name,
-          input: pending.arguments,
-          phase: 'post',
-          toolCallId: pending.id,
-          outcome: isError ? 'failed' : 'done',
-          ...(gated.untrusted ? { untrusted: true } : {}),
-        }).catch(() => undefined);
-        const resultMsg: ToolResultMessage = {
+  const executePendingToolCalls = async (pendingList: readonly SuspendedToolCall[]): Promise<void> => {
+    for (const pending of pendingList) {
+      if (completedToolCallIds.has(pending.id)) continue;
+      if (mcpToolNames.has(pending.name)) {
+        const mcpInfo = discoveredMcpByName.get(pending.name);
+        const result = await executeMcpCall(pending.name, pending.id, pending.arguments, Boolean(mcpInfo?.untrusted));
+        if (suspendTrigger) break;
+        const toolMsg: ToolResultMessage = {
           role: 'toolResult',
           toolCallId: pending.id,
           toolName: pending.name,
-          content,
-          details: asJsonObject(details),
-          isError,
+          content: result.content,
+          details: asJsonObject(result.details),
+          isError: Boolean(result.isError),
           timestamp: Date.now(),
         };
-        sessionManager.appendMessage(resultMsg);
+        sessionManager.appendMessage(toolMsg);
+        continue;
+      }
+      const gated = await gatePre(pending.name, pending.arguments, pending.id);
+      if (!gated.allowed) {
+        if ('suspended' in gated && gated.suspended) {
+          suspendTrigger = {
+            approvalId: gated.approvalId,
+            toolCallId: pending.id,
+            toolName: pending.name,
+            input: asJsonObject(pending.arguments),
+            source: 'local',
+          };
+          break;
+        }
+        const deniedMsg: ToolResultMessage = {
+          role: 'toolResult',
+          toolCallId: pending.id,
+          toolName: pending.name,
+          content: [{ type: 'text', text: gated.reason }],
+          details: {},
+          isError: true,
+          timestamp: Date.now(),
+        };
+        sessionManager.appendMessage(deniedMsg);
         completedToolCallIds.add(pending.id);
+        continue;
+      }
+      gatedUntrusted.set(pending.id, gated.untrusted);
+      const agentTool = session.agent.state.tools.find(t => t.name === pending.name);
+      let content: ToolResultMessage['content'];
+      let details: unknown = gated.untrusted ? { untrusted: true } : {};
+      let isError = false;
+      if (!agentTool) {
+        content = [{ type: 'text', text: `Tool "${pending.name}" is not available on resume` }];
+        isError = true;
+      } else {
+        try {
+          const validated = validateToolArguments(agentTool, {
+            type: 'toolCall',
+            id: pending.id,
+            name: pending.name,
+            arguments: asJsonObject(pending.arguments),
+          });
+          const executed = await agentTool.execute(pending.id, validated, undefined, undefined);
+          content = executed.content;
+          details = gated.untrusted
+            ? { ...(typeof executed.details === 'object' && executed.details !== null ? executed.details : {}), untrusted: true }
+            : executed.details;
+          isError = Boolean((executed as { isError?: boolean }).isError);
+        } catch (err) {
+          content = [{ type: 'text', text: err instanceof Error ? err.message : String(err) }];
+          isError = true;
+        }
+      }
+      await post('gate', {
+        tool: pending.name,
+        input: pending.arguments,
+        phase: 'post',
+        toolCallId: pending.id,
+        outcome: isError ? 'failed' : 'done',
+        ...(gated.untrusted ? { untrusted: true } : {}),
+      }).catch(() => undefined);
+      const resultMsg: ToolResultMessage = {
+        role: 'toolResult',
+        toolCallId: pending.id,
+        toolName: pending.name,
+        content,
+        details: asJsonObject(details),
+        isError,
+        timestamp: Date.now(),
+      };
+      sessionManager.appendMessage(resultMsg);
+      completedToolCallIds.add(pending.id);
+    }
+  };
+
+  // On cold boot resume with saved encrypted browser state, fetch and restore before running tools.
+  if (boot.hasBrowserState && options.restoreBrowserState) {
+    const stateRes = await call(`${endpoint}/browser-state`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+    }).catch(() => null);
+    if (stateRes?.ok) {
+      const statePayload = (await stateRes.json().catch(() => null)) as { storageState?: unknown } | null;
+      if (statePayload && statePayload.storageState !== undefined) {
+        await options.restoreBrowserState(statePayload.storageState);
+      }
+    }
+  }
+
+  const steerPollMs = options.steerPollMs ?? 500;
+  const steerTimer = steerPollMs > 0 ? setInterval(() => void pollSteering(), steerPollMs) : undefined;
+  const warmPollIntervalMs = Math.max(10, Math.floor(options.warmPollIntervalMs ?? 2000));
+  let coldWaitResult: AgentInstanceResult | null = null;
+
+  try {
+    let firstPass = true;
+    for (;;) {
+      try {
+        if (firstPass) {
+          firstPass = false;
+          if (hasCheckpoint) {
+            for (const entry of sessionManager.getBranch()) {
+              if (entry.type === 'message' && entry.message.role === 'toolResult') {
+                completedToolCallIds.add(entry.message.toolCallId);
+              }
+            }
+            sentUserMessages = session.agent.state.messages.filter(m => m.role === 'user').length;
+            await executePendingToolCalls(boot.checkpoint!.pendingToolCalls);
+            if (!suspendTrigger) {
+              injectSteeringDirectives(boot.pendingSteering, 'resume');
+              session.agent.state.messages = sessionManager.buildSessionContext().messages;
+              await session.agent.continue();
+            }
+          } else {
+            if (boot.pendingSteering.length > 0) {
+              injectSteeringDirectives(boot.pendingSteering, 'live');
+            }
+            await session.prompt(boot.task);
+          }
+        } else {
+          await session.agent.continue();
+        }
+      } catch (err) {
+        if (!suspendTrigger && !terminalState) {
+          const msg = err instanceof Error ? err.message : String(err);
+          terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
+        }
       }
 
-      if (!suspendTrigger) {
-        // Inject any buffered action submissions or partner steering updates that arrived while suspended.
-        injectSteeringDirectives(boot.pendingSteering, 'resume');
-        session.agent.state.messages = sessionManager.buildSessionContext().messages;
-        await session.agent.continue();
+      if (!suspendTrigger || terminalState) break;
+
+      const currentTrigger: SuspendTrigger = suspendTrigger;
+      const snap = buildCheckpointPayload(
+        sessionManager,
+        completedToolCallIds,
+        mcpToolNames,
+        currentTrigger.toolCallId,
+        currentTrigger.completedResult
+      );
+      const suspendMeta = {
+        ...(currentTrigger.approvalId ? { approvalId: currentTrigger.approvalId } : {}),
+        ...(currentTrigger.actionId ? { actionId: currentTrigger.actionId } : {}),
+        ...(currentTrigger.waitingFor ? { waitingFor: currentTrigger.waitingFor } : {}),
+        ...(currentTrigger.replyThreadId ? { replyThreadId: currentTrigger.replyThreadId } : {}),
+        ...(currentTrigger.replyMessageId ? { replyMessageId: currentTrigger.replyMessageId } : {}),
+        ...(currentTrigger.followUpAfterSeconds ? { followUpAfterSeconds: currentTrigger.followUpAfterSeconds } : {}),
+      };
+
+      const initialBrowserState = options.exportBrowserState
+        ? await options.exportBrowserState().catch(() => undefined)
+        : undefined;
+
+      // Two-stage warm-hold -> cold-suspend lifecycle when warmHoldSeconds > 0.
+      if (boot.warmHoldSeconds > 0) {
+        const warmRes = await post('suspend', {
+          mode: 'warm',
+          ...suspendMeta,
+          sessionEntries: snap.sessionEntries,
+          pendingToolCalls: snap.pendingToolCalls,
+          ...(initialBrowserState !== undefined ? { browserState: initialBrowserState } : {}),
+          lastSteeringSeq,
+        });
+        if (warmRes.ok) {
+          const warmData = (await warmRes.json().catch(() => ({}))) as { warmUntil?: string; wakePending?: boolean };
+          const warmUntilMs = warmData.warmUntil ? new Date(warmData.warmUntil).getTime() : Date.now() + boot.warmHoldSeconds * 1000;
+          let sigStop = false;
+          const onSignal = () => {
+            sigStop = true;
+          };
+          const proc = typeof process !== 'undefined' ? process : undefined;
+          proc?.on?.('SIGTERM', onSignal);
+          proc?.on?.('SIGINT', onSignal);
+          let wokeWarm = Boolean(warmData.wakePending);
+          let stoppedWarm = false;
+          try {
+            while (!wokeWarm && !stoppedWarm && !sigStop && Date.now() < warmUntilMs) {
+              const remaining = warmUntilMs - Date.now();
+              await sleep(Math.min(warmPollIntervalMs, Math.max(1, remaining)));
+              if (sigStop) break;
+              const steerRes = await call(`${endpoint}/steer?after=${lastSteeringSeq}`, {
+                method: 'GET',
+                headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+              }).catch(() => null);
+              if (!steerRes) continue;
+              if (steerRes.status === 401) {
+                stoppedWarm = true;
+                break;
+              }
+              if (!steerRes.ok) continue;
+              const steerData = (await steerRes.json().catch(() => null)) as {
+                wake?: boolean;
+                stopped?: boolean;
+                ephemeralCredentials?: TaskBootInfo['credentials'];
+                authorizedPayments?: PaymentAuthorization[];
+              } | null;
+              if (!steerData) continue;
+              mergeRuntimeCredentials(steerData.ephemeralCredentials);
+              mergeAuthorizedPayments(steerData.authorizedPayments);
+              if (steerData.stopped) {
+                stoppedWarm = true;
+                break;
+              }
+              if (steerData.wake) {
+                wokeWarm = true;
+                break;
+              }
+            }
+          } finally {
+            proc?.off?.('SIGTERM', onSignal);
+            proc?.off?.('SIGINT', onSignal);
+          }
+
+          if (stoppedWarm) {
+            terminalState = { kind: 'stopped', summary: lastSummary || 'run stopped during warm-hold', turns: completedTurns };
+            suspendTrigger = null;
+            break;
+          }
+
+          if (wokeWarm) {
+            const resumeRes = await post('resume-warm', { lastSteeringSeq });
+            if (resumeRes.ok) {
+              const resumeData = (await resumeRes.json().catch(() => ({}))) as {
+                pendingSteering?: SteeringDirective[];
+                latestSteeringSeq?: number;
+                ephemeralCredentials?: TaskBootInfo['credentials'];
+                authorizedPayments?: PaymentAuthorization[];
+              };
+              mergeRuntimeCredentials(resumeData.ephemeralCredentials);
+              mergeAuthorizedPayments(resumeData.authorizedPayments);
+
+              // Rewind the session branch to the clean assistant turn, append valid completed tool results,
+              // execute any deferred tool calls now unblocked, and inject fresh steering directives.
+              if (snap.assistantEntryId) {
+                sessionManager.branch(snap.assistantEntryId);
+                for (const toolMsg of snap.keptToolResults) {
+                  sessionManager.appendMessage(toolMsg);
+                }
+              }
+              const preInjectUserCount = sessionManager.buildSessionContext().messages.filter(m => m.role === 'user').length;
+              sentUserMessages = preInjectUserCount;
+              suspendTrigger = null;
+
+              if (snap.pendingToolCalls.length > 0) {
+                await executePendingToolCalls(snap.pendingToolCalls);
+              }
+              if (suspendTrigger) {
+                // Another approval/wait triggered while re-executing deferred calls; loop back into warm/cold suspend.
+                continue;
+              }
+              if (Array.isArray(resumeData.pendingSteering) && resumeData.pendingSteering.length > 0) {
+                injectSteeringDirectives(resumeData.pendingSteering, 'resume');
+              } else if (typeof resumeData.latestSteeringSeq === 'number' && resumeData.latestSteeringSeq > lastSteeringSeq) {
+                lastSteeringSeq = resumeData.latestSteeringSeq;
+              }
+              session.agent.state.messages = sessionManager.buildSessionContext().messages;
+              continue;
+            }
+            if (resumeRes.status === 401 || resumeRes.status === 409) {
+              const detail = await readProblemDetail(resumeRes, `POST /resume-warm failed with ${resumeRes.status}`);
+              terminalState = { kind: 'stopped', summary: lastSummary || detail, turns: completedTurns };
+              suspendTrigger = null;
+              break;
+            }
+          }
+        }
       }
-    } else {
-      if (boot.pendingSteering.length > 0) {
-        injectSteeringDirectives(boot.pendingSteering, 'live');
+
+      // Cold suspend (either warmHoldSeconds === 0 or warm window elapsed / SIGTERM).
+      const finalBrowserState = options.exportBrowserState
+        ? await options.exportBrowserState().catch(() => initialBrowserState)
+        : initialBrowserState;
+      const suspendRes = await post('suspend', {
+        mode: 'cold',
+        ...suspendMeta,
+        sessionEntries: snap.sessionEntries,
+        pendingToolCalls: snap.pendingToolCalls,
+        ...(finalBrowserState !== undefined ? { browserState: finalBrowserState } : {}),
+        lastSteeringSeq,
+      });
+      if (!suspendRes.ok) {
+        const detail = await readProblemDetail(suspendRes, `POST /suspend failed with ${suspendRes.status}`);
+        terminalState = { kind: 'failed', summary: detail, turns: completedTurns };
+        suspendTrigger = null;
+        break;
       }
-      await session.prompt(boot.task);
-    }
-  } catch (err) {
-    if (!suspendTrigger && !terminalState) {
-      const msg = err instanceof Error ? err.message : String(err);
-      terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
+      coldWaitResult = {
+        outcome: 'waiting',
+        turns: completedTurns,
+        summary: '',
+        ...(currentTrigger.approvalId ? { approvalId: currentTrigger.approvalId } : {}),
+        ...(currentTrigger.actionId ? { actionId: currentTrigger.actionId } : {}),
+      };
+      break;
     }
   } finally {
     if (steerTimer) clearInterval(steerTimer);
     await session.dispose();
   }
 
-  if (suspendTrigger) {
-    const snap = buildCheckpointPayload(sessionManager, completedToolCallIds, mcpToolNames, suspendTrigger.toolCallId, suspendTrigger.completedResult);
-    const suspendRes = await post('suspend', {
-      ...(suspendTrigger.approvalId ? { approvalId: suspendTrigger.approvalId } : {}),
-      ...(suspendTrigger.actionId ? { actionId: suspendTrigger.actionId } : {}),
-      ...(suspendTrigger.waitingFor ? { waitingFor: suspendTrigger.waitingFor } : {}),
-      ...(suspendTrigger.replyThreadId ? { replyThreadId: suspendTrigger.replyThreadId } : {}),
-      ...(suspendTrigger.replyMessageId ? { replyMessageId: suspendTrigger.replyMessageId } : {}),
-      ...(suspendTrigger.followUpAfterSeconds ? { followUpAfterSeconds: suspendTrigger.followUpAfterSeconds } : {}),
-      sessionEntries: snap.sessionEntries,
-      pendingToolCalls: snap.pendingToolCalls,
-    });
-    if (!suspendRes.ok) {
-      const detail = await readProblemDetail(suspendRes, `POST /suspend failed with ${suspendRes.status}`);
-      await post('finish', { outcome: 'failed', summary: detail }).catch(() => undefined);
-      return { outcome: 'failed', turns: completedTurns, summary: detail };
-    }
-    return {
-      outcome: 'waiting',
-      turns: completedTurns,
-      summary: '',
-      ...(suspendTrigger.approvalId ? { approvalId: suspendTrigger.approvalId } : {}),
-      ...(suspendTrigger.actionId ? { actionId: suspendTrigger.actionId } : {}),
-    };
+  if (coldWaitResult) {
+    return coldWaitResult;
   }
 
   if (terminalState?.kind === 'stopped') {

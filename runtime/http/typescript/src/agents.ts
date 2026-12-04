@@ -4,18 +4,26 @@ import { activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issu
 import {
   ActionValidationError,
   DEFAULT_ACTION_TTL_SECONDS,
+  EPHEMERAL_CREDENTIAL_PREFIX,
   MemoryActionStore,
   MemoryEphemeralSecretStore,
+  createAes256GcmJsonBox,
+  createBucketCiphertextBackend,
   createEphemeralCredentialProvider,
   createOrmActionStore,
   evaluateActionAccess,
   isEphemeralCredentialRef,
+  parseFieldScopedRef,
   validateActionSpec,
+  validatePaymentCardSubmission,
   type ActionStore,
   type AgentAction,
   type AgentActionSpec,
+  type CiphertextBackend,
   type EphemeralCredentialRef,
   type EphemeralSecretStore,
+  type PaymentCardActionBlock,
+  type ValidatedPaymentCard,
 } from './agent-actions.js';
 import { principalCaller } from './behavior-routes.js';
 import type { BucketBody } from './bucket.js';
@@ -37,8 +45,9 @@ import {
   type AgentPlane,
 } from './planes.js';
 import type { RequestContext } from './operation.js';
-import { useCredential, type CredentialProvider } from './providers/credentials.js';
+import { useCredential, type CredentialProvider, type CredentialWriteResult } from './providers/credentials.js';
 import { readsMediaType, type ExtractedText, type FileProcessor } from './providers/files.js';
+import type { SearchProvider } from './providers/search.js';
 import {
   modelContentText,
   stripBinaryContentBlocks,
@@ -66,7 +75,7 @@ import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
 import type { CoreCaller } from './rules.js';
 import { callSearchTool, searchMcpTool, type SearchOptions } from './search-tables.js';
-import { SecretValue } from './secret.js';
+import { SecretValue, type Revealable } from './secret.js';
 import { sha256Hex } from './sha256.js';
 import { idKey } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
@@ -532,6 +541,10 @@ export interface RunCheckpoint {
   readonly warmUntil?: string;
   /** True when a reply/approval arrived while warm-held and awaits runner pickup. */
   readonly wakePending?: boolean;
+  /** Key of AES-256-GCM encrypted Playwright storageState persisted during warm/cold suspend. */
+  readonly browserStateKey?: string;
+  /** ISO expiry timestamp for the encrypted browser storageState blob. */
+  readonly browserStateExpiresAt?: string;
   /** Pi SessionManager FileEntry[] for restoring in-memory session state on resume. */
   readonly sessionEntries?: readonly unknown[];
   /** Bucket object key holding sessionEntries when options.transcripts is configured. */
@@ -579,6 +592,29 @@ export interface AgentsOptions {
   };
   /** Credential provider slot in options.providers used as an out-of-process broker when credentialBroker is omitted. */
   readonly credentialSlot?: string;
+  /** Search provider slot in options.providers used for built-in web_search and places_search MCP tools; falls back to the first configured 'search' slot. */
+  readonly searchSlot?: string;
+  /** Maximum warm-hold duration (seconds) clamping per-agent limits.warmHoldSeconds; defaults to 600. */
+  readonly maxWarmHoldSeconds?: number;
+  /** Maximum UTF-8 byte size for encrypted Playwright storageState snapshots; defaults to 2 MiB (2097152). */
+  readonly maxBrowserStateBytes?: number;
+  /** Optional 32-byte AES-256-GCM key used to encrypt persisted Playwright storageState blobs across replicas. */
+  readonly browserStateKey?: Uint8Array | string | Revealable<string>;
+  /**
+   * Optional transactional hook invoked after a signed-in user opts into saving or updating
+   * a `payment_card` block in the credential vault via `/a/<id>/submit`. Receives ONLY
+   * non-secret metadata (ref + CredentialListing).
+   */
+  readonly onCredentialSaved?: (
+    tx: any,
+    event: {
+      readonly runId: string;
+      readonly actionId: string;
+      readonly blockId: string;
+      readonly principal: Principal;
+      readonly result: CredentialWriteResult;
+    }
+  ) => Promise<void> | void;
   /** Additional secret/env key patterns blocked from sandbox containers that hold bash capability. */
   readonly blockedBashSecretNames?: readonly RegExp[];
   /**
@@ -1243,10 +1279,10 @@ const CREDENTIAL_SECRET_ENV_PATTERNS: readonly RegExp[] = [
   /^BW_SESSION$/iu,
 ];
 
-const NETWORK_LOCAL_TOOLS = new Set(['fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request', 'browser', 'playwright']);
+const NETWORK_LOCAL_TOOLS = new Set(['fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request', 'browser', 'playwright']);
 const CODING_LOCAL_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
-const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request']);
-const CREDENTIALED_PROFILE_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'http_fetch', 'http_request']);
+const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
+const CREDENTIALED_PROFILE_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
 
 const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClass; readonly untrusted: boolean }>> = {
   read: { class: 'read', untrusted: false },
@@ -1256,6 +1292,7 @@ const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClas
   fetch: { class: 'read', untrusted: true },
   web_fetch: { class: 'read', untrusted: true },
   web_search: { class: 'read', untrusted: true },
+  places_search: { class: 'read', untrusted: true },
   http_fetch: { class: 'read', untrusted: true },
   http_request: { class: 'internalWrite', untrusted: true },
   browser: { class: 'internalWrite', untrusted: true },
@@ -1390,9 +1427,20 @@ function resolveLocalToolPolicy(
           ? lower.slice(lower.indexOf('_') + 1)
           : ''
     );
-    if (action === 'submit' || action === 'checkout') {
+    if (action === 'submit' || action === 'checkout' || action === 'fill_card') {
       cls = 'moneyMovement';
-    } else if (action === 'navigate' || action === 'extract_text' || action === 'read' || action === 'snapshot' || action === 'screenshot' || action === 'get_text') {
+    } else if (
+      action === 'navigate' ||
+      action === 'extract_text' ||
+      action === 'read' ||
+      action === 'snapshot' ||
+      action === 'screenshot' ||
+      action === 'get_text' ||
+      action === 'wait_for' ||
+      action === 'scroll' ||
+      action === 'get_url' ||
+      action === 'list_frames'
+    ) {
       cls = 'read';
     } else {
       cls = 'internalWrite';
@@ -1524,6 +1572,111 @@ export function createAgents(options: AgentsOptions): Agents {
   const actionBaseUrl = (options.actions?.baseUrl ?? new URL(endpoint).origin).replace(/\/+$/u, '');
   const actionDefaultTtl = options.actions?.defaultTtlSeconds ?? DEFAULT_ACTION_TTL_SECONDS;
   const actionLoginPath = options.actions?.loginPath ?? '/login';
+  const maxWarmHoldSeconds = Math.max(0, Math.floor(options.maxWarmHoldSeconds ?? 600));
+  const maxBrowserStateBytes = Math.max(1024, Math.floor(options.maxBrowserStateBytes ?? 2 * 1024 * 1024));
+  const browserStateBox = createAes256GcmJsonBox(options.browserStateKey);
+
+  const warmHoldSecondsOf = (definition: Values | null | undefined): number => {
+    const limits = (definition?.limits as Values | null) ?? {};
+    const raw = limits.warmHoldSeconds;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.min(Math.floor(raw), maxWarmHoldSeconds);
+  };
+
+  // Workers-safe AES-256-GCM encrypted browser storageState store (Bucket when full CRUD exists, else memory).
+  const memoryBrowserStateMap = new Map<string, string>();
+  const browserStateBackend: CiphertextBackend = (() => {
+    const candidate = (options.bucket ?? options.transcripts) as Partial<{
+      put: (...args: any[]) => Promise<unknown>;
+      get: (...args: any[]) => Promise<any>;
+      delete: (...args: any[]) => Promise<unknown>;
+      list: (...args: any[]) => Promise<any>;
+    }> | undefined;
+    if (candidate && typeof candidate.put === 'function' && typeof candidate.get === 'function' && typeof candidate.delete === 'function' && typeof candidate.list === 'function') {
+      return createBucketCiphertextBackend(candidate as any, 'agent-browser-state/');
+    }
+    return {
+      async put(key: string, value: string) {
+        memoryBrowserStateMap.set(key, value);
+      },
+      async get(key: string) {
+        return memoryBrowserStateMap.get(key) ?? null;
+      },
+      async delete(key: string) {
+        memoryBrowserStateMap.delete(key);
+      },
+      async listKeys(prefix: string) {
+        return [...memoryBrowserStateMap.keys()].filter(k => k.startsWith(prefix));
+      },
+    };
+  })();
+
+  const saveEncryptedBrowserState = async (
+    runId: string,
+    storageState: unknown,
+    expiresAt: Date
+  ): Promise<{ readonly key: string; readonly expiresAt: string }> => {
+    const serializedRaw = JSON.stringify(storageState);
+    const byteLen = new TextEncoder().encode(serializedRaw).byteLength;
+    if (byteLen > maxBrowserStateBytes) {
+      throw new AgentsError(413, 'browser_state_too_large', `browserState exceeds maximum allowed size of ${maxBrowserStateBytes} bytes`);
+    }
+    const key = `${encodeURIComponent(runId)}/${crypto.randomUUID()}.enc.json`;
+    const expiresAtIso = expiresAt.toISOString();
+    const ciphertext = await browserStateBox.encrypt({
+      v: 1,
+      runId,
+      expiresAt: expiresAtIso,
+      storageState,
+    });
+    const ttlSeconds = Math.max(60, Math.ceil((expiresAt.getTime() - now().getTime()) / 1000));
+    await browserStateBackend.put(key, ciphertext, { ttlSeconds });
+    return { key, expiresAt: expiresAtIso };
+  };
+
+  const loadEncryptedBrowserState = async (runId: string, key: string): Promise<unknown | null> => {
+    const raw = await browserStateBackend.get(key);
+    if (!raw) return null;
+    try {
+      const payload = await browserStateBox.decrypt<{ v?: number; runId?: string; expiresAt?: string; storageState?: unknown }>(raw);
+      if (!payload || payload.runId !== runId) return null;
+      if (payload.expiresAt && new Date(payload.expiresAt).getTime() <= now().getTime()) {
+        await browserStateBackend.delete(key).catch(() => undefined);
+        return null;
+      }
+      return payload.storageState ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const deleteEncryptedBrowserState = async (key: string | undefined): Promise<void> => {
+    if (!key) return;
+    await browserStateBackend.delete(key).catch(() => undefined);
+  };
+
+  const deleteAllBrowserStatesForRun = async (runId: string): Promise<void> => {
+    const prefix = `${encodeURIComponent(runId)}/`;
+    const keys = await browserStateBackend.listKeys(prefix).catch(() => [] as readonly string[]);
+    for (const k of keys) await browserStateBackend.delete(k).catch(() => undefined);
+  };
+
+  const sweepExpiredBrowserStates = async (currentNow: Date): Promise<void> => {
+    const keys = await browserStateBackend.listKeys('').catch(() => [] as readonly string[]);
+    const nowMs = currentNow.getTime();
+    for (const k of keys) {
+      const raw = await browserStateBackend.get(k).catch(() => null);
+      if (!raw) continue;
+      try {
+        const payload = await browserStateBox.decrypt<{ expiresAt?: string }>(raw);
+        if (!payload?.expiresAt || new Date(payload.expiresAt).getTime() <= nowMs) {
+          await browserStateBackend.delete(k).catch(() => undefined);
+        }
+      } catch {
+        await browserStateBackend.delete(k).catch(() => undefined);
+      }
+    }
+  };
 
   const shortActionId = (): string => {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12));
@@ -1688,6 +1841,11 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(checkpoint.waitingFor ? { waitingFor: checkpoint.waitingFor } : {}),
       ...(checkpoint.replyThreadId ? { replyThreadId: checkpoint.replyThreadId } : {}),
       ...(checkpoint.replyMessageId ? { replyMessageId: checkpoint.replyMessageId } : {}),
+      ...(checkpoint.warm !== undefined ? { warm: checkpoint.warm } : {}),
+      ...(checkpoint.warmUntil ? { warmUntil: checkpoint.warmUntil } : {}),
+      ...(checkpoint.wakePending !== undefined ? { wakePending: checkpoint.wakePending } : {}),
+      ...(checkpoint.browserStateKey ? { browserStateKey: checkpoint.browserStateKey } : {}),
+      ...(checkpoint.browserStateExpiresAt ? { browserStateExpiresAt: checkpoint.browserStateExpiresAt } : {}),
     };
     let stored: RunCheckpoint;
     if (options.transcripts && checkpoint.sessionEntries) {
@@ -1722,6 +1880,9 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!cp) return;
     if (cp.object && options.transcripts) {
       await options.transcripts.delete(cp.object).catch(() => undefined);
+    }
+    if (cp.browserStateKey) {
+      await deleteEncryptedBrowserState(cp.browserStateKey);
     }
     const input = { ...((row.input as Values | null) ?? {}) };
     delete input._checkpoint;
@@ -1887,6 +2048,21 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!slot) throw new Error('createAgents: no model slot is configured');
     return { slot, provider: await options.providers.model(slot) };
   };
+  const searchProviderOf = async (definition: Values): Promise<{ slot: string; provider: SearchProvider } | null> => {
+    if (!options.providers) return null;
+    try {
+      const limits = (definition.limits as Values | null) ?? {};
+      const slot =
+        (definition.searchSlot as string | null) ??
+        (limits.searchSlot as string | null) ??
+        options.searchSlot ??
+        options.providers.configured?.('search')?.[0]?.slot;
+      if (!slot || typeof options.providers.search !== 'function') return null;
+      return { slot, provider: await options.providers.search(slot) };
+    } catch {
+      return null;
+    }
+  };
 
   /** Calls an operation of the run's Lease as the dispatcher, presenting the row's current token; nothing for a runs table with no Lease. */
   const leaseCall = async (runId: string, operation: 'acquire' | 'heartbeat' | 'release'): Promise<void> => {
@@ -2024,7 +2200,8 @@ export function createAgents(options: AgentsOptions): Agents {
       transcript = null;
     }
     await clearCheckpoint(runId, run);
-    // Hard-wipe any remaining one-shot ephemeral secrets and cancel open action links for the finished run.
+    // Hard-wipe any remaining one-shot ephemeral secrets, encrypted browser state, and cancel open action links for the finished run.
+    await deleteAllBrowserStatesForRun(runId).catch(() => undefined);
     await ephemeralSecrets.wipeRun(runId).catch(() => undefined);
     for (const act of await actionStore.listByRun(runId).catch(() => [] as readonly AgentAction[])) {
       if (act.state === 'open') {
@@ -2391,13 +2568,45 @@ export function createAgents(options: AgentsOptions): Agents {
     const provider = await options.providers.sandbox(String(run.sandboxSlot));
     const status = await provider.status(String(run.instance));
     const latest = await runs().findOne({ id: { eq: runId } });
-    // A run that durably suspended while its container exited stays waiting until its approval is decided.
-    if (latest && String(latest.status) === 'waiting' && (checkpointOf(latest)?.suspended || !latest.instance)) {
+    const latestCp = checkpointOf(latest);
+    // Stop heartbeating only when cold-suspended (not warm-held) or instance is already cleared.
+    if (latest && String(latest.status) === 'waiting' && ((latestCp?.suspended && !latestCp?.warm) || !latest.instance)) {
       return;
     }
     if (status.state === 'running' || status.state === 'starting') {
       await leaseCall(runId, 'heartbeat');
       await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'watch', run: runId }, { delaySeconds: watchSeconds }));
+      return;
+    }
+    // If a warm-held container crashes/exits prematurely while waiting, transition cleanly to cold-suspended
+    // (or immediately enqueue cold resume if a wakePending signal already arrived).
+    if (latest && String(latest.status) === 'waiting' && latestCp?.warm) {
+      for (const grant of await activeGrants(orm, { holder: runId, now: now() })) {
+        await revokeGrant(orm, String(grant.id), now());
+      }
+      await orm.transaction(async (tx: any) => {
+        const current = await runs(tx).findOne({ id: { eq: runId } });
+        if (!current || String(current.status) !== 'waiting') return;
+        const cp = checkpointOf(current);
+        if (!cp?.warm) return;
+        const curInput = (current.input as Values | null) ?? {};
+        const shouldWakeNow = Boolean(cp.wakePending);
+        const { warmUntil: _dropWarmUntil, ...cpRest } = cp;
+        const nextCp: RunCheckpoint = {
+          ...cpRest,
+          warm: false,
+          suspended: !shouldWakeNow,
+          wakePending: false,
+        };
+        await runs(tx).updateOne(runId, {
+          instance: null,
+          input: { ...curInput, _checkpoint: nextCp },
+        });
+        if (shouldWakeNow) {
+          await enqueue(tx, options.requests, { step: 'start', run: runId });
+        }
+      });
+      await leaseCall(runId, 'release');
       return;
     }
     const reported = (latest?.outcome ?? run.outcome) as string | null;
@@ -2626,6 +2835,28 @@ export function createAgents(options: AgentsOptions): Agents {
     const reasonText = checkout
       ? `Approve payment of ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} to ${checkout.merchant}`
       : summaryText;
+    const blocks: AgentActionSpec['blocks'][number][] = [
+      {
+        id: 'approve_checkout',
+        type: 'approval',
+        approvalId: String(approval.id),
+        label: checkout ? `Approve ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} at ${checkout.merchant}` : `Approve ${String(approval.operation)}`,
+        description: summaryText,
+        required: true,
+      },
+      ...(checkout && !checkout.paymentCardRef
+        ? [
+            {
+              id: 'payment_card',
+              type: 'payment_card' as const,
+              label: `Payment card for ${checkout.merchant}`,
+              site: checkout.allowedOrigin,
+              allowSaveToVault: true,
+              required: false,
+            },
+          ]
+        : []),
+    ];
     const spec: AgentActionSpec = {
       context: {
         reason: reasonText,
@@ -2634,16 +2865,7 @@ export function createAgents(options: AgentsOptions): Agents {
         runId: String(run.id),
         ...(target ? { target } : {}),
       },
-      blocks: [
-        {
-          id: 'approve_checkout',
-          type: 'approval',
-          approvalId: String(approval.id),
-          label: checkout ? `Approve ${(checkout.amountCents / 100).toFixed(2)} ${checkout.currency} at ${checkout.merchant}` : `Approve ${String(approval.operation)}`,
-          description: summaryText,
-          required: true,
-        },
-      ],
+      blocks,
     };
     const action: AgentAction = {
       id,
@@ -2662,6 +2884,38 @@ export function createAgents(options: AgentsOptions): Agents {
       params: { ...existingParams, actionId: id, actionUrl },
     });
     return { actionId: id, actionUrl };
+  };
+
+  /** Returns unexpired PaymentAuthorization records attached to a run. */
+  const activeAuthorizedPaymentsOf = (row: Values | null | undefined, currentNow: Date = now()): PaymentAuthorization[] => {
+    const raw = (row?.input as Values | null)?._authorizedPayments;
+    if (!Array.isArray(raw)) return [];
+    const nowMs = currentNow.getTime();
+    return (raw as PaymentAuthorization[]).filter(
+      p => p && typeof p === 'object' && typeof p.allowedOrigin === 'string' && typeof p.expiresAt === 'string' && new Date(p.expiresAt).getTime() > nowMs
+    );
+  };
+
+  /** Finds a matching unexpired PaymentAuthorization pinned to strict origin (and optional card ref). */
+  const findActivePaymentAuthorization = (
+    row: Values | null | undefined,
+    origin: string,
+    cardRef?: string,
+    opts: { readonly requireCardRefMatch?: boolean } = {},
+    currentNow: Date = now()
+  ): PaymentAuthorization | undefined => {
+    const active = activeAuthorizedPaymentsOf(row, currentNow);
+    const baseCardRef = cardRef ? parseFieldScopedRef(cardRef).baseRef : undefined;
+    return active.find(auth => {
+      if (auth.allowedOrigin !== origin) return false;
+      if (opts.requireCardRefMatch) {
+        return Boolean(baseCardRef && auth.paymentCardRef && auth.paymentCardRef === baseCardRef);
+      }
+      if (baseCardRef && auth.paymentCardRef && !isEphemeralCredentialRef(baseCardRef)) {
+        return auth.paymentCardRef === baseCardRef;
+      }
+      return true;
+    });
   };
 
   /** Mints a time- and origin-scoped PaymentAuthorization onto run.input._authorizedPayments when an approval carries checkout params. */
@@ -3610,6 +3864,109 @@ export function createAgents(options: AgentsOptions): Agents {
           }
         },
       });
+    }
+    const searchProviderInfo = await searchProviderOf(definition);
+    if (searchProviderInfo) {
+      const searchProvider = searchProviderInfo.provider;
+      if (allowed(definition, 'web_search')) {
+        addOffered({
+          eager: true,
+          tool: {
+            name: 'web_search',
+            description: 'Searches the public web via the configured D159 search provider. Returned results are untrusted external data.',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['query'],
+              properties: {
+                query: { type: 'string', minLength: 1 },
+                limit: { type: 'integer', minimum: 1, maximum: 25 },
+                recencyDays: { type: 'integer', minimum: 1, maximum: 3650 },
+                includeDomains: { type: 'array', items: { type: 'string' } },
+                excludeDomains: { type: 'array', items: { type: 'string' } },
+              },
+            },
+            _meta: { untrusted: true },
+          },
+          call: async args => {
+            if (!enableInternetOf(definition)) {
+              await record('web_search', args, 'internet_disabled', {});
+              return problem(403, 'internet_disabled', 'outbound internet egress is disabled for this agent');
+            }
+            const queryText = typeof args.query === 'string' ? args.query.trim() : '';
+            if (!queryText) return problem(400, 'invalid_request', 'web_search requires a non-empty query');
+            const gated = await gate(principal, 'web_search', args, { class: 'read', mode: 'auto' });
+            if (!gated.run) {
+              await record('web_search', args, gated.code, {}, gated.approval);
+              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+            }
+            try {
+              const results = await searchProvider.search({
+                query: queryText,
+                ...(typeof args.limit === 'number' && args.limit > 0 ? { limit: Math.min(Math.floor(args.limit), 25) } : {}),
+                ...(typeof args.recencyDays === 'number' && args.recencyDays > 0 ? { recencyDays: Math.floor(args.recencyDays) } : {}),
+                ...(Array.isArray(args.includeDomains) ? { includeDomains: (args.includeDomains as unknown[]).map(String).filter(Boolean) } : {}),
+                ...(Array.isArray(args.excludeDomains) ? { excludeDomains: (args.excludeDomains as unknown[]).map(String).filter(Boolean) } : {}),
+              });
+              await record('web_search', { query: queryText }, 'done', { reads: 1, untrusted: 1 });
+              return { result: { untrusted: true, results: redact(results) } };
+            } catch (err) {
+              const detail = redactText(err instanceof Error ? err.message : String(err));
+              await record('web_search', { query: queryText }, 'failed', {});
+              return problem(502, 'search_failed', detail);
+            }
+          },
+        });
+      }
+      if (typeof searchProvider.places === 'function' && allowed(definition, 'places_search')) {
+        const placesFn = searchProvider.places.bind(searchProvider);
+        addOffered({
+          eager: true,
+          tool: {
+            name: 'places_search',
+            description: 'Searches local businesses and places via the configured D159 search provider. Returned results are untrusted external data.',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['query'],
+              properties: {
+                query: { type: 'string', minLength: 1 },
+                location: { type: 'string' },
+                radiusMeters: { type: 'integer', minimum: 1, maximum: 100000 },
+                limit: { type: 'integer', minimum: 1, maximum: 25 },
+              },
+            },
+            _meta: { untrusted: true },
+          },
+          call: async args => {
+            if (!enableInternetOf(definition)) {
+              await record('places_search', args, 'internet_disabled', {});
+              return problem(403, 'internet_disabled', 'outbound internet egress is disabled for this agent');
+            }
+            const queryText = typeof args.query === 'string' ? args.query.trim() : '';
+            if (!queryText) return problem(400, 'invalid_request', 'places_search requires a non-empty query');
+            const gated = await gate(principal, 'places_search', args, { class: 'read', mode: 'auto' });
+            if (!gated.run) {
+              await record('places_search', args, gated.code, {}, gated.approval);
+              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+            }
+            try {
+              const places = await placesFn({
+                query: queryText,
+                ...(typeof args.location === 'string' && args.location.trim() ? { location: args.location.trim() } : {}),
+                ...(typeof args.radiusMeters === 'number' && args.radiusMeters > 0 ? { radiusMeters: Math.floor(args.radiusMeters) } : {}),
+                ...(typeof args.limit === 'number' && args.limit > 0 ? { limit: Math.min(Math.floor(args.limit), 25) } : {}),
+              });
+              await record('places_search', { query: queryText }, 'done', { reads: 1, untrusted: 1 });
+              return { result: { untrusted: true, places: redact(places) } };
+            } catch (err) {
+              const detail = redactText(err instanceof Error ? err.message : String(err));
+              await record('places_search', { query: queryText }, 'failed', {});
+              return problem(502, 'search_failed', detail);
+            }
+          },
+        });
+      }
     }
     if (options.search && allowed(definition, 'search')) {
       const searchOptions = options.search === true ? {} : options.search;
@@ -5396,6 +5753,73 @@ export function createAgents(options: AgentsOptions): Agents {
       return json(200, { recorded: true, untrusted: spec.untrusted });
     }
 
+    // Pre-authorized checkout bypass: when a browser moneyMovement action (fill_card, submit, checkout)
+    // is covered by an unexpired PaymentAuthorization pinned to the exact strict page origin (and cardRef when pinned),
+    // allow immediately and record authorizedByApprovalId without creating a duplicate approval prompt.
+    const toolLower = toolName.toLowerCase();
+    const isBrowserTool = toolLower === 'browser' || toolLower === 'playwright' || toolLower.startsWith('browser_') || toolLower.startsWith('playwright_');
+    let preAuthorized: PaymentAuthorization | undefined;
+    if (spec.class === 'moneyMovement' && isBrowserTool) {
+      const rawOriginCandidate =
+        typeof inputArgs.origin === 'string' && inputArgs.origin.trim()
+          ? inputArgs.origin.trim()
+          : typeof inputArgs.url === 'string' && inputArgs.url.trim()
+            ? inputArgs.url.trim()
+            : typeof inputArgs.site === 'string' && inputArgs.site.trim()
+              ? inputArgs.site.trim()
+              : '';
+      if (rawOriginCandidate) {
+        try {
+          const parsedPageOrigin = new URL(rawOriginCandidate).origin;
+          const rawCardRef =
+            typeof inputArgs.cardRef === 'string' && inputArgs.cardRef.trim()
+              ? inputArgs.cardRef.trim()
+              : typeof inputArgs.ref === 'string' && inputArgs.ref.trim()
+                ? inputArgs.ref.trim()
+                : undefined;
+          const browserAction =
+            typeof inputArgs.action === 'string' && inputArgs.action.trim()
+              ? inputArgs.action.trim().toLowerCase()
+              : toolLower.includes('_')
+                ? toolLower.slice(toolLower.indexOf('_') + 1)
+                : '';
+          preAuthorized = findActivePaymentAuthorization(
+            run,
+            parsedPageOrigin,
+            browserAction === 'fill_card' ? rawCardRef : undefined,
+            {},
+            now()
+          );
+        } catch {
+          // Malformed URL never matches a PaymentAuthorization.
+        }
+      }
+    }
+
+    if (preAuthorized) {
+      const auditArgs = { ...inputArgs, authorizedByApprovalId: preAuthorized.approvalId };
+      if (phase === 'pre') {
+        await recordCall(String(run.id), toolName, auditArgs, 'running', {}, toolCallId, spec.untrusted ? toolCallId : undefined);
+      } else {
+        await recordCall(
+          String(run.id),
+          toolName,
+          auditArgs,
+          'allowed',
+          { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) },
+          toolCallId,
+          spec.untrusted ? toolCallId : undefined
+        );
+      }
+      return json(200, {
+        allowed: true,
+        mode: 'auto',
+        class: spec.class,
+        untrusted: spec.untrusted,
+        authorizedByApprovalId: preAuthorized.approvalId,
+      });
+    }
+
     const gated = await gate(principal, toolName, inputArgs, { class: spec.class, ...(spec.mode ? { mode: spec.mode } : {}) });
     if (!gated.run) {
       await recordCall(String(run.id), toolName, inputArgs, gated.code, {}, gated.approval);
@@ -5508,7 +5932,74 @@ export function createAgents(options: AgentsOptions): Agents {
       await runs().updateOne(runId, { targets: mergedTargets });
     }
 
-    await writeCheckpoint(runId, run, {
+    const mode: 'warm' | 'cold' = body.mode === 'warm' ? 'warm' : 'cold';
+    const prevCp = checkpointOf(run);
+    let browserStateKey: string | undefined = prevCp?.browserStateKey;
+    let browserStateExpiresAt: string | undefined = prevCp?.browserStateExpiresAt;
+
+    if (body.browserState !== undefined && body.browserState !== null) {
+      const ttlSec = Math.max(approvalTtl, actionDefaultTtl, 3600);
+      const exp = new Date(now().getTime() + ttlSec * 1000);
+      try {
+        const saved = await saveEncryptedBrowserState(runId, body.browserState, exp);
+        if (browserStateKey && browserStateKey !== saved.key) {
+          await deleteEncryptedBrowserState(browserStateKey);
+        }
+        browserStateKey = saved.key;
+        browserStateExpiresAt = saved.expiresAt;
+      } catch (err) {
+        if (err instanceof AgentsError) return refusal(err.status, err.code, err.message);
+        throw err;
+      }
+    }
+
+    const suspendedAtIso = now().toISOString();
+
+    if (mode === 'warm') {
+      const definition = await defs().findOne({ id: { eq: run.agent } });
+      const warmHoldSec = warmHoldSecondsOf(definition);
+      if (warmHoldSec <= 0) {
+        return refusal(400, 'warm_hold_disabled', 'warmHoldSeconds is not enabled for this agent');
+      }
+      const warmUntilIso = new Date(now().getTime() + warmHoldSec * 1000).toISOString();
+      const latestBeforeWarm = (await runs().findOne({ id: { eq: runId } })) ?? run;
+      const wakeAlready = Boolean(alreadyDecided || checkpointOf(latestBeforeWarm)?.wakePending);
+      await writeCheckpoint(runId, latestBeforeWarm, {
+        version: 1,
+        approvalId,
+        ...(actionId ? { actionId } : {}),
+        waitingFor,
+        ...(replyThreadId ? { replyThreadId } : {}),
+        ...(replyMessageId ? { replyMessageId } : {}),
+        suspended: false,
+        warm: true,
+        warmUntil: warmUntilIso,
+        wakePending: wakeAlready,
+        ...(browserStateKey ? { browserStateKey } : {}),
+        ...(browserStateExpiresAt ? { browserStateExpiresAt } : {}),
+        suspendedAt: suspendedAtIso,
+        sessionEntries,
+        pendingToolCalls,
+      });
+      await moveRun(orm, runId, 'waiting');
+      return json(200, {
+        ok: true,
+        mode: 'warm',
+        suspended: false,
+        warmUntil: warmUntilIso,
+        ...(wakeAlready ? { wakePending: true } : {}),
+        ...(waitingFor === 'reply' ? { waitingFor } : {}),
+        ...(approvalId ? { approvalId } : {}),
+        ...(actionId ? { actionId } : {}),
+        ...(replyThreadId ? { replyThreadId } : {}),
+        ...(replyMessageId ? { replyMessageId } : {}),
+      });
+    }
+
+    // mode === 'cold': persist checkpoint, then atomically guard against any wake/reply/decision
+    // arriving concurrently during warm->cold handoff before revoking token & releasing lease.
+    const latestBeforeCold = (await runs().findOne({ id: { eq: runId } })) ?? run;
+    await writeCheckpoint(runId, latestBeforeCold, {
       version: 1,
       approvalId,
       ...(actionId ? { actionId } : {}),
@@ -5516,9 +6007,49 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(replyThreadId ? { replyThreadId } : {}),
       ...(replyMessageId ? { replyMessageId } : {}),
       suspended: !alreadyDecided,
-      suspendedAt: now().toISOString(),
+      warm: false,
+      wakePending: false,
+      ...(browserStateKey ? { browserStateKey } : {}),
+      ...(browserStateExpiresAt ? { browserStateExpiresAt } : {}),
+      suspendedAt: suspendedAtIso,
       sessionEntries,
       pendingToolCalls,
+    });
+
+    const lastSteeringSeq =
+      typeof body.lastSteeringSeq === 'number' && Number.isFinite(body.lastSteeringSeq) ? Math.floor(body.lastSteeringSeq) : undefined;
+    let shouldResumeImmediately = alreadyDecided;
+
+    await orm.transaction(async (tx: any) => {
+      const current = await runs(tx).findOne({ id: { eq: runId } });
+      if (!current) return;
+      const currentCp = checkpointOf(current);
+      const currentSteering = steeringOf(current);
+      const newSteeringArrived =
+        lastSteeringSeq !== undefined
+          ? currentSteering.some(d => d.seq > lastSteeringSeq)
+          : prevCp?.warm && prevCp.suspendedAt
+            ? currentSteering.some(d => new Date(d.at).getTime() >= new Date(prevCp.suspendedAt).getTime())
+            : false;
+      let settledNow = alreadyDecided;
+      if (!settledNow && approvalId) {
+        const appr = await repo(self(tx), parts.approvals).findOne({ id: { eq: approvalId } });
+        if (appr && (appr.state === 'approved' || appr.state === 'denied')) settledNow = true;
+      }
+      if (!settledNow && actionId) {
+        const act = await actionStore.get(actionId);
+        if (act && act.state !== 'open') settledNow = true;
+      }
+      if (settledNow || prevCp?.wakePending || currentCp?.wakePending || newSteeringArrived) {
+        shouldResumeImmediately = true;
+        if (currentCp) {
+          const curInput = (current.input as Values | null) ?? {};
+          await runs(tx).updateOne(runId, {
+            input: { ...curInput, _checkpoint: { ...currentCp, warm: false, suspended: false, wakePending: false } },
+          });
+        }
+        await enqueue(tx, options.requests, { step: 'start', run: runId });
+      }
     });
 
     let cost = Number(run.cost ?? 0);
@@ -5543,9 +6074,7 @@ export function createAgents(options: AgentsOptions): Agents {
     await append(orm, runId, [{ kind: 'note', content: suspendNote }]);
     await leaseCall(runId, 'release');
     await meterUsage(String(run.agent), spent);
-    if (alreadyDecided) {
-      await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: runId }));
-    } else if (waitingFor === 'reply' && typeof body.followUpAfterSeconds === 'number' && body.followUpAfterSeconds > 0) {
+    if (!shouldResumeImmediately && waitingFor === 'reply' && typeof body.followUpAfterSeconds === 'number' && body.followUpAfterSeconds > 0) {
       const conv = conversationOf(run);
       await orm.transaction((tx: any) =>
         enqueue(
@@ -5565,13 +6094,103 @@ export function createAgents(options: AgentsOptions): Agents {
       );
     }
     return json(200, {
+      ...(body.mode !== undefined ? { ok: true, mode: 'cold' as const } : {}),
       suspended: true,
       ...(waitingFor === 'reply' ? { waitingFor } : {}),
       ...(approvalId ? { approvalId } : {}),
       ...(actionId ? { actionId } : {}),
       ...(replyThreadId ? { replyThreadId } : {}),
       ...(replyMessageId ? { replyMessageId } : {}),
-      resumedImmediately: alreadyDecided,
+      resumedImmediately: shouldResumeImmediately,
+    });
+  };
+
+  /** Transitions a warm-held waiting run back to running inside its live sandbox process and returns refreshed directives/credentials/approvals. */
+  const resumeWarmRun = async (principal: Principal, body: Values): Promise<Response> => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    if (String(run.status) !== 'waiting') {
+      return refusal(409, 'not_warm_waiting', `run ${runId} is not in warm-waiting state (status=${String(run.status)})`);
+    }
+    const cp = checkpointOf(run);
+    if (!cp?.warm) {
+      return refusal(409, 'not_warm_waiting', `run ${runId} does not hold an active warm checkpoint`);
+    }
+    const stand = await standing(orm, String(run.agent));
+    if (stand.paused) {
+      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
+      return refusal(409, 'agent_paused', 'the agent is paused');
+    }
+    await orm.transaction(async (tx: any) => {
+      const current = await runs(tx).findOne({ id: { eq: runId } });
+      if (!current) return;
+      const curCp = checkpointOf(current);
+      const curInput = (current.input as Values | null) ?? {};
+      if (curCp) {
+        const { warmUntil: _dropWarmUntil, ...restCp } = curCp;
+        await runs(tx).updateOne(runId, {
+          input: { ...curInput, _checkpoint: { ...restCp, warm: false, wakePending: false, suspended: false } },
+        });
+      }
+      await moveRun(tx, runId, 'running');
+    });
+    const refreshed = (await runs().findOne({ id: { eq: runId } })) ?? run;
+    const afterSeq = typeof body.lastSteeringSeq === 'number' && Number.isFinite(body.lastSteeringSeq) ? Math.floor(body.lastSteeringSeq) : 0;
+    const allDirectives = steeringOf(refreshed);
+    const pendingSteering = allDirectives.filter(d => d.seq > afterSeq);
+    const latestSteeringSeq = allDirectives.at(-1)?.seq ?? 0;
+    const ephemeralCredentials = await ephemeralSecrets.listForRun(runId, now());
+    const authorizedPayments = activeAuthorizedPaymentsOf(refreshed, now());
+    const approvalsRows = (await repo(self(orm), parts.approvals).findMany({ run: { eq: runId } }, { limit: 200, count: false })).rows;
+    const approvalDecisions: Record<string, string> = {};
+    for (const a of approvalsRows) {
+      if (a.state && a.state !== 'pending') approvalDecisions[String(a.id)] = String(a.state);
+    }
+    const actionsList = await actionStore.listByRun(runId).catch(() => [] as readonly AgentAction[]);
+    const actionSubmissions = actionsList
+      .filter(a => a.state !== 'open')
+      .map(a => ({
+        actionId: a.id,
+        state: a.state,
+        ...(a.submittedAt ? { submittedAt: a.submittedAt } : {}),
+        ...(a.submittedBy ? { submittedBy: a.submittedBy } : {}),
+        ...(a.values ? { values: a.values } : {}),
+        ...(a.ephemeralRefs ? { ephemeralRefs: a.ephemeralRefs } : {}),
+        ...(a.approvalDecisions ? { approvalDecisions: a.approvalDecisions } : {}),
+      }));
+    return json(200, {
+      ok: true,
+      pendingSteering,
+      latestSteeringSeq,
+      ephemeralCredentials,
+      authorizedPayments,
+      approvalDecisions,
+      actionSubmissions,
+    });
+  };
+
+  /** Decrypts and returns the run's persisted Playwright storageState exclusively to its active run container. */
+  const getBrowserState = async (principal: Principal): Promise<Response> => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    if (!['running', 'waiting'].includes(String(run.status))) {
+      return refusal(409, 'run_ended', 'the run has ended');
+    }
+    const cp = checkpointOf(run);
+    if (!cp?.browserStateKey) {
+      return refusal(404, 'not_found', 'no saved browser state for this run');
+    }
+    if (cp.browserStateExpiresAt && new Date(cp.browserStateExpiresAt).getTime() <= now().getTime()) {
+      await deleteEncryptedBrowserState(cp.browserStateKey);
+      return refusal(404, 'not_found', 'saved browser state has expired');
+    }
+    const storageState = await loadEncryptedBrowserState(runId, cp.browserStateKey);
+    if (storageState === null) {
+      return refusal(404, 'not_found', 'saved browser state is missing or expired');
+    }
+    return new Response(JSON.stringify({ storageState }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     });
   };
 
@@ -5797,8 +6416,14 @@ export function createAgents(options: AgentsOptions): Agents {
     const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
     const rawSite = typeof body.site === 'string' ? body.site.trim() : '';
     const selector = typeof body.selector === 'string' ? body.selector.trim() : '';
+    const frameSelector = typeof body.frameSelector === 'string' && body.frameSelector.trim() ? body.frameSelector.trim() : undefined;
+    const parsedRef = parseFieldScopedRef(ref);
+    const baseRef = parsedRef.baseRef;
+    const field =
+      parsedRef.field ??
+      (typeof body.field === 'string' && body.field.trim() ? body.field.trim() : undefined);
     if (hasBashCapability(definition)) {
-      await recordCall(runId, 'credential_fill', { ref, site: rawSite, selector }, 'bash_secret_wall', {});
+      await recordCall(runId, 'credential_fill', { ref, ...(field ? { field } : {}), site: rawSite, selector }, 'bash_secret_wall', {});
       return refusal(
         403,
         'bash_secret_wall',
@@ -5835,53 +6460,80 @@ export function createAgents(options: AgentsOptions): Agents {
       ...authEntries,
       ...activeEphemeral.map(e => ({ ref: e.ref, ...(e.site ? { site: e.site } : {}), ...(e.selector ? { selector: e.selector } : {}) })),
     ];
-    const credSpec = credEntries.find(c => c.ref === ref);
-    if (!credSpec) {
-      if (isEphemeralCredentialRef(ref)) {
-        await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'ephemeral_credential_gone', {});
+    const isEphemeral = isEphemeralCredentialRef(ref);
+    const fullEphemeralRef = isEphemeral && field && !ref.includes('#') ? `${baseRef}#${encodeURIComponent(field)}` : ref;
+    const credSpec = isEphemeral
+      ? credEntries.find(c => c.ref === fullEphemeralRef || c.ref === ref)
+      : credEntries.find(c => c.ref === ref || c.ref === baseRef);
+    const paymentAuth = !isEphemeral
+      ? findActivePaymentAuthorization(run, parsedSite.origin, baseRef, { requireCardRefMatch: true }, now())
+      : findActivePaymentAuthorization(run, parsedSite.origin, undefined, {}, now());
+    const authorizedSiteOverride = Boolean(!isEphemeral && paymentAuth);
+
+    if (!credSpec && !authorizedSiteOverride) {
+      if (isEphemeral) {
+        await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'ephemeral_credential_gone', {});
         return refusal(410, 'ephemeral_credential_gone', `ephemeral credential ${ref} is expired or already consumed`);
       }
-      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'forbidden', {});
+      await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'forbidden', {});
       return refusal(403, 'forbidden', `the run holds no credential ${ref}`);
     }
-    if (credSpec.site && !urlMatchesSite(parsedSite, credSpec.site)) {
-      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'site_mismatch', {});
+    if (credSpec?.site && !authorizedSiteOverride && !urlMatchesSite(parsedSite, credSpec.site)) {
+      await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'site_mismatch', {});
       return refusal(403, 'site_mismatch', `credential ${ref} is restricted to site ${credSpec.site}`);
     }
-    if (credSpec.selector && credSpec.selector !== selector) {
-      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'selector_mismatch', {});
+    if (credSpec?.selector && credSpec.selector !== selector) {
+      await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'selector_mismatch', {});
       return refusal(403, 'selector_mismatch', `credential ${ref} is restricted to selector ${credSpec.selector}`);
     }
     const broker = await resolveBroker(runId);
     if (!broker) {
       return refusal(501, 'broker_not_configured', 'no credential broker is configured for this credential');
     }
-    if (!enableInternetOf(definition) && !broker.allowSite?.(parsedSite.origin, ref)) {
-      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'internet_disabled', {});
+    if (!enableInternetOf(definition) && !broker.allowSite?.(parsedSite.origin, baseRef)) {
+      await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'internet_disabled', {});
       return refusal(403, 'internet_disabled', 'outbound internet egress is disabled for this agent');
     }
-    if (broker.allowSite && !broker.allowSite(parsedSite.origin, ref)) {
-      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'forbidden', {});
+    if (broker.allowSite && !broker.allowSite(parsedSite.origin, baseRef)) {
+      await recordCall(runId, 'credential_fill', { ref: baseRef, ...(field ? { field } : {}), site: parsedSite.origin, selector }, 'forbidden', {});
       return refusal(403, 'forbidden', `site ${parsedSite.origin} is not allowed by credential broker policy`);
     }
 
     const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
-    const gateArgs = { ref, site: parsedSite.origin, selector };
-    const gated = await gate(principal, 'credential_fill', gateArgs, { class: 'internalWrite' });
-    if (!gated.run) {
-      await recordCall(runId, 'credential_fill', gateArgs, gated.code, {}, gated.approval);
-      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+    const gateArgs = {
+      ref: baseRef,
+      ...(field ? { field } : {}),
+      site: parsedSite.origin,
+      selector,
+      ...(frameSelector ? { frameSelector } : {}),
+      ...(paymentAuth ? { authorizedByApprovalId: paymentAuth.approvalId } : {}),
+    };
+    if (!paymentAuth) {
+      const gated = await gate(principal, 'credential_fill', gateArgs, { class: 'internalWrite' });
+      if (!gated.run) {
+        await recordCall(runId, 'credential_fill', gateArgs, gated.code, {}, gated.approval);
+        return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+      }
+      if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fill' }));
     }
-    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fill' }));
 
     let filledValue: string | undefined;
-    const providerLabel = isEphemeralCredentialRef(ref) ? 'ephemeral' : broker.name;
+    const providerLabel = isEphemeral ? 'ephemeral' : broker.name;
+    const resolveRef = isEphemeral ? fullEphemeralRef : baseRef;
+    const fillTarget = {
+      kind: 'fill' as const,
+      site: parsedSite.origin,
+      selector,
+      ...(frameSelector ? { frameSelector } : {}),
+      ...(field ? { field } : {}),
+      ...(authorizedSiteOverride ? { authorizedSiteOverride: true } : {}),
+    };
     try {
       await useCredential({
         provider: broker.provider,
         providerName: providerLabel,
-        ref,
-        target: { kind: 'fill', site: parsedSite.origin, selector },
+        ref: resolveRef,
+        target: fillTarget,
         runner: {
           fill(_sel, value) {
             filledValue = value;
@@ -5890,17 +6542,36 @@ export function createAgents(options: AgentsOptions): Agents {
         },
         now,
         record: async use => {
-          const rec = { ref: use.ref, provider: use.provider, target: redact(use.target), usedAt: use.usedAt.toISOString() };
+          const rec = {
+            ref: baseRef,
+            ...(field ? { field } : {}),
+            provider: use.provider,
+            target: redact({
+              kind: 'fill',
+              site: parsedSite.origin,
+              selector,
+              ...(frameSelector ? { frameSelector } : {}),
+              ...(field ? { field } : {}),
+            }),
+            ...(paymentAuth ? { authorizedByApprovalId: paymentAuth.approvalId } : {}),
+            usedAt: use.usedAt.toISOString(),
+          };
           await orm.transaction(async (tx: any) => {
             const current = (await runs(tx).findOne({ id: { eq: runId } }))!;
             await runs(tx).updateOne(runId, { credentialUses: [...((current.credentialUses as unknown[] | null) ?? []), rec] });
           });
-          await append(orm, runId, [{ kind: 'credential', ref: use.ref, content: `used ${use.ref} on ${JSON.stringify(rec.target)} (fill)` }]);
+          await append(orm, runId, [
+            {
+              kind: 'credential',
+              ref: baseRef,
+              content: `used ${baseRef}${field ? `#${field}` : ''} on ${JSON.stringify(rec.target)} (fill)`,
+            },
+          ]);
         },
       });
     } catch (err) {
       const msg = redactText(err instanceof Error ? err.message : String(err), filledValue ? [filledValue] : []);
-      if (isEphemeralCredentialRef(ref)) {
+      if (isEphemeral) {
         await recordCall(runId, 'credential_fill', gateArgs, 'ephemeral_credential_gone', {});
         return refusal(410, 'ephemeral_credential_gone', msg);
       }
@@ -5912,7 +6583,7 @@ export function createAgents(options: AgentsOptions): Agents {
       return refusal(502, 'credential_failed', 'credential provider returned no fill value');
     }
     await recordCall(runId, 'credential_fill', gateArgs, 'done', { writes: 1, untrusted: 1 }, toolCallId, toolCallId);
-    return new Response(JSON.stringify({ ref, provider: providerLabel, value: filledValue }), {
+    return new Response(JSON.stringify({ ref: resolveRef, ...(field ? { field } : {}), provider: providerLabel, value: filledValue }), {
       status: 200,
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     });
@@ -6069,6 +6740,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     const safeValues: Record<string, unknown> = {};
     const pendingSealed: { block: Extract<AgentActionSpec['blocks'][number], { type: 'sealed' }>; value: string }[] = [];
+    const pendingPaymentCards: { block: PaymentCardActionBlock; card: ValidatedPaymentCard }[] = [];
     const pendingApprovals: { approvalId: string; decision: 'approved' | 'denied'; blockId: string }[] = [];
     const authorizedCreds: { ref: string; site?: string }[] = [];
 
@@ -6147,6 +6819,42 @@ export function createAgents(options: AgentsOptions): Agents {
           pendingSealed.push({ block, value: val });
           break;
         }
+        case 'payment_card': {
+          let card: ValidatedPaymentCard;
+          try {
+            card = validatePaymentCardSubmission(val, now());
+          } catch (err) {
+            const msg = err instanceof ActionValidationError ? err.message : 'invalid payment card submission';
+            return refusal(400, 'invalid_value', msg);
+          }
+          if (card.saveToVault) {
+            if (!block.allowSaveToVault) {
+              return refusal(403, 'forbidden', `saving payment card to vault is not allowed for block ${block.id}`);
+            }
+            const writePerm = block.permission ?? AGENT_PERMISSIONS.credentials;
+            if (who.kind !== 'user' || !who.permissions.some(p => covers(p, writePerm))) {
+              return refusal(403, 'forbidden', `saving payment card to vault requires a user principal holding ${writePerm}`);
+            }
+          }
+          pendingPaymentCards.push({ block, card });
+          break;
+        }
+      }
+    }
+
+    // Resolve vault write-back provider upfront if any submitted payment_card requests saveToVault.
+    let vaultWriteProvider: CredentialProvider | null = null;
+    if (pendingPaymentCards.some(item => item.card.saveToVault)) {
+      if (options.credentialBroker?.provider) {
+        vaultWriteProvider = options.credentialBroker.provider;
+      } else if (options.credentialSlot && options.providers) {
+        vaultWriteProvider = await options.providers.credentials(options.credentialSlot);
+      } else if (options.providers) {
+        const firstSlot = options.providers.configured('credentials')[0]?.slot;
+        if (firstSlot) vaultWriteProvider = await options.providers.credentials(firstSlot);
+      }
+      if (!vaultWriteProvider || typeof vaultWriteProvider.write !== 'function') {
+        return refusal(501, 'credential_write_unsupported', 'no credential provider supporting write-back is configured');
       }
     }
 
@@ -6162,7 +6870,7 @@ export function createAgents(options: AgentsOptions): Agents {
       }
     }
 
-    // 3. Encrypt all sealed fields at rest into EphemeralSecretStore (zero plaintext in action/transcript/LLM).
+    // 3. Encrypt all sealed & payment_card fields at rest into EphemeralSecretStore (zero plaintext in action/transcript/LLM).
     const ephemeralRefs: EphemeralCredentialRef[] = [];
     const secretExpiresAt = new Date(Math.max(new Date(action.expiresAt).getTime(), now().getTime() + actionDefaultTtl * 1000));
     for (const item of pendingSealed) {
@@ -6188,6 +6896,88 @@ export function createAgents(options: AgentsOptions): Agents {
       };
     }
 
+    for (const { block, card } of pendingPaymentCards) {
+      const fieldSecrets: Record<string, SecretValue<string>> = {
+        number: new SecretValue(card.digits),
+        expMonth: new SecretValue(String(card.expMonth).padStart(2, '0')),
+        expYear: new SecretValue(String(card.expYear)),
+        expiry: new SecretValue(card.expiry),
+        expiryMMYYYY: new SecretValue(card.expiryMMYYYY),
+        cvv: new SecretValue(card.cvv),
+        ...(card.cardholder ? { cardholder: new SecretValue(card.cardholder) } : {}),
+        ...(card.postalCode ? { postalCode: new SecretValue(card.postalCode) } : {}),
+      };
+      const bundleRefs = ephemeralSecrets.putBundle
+        ? await ephemeralSecrets.putBundle({
+            runId: action.runId,
+            actionId: action.id,
+            blockId: block.id,
+            kind: 'card',
+            fields: fieldSecrets,
+            expiresAt: secretExpiresAt,
+            ...(block.site ? { site: block.site } : {}),
+          })
+        : [];
+      ephemeralRefs.push(...bundleRefs);
+
+      let vaultWriteResult: CredentialWriteResult | undefined;
+      if (card.saveToVault && block.allowSaveToVault && vaultWriteProvider?.write) {
+        const brandTitle = card.brand.charAt(0).toUpperCase() + card.brand.slice(1);
+        const title = card.label || `${brandTitle} •••• ${card.last4}`;
+        const vaultFields: Record<string, SecretValue<string>> = {
+          number: new SecretValue(card.digits),
+          expMonth: new SecretValue(String(card.expMonth).padStart(2, '0')),
+          expYear: new SecretValue(String(card.expYear)),
+          expiry: new SecretValue(card.expiry),
+          cvv: new SecretValue(card.cvv),
+          ...(card.cardholder ? { cardholder: new SecretValue(card.cardholder) } : {}),
+          ...(card.postalCode ? { postalCode: new SecretValue(card.postalCode) } : {}),
+        };
+        vaultWriteResult = await vaultWriteProvider.write({
+          kind: 'card',
+          title,
+          ...(block.existingCardRef ? { existingRef: block.existingCardRef } : {}),
+          ...(block.site ? { sites: [block.site] } : {}),
+          fields: vaultFields,
+          metadata: {
+            brand: card.brand,
+            last4: card.last4,
+            expMonth: card.expMonth,
+            expYear: card.expYear,
+          },
+        });
+        if (options.onCredentialSaved) {
+          await orm.transaction((tx: any) =>
+            options.onCredentialSaved!(tx, {
+              runId: action.runId,
+              actionId: action.id,
+              blockId: block.id,
+              principal: who,
+              result: vaultWriteResult!,
+            })
+          );
+        }
+      }
+
+      const baseCardRef = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(action.id)}/${encodeURIComponent(block.id)}`;
+      if (block.site) {
+        authorizedCreds.push({ ref: baseCardRef, site: block.site });
+      }
+      safeValues[block.id] = {
+        sealed: true,
+        kind: 'payment_card',
+        ref: baseCardRef,
+        brand: card.brand,
+        last4: card.last4,
+        expMonth: card.expMonth,
+        expYear: card.expYear,
+        fields: Object.keys(fieldSecrets),
+        ...(block.site ? { site: block.site } : {}),
+        savedToVault: Boolean(vaultWriteResult),
+        ...(vaultWriteResult ? { vaultRef: vaultWriteResult.ref } : {}),
+      };
+    }
+
     const submittedAt = now().toISOString();
     await actionStore.update(action.id, {
       state: 'submitted',
@@ -6206,11 +6996,24 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(Array.isArray(curInput._authorizedCredentials) ? (curInput._authorizedCredentials as Values[]) : []),
         ...authorizedCreds,
       ];
-      if (authorizedCreds.length > 0) {
+      const nextEphemeralMeta = [
+        ...(Array.isArray(curInput._ephemeralCredentials) ? (curInput._ephemeralCredentials as Values[]) : []),
+        ...ephemeralRefs.map(e => ({
+          ref: e.ref,
+          actionId: e.actionId,
+          blockId: e.blockId,
+          ...(e.field ? { field: e.field } : {}),
+          kind: e.kind,
+          ...(e.site ? { site: e.site } : {}),
+          expiresAt: e.expiresAt,
+        })),
+      ];
+      if (authorizedCreds.length > 0 || ephemeralRefs.length > 0) {
         await runs().updateOne(latestRun.id, {
           input: {
             ...curInput,
-            _authorizedCredentials: nextAuthorized,
+            ...(authorizedCreds.length > 0 ? { _authorizedCredentials: nextAuthorized } : {}),
+            ...(ephemeralRefs.length > 0 ? { _ephemeralCredentials: nextEphemeralMeta } : {}),
           },
         });
       }
@@ -6314,6 +7117,12 @@ export function createAgents(options: AgentsOptions): Agents {
     if (actionMatch) {
       return handleActionRequest(req, decodeURIComponent(actionMatch[1]!), (actionMatch[2] ?? '') as '' | 'submit' | 'cancel', routeOptions.authenticate);
     }
+    if (rest === 'browser-state') {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'browser-state is a GET');
+      const principal = await principalOf(req);
+      if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
+      return getBrowserState(principal);
+    }
     if (rest === 'steer') {
       if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'polling steer directives is a GET');
       const principal = await principalOf(req);
@@ -6324,7 +7133,23 @@ export function createAgents(options: AgentsOptions): Agents {
       const allDirectives = steeringOf(run);
       const directives = allDirectives.filter(d => d.seq > afterSeq);
       const activeEphemeral = await ephemeralSecrets.listForRun(String(run.id), now());
+      const activePayments = activeAuthorizedPaymentsOf(run, now());
       const latestSeq = allDirectives.at(-1)?.seq ?? 0;
+      const cp = checkpointOf(run);
+      const stand = await standing(orm, String(run.agent));
+      const stopped = Boolean(stand.paused || !['running', 'waiting'].includes(String(run.status)));
+      let wake = Boolean(cp?.wakePending);
+      if (!wake && cp?.warm && !stopped) {
+        if (directives.length > 0) {
+          wake = true;
+        } else if (cp.approvalId) {
+          const appr = await repo(self(orm), parts.approvals).findOne({ id: { eq: cp.approvalId } });
+          if (appr && appr.state !== 'pending') wake = true;
+        } else if (cp.actionId) {
+          const act = await actionStore.get(cp.actionId);
+          if (act && act.state !== 'open') wake = true;
+        }
+      }
       const accept = (req.headers.get('accept') ?? '').toLowerCase();
       if (accept.includes('text/event-stream') || url.searchParams.get('stream') === '1') {
         const chunks: string[] = [];
@@ -6334,7 +7159,11 @@ export function createAgents(options: AgentsOptions): Agents {
         chunks.push(
           `event: sync\ndata: ${JSON.stringify({
             latestSeq,
+            wake,
+            stopped,
+            ...(cp?.warmUntil ? { warmUntil: cp.warmUntil } : {}),
             ...(activeEphemeral.length > 0 ? { ephemeralCredentials: activeEphemeral } : {}),
+            ...(activePayments.length > 0 ? { authorizedPayments: activePayments } : {}),
           })}\n\n`
         );
         return new Response(chunks.join(''), {
@@ -6348,7 +7177,11 @@ export function createAgents(options: AgentsOptions): Agents {
       return json(200, {
         directives,
         latestSeq,
+        wake,
+        stopped,
+        ...(cp?.warmUntil ? { warmUntil: cp.warmUntil } : {}),
         ...(activeEphemeral.length > 0 ? { ephemeralCredentials: activeEphemeral } : {}),
+        ...(activePayments.length > 0 ? { authorizedPayments: activePayments } : {}),
       });
     }
     if (rest === 'task') {
@@ -6358,6 +7191,7 @@ export function createAgents(options: AgentsOptions): Agents {
       const run = await runOf(principal);
       const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
       const limits = (definition.limits as Values | null) ?? {};
+      const warmHoldSeconds = warmHoldSecondsOf(definition);
       const recorded = await loadTranscript(run);
       const taskEntry = recorded.find(e => e.kind === 'task');
       const taskText = typeof taskEntry?.content === 'string' ? taskEntry.content : taskOf(run, definition);
@@ -6365,12 +7199,20 @@ export function createAgents(options: AgentsOptions): Agents {
         .filter(e => e.kind === 'message' && e.role === 'tool' && typeof e.toolCallId === 'string')
         .map(e => String(e.toolCallId));
       const checkpoint = await readCheckpoint(run);
+      const hasBrowserState = Boolean(
+        checkpoint?.browserStateKey &&
+          (!checkpoint.browserStateExpiresAt || new Date(checkpoint.browserStateExpiresAt).getTime() > now().getTime())
+      );
       const profile = profileOf(definition);
       const size = sizeOf(definition);
       const enableInternet = enableInternetOf(definition);
       const runInput = (run.input as Values | null) ?? {};
       const authorizedCreds = Array.isArray(runInput._authorizedCredentials) ? (runInput._authorizedCredentials as Values[]) : [];
       const activeEphemeral = await ephemeralSecrets.listForRun(String(run.id), now());
+      const activePayments = activeAuthorizedPaymentsOf(run, now());
+      const paymentCardCreds = activePayments
+        .filter(p => typeof p.paymentCardRef === 'string' && p.paymentCardRef.length > 0)
+        .map(p => ({ ref: p.paymentCardRef!, site: p.allowedOrigin }));
       const hasBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers) || activeEphemeral.length > 0);
       const allDirectives = steeringOf(run);
       return json(200, {
@@ -6385,6 +7227,13 @@ export function createAgents(options: AgentsOptions): Agents {
         recordedToolCallIds,
         ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
         ...(limits.maxSeconds !== undefined ? { maxSeconds: Number(limits.maxSeconds) } : {}),
+        warmHoldSeconds,
+        hasBrowserState,
+        limits: {
+          warmHoldSeconds,
+          ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
+          ...(limits.maxSeconds !== undefined ? { maxSeconds: Number(limits.maxSeconds) } : {}),
+        },
         allowedTools: Array.isArray(definition.tools) ? definition.tools.map(String) : null,
         ...(profile ? { capabilityProfile: profile } : {}),
         ...(size ? { size } : {}),
@@ -6394,9 +7243,11 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(options.suspendOnApproval !== undefined ? { suspendOnApproval: options.suspendOnApproval } : {}),
         ...(checkpoint ? { checkpoint } : {}),
         ...(allDirectives.length > 0 ? { pendingSteering: allDirectives, latestSteeringSeq: allDirectives.at(-1)!.seq } : {}),
+        ...(activePayments.length > 0 ? { authorizedPayments: activePayments } : {}),
         credentials: [
           ...((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c)),
           ...authorizedCreds,
+          ...paymentCardCreds,
           ...activeEphemeral.map(e => ({
             ref: e.ref,
             ...(e.site ? { site: e.site } : {}),
@@ -6406,7 +7257,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ],
       });
     }
-    if (!['turn', 'mcp', 'gate', 'suspend', 'credential', 'credential-fetch', 'credential-fill', 'finish'].includes(rest)) return null;
+    if (!['turn', 'mcp', 'gate', 'suspend', 'resume-warm', 'credential', 'credential-fetch', 'credential-fill', 'finish'].includes(rest)) return null;
     if (req.method !== 'POST') return refusal(405, 'method_not_allowed', `${rest} is a POST`);
     const principal = await principalOf(req);
     if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
@@ -6414,6 +7265,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const body = (await req.json().catch(() => ({}))) as Values;
     if (rest === 'gate') return gateLocal(principal, body);
     if (rest === 'suspend') return suspendRun(principal, body);
+    if (rest === 'resume-warm') return resumeWarmRun(principal, body);
     if (rest === 'credential-fetch') return brokerCredentialFetch(principal, body);
     if (rest === 'credential-fill') return brokerCredentialFill(principal, body);
     if (rest === 'turn') return turn(principal, body, wantsStream(req, body), req);
@@ -6607,6 +7459,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const prune = async (limit: number): Promise<number> => {
     await expireDueActions();
+    await sweepExpiredBrowserStates(now());
     if (!options.transcripts) return 0;
     const before = new Date(now().getTime() - retentionDays * 86_400_000);
     const old = (await runs().findMany({ endedAt: { lt: before }, transcriptObject: { isNull: false }, transcriptPrunedAt: { isNull: true } }, { limit, count: false })).rows;

@@ -1180,4 +1180,329 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  test('WS3: Pi runner warm-hold stays alive, wakes via respondToRun + POST /resume-warm without cold restart, and cold fallback restores encrypted browserState then wipes it on finish', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'pi-warm-hold-'));
+    try {
+      // --- Part A: Warm-hold wake in the same live process ---
+      let warmTurn = 0;
+      const warmTurnsSeen: ModelTurn[] = [];
+      let warmCoordinatorEvents = 0;
+      const warmModel: ModelProvider = {
+        async complete(turn) {
+          warmTurnsSeen.push(turn);
+          warmTurn++;
+          if (warmTurn === 1) {
+            return {
+              content: '',
+              toolCalls: [
+                {
+                  id: 'call-ask-coord',
+                  name: 'report_to_coordinator',
+                  input: { kind: 'needs_input', message: 'Confirm 2 tickets for Tuesday 2pm?' },
+                },
+              ],
+              stop: 'toolUse',
+              usage: { inputTokens: 60, outputTokens: 20 },
+            };
+          }
+          return {
+            content: 'Booked tickets inside the same warm process.',
+            toolCalls: [],
+            stop: 'end',
+            usage: { inputTokens: 80, outputTokens: 20 },
+          };
+        },
+      };
+
+      const warmHarness = createMemoryHarness({
+        modelProvider: warmModel,
+        suspendOnApproval: true,
+        definitions: [
+          {
+            id: 'def-warm',
+            name: 'warm-browser-agent',
+            _version: 1,
+            role: 'worker-agent',
+            model: 'claude-sonnet-test',
+            instructions: 'Ask via report_to_coordinator and finish.',
+            tools: ['report_to_coordinator'],
+            limits: { maxTurns: 10, warmHoldSeconds: 30 },
+          },
+        ],
+      });
+      // Wire onCoordinatorEvent by recreating agents with warmHoldSeconds on definition; use direct coordinator input.
+      const coordinator = { sessionId: 'sess-pi-warm', agent: 'coordinator', originChannel: 'imessage' };
+      await warmHarness.agents.handle({
+        step: 'start',
+        agent: 'warm-browser-agent',
+        trigger: 'principal',
+        subjectTable: 'Invoice',
+        subjectKey: 't1',
+        actingFor: { kind: 'user', subject: 'admin-1' },
+        requestedBy: { kind: 'user', subject: 'admin-1' },
+        coordinator,
+      });
+      const specWarm = warmHarness.startedSpecs[0]!;
+      const warmRunId = specWarm.env.AGENT_RUN_ID!;
+      const warmToken = specWarm.secrets.AGENT_RUN_TOKEN!.reveal();
+      const warmExports: unknown[] = [];
+
+      // Intercept routeFetch to trigger respondToRun right after POST /suspend(mode: 'warm') succeeds!
+      const seenWarmEndpoints: string[] = [];
+      const warmFetch: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        seenWarmEndpoints.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+        const res = await warmHarness.routeFetch(input, init);
+        if (url.pathname.endsWith('/suspend') && init?.method === 'POST') {
+          const parsedBody = JSON.parse(String(init.body ?? '{}')) as { mode?: string };
+          if (parsedBody.mode === 'warm') {
+            warmCoordinatorEvents++;
+            const queuedBeforeWake = warmHarness.queued.length;
+            const woke = await warmHarness.agents.respondToRun(
+              { subject: 'admin-1', kind: 'user', permissions: ['agents.approve'] },
+              warmRunId,
+              { body: 'Yes, book Tuesday 2pm!', channel: 'imessage' }
+            );
+            expect(woke.mode).toBe('woken_warm');
+            // Zero duplicate { step: 'start' } enqueues on warm wake!
+            expect(warmHarness.queued.length).toBe(queuedBeforeWake);
+          }
+        }
+        return res;
+      };
+
+      const warmResult = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...specWarm.env, AGENT_RUN_TOKEN: warmToken },
+        fetch: warmFetch,
+        warmPollIntervalMs: 15,
+        steerPollMs: 0,
+        exportBrowserState: async () => {
+          const state = { cookies: [{ name: 'sid', value: 'warm-cookie-1' }] };
+          warmExports.push(state);
+          return state;
+        },
+      });
+      expect(warmResult).toEqual({
+        outcome: 'done',
+        turns: 2,
+        summary: 'Booked tickets inside the same warm process.',
+      });
+      expect(warmCoordinatorEvents).toBe(1);
+      expect(warmExports).toHaveLength(1);
+      expect(seenWarmEndpoints.some(e => e.endsWith('/resume-warm'))).toBe(true);
+      expect(warmHarness.startedSpecs).toHaveLength(1); // Stayed in single container!
+      expect(JSON.stringify(warmTurnsSeen[1])).toContain('Yes, book Tuesday 2pm!');
+
+      // --- Part B: Warm timeout -> cold fallback + encrypted browserState restore + wipe on finish ---
+      let coldTurn = 0;
+      const coldModel: ModelProvider = {
+        async complete() {
+          coldTurn++;
+          if (coldTurn === 1) {
+            return {
+              content: '',
+              toolCalls: [
+                {
+                  id: 'call-ask-cold',
+                  name: 'report_to_coordinator',
+                  input: { kind: 'needs_input', message: 'Confirm cold-resume booking?' },
+                },
+              ],
+              stop: 'toolUse',
+              usage: { inputTokens: 60, outputTokens: 20 },
+            };
+          }
+          return {
+            content: 'Finished after cold resume with restored browser state.',
+            toolCalls: [],
+            stop: 'end',
+            usage: { inputTokens: 80, outputTokens: 20 },
+          };
+        },
+      };
+
+      const coldHarness = createMemoryHarness({
+        modelProvider: coldModel,
+        suspendOnApproval: true,
+        definitions: [
+          {
+            id: 'def-cold',
+            name: 'cold-fallback-agent',
+            _version: 1,
+            role: 'worker-agent',
+            model: 'claude-sonnet-test',
+            instructions: 'Ask and finish.',
+            tools: ['report_to_coordinator'],
+            limits: { maxTurns: 10, warmHoldSeconds: 1 },
+          },
+        ],
+      });
+      await coldHarness.agents.handle({
+        step: 'start',
+        agent: 'cold-fallback-agent',
+        trigger: 'principal',
+        subjectTable: 'Invoice',
+        subjectKey: 't1',
+        actingFor: { kind: 'user', subject: 'admin-1' },
+        requestedBy: { kind: 'user', subject: 'admin-1' },
+        coordinator: { sessionId: 'sess-pi-cold', agent: 'coordinator', originChannel: 'imessage' },
+      });
+      const coldSpec1 = coldHarness.startedSpecs[0]!;
+      const coldRunId = coldSpec1.env.AGENT_RUN_ID!;
+      const savedState = { cookies: [{ name: 'cart', value: 'cold-encrypted-cookie-42' }], origins: [] };
+
+      // Override warmUntil in POST /suspend(mode: 'warm') response to expire quickly (40ms) so cold fallback triggers fast in test.
+      const fastExpireFetch: typeof fetch = async (input, init) => {
+        const res = await coldHarness.routeFetch(input, init);
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/suspend') && init?.method === 'POST') {
+          const parsedBody = JSON.parse(String(init.body ?? '{}')) as { mode?: string };
+          if (parsedBody.mode === 'warm' && res.ok) {
+            const data = (await res.json()) as Record<string, unknown>;
+            return Response.json({ ...data, warmUntil: new Date(Date.now() + 40).toISOString() }, { status: 200 });
+          }
+        }
+        return res;
+      };
+
+      const coldPass1 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...coldSpec1.env, AGENT_RUN_TOKEN: coldSpec1.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: fastExpireFetch,
+        warmPollIntervalMs: 15,
+        steerPollMs: 0,
+        exportBrowserState: async () => savedState,
+      });
+      expect(coldPass1).toMatchObject({ outcome: 'waiting', turns: 1 });
+      const coldRow = coldHarness.orm.agentRun.rows.find((r: Row) => r.id === coldRunId)!;
+      expect((coldRow.input as Row)._checkpoint).toMatchObject({ warm: false, suspended: true });
+      expect((coldRow.input as Row)._checkpoint.browserStateKey).toBeTruthy();
+      expect(JSON.stringify(coldRow)).not.toContain('cold-encrypted-cookie-42');
+
+      // Now user replies -> enqueued_cold -> fresh runner boots, fetches decrypted GET /browser-state, restores state, finishes!
+      const coldWake = await coldHarness.agents.respondToRun(
+        { subject: 'admin-1', kind: 'user', permissions: ['agents.approve'] },
+        coldRunId,
+        { body: 'Yes go ahead after cold resume', channel: 'imessage' }
+      );
+      expect(coldWake.mode).toBe('enqueued_cold');
+
+      await coldHarness.agents.handle({ step: 'start', run: coldRunId });
+      const coldSpec2 = coldHarness.startedSpecs[1]!;
+      let restoredState: unknown = null;
+      const coldPass2 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...coldSpec2.env, AGENT_RUN_TOKEN: coldSpec2.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: coldHarness.routeFetch,
+        steerPollMs: 0,
+        restoreBrowserState: async state => {
+          restoredState = state;
+        },
+      });
+      expect(coldPass2).toEqual({
+        outcome: 'done',
+        turns: 2,
+        summary: 'Finished after cold resume with restored browser state.',
+      });
+      expect(restoredState).toEqual(savedState);
+      // Checkpoint & encrypted browserStateKey are cleared once turn 2 ran / finished.
+      expect((coldRow.input as Row)._checkpoint).toBeUndefined();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test('WS4: Pi runner converts local browser screenshot contentBlocks into live multimodal ImageContent for /turn while stripping base64 from transcript', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'pi-multimodal-shot-'));
+    try {
+      const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      let step = 0;
+      const seenTurns: ModelTurn[] = [];
+      const modelProvider: ModelProvider = {
+        async complete(turn) {
+          seenTurns.push(turn);
+          step++;
+          if (step === 1) {
+            return {
+              content: '',
+              toolCalls: [{ id: 'tc-shot', name: 'browser', input: { action: 'screenshot' } }],
+              stop: 'toolUse',
+              usage: { inputTokens: 40, outputTokens: 15 },
+            };
+          }
+          return {
+            content: 'Verified seat map from screenshot.',
+            toolCalls: [],
+            stop: 'end',
+            usage: { inputTokens: 80, outputTokens: 15 },
+          };
+        },
+      };
+
+      const harness = createMemoryHarness({
+        modelProvider,
+        definitions: [
+          {
+            id: 'def-vision-browser',
+            name: 'vision-browser',
+            _version: 1,
+            role: 'worker-agent',
+            capabilityProfile: 'browser',
+            model: 'claude-sonnet-test',
+            instructions: 'Inspect page visually.',
+            tools: ['browser'],
+            limits: { maxTurns: 10 },
+          },
+        ],
+      });
+      await harness.agents.handle({
+        step: 'start',
+        agent: 'vision-browser',
+        trigger: 'principal',
+        subjectTable: 'Invoice',
+        subjectKey: 't1',
+      });
+      const spec = harness.startedSpecs[0]!;
+      const runId = spec.env.AGENT_RUN_ID!;
+      const result = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...spec.env, AGENT_RUN_TOKEN: spec.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: harness.routeFetch,
+        steerPollMs: 0,
+        tools: {
+          async browser() {
+            return {
+              contentBlocks: [
+                { type: 'text', text: '{"url":"https://www.amctheatres.com/seats"}' },
+                { type: 'image', mediaType: 'image/png', dataBase64: tinyPngBase64 },
+              ],
+              untrusted: true,
+            };
+          },
+        },
+        toolSchemas: {
+          browser: {
+            description: 'Browser',
+            inputSchema: { type: 'object', properties: { action: { type: 'string' } } },
+          },
+        },
+      });
+      expect(result).toEqual({ outcome: 'done', turns: 2, summary: 'Verified seat map from screenshot.' });
+      const toolMsg = seenTurns[1]!.messages.find(m => m.role === 'tool' && m.toolCallId === 'tc-shot');
+      expect(Array.isArray(toolMsg?.content)).toBe(true);
+      expect((toolMsg?.content as any)[1]).toEqual({
+        type: 'image',
+        mediaType: 'image/png',
+        dataBase64: tinyPngBase64,
+      });
+      // Persisted transcript strips raw base64 to document_ref!
+      const transcript = await harness.agents.transcript(runId);
+      expect(JSON.stringify(transcript)).not.toContain(tinyPngBase64);
+      expect(JSON.stringify(transcript)).toContain('document_ref');
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
 });

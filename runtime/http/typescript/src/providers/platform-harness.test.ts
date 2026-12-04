@@ -50,13 +50,14 @@ function createProviders(spec: {
     channel: spec.channel ?? {},
     credentials: {} as Record<string, () => any>,
     files: {} as Record<string, () => any>,
+    search: {} as Record<string, () => any>,
   };
   return {
     configured(iface) {
       if (iface) {
         return Object.keys(byIface[iface]).map(slot => ({ slot, interface: iface, provider: slot }));
       }
-      return (['model', 'sandbox', 'channel', 'credentials', 'files'] as const).flatMap(i =>
+      return (['model', 'sandbox', 'channel', 'credentials', 'files', 'search'] as const).flatMap(i =>
         Object.keys(byIface[i]).map(slot => ({ slot, interface: i, provider: slot }))
       );
     },
@@ -79,6 +80,9 @@ function createProviders(spec: {
     },
     async files(slot) {
       return byIface.files[slot]!();
+    },
+    async search(slot) {
+      return byIface.search[slot]!();
     },
     principalOf(slot) {
       return { subject: `extension:${slot}`, kind: 'service', permissions: [] };

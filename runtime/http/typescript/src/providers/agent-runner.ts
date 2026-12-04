@@ -153,8 +153,10 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
       if (!options.credentials && target.kind !== 'fill') {
         throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
       }
-      if (!credentials.some(c => c.ref === ref)) throw new Error(`the run holds no credential ${ref}`);
+      const hashIdx = ref.lastIndexOf('#');
+      const baseRef = hashIdx > 0 ? ref.slice(0, hashIdx) : ref;
       if (options.credentials) {
+        if (!credentials.some(c => c.ref === ref || c.ref === baseRef)) throw new Error(`the run holds no credential ${ref}`);
         return useCredential({
           provider: options.credentials.provider,
           providerName: options.credentials.name,
@@ -169,11 +171,20 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
       if (target.kind !== 'fill') {
         throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
       }
-      const response = await post('credential-fill', { ref, site: target.site, selector: target.selector });
+      if (!credentials.some(c => c.ref === ref || c.ref === baseRef) && !target.field) {
+        throw new Error(`the run holds no credential ${ref}`);
+      }
+      const response = await post('credential-fill', {
+        ref,
+        site: target.site,
+        selector: target.selector,
+        ...(target.frameSelector ? { frameSelector: target.frameSelector } : {}),
+        ...(target.field ? { field: target.field } : {}),
+      });
       if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fill failed (${response.status})`));
       const payload = (await response.json()) as { ref?: string; provider?: string; value?: string };
       if (typeof payload.value !== 'string') throw new Error('credential-fill returned no value');
-      await runner.fill(target.selector, payload.value);
+      await runner.fill(target.selector, payload.value, target.frameSelector ? { frameSelector: target.frameSelector } : undefined);
       return {
         ref,
         provider: payload.provider ?? 'broker',

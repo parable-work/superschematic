@@ -161,6 +161,43 @@ export interface SealedActionBlock extends ActionBlockBase {
   readonly maxLength?: number;
 }
 
+/**
+ * Declarative payment card collection block (zero-knowledge multi-field sealed card).
+ * Plaintext PAN/CVV/expiry are validated (Luhn + expiry + CVV), encrypted independently
+ * per field in EphemeralSecretStore (`ephemeral://<actionId>/<blockId>#<field>`),
+ * optionally written back to the CredentialProvider vault on explicit user opt-in,
+ * and never stored in AgentAction values, transcripts, or logs.
+ */
+export interface PaymentCardActionBlock extends ActionBlockBase {
+  readonly type: 'payment_card';
+  readonly label: string;
+  /** Merchant origin/site pinning where this card may be injected during this run. */
+  readonly site?: string;
+  /** Allow the signed-in user to opt in to saving/updating the card in the credential vault. */
+  readonly allowSaveToVault?: boolean;
+  readonly defaultSaveToVault?: boolean;
+  /** Optional existing vault card ref being renewed/updated. */
+  readonly existingCardRef?: string;
+  readonly collectCardholderName?: boolean;
+  readonly collectBillingPostalCode?: boolean;
+}
+
+/** Validated payment card submission (internal server-side helper; never persisted in plaintext). */
+export interface ValidatedPaymentCard {
+  readonly digits: string;
+  readonly brand: string;
+  readonly last4: string;
+  readonly expMonth: number;
+  readonly expYear: number;
+  readonly expiry: string;
+  readonly expiryMMYYYY: string;
+  readonly cvv: string;
+  readonly cardholder?: string;
+  readonly postalCode?: string;
+  readonly saveToVault: boolean;
+  readonly label?: string;
+}
+
 /** Declarative, strictly validated UI block union (no raw HTML/JS). */
 export type AgentActionBlock =
   | ApprovalActionBlock
@@ -173,7 +210,8 @@ export type AgentActionBlock =
   | SelectActionBlock
   | DateActionBlock
   | BooleanActionBlock
-  | SealedActionBlock;
+  | SealedActionBlock
+  | PaymentCardActionBlock;
 
 /** Full typed declarative UI spec for an ephemeral AgentAction. */
 export interface AgentActionSpec {
@@ -181,11 +219,12 @@ export interface AgentActionSpec {
   readonly blocks: readonly AgentActionBlock[];
 }
 
-/** Opaque handle to a one-shot encrypted secret created from a `sealed` action block. */
+/** Opaque handle to a one-shot encrypted secret created from a `sealed` or `payment_card` action block. */
 export interface EphemeralCredentialRef {
   readonly ref: string;
   readonly actionId: string;
   readonly blockId: string;
+  readonly field?: string;
   readonly kind: SealedActionBlock['kind'];
   readonly site?: string;
   readonly selector?: string;
@@ -241,6 +280,22 @@ export interface EphemeralSecretStore {
     readonly header?: string;
   }): Promise<EphemeralCredentialRef>;
   /**
+   * Seals a multi-field secret bundle (e.g. a payment card's number, expMonth, expYear, expiry, cvv)
+   * into independently consumable one-shot envelopes (`ephemeral://<actionId>/<blockId>#<field>`),
+   * each encrypted with its own AES-256-GCM IV/ciphertext.
+   */
+  putBundle?(input: {
+    readonly runId: string;
+    readonly actionId: string;
+    readonly blockId: string;
+    readonly kind: SealedActionBlock['kind'];
+    readonly fields: Readonly<Record<string, Revealable<string> | string>>;
+    readonly expiresAt: Date;
+    readonly site?: string;
+    readonly selector?: string;
+    readonly header?: string;
+  }): Promise<readonly EphemeralCredentialRef[]>;
+  /**
    * Atomically consumes a one-shot ephemeral secret, verifies run/expiry/site/target pinning,
    * wipes ciphertext immediately, and returns a sealed Injection.
    */
@@ -249,6 +304,8 @@ export interface EphemeralSecretStore {
   listForRun(runId: string, now?: Date): Promise<readonly EphemeralCredentialRef[]>;
   /** True when the run currently has any unconsumed, unexpired one-shot secret (used to lock out bash). */
   hasActiveForRun(runId: string, now?: Date): Promise<boolean>;
+  /** Hard-wipes all remaining sub-field envelopes belonging to a single action block bundle. */
+  wipeBundle?(actionId: string, blockId: string): Promise<void>;
   /** Hard-wipes all sealed secrets associated with an action. */
   wipeAction(actionId: string): Promise<void>;
   /** Hard-wipes all sealed secrets associated with a run. */
@@ -538,6 +595,63 @@ export function validateActionSpec(raw: unknown): AgentActionSpec {
           ...(maxLength ? { maxLength } : {}),
         };
       }
+      case 'payment_card': {
+        const allowedKeys = new Set([
+          'id',
+          'type',
+          'label',
+          'description',
+          'permission',
+          'required',
+          'site',
+          'allowSaveToVault',
+          'defaultSaveToVault',
+          'existingCardRef',
+          'collectCardholderName',
+          'collectBillingPostalCode',
+        ]);
+        for (const k of Object.keys(item)) {
+          if (!allowedKeys.has(k)) {
+            throw new ActionValidationError(`${prefix}.${k} is not a supported field on payment_card blocks`);
+          }
+        }
+        const label = assertSafeText(item.label, `${prefix}.label`, { required: true, maxLength: 300 })!;
+        const site = assertSafeText(item.site, `${prefix}.site`, { maxLength: 300 });
+        if (site) {
+          if (/\s/u.test(site)) {
+            throw new ActionValidationError(`${prefix}.site must be a valid origin or hostname without whitespace`);
+          }
+          if (/^[a-z][a-z0-9+.-]*:/iu.test(site)) {
+            let parsedSite: URL;
+            try {
+              parsedSite = new URL(site);
+            } catch {
+              throw new ActionValidationError(`${prefix}.site must be a valid http(s) origin or hostname`);
+            }
+            if (parsedSite.protocol !== 'https:' && parsedSite.protocol !== 'http:') {
+              throw new ActionValidationError(`${prefix}.site must use http or https protocol`);
+            }
+          } else if (!/^[a-z0-9.-]+$/iu.test(site)) {
+            throw new ActionValidationError(`${prefix}.site must be a valid http(s) origin or hostname`);
+          }
+        }
+        const allowSaveToVault = item.allowSaveToVault === undefined ? undefined : Boolean(item.allowSaveToVault);
+        const defaultSaveToVault = item.defaultSaveToVault === undefined ? undefined : Boolean(item.defaultSaveToVault);
+        const existingCardRef = assertSafeText(item.existingCardRef, `${prefix}.existingCardRef`, { maxLength: 300 });
+        const collectCardholderName = item.collectCardholderName === undefined ? undefined : Boolean(item.collectCardholderName);
+        const collectBillingPostalCode = item.collectBillingPostalCode === undefined ? undefined : Boolean(item.collectBillingPostalCode);
+        return {
+          ...common,
+          type: 'payment_card',
+          label,
+          ...(site ? { site } : {}),
+          ...(allowSaveToVault !== undefined ? { allowSaveToVault } : {}),
+          ...(defaultSaveToVault !== undefined ? { defaultSaveToVault } : {}),
+          ...(existingCardRef ? { existingCardRef } : {}),
+          ...(collectCardholderName !== undefined ? { collectCardholderName } : {}),
+          ...(collectBillingPostalCode !== undefined ? { collectBillingPostalCode } : {}),
+        };
+      }
       default:
         throw new ActionValidationError(`${prefix}.type ${JSON.stringify(type)} is not a supported declarative block type`);
     }
@@ -600,6 +714,99 @@ export function evaluateActionAccess(
 /** True when a credential reference points to an ephemeral one-shot secret. */
 export function isEphemeralCredentialRef(ref: string): boolean {
   return ref.startsWith(EPHEMERAL_CREDENTIAL_PREFIX);
+}
+
+/** Splits an optional `#<field>` suffix from a credential or ephemeral reference. */
+export function parseFieldScopedRef(ref: string): { readonly baseRef: string; readonly field?: string } {
+  const hashIdx = ref.lastIndexOf('#');
+  if (hashIdx <= 0 || hashIdx >= ref.length - 1) return { baseRef: ref };
+  const rawField = ref.slice(hashIdx + 1).trim();
+  if (!rawField) return { baseRef: ref.slice(0, hashIdx) };
+  try {
+    return { baseRef: ref.slice(0, hashIdx), field: decodeURIComponent(rawField) };
+  } catch {
+    return { baseRef: ref.slice(0, hashIdx), field: rawField };
+  }
+}
+
+/** Standard Luhn checksum validation over 12–19 ASCII digits. */
+export function luhnCheck(digits: string): boolean {
+  if (!/^\d{12,19}$/u.test(digits)) return false;
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let digit = digits.charCodeAt(i) - 48;
+    if (shouldDouble) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+/** Detects a common payment card network brand from PAN prefix digits. */
+export function detectCardBrand(digits: string): string {
+  if (/^4/u.test(digits)) return 'visa';
+  if (/^(5[1-5]|2(22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720))/u.test(digits)) return 'mastercard';
+  if (/^3[47]/u.test(digits)) return 'amex';
+  if (/^(6011|65|64[4-9])/u.test(digits)) return 'discover';
+  if (/^3(?:0[0-5]|[68])/u.test(digits)) return 'diners';
+  if (/^35/u.test(digits)) return 'jcb';
+  return 'card';
+}
+
+/**
+ * Validates a `payment_card` block submission: strips whitespace/hyphens, enforces
+ * 12–19 digits + Luhn checksum, integer 1..12 expMonth, 4-digit non-expired expYear,
+ * and 3–4 digit CVV. Throws ActionValidationError on any violation.
+ */
+export function validatePaymentCardSubmission(raw: unknown, now: Date = new Date()): ValidatedPaymentCard {
+  if (!isPlainObject(raw)) {
+    throw new ActionValidationError('payment_card submission must be an object');
+  }
+  const rawNumber = typeof raw.number === 'string' ? raw.number : '';
+  const digits = rawNumber.replace(/[\s-]+/gu, '');
+  if (!/^\d{12,19}$/u.test(digits) || !luhnCheck(digits)) {
+    throw new ActionValidationError('payment card number is invalid (must be 12-19 digits passing Luhn check)');
+  }
+  const rawMonth = typeof raw.expMonth === 'number' ? raw.expMonth : typeof raw.expMonth === 'string' && /^\d{1,2}$/u.test(raw.expMonth.trim()) ? Number(raw.expMonth.trim()) : NaN;
+  if (!Number.isInteger(rawMonth) || rawMonth < 1 || rawMonth > 12) {
+    throw new ActionValidationError('payment card expMonth must be an integer between 1 and 12');
+  }
+  const rawYear = typeof raw.expYear === 'number' ? raw.expYear : typeof raw.expYear === 'string' && /^\d{4}$/u.test(raw.expYear.trim()) ? Number(raw.expYear.trim()) : NaN;
+  if (!Number.isInteger(rawYear) || rawYear < 1000 || rawYear > 9999) {
+    throw new ActionValidationError('payment card expYear must be a 4-digit year');
+  }
+  // Valid through the end of expMonth/expYear (UTC).
+  const expiresEndOfMonth = new Date(Date.UTC(rawYear, rawMonth, 0, 23, 59, 59, 999));
+  if (expiresEndOfMonth.getTime() < now.getTime()) {
+    throw new ActionValidationError('payment card is expired');
+  }
+  const cvv = typeof raw.cvv === 'string' ? raw.cvv.trim() : typeof raw.cvv === 'number' ? String(raw.cvv) : '';
+  if (!/^\d{3,4}$/u.test(cvv)) {
+    throw new ActionValidationError('payment card cvv must be 3 or 4 digits');
+  }
+  const cardholder = assertSafeText(raw.cardholder ?? raw.cardholderName, 'cardholder', { maxLength: 160 });
+  const postalCode = assertSafeText(raw.postalCode ?? raw.billingPostalCode, 'postalCode', { maxLength: 32 });
+  const label = assertSafeText(raw.label, 'label', { maxLength: 200 });
+  const mm = String(rawMonth).padStart(2, '0');
+  const yy = String(rawYear).slice(-2);
+  return {
+    digits,
+    brand: detectCardBrand(digits),
+    last4: digits.slice(-4),
+    expMonth: rawMonth,
+    expYear: rawYear,
+    expiry: `${mm}/${yy}`,
+    expiryMMYYYY: `${mm}/${rawYear}`,
+    cvv,
+    ...(cardholder ? { cardholder } : {}),
+    ...(postalCode ? { postalCode } : {}),
+    saveToVault: raw.saveToVault === true,
+    ...(label ? { label } : {}),
+  };
 }
 
 /** Checks whether a target site (origin or hostname) matches a pinned site restriction. */
@@ -668,6 +875,7 @@ interface SealedRecord {
   readonly runId: string;
   readonly actionId: string;
   readonly blockId: string;
+  readonly field?: string;
   readonly kind: SealedActionBlock['kind'];
   readonly site?: string;
   readonly selector?: string;
@@ -714,10 +922,11 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     this.entries.delete(rec.ref);
   }
 
-  async seal(input: {
+  private async sealEntry(input: {
     readonly runId: string;
     readonly actionId: string;
     readonly blockId: string;
+    readonly field?: string;
     readonly kind: SealedActionBlock['kind'];
     readonly value: string;
     readonly expiresAt: Date;
@@ -734,7 +943,8 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     } finally {
       encoded.fill(0);
     }
-    const ref = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
+    const baseRef = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
+    const ref = input.field ? `${baseRef}#${encodeURIComponent(input.field)}` : baseRef;
     const existing = this.entries.get(ref);
     if (existing) this.wipeRecord(existing);
     const expiresAt = input.expiresAt.toISOString();
@@ -743,6 +953,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
       runId: input.runId,
       actionId: input.actionId,
       blockId: input.blockId,
+      ...(input.field ? { field: input.field } : {}),
       kind: input.kind,
       ...(input.site ? { site: input.site } : {}),
       ...(input.selector ? { selector: input.selector } : {}),
@@ -757,6 +968,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
       ref,
       actionId: rec.actionId,
       blockId: rec.blockId,
+      ...(rec.field ? { field: rec.field } : {}),
       kind: rec.kind,
       ...(rec.site ? { site: rec.site } : {}),
       ...(rec.selector ? { selector: rec.selector } : {}),
@@ -765,8 +977,61 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     };
   }
 
+  async seal(input: {
+    readonly runId: string;
+    readonly actionId: string;
+    readonly blockId: string;
+    readonly kind: SealedActionBlock['kind'];
+    readonly value: string;
+    readonly expiresAt: Date;
+    readonly site?: string;
+    readonly selector?: string;
+    readonly header?: string;
+  }): Promise<EphemeralCredentialRef> {
+    return this.sealEntry(input);
+  }
+
+  async putBundle(input: {
+    readonly runId: string;
+    readonly actionId: string;
+    readonly blockId: string;
+    readonly kind: SealedActionBlock['kind'];
+    readonly fields: Readonly<Record<string, Revealable<string> | string>>;
+    readonly expiresAt: Date;
+    readonly site?: string;
+    readonly selector?: string;
+    readonly header?: string;
+  }): Promise<readonly EphemeralCredentialRef[]> {
+    const out: EphemeralCredentialRef[] = [];
+    for (const [fieldName, rawVal] of Object.entries(input.fields)) {
+      const cleanField = fieldName.trim();
+      if (!cleanField) continue;
+      const plain = typeof rawVal === 'string' ? rawVal : rawVal.reveal();
+      out.push(
+        await this.sealEntry({
+          runId: input.runId,
+          actionId: input.actionId,
+          blockId: input.blockId,
+          field: cleanField,
+          kind: input.kind,
+          value: plain,
+          expiresAt: input.expiresAt,
+          ...(input.site ? { site: input.site } : {}),
+          ...(input.selector ? { selector: input.selector } : {}),
+          ...(input.header ? { header: input.header } : {}),
+        })
+      );
+    }
+    return out;
+  }
+
   async consume(ref: string, runId: string, target: InjectionTarget, now: Date = new Date()): Promise<Injection> {
-    const rec = this.entries.get(ref);
+    let lookupRef = ref;
+    let rec = this.entries.get(lookupRef);
+    if (!rec && target.kind === 'fill' && target.field && !ref.includes('#')) {
+      lookupRef = `${ref}#${encodeURIComponent(target.field)}`;
+      rec = this.entries.get(lookupRef);
+    }
     if (!rec) {
       throw new InjectionError(`ephemeral credential ${ref} is missing, expired, or already consumed`);
     }
@@ -787,7 +1052,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
       throw new InjectionError(`ephemeral credential ${ref} is pinned to header ${rec.header}`);
     }
     // Atomically remove from map BEFORE async decrypt so concurrent reads cannot consume twice.
-    this.entries.delete(ref);
+    this.entries.delete(rec.ref);
     const key = await this.getKey();
     let plainBuf: ArrayBuffer;
     try {
@@ -801,8 +1066,8 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     plainBytes.fill(0);
     const secret = new SecretValue(plainText);
     return target.kind === 'fill'
-      ? Injection.fill(ref, target, secret)
-      : Injection.header(ref, { site: target.site, name: target.name }, secret);
+      ? Injection.fill(rec.ref, target, secret)
+      : Injection.header(rec.ref, { site: target.site, name: target.name }, secret);
   }
 
   async listForRun(runId: string, now: Date = new Date()): Promise<readonly EphemeralCredentialRef[]> {
@@ -814,6 +1079,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
         ref: rec.ref,
         actionId: rec.actionId,
         blockId: rec.blockId,
+        ...(rec.field ? { field: rec.field } : {}),
         kind: rec.kind,
         ...(rec.site ? { site: rec.site } : {}),
         ...(rec.selector ? { selector: rec.selector } : {}),
@@ -830,6 +1096,12 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
       if (rec.runId === runId) return true;
     }
     return false;
+  }
+
+  async wipeBundle(actionId: string, blockId: string): Promise<void> {
+    for (const rec of [...this.entries.values()]) {
+      if (rec.actionId === actionId && rec.blockId === blockId) this.wipeRecord(rec);
+    }
   }
 
   async wipeAction(actionId: string): Promise<void> {
@@ -873,11 +1145,15 @@ export function createEphemeralCredentialProvider(
       const base = fallback ? [...(await fallback.list(query))] : [];
       const active = await store.listForRun(runId, now());
       for (const item of active) {
+        const mappedKind = item.kind === 'card' ? 'card' : 'secret';
+        if (query?.kind && query.kind !== mappedKind) continue;
         if (query?.site && item.site && !ephemeralSiteMatches(query.site, item.site)) continue;
         base.push({
           ref: item.ref,
-          title: `One-shot ${item.kind} (${item.blockId})`,
+          title: `One-shot ${item.kind} (${item.blockId}${item.field ? `#${item.field}` : ''})`,
           sites: item.site ? [item.site] : [],
+          kind: mappedKind,
+          ...(item.field ? { fields: [item.field] } : {}),
         });
       }
       return base;
@@ -1022,6 +1298,7 @@ interface SharedSealedEnvelope {
   readonly runId: string;
   readonly actionId: string;
   readonly blockId: string;
+  readonly field?: string;
   readonly kind: SealedActionBlock['kind'];
   readonly site?: string;
   readonly selector?: string;
@@ -1031,23 +1308,86 @@ interface SharedSealedEnvelope {
   readonly ct: string;
 }
 
-function envelopeKey(runId: string, actionId: string, blockId: string): string {
+function envelopeKey(runId: string, actionId: string, blockId: string, field?: string): string {
+  if (field) {
+    return `${encodeURIComponent(runId)}/${encodeURIComponent(actionId)}/${encodeURIComponent(blockId)}/${encodeURIComponent(field)}.json`;
+  }
   return `${encodeURIComponent(runId)}/${encodeURIComponent(actionId)}/${encodeURIComponent(blockId)}.json`;
 }
 
-function parseEphemeralRef(ref: string): { readonly actionId: string; readonly blockId: string } | null {
+function parseEphemeralRef(ref: string): { readonly actionId: string; readonly blockId: string; readonly field?: string } | null {
   if (!ref.startsWith(EPHEMERAL_CREDENTIAL_PREFIX)) return null;
-  const rest = ref.slice(EPHEMERAL_CREDENTIAL_PREFIX.length);
+  const { baseRef, field } = parseFieldScopedRef(ref);
+  const rest = baseRef.slice(EPHEMERAL_CREDENTIAL_PREFIX.length);
   const slash = rest.indexOf('/');
   if (slash <= 0 || slash >= rest.length - 1) return null;
   try {
     return {
       actionId: decodeURIComponent(rest.slice(0, slash)),
       blockId: decodeURIComponent(rest.slice(slash + 1)),
+      ...(field ? { field } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Workers-safe AES-256-GCM JSON encryption/decryption box (reusable for ephemeral secrets & browser storageState). */
+export interface Aes256GcmJsonBox {
+  encrypt(payload: unknown): Promise<string>;
+  decrypt<T = unknown>(serialized: string): Promise<T>;
+}
+
+/** Creates a Workers-safe Web Crypto AES-256-GCM JSON box using a supplied 32-byte key or fresh in-memory 256-bit key. */
+export function createAes256GcmJsonBox(keyInput?: Uint8Array | string | Revealable<string>): Aes256GcmJsonBox {
+  const rawKey = keyInput !== undefined ? parseAes256Key(keyInput) : undefined;
+  let keyPromise: Promise<CryptoKey> | null = null;
+  const getKey = (): Promise<CryptoKey> => {
+    if (!keyPromise) {
+      keyPromise = rawKey
+        ? globalThis.crypto.subtle.importKey('raw', rawKey as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+        : globalThis.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    }
+    return keyPromise;
+  };
+  return {
+    async encrypt(payload: unknown): Promise<string> {
+      const key = await getKey();
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+      const encoded = new TextEncoder().encode(JSON.stringify(payload));
+      let encrypted: ArrayBuffer;
+      try {
+        encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+      } finally {
+        encoded.fill(0);
+      }
+      const ct = new Uint8Array(encrypted);
+      const out = JSON.stringify({ v: 1, alg: 'AES-256-GCM', iv: bytesToBase64(iv), ct: bytesToBase64(ct) });
+      iv.fill(0);
+      ct.fill(0);
+      return out;
+    },
+    async decrypt<T = unknown>(serialized: string): Promise<T> {
+      const parsed = JSON.parse(serialized) as { v?: number; iv?: string; ct?: string };
+      if (!parsed || parsed.v !== 1 || typeof parsed.iv !== 'string' || typeof parsed.ct !== 'string') {
+        throw new Error('invalid encrypted box envelope');
+      }
+      const key = await getKey();
+      const iv = base64ToBytes(parsed.iv);
+      const ct = base64ToBytes(parsed.ct);
+      let plainBuf: ArrayBuffer;
+      try {
+        plainBuf = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, ct as BufferSource);
+      } finally {
+        iv.fill(0);
+        ct.fill(0);
+      }
+      const plainBytes = new Uint8Array(plainBuf);
+      const text = new TextDecoder().decode(plainBytes);
+      plainBytes.fill(0);
+      return JSON.parse(text) as T;
+    },
+  };
 }
 
 /** Options for createEncryptedEphemeralSecretStore. */
@@ -1091,54 +1431,97 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
     }
   };
 
+  const sealEntry = async (input: {
+    readonly runId: string;
+    readonly actionId: string;
+    readonly blockId: string;
+    readonly field?: string;
+    readonly kind: SealedActionBlock['kind'];
+    readonly value: string;
+    readonly expiresAt: Date;
+    readonly site?: string;
+    readonly selector?: string;
+    readonly header?: string;
+  }): Promise<EphemeralCredentialRef> => {
+    const key = await getKey();
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(input.value);
+    let encrypted: ArrayBuffer;
+    try {
+      encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+    } finally {
+      encoded.fill(0);
+    }
+    const baseRef = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
+    const ref = input.field ? `${baseRef}#${encodeURIComponent(input.field)}` : baseRef;
+    const expiresAt = input.expiresAt.toISOString();
+    const ctBytes = new Uint8Array(encrypted);
+    const envelope: SharedSealedEnvelope = {
+      v: 1,
+      ref,
+      runId: input.runId,
+      actionId: input.actionId,
+      blockId: input.blockId,
+      ...(input.field ? { field: input.field } : {}),
+      kind: input.kind,
+      ...(input.site ? { site: input.site } : {}),
+      ...(input.selector ? { selector: input.selector } : {}),
+      ...(input.header ? { header: input.header } : {}),
+      expiresAt,
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(ctBytes),
+    };
+    iv.fill(0);
+    ctBytes.fill(0);
+    const ttlSeconds = Math.max(1, Math.ceil((input.expiresAt.getTime() - Date.now()) / 1000));
+    await options.backend.put(envelopeKey(input.runId, input.actionId, input.blockId, input.field), JSON.stringify(envelope), { ttlSeconds });
+    return {
+      ref,
+      actionId: input.actionId,
+      blockId: input.blockId,
+      ...(input.field ? { field: input.field } : {}),
+      kind: input.kind,
+      ...(input.site ? { site: input.site } : {}),
+      ...(input.selector ? { selector: input.selector } : {}),
+      ...(input.header ? { header: input.header } : {}),
+      expiresAt,
+    };
+  };
+
   return {
     async seal(input) {
-      const key = await getKey();
-      const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-      const encoded = new TextEncoder().encode(input.value);
-      let encrypted: ArrayBuffer;
-      try {
-        encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
-      } finally {
-        encoded.fill(0);
+      return sealEntry(input);
+    },
+
+    async putBundle(input) {
+      const out: EphemeralCredentialRef[] = [];
+      for (const [fieldName, rawVal] of Object.entries(input.fields)) {
+        const cleanField = fieldName.trim();
+        if (!cleanField) continue;
+        const plain = typeof rawVal === 'string' ? rawVal : rawVal.reveal();
+        out.push(
+          await sealEntry({
+            runId: input.runId,
+            actionId: input.actionId,
+            blockId: input.blockId,
+            field: cleanField,
+            kind: input.kind,
+            value: plain,
+            expiresAt: input.expiresAt,
+            ...(input.site ? { site: input.site } : {}),
+            ...(input.selector ? { selector: input.selector } : {}),
+            ...(input.header ? { header: input.header } : {}),
+          })
+        );
       }
-      const ref = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
-      const expiresAt = input.expiresAt.toISOString();
-      const ctBytes = new Uint8Array(encrypted);
-      const envelope: SharedSealedEnvelope = {
-        v: 1,
-        ref,
-        runId: input.runId,
-        actionId: input.actionId,
-        blockId: input.blockId,
-        kind: input.kind,
-        ...(input.site ? { site: input.site } : {}),
-        ...(input.selector ? { selector: input.selector } : {}),
-        ...(input.header ? { header: input.header } : {}),
-        expiresAt,
-        iv: bytesToBase64(iv),
-        ct: bytesToBase64(ctBytes),
-      };
-      iv.fill(0);
-      ctBytes.fill(0);
-      const ttlSeconds = Math.max(1, Math.ceil((input.expiresAt.getTime() - Date.now()) / 1000));
-      await options.backend.put(envelopeKey(input.runId, input.actionId, input.blockId), JSON.stringify(envelope), { ttlSeconds });
-      return {
-        ref,
-        actionId: input.actionId,
-        blockId: input.blockId,
-        kind: input.kind,
-        ...(input.site ? { site: input.site } : {}),
-        ...(input.selector ? { selector: input.selector } : {}),
-        ...(input.header ? { header: input.header } : {}),
-        expiresAt,
-      };
+      return out;
     },
 
     async consume(ref, runId, target, now = new Date()) {
       const parts = parseEphemeralRef(ref);
       if (!parts) throw new InjectionError(`invalid ephemeral credential ref ${ref}`);
-      const objKey = envelopeKey(runId, parts.actionId, parts.blockId);
+      const effectiveField = parts.field ?? (target.kind === 'fill' ? target.field : undefined);
+      const objKey = envelopeKey(runId, parts.actionId, parts.blockId, effectiveField);
       if (inFlight.has(objKey)) {
         throw new InjectionError(`ephemeral credential ${ref} is already being consumed`);
       }
@@ -1167,7 +1550,7 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
         }
         if (options.claimStore?.available()) {
           const ttlMs = Math.max(60_000, expMs - now.getTime() + 60_000);
-          const safeSeg = `${parts.actionId}_${parts.blockId}`.replace(/[^A-Za-z0-9._-]/gu, '_').slice(0, 120);
+          const safeSeg = `${parts.actionId}_${parts.blockId}${effectiveField ? `_${effectiveField}` : ''}`.replace(/[^A-Za-z0-9._-]/gu, '_').slice(0, 120);
           const won = await options.claimStore.claim({ declaration: 'ephemeral_consume', name: `ephemeral_consume:${safeSeg}` }, ttlMs);
           if (!won) {
             throw new InjectionError(`ephemeral credential ${ref} was already consumed`);
@@ -1190,8 +1573,8 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
         plainBytes.fill(0);
         const secret = new SecretValue(plainText);
         return target.kind === 'fill'
-          ? Injection.fill(ref, target, secret)
-          : Injection.header(ref, { site: target.site, name: target.name }, secret);
+          ? Injection.fill(envelope.ref, target, secret)
+          : Injection.header(envelope.ref, { site: target.site, name: target.name }, secret);
       } finally {
         inFlight.delete(objKey);
       }
@@ -1212,6 +1595,7 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
           ref: env.ref,
           actionId: env.actionId,
           blockId: env.blockId,
+          ...(env.field ? { field: env.field } : {}),
           kind: env.kind,
           ...(env.site ? { site: env.site } : {}),
           ...(env.selector ? { selector: env.selector } : {}),
@@ -1225,6 +1609,17 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
     async hasActiveForRun(runId, now = new Date()) {
       const list = await this.listForRun(runId, now);
       return list.length > 0;
+    },
+
+    async wipeBundle(actionId, blockId) {
+      const exactSuffix = `/${encodeURIComponent(actionId)}/${encodeURIComponent(blockId)}.json`;
+      const dirSegment = `/${encodeURIComponent(actionId)}/${encodeURIComponent(blockId)}/`;
+      const keys = await options.backend.listKeys('');
+      for (const k of keys) {
+        if (k.endsWith(exactSuffix) || k.includes(dirSegment)) {
+          await options.backend.delete(k).catch(() => undefined);
+        }
+      }
     },
 
     async wipeAction(actionId) {
