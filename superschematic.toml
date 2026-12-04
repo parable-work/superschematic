@@ -220,6 +220,10 @@ projection_timestamptz = "utc"
 # exported Go identifier such as "RequiredKeys", gives each Go struct a
 # method of that name that returns the JSON keys the schema requires on
 # the type and gives no @default, in field order; empty writes none.
+# scalar_errors is the error Validate reports for a scalar value that
+# breaks the scalar's own length, pattern or range: "rule" names the rule
+# ({pattern, "invalid format"}); "core" reports the scalar library's own
+# errors whenever it refuses the value.
 [go]
 limit_constants = "off"
 optional_zero = "omit"
@@ -245,6 +249,7 @@ enum_json = "strict"
 required_enum_omitzero = "on"
 tagged_union_decode = "structural"
 required_keys_method = ""
+scalar_errors = "rule"
 
 # The Go types of a DB schema can write two functions that return the
 # SELECT behind each @projection view that reads only one setting, and the

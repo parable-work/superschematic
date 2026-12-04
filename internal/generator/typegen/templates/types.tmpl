@@ -1401,20 +1401,34 @@ func skipJSONValue(data []byte, i int) int {
 }
 {{- end}}
 {{range .ScalarValueChecks}}{{$check := .}}
+{{- if .CoreErrors}}
+// validate{{.Symbol}}Value validates one {{.Name}} value and reports a
+// failure once. The scalar core's errors (the scalar's Validate) stand
+// whenever it refuses the value (go.scalar_errors = "core"); a value it
+// accepts that breaks the scalar's own length, pattern or range is reported
+// by that rule's name.
+{{- else}}
 // validate{{.Symbol}}Value validates one {{.Name}} value and reports a
 // failure once. A missing required value is "required". A value that breaks
 // the scalar's own length, pattern or range is reported by that rule's name,
 // as every other validator names it, and the scalar core's verdict (the
 // scalar's Validate) stands only for a value those rules accept.
+{{- end}}
 func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []ValidationError) {
 	check := value.Validate
 	if required {
 		check = value.ValidateRequired
 	}
 	valid, coreErrs := check()
+{{- if .CoreErrors}}
+	if !valid && len(coreErrs) > 0 {
+		return false, coreErrs
+	}
+{{- else}}
 	if !valid && len(coreErrs) > 0 && coreErrs[0].Validator == "required" {
 		return false, coreErrs
 	}
+{{- end}}
 	var ruleErrs []ValidationError
 {{- range .Rules}}
 {{- if eq .Validator "minLength"}}

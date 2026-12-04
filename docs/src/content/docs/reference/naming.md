@@ -1552,6 +1552,38 @@ name that is not an exported Go identifier fails the load. A name that a
 field's Go name, or an input type's `To<Output>` conversion, already
 holds fails the build. Empty writes no method.
 
+### `go.scalar_errors`
+
+Default: `"rule"`
+
+The error `Validate` reports for a value that breaks its scalar's own
+length, pattern or range. `"rule"` is the core's (D14): the error names
+the rule, as every other validator names it, and the scalar library's
+verdict stands only for a value those rules accept:
+
+```go
+// "zoom.us/j/123" in an optional Network.DomainName field
+errs["sourceDomain"] // [{Validator: "pattern", Message: "invalid format"}]
+```
+
+`"core"` reports the scalar library's own errors, with its text, whenever
+its `Validate` refuses the value:
+
+```toml
+[go]
+scalar_errors = "core"
+```
+
+```go
+errs["sourceDomain"] // [{Validator: "pattern", Message: "pattern: input does not match pattern: zoom.us/j/123"}]
+```
+
+A value the library accepts and a rule refuses still gets the rule's
+error, and a missing required value is `required` under either value.
+Only the scalar's `validate<Scalar>Value` function in `types.go`
+changes; the other languages keep naming the rule. Any other value fails
+the load.
+
 ### `[go.projection_capture]`
 
 Default: unset

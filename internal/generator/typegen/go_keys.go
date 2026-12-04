@@ -16,6 +16,8 @@ import "github.com/parable-work/superschematic/internal/generator/naming"
 //     any JSON value (Generic.JSON) KeepsNullJSONElements.
 //   - optional_json_null = "absent" marks each field that keeps JSON null
 //     (keepsJSONNull) ReadsJSONNullAsAbsent, which then keeps none.
+//   - scalar_errors = "core" marks each field with scalar rules
+//     CoreScalarErrors.
 func applyGoKeys(types []TypeInfo, keys naming.GoConfig) {
 	for i := range types {
 		types[i].NoDecodeState = !keys.WritesDecodeStateFields()
@@ -32,6 +34,9 @@ func applyGoKeys(types []TypeInfo, keys naming.GoConfig) {
 			}
 			if keys.ReadsOptionalJSONNullAsAbsent() && keepsJSONNull(*field) {
 				field.ReadsJSONNullAsAbsent = true
+			}
+			if keys.ReportsCoreScalarErrors() && len(field.ScalarRules) > 0 {
+				field.CoreScalarErrors = true
 			}
 		}
 	}

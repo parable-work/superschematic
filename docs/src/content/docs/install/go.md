@@ -287,7 +287,9 @@ of the schema's enums that has no cgo (`enums_package`), an enum decoder
 that takes any string and leaves membership to `Validate` (`enum_json`),
 an unset required enum written as `""` (`required_enum_omitzero`), a
 method on each struct that lists its required JSON keys
-(`required_keys_method`), and a DB schema's projection capture functions
+(`required_keys_method`), the scalar library's own error for a value
+that breaks a scalar's pattern, length or range (`scalar_errors`), and a
+DB schema's projection capture functions
 (`[go.projection_capture]`). Every key defaults to the output this page
 describes.
 

@@ -158,6 +158,16 @@ type GoConfig struct {
 	// own; the wrapper's Validate then reports the member's errors.
 	TaggedUnionDecode string `toml:"tagged_union_decode"`
 
+	// ScalarErrors is "rule" (default) or "core": the error the Go types'
+	// Validate reports for a scalar value that breaks the scalar's own
+	// length, pattern or range. "rule" names the rule, as every other
+	// validator names it (D14): {pattern, "invalid format"},
+	// {minLength, "must be at least N characters"}. "core" reports the
+	// scalar library's own errors whenever its Validate refuses the value,
+	// with the library's text; the rule's error stays for a value the
+	// library accepts and the rule refuses.
+	ScalarErrors string `toml:"scalar_errors"`
+
 	// RequiredKeysMethod is "" (default) or an exported Go identifier. Set,
 	// it gives each Go struct of the types package, object and input types
 	// alike, the method func (*T) <RequiredKeysMethod>() []string, which
@@ -251,6 +261,8 @@ const (
 	GoOptionalJSONNullAbsent = "absent"
 	GoTaggedUnionStructural  = "structural"
 	GoTaggedUnionTag         = "tag"
+	GoScalarErrorsRule       = "rule"
+	GoScalarErrorsCore       = "core"
 )
 
 func defaultGoConfig() GoConfig {
@@ -271,6 +283,7 @@ func defaultGoConfig() GoConfig {
 		EnumJSON:             GoEnumJSONStrict,
 		RequiredEnumOmitZero: GoOn,
 		TaggedUnionDecode:    GoTaggedUnionStructural,
+		ScalarErrors:         GoScalarErrorsRule,
 	}
 }
 
@@ -290,6 +303,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.EnumJSON, d.EnumJSON)
 	fill(&c.RequiredEnumOmitZero, d.RequiredEnumOmitZero)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
+	fill(&c.ScalarErrors, d.ScalarErrors)
 }
 
 // check refuses a value the [go] table does not take.
@@ -330,6 +344,9 @@ func (c GoConfig) check() error {
 	}
 	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != GoTaggedUnionStructural && c.TaggedUnionDecode != GoTaggedUnionTag {
 		return fmt.Errorf("go.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, GoTaggedUnionStructural, GoTaggedUnionTag)
+	}
+	if c.ScalarErrors != "" && c.ScalarErrors != GoScalarErrorsRule && c.ScalarErrors != GoScalarErrorsCore {
+		return fmt.Errorf("go.scalar_errors is %q: use %q or %q", c.ScalarErrors, GoScalarErrorsRule, GoScalarErrorsCore)
 	}
 	if name := c.RequiredKeysMethod; name != "" {
 		if !goIdentifierRE.MatchString(name) {
@@ -401,6 +418,9 @@ func (c GoConfig) DecodesEnumsLeniently() bool { return c.EnumJSON == GoEnumJSON
 // OmitsUnsetRequiredEnums reports whether required_enum_omitzero is "on",
 // its default, which an unfilled table also holds.
 func (c GoConfig) OmitsUnsetRequiredEnums() bool { return c.RequiredEnumOmitZero != GoOff }
+
+// ReportsCoreScalarErrors reports whether scalar_errors is "core".
+func (c GoConfig) ReportsCoreScalarErrors() bool { return c.ScalarErrors == GoScalarErrorsCore }
 
 // DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
 func (c GoConfig) DecodesTaggedUnionsByTag() bool { return c.TaggedUnionDecode == GoTaggedUnionTag }

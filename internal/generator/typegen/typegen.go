@@ -163,6 +163,12 @@ type FieldInfo struct {
 	// field's type records nothing at decode for Validate.
 	NoDecodeState bool
 
+	// CoreScalarErrors is set on a field with scalar rules under
+	// go.scalar_errors = "core" (applyGoKeys): its validate<Symbol>Value
+	// reports the scalar library's errors whenever the library refuses
+	// the value.
+	CoreScalarErrors bool
+
 	// KeepsNullJSONElements is set on a list of a scalar that holds any JSON
 	// value under go.json_list_null_elements = "keep" (applyGoKeys):
 	// UnmarshalJSON decodes a null element as the JSON null token.
