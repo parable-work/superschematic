@@ -1,0 +1,224 @@
+# Responses that hold a Temporal.DateTime in every shape an SDK method
+# answers: one value, a list, a list of lists, a page, a map, a map of
+# lists, one value that may be null, a union, each of a type the API
+# declares (Event, Entry) and of one response-dates-lib declares (Stamp,
+# Mark), from a GET, a POST, a PUT, a PATCH and a DELETE, beside a number.
+# An SDK method reads each response with its type's parse<Type>FromJSON,
+# so each date reaches the caller as a Date.
+name: response-dates-api
+kind: API
+imports:
+  - package: "@schemas/response-dates-lib"
+    types: [Stamp, Mark]
+scalars:
+  Temporal.DateTime:
+    name: Temporal.DateTime
+    languagePrimitive: string
+types:
+  # An event: a name and the moment it happens.
+  Event:
+    name: Event
+    role: APIView
+    fields:
+      - name: kind
+        typeRef: { name: string }
+        required: true
+        internalMetadata: true
+        default: event
+      - name: name
+        typeRef: { name: string }
+        required: true
+      - name: at
+        typeRef: { name: Temporal.DateTime }
+        required: true
+  # A reminder: a note and the moment it is due.
+  Reminder:
+    name: Reminder
+    role: APIView
+    fields:
+      - name: kind
+        typeRef: { name: string }
+        required: true
+        internalMetadata: true
+        default: reminder
+      - name: note
+        typeRef: { name: string }
+        required: true
+      - name: dueAt
+        typeRef: { name: Temporal.DateTime }
+        required: true
+unions:
+  # An event or a reminder.
+  Entry:
+    name: Entry
+    types: [Event, Reminder]
+operationSets:
+  - name: EventQueries
+    operations:
+      # One event, by its id.
+      - name: getEvent
+        typeRef: { name: Event }
+        required: true
+        httpMethod: GET
+        restPath: "events/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+      # Every event, in one list that does not page.
+      - name: listEvents
+        typeRef: { name: Event, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "events"
+      # The events in rows, a list of lists.
+      - name: eventRows
+        typeRef: { name: Event, isArray: true, isArrayOfArrays: true }
+        required: true
+        httpMethod: GET
+        restPath: "event-rows"
+      # Every event, a page at a time.
+      - name: pageEvents
+        typeRef: { name: Event, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "event-pages"
+        page: { defaultLimit: 2, maxLimit: 5 }
+      # Every event by its name, a map.
+      - name: eventsByName
+        typeRef: { name: Event, isMap: true }
+        required: true
+        httpMethod: GET
+        restPath: "event-index"
+      # The events in named groups, a map of lists.
+      - name: eventGroups
+        typeRef: { name: Event, isMap: true, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "event-groups"
+      # The event with a name, or null when no event has it.
+      - name: findEvent
+        typeRef: { name: Event }
+        httpMethod: GET
+        restPath: "event-search/{name}"
+        arguments:
+          - name: name
+            typeRef: { name: string }
+            required: true
+      # One entry, an event or a reminder, by its id.
+      - name: getEntry
+        typeRef: { name: Entry }
+        required: true
+        httpMethod: GET
+        restPath: "entries/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+      # Every entry, in one list.
+      - name: listEntries
+        typeRef: { name: Entry, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "entries"
+      # How many events there are.
+      - name: countEvents
+        typeRef: { name: number }
+        required: true
+        httpMethod: GET
+        restPath: "event-count"
+  - name: StampQueries
+    operations:
+      # One stamp, by its id.
+      - name: getStamp
+        typeRef: { name: Stamp }
+        required: true
+        httpMethod: GET
+        restPath: "stamps/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+      # Every stamp, in one list.
+      - name: listStamps
+        typeRef: { name: Stamp, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "stamps"
+      # Every stamp, a page at a time.
+      - name: pageStamps
+        typeRef: { name: Stamp, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: "stamp-pages"
+        page: { defaultLimit: 2, maxLimit: 5 }
+      # Every stamp by its label, a map.
+      - name: stampsByLabel
+        typeRef: { name: Stamp, isMap: true }
+        required: true
+        httpMethod: GET
+        restPath: "stamp-index"
+      # The stamp with a label, or null when no stamp has it.
+      - name: findStamp
+        typeRef: { name: Stamp }
+        httpMethod: GET
+        restPath: "stamp-search/{label}"
+        arguments:
+          - name: label
+            typeRef: { name: string }
+            required: true
+      # One mark, a stamp or a memo, by its id.
+      - name: getMark
+        typeRef: { name: Mark }
+        required: true
+        httpMethod: GET
+        restPath: "marks/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+  - name: StampMutations
+    operations:
+      # Stamps a label now, and answers the stamp.
+      - name: stamp
+        typeRef: { name: Stamp }
+        required: true
+        httpMethod: POST
+        restPath: "stamps"
+        arguments:
+          - name: label
+            typeRef: { name: string }
+            required: true
+      # Relabels a stamp, and answers it.
+      - name: relabelStamp
+        typeRef: { name: Stamp }
+        required: true
+        httpMethod: PUT
+        restPath: "stamps/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: label
+            typeRef: { name: string }
+            required: true
+      # Moves a stamp to now, and answers it.
+      - name: restamp
+        typeRef: { name: Stamp }
+        required: true
+        httpMethod: PATCH
+        restPath: "stamps/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+      # Removes a stamp, and answers the stamp it removed.
+      - name: removeStamp
+        typeRef: { name: Stamp }
+        required: true
+        httpMethod: DELETE
+        restPath: "stamps/{id}"
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true

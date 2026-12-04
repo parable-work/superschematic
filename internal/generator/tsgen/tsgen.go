@@ -424,15 +424,23 @@ func (o *ModuleOutput) HasShapeDispatchedUnions() bool {
 
 // ParseableTypeNames returns the set of type names the generated TypeScript
 // package can parse from JSON: every type and every union gets a
-// parse<Name>FromJSON helper. The SDK generator uses it to emit typed
-// response parsing.
+// parse<Name>FromJSON helper, and index.ts re-exports the dependency
+// package's helper for every imported object type and union. The SDK
+// generator uses it to read each response with its parser, so a response
+// typed by a dependency schema reaches the caller with its dates as Date
+// values, as a local one does.
 func ParseableTypeNames(output *ModuleOutput) map[string]bool {
-	names := make(map[string]bool, len(output.Types)+len(output.Unions))
+	names := make(map[string]bool, len(output.Types)+len(output.Unions)+len(output.ImportedTypes))
 	for _, t := range output.Types {
 		names[t.Name] = true
 	}
 	for _, u := range output.Unions {
 		names[u.Name] = true
+	}
+	for _, imported := range output.ImportedTypes {
+		if imported.IsObject || imported.IsUnion {
+			names[imported.Name] = true
+		}
 	}
 	return names
 }

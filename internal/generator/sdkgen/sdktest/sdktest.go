@@ -103,6 +103,37 @@ func LoadOptionalJSONService() (*ir.Schema, error) {
 	return loader.LoadService(filepath.Join(filepath.Dir(file), "testdata", OptionalJSONService))
 }
 
+// ResponseDatesService and ResponseDatesLibrary are the names of the
+// schemas LoadResponseDatesService loads.
+const (
+	ResponseDatesService = "response-dates-api"
+	ResponseDatesLibrary = "response-dates-lib"
+)
+
+// LoadResponseDatesService loads response-dates-api and response-dates-lib,
+// the General schema it imports Stamp and the union Mark from, from this
+// package's testdata. Every response of response-dates-api holds a
+// Temporal.DateTime: one value, a list, a list of lists, a page, a map, a
+// map of lists, one value that may be null and a union, of a type the API
+// declares and of one the library declares. It is local to the SDK
+// generator tests, so no other generator's goldens read it.
+func LoadResponseDatesService() (api, library *ir.Schema, err error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return nil, nil, fmt.Errorf("locate package sdktest")
+	}
+	testdata := filepath.Join(filepath.Dir(file), "testdata")
+	library, err = loader.LoadService(filepath.Join(testdata, ResponseDatesLibrary))
+	if err != nil {
+		return nil, nil, err
+	}
+	api, err = loader.LoadService(filepath.Join(testdata, ResponseDatesService))
+	if err != nil {
+		return nil, nil, err
+	}
+	return api, library, nil
+}
+
 // UnionListsService is the name of the schema LoadUnionListsService loads.
 const UnionListsService = "union-lists-api"
 

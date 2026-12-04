@@ -30,5 +30,7 @@ export * from './validators';
 
 export { validateStepKind, validateStepKindRequired } from '@schemas/fixture-variant-field-db-types/validators/enums';
 
+export { parseStepResultFromJSON } from '@schemas/fixture-variant-field-db-types/validators';
+
 // Re-export mask helpers
 export * from './mask';

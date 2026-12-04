@@ -1,0 +1,5 @@
+# Test-local to the SDK generator tests (sdktest), so no other generator's
+# goldens read it. response-dates-api imports its types.
+name: response-dates-lib
+kind: General
+outputs: {}

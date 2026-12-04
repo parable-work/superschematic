@@ -9,6 +9,7 @@ import type {
   ValidationResult,
 } from '@schemas/fixture-workflow-api-types';
 import {
+  parseOrderFromJSON,
   parseOrderStatusTransitionResultFromJSON,
   validateOrderStatusTransitionInput,
 } from '@schemas/fixture-workflow-api-types';
@@ -45,7 +46,7 @@ export class OrderNamespace {
       `/api/orders/${encodeURIComponent(id)}`,
       { ...toRequestOptions(signal) }
     );
-    return result;
+    return parseOrderFromJSON(result);
   }
 }
 

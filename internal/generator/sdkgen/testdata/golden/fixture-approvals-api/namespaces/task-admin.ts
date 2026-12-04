@@ -8,6 +8,7 @@ import type {
   ValidationResult,
 } from '@schemas/fixture-approvals-api-types';
 import {
+  parseTaskFromJSON,
   validateTaskAssignment,
 } from '@schemas/fixture-approvals-api-types';
 
@@ -51,6 +52,6 @@ export class TaskAdminNamespace {
       input,
       { ...toRequestOptions(signal) }
     );
-    return result;
+    return parseTaskFromJSON(result);
   }
 }

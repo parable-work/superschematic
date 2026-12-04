@@ -24,6 +24,7 @@ import {
   parseRowBacklinksFromJSON,
   parseRowReferenceFromJSON,
   parseRowReferencesRemovedFromJSON,
+  parseTicketFromJSON,
   validateRowAttachmentBeginInput,
   validateRowAttachmentCaptionInput,
   validateRowAttachmentFileInput,
@@ -370,6 +371,6 @@ export class TicketNamespace {
       `/api/tickets/${encodeURIComponent(id)}`,
       { ...toRequestOptions(signal) }
     );
-    return result;
+    return parseTicketFromJSON(result);
   }
 }

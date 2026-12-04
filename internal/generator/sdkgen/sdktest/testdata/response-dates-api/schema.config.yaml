@@ -1,0 +1,8 @@
+# Test-local to the SDK generator tests (sdktest), so no other generator's
+# goldens read it.
+name: response-dates-api
+kind: API
+dependencies:
+  - name: response-dates-lib
+    kind: General
+outputs: {}

@@ -1,0 +1,49 @@
+# The types response-dates-api answers with but does not declare: Stamp,
+# whose at is a Temporal.DateTime, and Mark, a union of Stamp and Memo,
+# which kind discriminates and whose Memo's writtenAt is one too. An SDK
+# reads each with the parse<Type>FromJSON this package's types package
+# writes, which the API's types package re-exports.
+name: response-dates-lib
+kind: General
+scalars:
+  Temporal.DateTime:
+    name: Temporal.DateTime
+    languagePrimitive: string
+types:
+  # A stamp: a label and the moment it was stamped.
+  Stamp:
+    name: Stamp
+    role: EmbeddedStruct
+    fields:
+      - name: kind
+        typeRef: { name: string }
+        required: true
+        internalMetadata: true
+        default: stamp
+      - name: label
+        typeRef: { name: string }
+        required: true
+      - name: at
+        typeRef: { name: Temporal.DateTime }
+        required: true
+  # A memo: a text and the moment it was written.
+  Memo:
+    name: Memo
+    role: EmbeddedStruct
+    fields:
+      - name: kind
+        typeRef: { name: string }
+        required: true
+        internalMetadata: true
+        default: memo
+      - name: text
+        typeRef: { name: string }
+        required: true
+      - name: writtenAt
+        typeRef: { name: Temporal.DateTime }
+        required: true
+unions:
+  # A stamp or a memo.
+  Mark:
+    name: Mark
+    types: [Stamp, Memo]
