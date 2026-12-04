@@ -1226,6 +1226,63 @@
       ]
     },
     {
+      "name": "memoryStore: a Durable Object binding on Workers",
+      "reader": "memoryStore",
+      "field": "SHOP_CACHE_MEMORY_STORE",
+      "value": {
+        "durableObject": {
+          "binding": "SHOP_CACHE_MEMORY_STORE",
+          "className": "MemoryStoreObject",
+          "scriptName": "acme-shop-staging-shop-cache"
+        },
+        "member": "pr-12",
+        "store": "shop-cache"
+      },
+      "variables": {
+        "SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING": "SHOP_CACHE_MEMORY_STORE",
+        "SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_CLASS_NAME": "MemoryStoreObject",
+        "SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_SCRIPT_NAME": "acme-shop-staging-shop-cache",
+        "SHOP_CACHE_MEMORY_STORE_MEMBER": "pr-12",
+        "SHOP_CACHE_MEMORY_STORE_STORE": "shop-cache"
+      },
+      "want": {
+        "durableObject": {
+          "binding": "SHOP_CACHE_MEMORY_STORE",
+          "className": "MemoryStoreObject",
+          "scriptName": "acme-shop-staging-shop-cache"
+        },
+        "member": "pr-12",
+        "store": "shop-cache"
+      },
+      "refusals": null,
+      "workerOnly": [
+        "environment variables SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING, SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_CLASS_NAME, SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_SCRIPT_NAME are set: only a Worker reads a Durable Object binding (D64)"
+      ]
+    },
+    {
+      "name": "memoryStore: a Durable Object binding missing className and scriptName",
+      "reader": "memoryStore",
+      "field": "SHOP_CACHE_MEMORY_STORE",
+      "value": {
+        "durableObject": {
+          "binding": "SHOP_CACHE_MEMORY_STORE"
+        },
+        "store": "shop-cache"
+      },
+      "variables": {
+        "SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING": "SHOP_CACHE_MEMORY_STORE",
+        "SHOP_CACHE_MEMORY_STORE_STORE": "shop-cache"
+      },
+      "want": null,
+      "refusals": [
+        "required environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_CLASS_NAME is not set",
+        "required environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_SCRIPT_NAME is not set"
+      ],
+      "workerOnly": [
+        "environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING is set: only a Worker reads a Durable Object binding (D64)"
+      ]
+    },
+    {
       "name": "callers: a local issuer with keys",
       "reader": "callers",
       "field": "SHOP_API_CALLERS",

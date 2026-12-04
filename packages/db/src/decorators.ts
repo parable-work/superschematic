@@ -406,14 +406,23 @@ export function queue(_options?: QueueOptions): ClassDecorator {
 export type EnqueueWrite = "insert" | "update" | "delete";
 
 /**
- * A condition the row must meet for the trigger to enqueue: a field that is null, one that is not, or one that
- * equals a literal (an enum's member, a text, a number or a boolean). The row is the one written, or for a
- * delete the one deleted.
+ * A condition the row must meet for the trigger to enqueue (D80, #659): null
+ * checks (`isNull`, `notNull`), equality (`equals`, `notEquals`), membership
+ * (`in`, `notIn`), or ordered bounds (`gt`, `gte`, `lt`, `lte`). The row is
+ * the one written, or for a delete the one deleted. `notEquals` and `notIn`
+ * keep NULL rows (matching D112).
  */
 export type EnqueueCondition<TTable = any> =
   | { readonly field: TableField<TTable>; readonly isNull: true }
   | { readonly field: TableField<TTable>; readonly notNull: true }
-  | { readonly field: TableField<TTable>; readonly equals: string | number | boolean };
+  | { readonly field: TableField<TTable>; readonly equals: string | number | boolean }
+  | { readonly field: TableField<TTable>; readonly notEquals: string | number | boolean }
+  | { readonly field: TableField<TTable>; readonly in: readonly (string | number | boolean)[] }
+  | { readonly field: TableField<TTable>; readonly notIn: readonly (string | number | boolean)[] }
+  | { readonly field: TableField<TTable>; readonly gt: number | string }
+  | { readonly field: TableField<TTable>; readonly gte: number | string }
+  | { readonly field: TableField<TTable>; readonly lt: number | string }
+  | { readonly field: TableField<TTable>; readonly lte: number | string };
 
 /** A field of the table, by its name: any name unless the table's class is given as a type argument. */
 export type TableField<TTable> = keyof NoInfer<TTable> & string;
@@ -428,6 +437,11 @@ export interface EnqueueOnChangeOptions<TMessage, TTable = any> {
   readonly when?: readonly EnqueueCondition<TTable>[];
   /** Each field of the message the trigger sets, and the table's field whose value it takes. */
   readonly message: { readonly [K in keyof TMessage]?: TableField<TTable> };
+  /**
+   * Delay in whole seconds before the enqueued message becomes due (#659).
+   * Omit or pass `0` to enqueue due immediately.
+   */
+  readonly delaySeconds?: number;
   /**
    * The migration step that creates the trigger on a table that has rows also enqueues one message for each row
    * that meets `when`, as an insert of it would, under the queue's `onDuplicate`. Without it only writes after the

@@ -53,14 +53,20 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 		op  *ir.FieldDef
 	}
 	var ops []marked
+	policy := in.registry().ToolInvocationPolicy()
 	for _, set := range schema.OperationSets {
 		if set == nil {
 			continue
 		}
+		hasTableOp := false
 		for _, op := range set.Operations {
 			if op != nil && op.TableOperation != nil {
 				ops = append(ops, marked{set, op})
+				hasTableOp = true
 			}
+		}
+		if set.MCP != nil {
+			checkOperationSetMCP(set, hasTableOp, policy, r)
 		}
 	}
 	if len(ops) == 0 {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -213,7 +214,7 @@ func TestEnqueueOnChangeOf(t *testing.T) {
 		{map[string]any{"on": []any{"insert"}, "fields": []any{"category"}, "message": map[string]any{"a": "id"}}, "on names no update"},
 		{map[string]any{"on": []any{"insert"}}, "message maps no field"},
 		{map[string]any{"on": []any{"insert"}, "message": map[string]any{"a": 1.0}}, "name a field of the table"},
-		{map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "a"}}, "message": map[string]any{"a": "id"}}, "sets 0 of isNull, notNull and equals"},
+		{map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "a"}}, "message": map[string]any{"a": "id"}}, "sets 0 of isNull, notNull"},
 		{map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "a", "isNull": true, "equals": "x"}}, "message": map[string]any{"a": "id"}}, "sets 2 of"},
 		{map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "a", "isNull": false}}, "message": map[string]any{"a": "id"}}, "write isNull: true"},
 		{map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "a", "equals": nil}}, "message": map[string]any{"a": "id"}}, "write isNull: true"},
@@ -266,5 +267,96 @@ func TestRoleSeedsOf(t *testing.T) {
 		if _, err := roleSeedsOf(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("roleSeedsOf(%v) = %v, want %q", tc.args, err, tc.want)
 		}
+	}
+}
+
+func TestEnqueueOnChangeExtendedWhenAndDelaySeconds(t *testing.T) {
+	reg := New(naming.Naming{})
+	spec, ok := reg.Decorator("enqueueOnChange", TargetType)
+	if !ok {
+		t.Fatal("missing @enqueueOnChange decorator")
+	}
+	td := &ir.TypeDef{Name: "Order"}
+	err := spec.Apply(Node{Type: td}, []any{
+		ClassRef{Class: "OrderChanged"},
+		map[string]any{
+			"on":           []any{"insert", "update"},
+			"delaySeconds": 30.0,
+			"when": []any{
+				map[string]any{"field": "status", "notEquals": "archived"},
+				map[string]any{"field": "tier", "in": []any{"pro", "enterprise"}},
+				map[string]any{"field": "region", "notIn": []any{"test", "internal"}},
+				map[string]any{"field": "amount", "gt": 100.0},
+				map[string]any{"field": "priority", "gte": 1.0},
+				map[string]any{"field": "retries", "lt": 5.0},
+				map[string]any{"field": "score", "lte": 10.0},
+			},
+			"message": map[string]any{"orderId": "id"},
+		},
+	}, Site{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(td.EnqueueOnChange) != 1 {
+		t.Fatalf("EnqueueOnChange len = %d", len(td.EnqueueOnChange))
+	}
+	got := td.EnqueueOnChange[0]
+	if got.DelaySeconds != 30 {
+		t.Errorf("DelaySeconds = %d, want 30", got.DelaySeconds)
+	}
+	if len(got.When) != 7 ||
+		got.When[0].NotEquals != "archived" ||
+		len(got.When[1].In) != 2 ||
+		len(got.When[2].NotIn) != 2 ||
+		got.When[3].Gt != 100.0 ||
+		got.When[4].Gte != 1.0 ||
+		got.When[5].Lt != 5.0 ||
+		got.When[6].Lte != 10.0 {
+		t.Fatalf("When = %+v", got.When)
+	}
+
+	for _, tc := range []struct {
+		name string
+		opts map[string]any
+		want string
+	}{
+		{
+			"negative delaySeconds",
+			map[string]any{"on": []any{"insert"}, "delaySeconds": -5.0, "message": map[string]any{"id": "id"}},
+			"delaySeconds",
+		},
+		{
+			"fractional delaySeconds",
+			map[string]any{"on": []any{"insert"}, "delaySeconds": 1.5, "message": map[string]any{"id": "id"}},
+			"delaySeconds",
+		},
+		{
+			"empty in list",
+			map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "status", "in": []any{}}}, "message": map[string]any{"id": "id"}},
+			"non-empty",
+		},
+		{
+			"empty notIn list",
+			map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "status", "notIn": []any{}}}, "message": map[string]any{"id": "id"}},
+			"non-empty",
+		},
+		{
+			"boolean on gt",
+			map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "amount", "gt": true}}, "message": map[string]any{"id": "id"}},
+			"compares with a number or string",
+		},
+		{
+			"multiple predicates in one condition",
+			map[string]any{"on": []any{"insert"}, "when": []any{map[string]any{"field": "amount", "gt": 1.0, "lt": 5.0}}, "message": map[string]any{"id": "id"}},
+			"a condition sets one",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := &ir.TypeDef{Name: "Order"}
+			err := spec.Apply(Node{Type: bad}, []any{ClassRef{Class: "OrderChanged"}, tc.opts}, Site{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

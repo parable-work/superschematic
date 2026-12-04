@@ -451,6 +451,7 @@ class Server {
       throw rpcError(INVALID_PARAMS, 'Invalid params for tools/call: arguments must be an object');
     }
     let callArgs: Readonly<Record<string, unknown>> = isObject(args) ? args : {};
+    let confirmedToken: unknown;
     let outcome: McpCallOutcome;
     try {
       const asks = await this.tools.confirms?.(name);
@@ -458,8 +459,19 @@ class Server {
         const gate = await this.confirm(asks, callArgs, message, modern);
         if ('result' in gate) return gate.result;
         callArgs = gate.args;
+        confirmedToken = gate.confirmedToken;
       }
       outcome = await this.tools.call(name, callArgs);
+      // A confirmation survives a clean refusal (e.g. 429 rate limit, 4xx, or
+      // 503 unavailable) by releasing the single-use claim (#675). Ambiguous
+      // 5xx errors stay claimed so side-effecting calls cannot double-execute.
+      if (confirmedToken !== undefined && 'problem' in outcome && isReleasableRefusal(outcome.problem.status)) {
+        try {
+          await this.options.confirmations?.release(confirmedToken);
+        } catch {
+          // Best-effort undo: keep the route's original refusal problem.
+        }
+      }
     } catch (error) {
       if (error instanceof McpUnknownToolError) throw rpcError(INVALID_PARAMS, error.message);
       throw failure(error);
@@ -477,7 +489,7 @@ class Server {
     args: Readonly<Record<string, unknown>>,
     params: Record<string, unknown>,
     modern: boolean
-  ): Promise<{ readonly args: Readonly<Record<string, unknown>> } | { readonly result: Record<string, unknown> }> {
+  ): Promise<{ readonly args: Readonly<Record<string, unknown>>; readonly confirmedToken?: unknown } | { readonly result: Record<string, unknown> }> {
     const { [MCP_CONFIRMATION_ARGUMENT]: token, ...rest } = args;
     // A call that would not reach the implementation (or already has a cached
     // idempotent replay) is answered before anyone is asked, and mints and
@@ -497,13 +509,13 @@ class Server {
     let refused: McpConfirmationRefusal | undefined;
     if (token !== undefined) {
       refused = await confirmations.redeem(token, 'token', binding);
-      if (!refused) return { args: rest };
+      if (!refused) return { args: rest, confirmedToken: token };
     } else if (elicits && params.requestState !== undefined) {
       const answer = isObject(params.inputResponses) ? params.inputResponses[MCP_CONFIRMATION_INPUT] : undefined;
       const action = isObject(answer) ? answer.action : undefined;
       if (action === 'accept' || action === 'decline' || action === 'cancel') {
         refused = await confirmations.redeem(params.requestState, 'elicit', binding);
-        if (!refused && action === 'accept') return { args: rest };
+        if (!refused && action === 'accept') return { args: rest, confirmedToken: params.requestState };
         if (!refused) {
           const what = action === 'decline' ? 'declined' : 'dismissed the confirmation of';
           const problem = new HttpProblem(403, `The person ${what} ${tool.name}, which did not run`, {
@@ -557,6 +569,11 @@ const REFUSALS: Readonly<Record<McpConfirmationRefusal, string>> = {
 
 function isCallOutcome(value: McpCallOutcome | ProblemBody): value is McpCallOutcome {
   return 'problem' in value || 'content' in value || 'result' in value;
+}
+
+/** Whether a tool call refusal status guarantees no mutation occurred and may undo the confirmation claim (#675). */
+function isReleasableRefusal(status: number): boolean {
+  return status >= 400 && (status < 500 || status === 503);
 }
 
 function outcomeResult(outcome: McpCallOutcome): Record<string, unknown> {

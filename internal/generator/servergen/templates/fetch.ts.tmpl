@@ -432,6 +432,10 @@ function identityConfig(field: string, values: StackEnv): IdentityConfig | undef
 
 {{ template "ts-d1-database" . }}
 {{- end }}
+{{- if .MemoryStores }}
+
+{{ template "ts-open-workers-memory-store" . }}
+{{- end }}
 {{- if or .BindsServices .Buckets }}
 
 /**

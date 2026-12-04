@@ -40,7 +40,7 @@
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { createLogger, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
-import { stackEnvOf, stackEnvWithSecrets } from '@superschematic/http-runtime/workers';
+import { binding, openDurableObjectMemoryStore, stackEnvOf, stackEnvWithSecrets } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import * as tsReportsApi from '@schemas/ts-reports-api';
 import * as tsReportsImpl from '@schemas/ts-reports-implementation';
@@ -78,9 +78,9 @@ async function build() {
   const values = await stackEnvWithSecrets(env, ['REPORT_TOKEN']);
   const tsReportsConfig = configure('ts-reports', () => tsReportsApi.loadEnvConfig(values));
 
-  // One memory store per store, disabled: a Worker reaches no memory store,
-  // so every call takes its fallback path (D75).
-  const tsCacheStore = disabledMemoryStore('ts-cache');
+  // One memory store per store, shared by every API that lists it (D75, #652):
+  // on Cloudflare Durable Objects, or disabled when its field is unset.
+  const tsCacheStore = openWorkersMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsReportsConfig.TS_CACHE_MEMORY_STORE);
 
   // ts-reports: its jobs, built from its Deps.
   const tsReportsDeps: tsReportsApi.Deps = {
@@ -205,5 +205,28 @@ async function construct<T>(api: string, what: string, build: () => T | Promise<
     return await build();
   } catch (error) {
     throw new Error(`${what} of ${api}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
+/**
+ * Opens the memory store service from the memory store field named field,
+ * connection (D75, #652): on Cloudflare Workers, through the Durable Object
+ * namespace binding its connection names, or disabled when its field is unset
+ * (`enabled: false`) or does not name a Durable Object binding.
+ */
+function openWorkersMemoryStore(service: string, field: string, connection: MemoryStoreConnection | null): MemoryStore {
+  if (connection === null) {
+    logger.info('memory store disabled: its field is unset', { memoryStore: service, field });
+    return disabledMemoryStore(service);
+  }
+  if (!('durableObject' in connection)) {
+    logger.error('memory store refused on Workers: expected a Durable Object binding; running without it', { memoryStore: service, field });
+    return disabledMemoryStore(service);
+  }
+  try {
+    return openDurableObjectMemoryStore(binding(env, connection.durableObject.binding, 'durableObject'), connection, { logger });
+  } catch (error) {
+    logger.error('memory store refused; running without it', { memoryStore: service, field, error });
+    return disabledMemoryStore(service);
   }
 }

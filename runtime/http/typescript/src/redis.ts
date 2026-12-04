@@ -58,7 +58,7 @@ import {
   type MemoryStoreOutcome,
   type MeterProvider,
 } from './memorystore-metrics.js';
-import type { MemoryStoreConnection } from './stackconfig.js';
+import type { MemoryStoreConnection, RedisMemoryStoreConnection } from './stackconfig.js';
 
 /** The durations that bound the store's calls. Tests shorten them. */
 export interface RedisMemoryStoreTimings {
@@ -200,6 +200,9 @@ function discard(client: Client): void {
  * that is unavailable and reconnects in the background.
  */
 export async function openRedisMemoryStore(connection: MemoryStoreConnection, options: RedisMemoryStoreOptions = {}): Promise<MemoryStore> {
+  if ('durableObject' in connection) {
+    throw new MemoryStoreConfigError('memory store connection: a Durable Object binding runs only on Cloudflare Workers');
+  }
   const store = new RedisMemoryStore(connection, options);
   await store.start();
   return store;
@@ -230,7 +233,7 @@ class RedisMemoryStore implements MemoryStore {
   private readonly listener = (message: Buffer, channel: Buffer): void => this.dispatch(channel.toString(), message);
 
   constructor(
-    private readonly connection: MemoryStoreConnection,
+    private readonly connection: RedisMemoryStoreConnection,
     options: RedisMemoryStoreOptions
   ) {
     try {

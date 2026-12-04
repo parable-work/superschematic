@@ -74,6 +74,7 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 	e.comment("", set.Comment)
 	e.emitMiddlewareDecorators("", set.Middleware)
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitOperationSetMCPDecorator(set.MCP)
 	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 
 	heritage := ""
@@ -678,6 +679,23 @@ func (e *emitter) emitServiceCallersDecorator(indent string, clause *ir.ServiceC
 		e.importSymbol(naming.Active().NpmServicePackage(name), handles[i])
 	}
 	fmt.Fprintf(&e.body, "%s@%s({ from: [%s] })\n", indent, decorator, strings.Join(handles, ", "))
+}
+
+// emitOperationSetMCPDecorator renders a class-level @mcp({ ... }) policy
+// declaration on an operation set of @tableOperation methods (D111, #683).
+func (e *emitter) emitOperationSetMCPDecorator(mcp *ir.OperationSetMCP) {
+	if mcp == nil {
+		return
+	}
+	vals := mcp.Values()
+	if len(vals) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(vals))
+	for _, kv := range vals {
+		parts = append(parts, kv[0]+": "+quote(kv[1]))
+	}
+	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("mcp"), objectLiteral(parts))
 }
 
 // checkOperationField rejects FieldDef metadata that has no authoring form

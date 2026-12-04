@@ -377,3 +377,74 @@ func TestOperationIconDecorator(t *testing.T) {
 		}
 	}
 }
+
+func applyOperationSet(t *testing.T, name string, set *ir.OperationSet, args ...any) error {
+	t.Helper()
+	spec, ok := New(naming.Naming{}).Decorator(name, TargetOperationSet)
+	if !ok {
+		t.Fatalf("no operation-set decorator @%s", name)
+	}
+	if !spec.DeclaredIn(pkgAPI) {
+		t.Fatalf("@%s on an operation set is not declared in %s", name, pkgAPI)
+	}
+	return spec.Apply(Node{OperationSet: set}, args, Site{})
+}
+
+func TestOperationSetMCPDecorator(t *testing.T) {
+	set := &ir.OperationSet{Name: "TaskOps"}
+	if err := applyOperationSet(t, "mcp", set, map[string]any{
+		"reads":  "auto",
+		"writes": "ask",
+		"create": "auto",
+		"delete": "ask",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := &ir.OperationSetMCP{
+		Key:    "invocationPolicy",
+		Reads:  "auto",
+		Writes: "ask",
+		Create: "auto",
+		Delete: "ask",
+	}
+	if !reflect.DeepEqual(set.MCP, want) {
+		t.Fatalf("set.MCP = %+v, want %+v", set.MCP, want)
+	}
+	if err := applyOperationSet(t, "mcp", set, map[string]any{"default": "ask"}); err == nil || !strings.Contains(err.Error(), "more than one @mcp decorator") {
+		t.Fatalf("second @mcp = %v", err)
+	}
+
+	// invocationPolicy works as an alias for default.
+	alias := &ir.OperationSet{Name: "AliasOps"}
+	if err := applyOperationSet(t, "mcp", alias, map[string]any{"invocationPolicy": "ask"}); err != nil {
+		t.Fatal(err)
+	}
+	if alias.MCP == nil || alias.MCP.Default != "ask" {
+		t.Fatalf("alias.MCP = %+v", alias.MCP)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []any
+		want string
+	}{
+		{"no arg", nil, "@mcp on an operation set takes exactly one config object"},
+		{"not object", []any{"ask"}, "@mcp config must be an object literal"},
+		{"empty object", []any{map[string]any{}}, "set @mcp must declare at least one invocation policy"},
+		{"unknown key", []any{map[string]any{"upsert": "ask"}}, `unknown key "upsert"`},
+		{"non-string value", []any{map[string]any{"writes": true}}, "@mcp writes must be a string literal"},
+		{"invalid policy value", []any{map[string]any{"delete": "never"}}, `is not one of "auto", "ask"`},
+		{"both default and invocationPolicy", []any{map[string]any{"default": "auto", "invocationPolicy": "ask"}}, `sets both "default" and "invocationPolicy"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &ir.OperationSet{Name: "BadOps"}
+			err := applyOperationSet(t, "mcp", s, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if s.MCP != nil {
+				t.Fatalf("rejected @mcp wrote %+v", s.MCP)
+			}
+		})
+	}
+}

@@ -56,6 +56,18 @@ export {
 export { MemoryRateLimitStore, clientIpKey, clientIpOf, remoteAddressKey } from './ratelimit.js';
 export type { PrincipalRateLimitStore, RateLimitDecision, RateLimitOptions, RateLimitStore } from './ratelimit.js';
 export {
+  isDurableObjectNamespace,
+  MemoryStoreObject,
+  openDurableObjectMemoryStore,
+  type DurableObjectMemoryStoreOptions,
+  type DurableObjectNamespaceBinding,
+  type DurableObjectSqlStorage,
+  type DurableObjectState,
+  type DurableObjectStorage,
+  type DurableObjectStub,
+  type MemoryStoreObjectOptions,
+} from './cloudflare-memorystore.js';
+export {
   Channel,
   InProcessMemoryStore,
   Key,
@@ -202,7 +214,18 @@ export type {
 } from './credentials.js';
 export { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, principalCaller } from './behavior-routes.js';
 export type { BehaviorCaller, BehaviorCallerOptions } from './behavior-routes.js';
-export { tableCreate, tableDelete, tableFilter, tableList, tableMerge, tableRead, tableUpdate } from './table-routes.js';
+export {
+  tableCreate,
+  tableDelete,
+  tableDeleteCheck,
+  tableFilter,
+  tableList,
+  tableMerge,
+  tableMergeCheck,
+  tableRead,
+  tableUpdate,
+  tableUpdateCheck,
+} from './table-routes.js';
 export type { TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
 export {
   GRAPH_PRIMARY_NAME,
@@ -337,8 +360,11 @@ export {
 export type { CorsApi, CorsDecision, CorsOperation, CorsPolicy } from './cors.js';
 export type {
   BucketConnection,
+  DurableObjectMemoryStore,
+  DurableObjectMemoryStoreConnection,
   MemoryStoreAuth,
   MemoryStoreConnection,
+  RedisMemoryStoreConnection,
   CloudSqlConnection,
   D1Connection,
   Database,

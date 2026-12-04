@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
-import { mountOperation, type RouterRuntimeOptions } from './hono';
+import { mountManualOperation, mountOperation, type RouterRuntimeOptions } from './hono';
 import {
   HttpProblem,
   InProcessMemoryStore,
@@ -706,5 +706,192 @@ describe('the transport', () => {
     const body = JSON.parse((await response.text()).slice('event: message\ndata: '.length));
     expect(body.error).toEqual({ code: -32603, message: 'Internal error' });
     expect(runs).toEqual([]);
+  });
+
+  test('confirmation claim survives clean refusals (429, 409, 503) and stays spent on 500 (#675)', async () => {
+    for (const [label, makeStore] of [
+      ['memory', () => new MemoryMcpConfirmationStore()],
+      ['memorystore', () => memoryStoreConfirmationStore(new InProcessMemoryStore('shop-cache'), 'items-api')],
+    ] as const) {
+      let nextStatus: number | undefined;
+      let ran = 0;
+      const app = new Hono();
+      const runtime: RouterRuntimeOptions = { authenticate };
+      mountOperation(
+        app,
+        specs.renameItem,
+        async (_ctx, request) => {
+          if (nextStatus !== undefined) {
+            throw new HttpProblem(nextStatus, `refused ${nextStatus}`);
+          }
+          ran++;
+          return { id: request.path.id, name: request.body.new_name };
+        },
+        runtime
+      );
+      mountMcp(
+        app,
+        specs,
+        [renameTool],
+        runtime,
+        { api: 'items-api', version: '1.0.0', requiresAuth: true },
+        { confirmationKey: KEY, confirmationStore: makeStore() }
+      );
+
+      // Token mode: 429, 409, and 503 release the claim so the same token succeeds on retry.
+      const asked = await call(app, rename({ id: 'i1', newName: 'Desk' }));
+      const token = asked.structuredContent.details[MCP_CONFIRMATION_ARGUMENT];
+      for (const status of [429, 409, 503]) {
+        nextStatus = status;
+        const refused = await call(app, rename({ id: 'i1', newName: 'Desk', [MCP_CONFIRMATION_ARGUMENT]: token }));
+        expect(refused.isError, `${label} ${status}`).toBe(true);
+        expect(refused.structuredContent.status).toBe(status);
+      }
+      nextStatus = undefined;
+      const retried = await call(app, rename({ id: 'i1', newName: 'Desk', [MCP_CONFIRMATION_ARGUMENT]: token }));
+      expect(retried.isError).toBeUndefined();
+      expect(retried.structuredContent).toEqual({ id: 'i1', name: 'Desk' });
+      expect(ran).toBe(1);
+
+      // Elicit mode: 429 releases the claim so retrying the accepted requestState succeeds.
+      const elicited = await call(app, rename({ id: 'i2', newName: 'Chair' }), ELICITS);
+      nextStatus = 429;
+      const elicit429 = await call(
+        app,
+        { ...rename({ id: 'i2', newName: 'Chair' }), requestState: elicited.requestState, inputResponses: { confirm: { action: 'accept' } } },
+        ELICITS
+      );
+      expect(elicit429.isError).toBe(true);
+      expect(elicit429.structuredContent.status).toBe(429);
+      nextStatus = undefined;
+      const elicitRetry = await call(
+        app,
+        { ...rename({ id: 'i2', newName: 'Chair' }), requestState: elicited.requestState, inputResponses: { confirm: { action: 'accept' } } },
+        ELICITS
+      );
+      expect(elicitRetry.isError).toBeUndefined();
+      expect(elicitRetry.structuredContent).toEqual({ id: 'i2', name: 'Chair' });
+      expect(ran).toBe(2);
+
+      // 500 internal error is ambiguous: the confirmation stays spent.
+      const asked500 = await call(app, rename({ id: 'i3', newName: 'Lamp' }));
+      const token500 = asked500.structuredContent.details[MCP_CONFIRMATION_ARGUMENT];
+      nextStatus = 500;
+      const failed500 = await call(app, rename({ id: 'i3', newName: 'Lamp', [MCP_CONFIRMATION_ARGUMENT]: token500 }));
+      expect(failed500.isError).toBe(true);
+      expect(failed500.structuredContent.status).toBe(500);
+      nextStatus = undefined;
+      const replayed = await call(app, rename({ id: 'i3', newName: 'Lamp', [MCP_CONFIRMATION_ARGUMENT]: token500 }));
+      expect(replayed.structuredContent).toMatchObject({ code: 'confirmation_required', details: { refused: 'used' } });
+      expect(ran).toBe(2);
+    }
+  });
+
+  test('operationChecks and manualCheck dry-run pre-checks refuse before prompting for confirmation (#675)', async () => {
+    const manualSpec = {
+      name: 'archiveItem',
+      namespace: 'items',
+      method: 'POST',
+      path: '/api/items/{id}/archive',
+      pathParams: [{ name: 'id', kind: 'string', required: true }],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: [] },
+      manual: true,
+    } as const satisfies OperationSpec;
+    const archiveTool: McpRouteTool = {
+      name: 'archive_item',
+      title: 'Archive an item',
+      inputSchema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' } }, required: ['id'] },
+      _meta: { invocationPolicy: 'ask' },
+      operation: 'archiveItem',
+      arguments: [{ key: 'id', in: 'path', name: 'id' }],
+      confirm: true,
+    };
+
+    const existing = new Set(['i1']);
+    const archived = new Set<string>();
+    let renameRuns = 0;
+    let archiveRuns = 0;
+    const app = new Hono();
+    const runtime: RouterRuntimeOptions = {
+      authenticate,
+      operationChecks: {
+        renameItem: async (_ctx, request) => {
+          if (!existing.has(String(request.path.id))) {
+            throw new HttpProblem(404, `Item ${request.path.id} not found`);
+          }
+        },
+      },
+    };
+    mountOperation(
+      app,
+      specs.renameItem,
+      async (_ctx, request) => {
+        renameRuns++;
+        return { id: request.path.id, name: request.body.new_name };
+      },
+      runtime
+    );
+    mountManualOperation(
+      app,
+      manualSpec,
+      async c => {
+        archiveRuns++;
+        const id = c.req.param('id') ?? '';
+        archived.add(id);
+        return c.json({ id, archived: true });
+      },
+      runtime,
+      {
+        manualCheck: async c => {
+          const id = c.req.param('id') ?? '';
+          if (!existing.has(id)) {
+            throw new HttpProblem(404, `Item ${id} not found`);
+          }
+          if (archived.has(id)) {
+            throw new HttpProblem(409, `Item ${id} already archived`);
+          }
+        },
+      }
+    );
+    mountMcp(
+      app,
+      { renameItem: specs.renameItem, archiveItem: manualSpec },
+      [renameTool, archiveTool],
+      runtime,
+      { api: 'items-api', version: '1.0.0', requiresAuth: true },
+      { confirmationKey: KEY }
+    );
+
+    // Missing item fails 404 BEFORE confirmation is requested, with zero handler runs.
+    const missingRename = await call(app, rename({ id: 'missing', newName: 'Desk' }));
+    expect(missingRename.isError).toBe(true);
+    expect(missingRename.structuredContent).toMatchObject({ status: 404, detail: 'Item missing not found' });
+    expect(renameRuns).toBe(0);
+
+    // Existing item passes pre-check and prompts for confirmation.
+    const validRename = await call(app, rename({ id: 'i1', newName: 'Desk' }));
+    expect(validRename.structuredContent).toMatchObject({ status: 428, code: 'confirmation_required' });
+    expect(renameRuns).toBe(0);
+
+    // Manual route pre-check refuses missing item BEFORE confirmation.
+    const missingArchive = await call(app, { name: 'archive_item', arguments: { id: 'missing' } });
+    expect(missingArchive.isError).toBe(true);
+    expect(missingArchive.structuredContent).toMatchObject({ status: 404, detail: 'Item missing not found' });
+    expect(archiveRuns).toBe(0);
+
+    // Manual route passes pre-check for existing item, prompts, runs on confirm, then refuses 409 on repeat BEFORE confirmation.
+    const askedArchive = await call(app, { name: 'archive_item', arguments: { id: 'i1' } });
+    expect(askedArchive.structuredContent).toMatchObject({ status: 428, code: 'confirmation_required' });
+    const archiveToken = askedArchive.structuredContent.details[MCP_CONFIRMATION_ARGUMENT];
+    const doneArchive = await call(app, { name: 'archive_item', arguments: { id: 'i1', [MCP_CONFIRMATION_ARGUMENT]: archiveToken } });
+    expect(doneArchive.structuredContent).toEqual({ id: 'i1', archived: true });
+    expect(archiveRuns).toBe(1);
+
+    const repeatArchive = await call(app, { name: 'archive_item', arguments: { id: 'i1' } });
+    expect(repeatArchive.isError).toBe(true);
+    expect(repeatArchive.structuredContent).toMatchObject({ status: 409, detail: 'Item i1 already archived' });
+    expect(archiveRuns).toBe(1);
   });
 });

@@ -70,15 +70,25 @@ func TestTypeScriptMemoryStoreWiring(t *testing.T) {
 
 	workers := servergen.ServerDir(out, tsWorkersStack, "ts-pricing")
 	fetch := read(workers, servergen.TypeScriptFetchFile)
-	if !strings.Contains(fetch, "const tsCacheStore = disabledMemoryStore('ts-cache');") || strings.Contains(fetch, "/redis") {
-		t.Errorf("fetch.ts does not hold ts-cache disabled, or imports the Redis entry:\n%s", fetch)
+	for _, want := range []string{
+		"const tsCacheStore = openWorkersMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsPricingConfig.TS_CACHE_MEMORY_STORE);",
+		"openDurableObjectMemoryStore(binding(env, connection.durableObject.binding, 'durableObject'), connection, { logger })",
+		"return disabledMemoryStore(service);",
+	} {
+		if !strings.Contains(fetch, want) {
+			t.Errorf("fetch.ts missing %q:\n%s", want, fetch)
+		}
+	}
+	if strings.Contains(fetch, "/redis") || strings.Contains(fetch, "openRedisMemoryStore") {
+		t.Errorf("fetch.ts imports the Redis entry:\n%s", fetch)
 	}
 }
 
 // TestTypeScriptWiresSharedMCPConfirmationStore verifies that a TypeScript
 // server wires memoryStoreConfirmationStore into RouterOptions.mcp in main.ts
-// when the API has confirming MCP tools and a memory store (#668), while
-// omitting it in Workers fetch.ts (where memory stores are disabled).
+// when the API has confirming MCP tools and a memory store (#668), and
+// conditionally wires it in Workers fetch.ts only when the Durable Object
+// memory store is available (falling back to in-process when disabled, #652).
 func TestTypeScriptWiresSharedMCPConfirmationStore(t *testing.T) {
 	in := servergen.TypeScriptInput{
 		Stack:   "shop-stack",
@@ -135,10 +145,13 @@ func TestTypeScriptWiresSharedMCPConfirmationStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetch := string(fetchBytes)
-	if strings.Contains(fetch, "memoryStoreConfirmationStore") || strings.Contains(fetch, "confirmationStore:") {
-		t.Errorf("fetch.ts should not wire disabledMemoryStore into fail-closed confirmationStore:\n%s", fetch)
-	}
-	if !strings.Contains(fetch, "mcp: { confirmationKey: shopApiConfig.MCP_CONFIRMATION_KEY }") {
-		t.Errorf("fetch.ts missing confirmationKey:\n%s", fetch)
+	for _, want := range []string{
+		"memoryStoreConfirmationStore",
+		"openDurableObjectMemoryStore",
+		"mcp: { confirmationKey: shopApiConfig.MCP_CONFIRMATION_KEY, ...(shopCacheStore.available() ? { confirmationStore: memoryStoreConfirmationStore(shopCacheStore, 'shop-api') } : {}) }",
+	} {
+		if !strings.Contains(fetch, want) {
+			t.Errorf("fetch.ts missing %q:\n%s", want, fetch)
+		}
 	}
 }

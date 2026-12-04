@@ -216,6 +216,9 @@ func LoadMemoryStore(field string) (MemoryStore, error) {
 var memoryStoreURLPattern = regexp.MustCompile(`^rediss?://[^/?#@\t\n\f\r ]+(/[0-9]*)?$`)
 
 func loadMemoryStore(field string, getenv func(string) string) (MemoryStore, error) {
+	if err := workerOnly(getenv, "a Durable Object binding", field+"_DURABLE_OBJECT_BINDING", field+"_DURABLE_OBJECT_CLASS_NAME", field+"_DURABLE_OBJECT_SCRIPT_NAME"); err != nil {
+		return MemoryStore{}, err
+	}
 	m := MemoryStore{
 		Store:  getenv(field + "_STORE"),
 		URL:    getenv(field + "_URL"),

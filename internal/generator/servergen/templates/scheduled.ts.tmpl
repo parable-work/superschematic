@@ -309,6 +309,10 @@ function d1Database(field: string, db: DatabaseConnection): SqlDatabase {
   return binding(env, db.d1.binding, 'd1');
 }
 {{- end }}
+{{- if .MemoryStores }}
+
+{{ template "ts-open-workers-memory-store" . }}
+{{- end }}
 {{- if or .Clients .Buckets }}
 
 /**

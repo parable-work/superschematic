@@ -171,6 +171,14 @@ export interface RouterRuntimeOptions {
    * Absent uses an in-process hub shared across routes mounted with these options.
    */
   subscriptions?: SubscriptionHub;
+  /**
+   * Optional dry-run pre-checks keyed by operation name (D98, #675): run
+   * during checkRoute (before MCP asks the person for confirmation) after
+   * request decoding, inside withCaller(ctx.principal, ...), so
+   * implementation-only refusals (e.g. row owner or revision mismatch) are
+   * returned immediately without prompting or mutating.
+   */
+  operationChecks?: Readonly<Record<string, OperationPrecheck>>;
 }
 
 export interface MountOptions {
@@ -184,6 +192,17 @@ export interface MountOptions {
   timeoutSeconds?: number;
   /** Checks the request before every other step. Required when the spec names a webhookProvider. */
   webhookVerifier?: WebhookVerifier;
+  /**
+   * Optional dry-run pre-check for mountOperation (D98, #675): runs during
+   * checkRoute after decoding, inside withCaller(ctx.principal, ...), to catch
+   * implementation-only refusals before confirmation.
+   */
+  check?: OperationPrecheck;
+  /**
+   * Optional pre-check for mountManualOperation (D98, #675): validates a
+   * manual route's own request reading during checkRoute without side effects.
+   */
+  manualCheck?: ManualRouteCheck<any>;
 }
 
 /**
@@ -207,9 +226,34 @@ export interface DecodedRequest {
   readonly files?: UploadedFiles;
 }
 
-export type OperationHandler = (ctx: RequestContext, request: DecodedRequest) => Promise<unknown>;
+/**
+ * Dry-run pre-check for a mounted operation (D98, #675): return a Response or
+ * HttpProblem (or throw an HttpProblem) to refuse the request before MCP
+ * prompts for confirmation; return void/undefined when the call would proceed.
+ */
+export type OperationPrecheck = (
+  ctx: RequestContext,
+  request: DecodedRequest
+) => void | Response | HttpProblem | Promise<void | Response | HttpProblem>;
 
-export type ManualRouteHandler<E extends Env = Env> = (c: Context<E>, ctx: RequestContext) => Response | Promise<Response>;
+/**
+ * Dry-run pre-check for a manual route (D98, #675): validates the route's own
+ * request reading (body/query/params) without side effects during checkRoute.
+ */
+export type ManualRouteCheck<E extends Env = Env> = (
+  c: Context<E>,
+  ctx: RequestContext
+) => void | Response | HttpProblem | Promise<void | Response | HttpProblem>;
+
+export type OperationHandler = ((ctx: RequestContext, request: DecodedRequest) => Promise<unknown>) & {
+  /** Optional dry-run pre-check invoked by checkRoute (D98, #675). */
+  readonly check?: OperationPrecheck;
+};
+
+export type ManualRouteHandler<E extends Env = Env> = ((c: Context<E>, ctx: RequestContext) => Response | Promise<Response>) & {
+  /** Optional dry-run pre-check invoked by checkRoute (D98, #675). */
+  readonly check?: ManualRouteCheck<E>;
+};
 
 /** `/api/orders/{id}` -> `/api/orders/:id`. */
 export function honoPath(path: string): string {
@@ -817,12 +861,14 @@ function addRouteCheck<E extends Env>(
   spec: OperationSpec,
   options: RouterRuntimeOptions,
   steps: RouteSteps,
-  work: (ctx: RequestContext) => void | Promise<void>
+  work: (ctx: RequestContext, c: Context<E>) => void | Response | HttpProblem | Promise<void | Response | HttpProblem>
 ): void {
   const checkSteps: RouteSteps = { ...steps, rateLimitPerMinute: undefined, check: true };
   const run = (c: Context<E>) =>
     runRoute(c, spec, options, checkSteps, async ctx => {
-      await work(ctx);
+      const outcome = await work(ctx, c);
+      if (outcome instanceof Response) return outcome;
+      if (outcome instanceof HttpProblem) return problemResponse(outcome, ctx.requestId);
       return reached();
     });
   const check: RouteCheck = { method, path, run: run as unknown as RouteCheck['run'] };
@@ -930,8 +976,10 @@ export function mountOperation<E extends Env>(
       return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw);
     })
   );
+  const precheck = mount.check ?? options.operationChecks?.[spec.name] ?? handler.check;
   addRouteCheck(app, spec.method, path, spec, options, steps, async ctx => {
-    await decode(ctx, spec);
+    const request = await decode(ctx, spec);
+    if (precheck) return withCaller(ctx.principal, () => precheck(ctx, request));
   });
 }
 
@@ -973,8 +1021,10 @@ export function mountManualOperation<E extends Env>(
   };
   const path = honoPath(mount.path ?? spec.path);
   app.on(spec.method, path, c => runRoute(c, spec, options, steps, async ctx => withCaller(ctx.principal, () => prepare(ctx)(c, ctx))));
-  addRouteCheck(app, spec.method, path, spec, options, steps, ctx => {
+  const precheck: ManualRouteCheck<E> | undefined = (mount.manualCheck as ManualRouteCheck<E> | undefined) ?? handler?.check;
+  addRouteCheck(app, spec.method, path, spec, options, steps, async (ctx, c) => {
     prepare(ctx);
+    if (precheck) return withCaller(ctx.principal, () => precheck(c, ctx));
   });
 }
 

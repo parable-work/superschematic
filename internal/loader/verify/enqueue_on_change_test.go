@@ -181,3 +181,87 @@ func TestEnqueueOnChangeLeavesADefaultedFieldToItsColumn(t *testing.T) {
 		t.Errorf("a field with no default: errors = %q, want %q", got, want)
 	}
 }
+
+func TestEnqueueOnChangeExtendedWhenAndDelaySeconds(t *testing.T) {
+	str := ir.TypeRef{Name: "string"}
+	num := ir.TypeRef{Name: "number"}
+	boolRef := ir.TypeRef{Name: "boolean"}
+	schema := ir.NewSchema("orders-db", ir.SchemaKindDB)
+	schema.Enums["Status"] = &ir.EnumDef{
+		Name:   "Status",
+		Values: []ir.EnumValueDef{{Name: "Open", SerializedAs: "open"}, {Name: "Shut", SerializedAs: "shut"}},
+	}
+	schema.Types["Changed"] = &ir.TypeDef{
+		Name: "Changed", Role: ir.RoleEmbeddedStruct,
+		Queue:  &ir.QueueDef{Key: "orderId", OnDuplicate: "replace"},
+		Fields: []*ir.FieldDef{{Name: "orderId", TypeRef: str, Required: true}},
+	}
+	schema.Types["Order"] = &ir.TypeDef{
+		Name: "Order", Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: str, Required: true, Key: true},
+			{Name: "status", TypeRef: ir.TypeRef{Name: "Status"}, Required: true},
+			{Name: "amount", TypeRef: num, Required: true},
+			{Name: "code", TypeRef: str},
+			{Name: "active", TypeRef: boolRef, Required: true},
+			{Name: "secret", TypeRef: str, EncryptedAtRest: true},
+		},
+		EnqueueOnChange: []*ir.EnqueueOnChange{
+			// Valid extended predicates + delaySeconds.
+			{
+				Queue:        "Changed",
+				On:           []string{"insert", "update"},
+				DelaySeconds: 60,
+				When: []*ir.EnqueueCondition{
+					{Field: "status", NotEquals: "shut"},
+					{Field: "status", In: []any{"open", "shut"}},
+					{Field: "code", NotIn: []any{"ignore", "skip"}},
+					{Field: "amount", Gt: 10.0},
+					{Field: "amount", Lte: 1000.0},
+					{Field: "code", Gte: "A"},
+				},
+				Message: map[string]string{"orderId": "id"},
+			},
+			// Invalid delaySeconds.
+			{
+				Queue:        "Changed",
+				On:           []string{"insert"},
+				DelaySeconds: -1,
+				Message:      map[string]string{"orderId": "id"},
+			},
+			// Invalid predicates.
+			{
+				Queue: "Changed",
+				On:    []string{"insert"},
+				When: []*ir.EnqueueCondition{
+					{Field: "secret", NotEquals: "x"},
+					{Field: "active", Gt: 1.0},
+					{Field: "status", Gt: "open"},
+					{Field: "status", NotIn: []any{"unknown"}},
+					{Field: "amount", In: []any{"not-a-number"}},
+				},
+				Message: map[string]string{"orderId": "id"},
+			},
+		},
+	}
+
+	r := &Result{}
+	checkEnqueueOnChange(schema, Input{}, r)
+	var msgs []string
+	for _, d := range r.Errors {
+		msgs = append(msgs, d.Msg)
+	}
+	joined := strings.Join(msgs, "\n")
+	for _, want := range []string{
+		"delaySeconds",
+		"Encrypted<T>",
+		"active",
+		"status",
+		`"unknown" is no member of Status`,
+		"amount is a DOUBLE PRECISION column",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing expected error containing %q in:\n%s", want, joined)
+		}
+	}
+}

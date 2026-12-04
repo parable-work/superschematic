@@ -203,6 +203,9 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 
 func (s *Schema) validateOperationSet(cfg *validateConfig, set *OperationSet) []error {
 	var errs []error
+	if err := ValidateOperationSetMCP(set.MCP); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", set.Name, err))
+	}
 	for _, op := range set.Operations {
 		switch {
 		case op.FileDownload != nil:

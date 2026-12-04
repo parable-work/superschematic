@@ -74,6 +74,19 @@ func docsDecorators(invocation func() ToolInvocationPolicy) []DecoratorSpec {
 			return nil
 		},
 	}, {
+		Name: "mcp", Packages: []string{pkgAPI}, Target: TargetOperationSet,
+		Apply: func(n Node, args []any, _ Site) error {
+			if n.OperationSet.MCP != nil {
+				return fmt.Errorf("operation set %s has more than one @mcp decorator", n.OperationSet.Name)
+			}
+			mcp, err := operationSetMCP(args, invocation())
+			if err != nil {
+				return err
+			}
+			n.OperationSet.MCP = mcp
+			return nil
+		},
+	}, {
 		Name: "mcp", Packages: []string{pkgAPI}, Target: TargetOperation,
 		Apply: func(n Node, args []any, _ Site) error {
 			if n.Field.MCP != nil {
@@ -172,6 +185,103 @@ func operationMCP(args []any, invocation ToolInvocationPolicy) (*ir.OperationMCP
 		out.Invocation = ir.MCPInvocation{Key: invocation.Key, Value: invocation.Default}
 	}
 	if err := ir.ValidateOperationMCP(out); err != nil {
+		return nil, ArgErrorf(0, "invalid @mcp config: %s", err)
+	}
+	return out, nil
+}
+
+// operationSetMCP reads @mcp({ default?, <policy key>?, reads?, writes?,
+// list?, read?, create?, update?, delete?, merge? }) on an operation-set
+// class of @tableOperation methods (D111, #683).
+func operationSetMCP(args []any, invocation ToolInvocationPolicy) (*ir.OperationSetMCP, error) {
+	if len(args) != 1 {
+		return nil, fmt.Errorf("@mcp on an operation set takes exactly one config object")
+	}
+	cfg, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@mcp config must be an object literal")
+	}
+	out := &ir.OperationSetMCP{Key: invocation.Key}
+	setDefaultKey := ""
+	checkVal := func(field string, value any) (string, error) {
+		text, ok := value.(string)
+		if !ok {
+			return "", ArgErrorf(0, "@mcp %s must be a string literal", field)
+		}
+		if err := invocation.CheckValue(text); err != nil {
+			return "", ArgErrorf(0, "invalid @mcp %s: %s", field, err)
+		}
+		return text, nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		value := cfg[key]
+		switch key {
+		case "default", invocation.Key:
+			if setDefaultKey != "" {
+				return nil, ArgErrorf(0, "@mcp config sets both %q and %q; set one default policy", setDefaultKey, key)
+			}
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Default = text
+			setDefaultKey = key
+		case "reads":
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Reads = text
+		case "writes":
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Writes = text
+		case ir.TableOperationList:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.List = text
+		case ir.TableOperationRead:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Read = text
+		case ir.TableOperationCreate:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Create = text
+		case ir.TableOperationUpdate:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Update = text
+		case ir.TableOperationDelete:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Delete = text
+		case ir.TableOperationMerge:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Merge = text
+		default:
+			if key == apigen.DefaultToolInvocationKey {
+				return nil, ArgErrorf(0, "@mcp config has unknown key %q; this build's invocation policy key is %q", key, invocation.Key)
+			}
+			return nil, ArgErrorf(0, "@mcp config on an operation set has unknown key %q; it takes default, %s, reads, writes, list, read, create, update, delete and merge", key, invocation.Key)
+		}
+	}
+	if err := ir.ValidateOperationSetMCP(out); err != nil {
 		return nil, ArgErrorf(0, "invalid @mcp config: %s", err)
 	}
 	return out, nil

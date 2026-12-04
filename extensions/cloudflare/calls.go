@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"slices"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -86,9 +87,9 @@ func connectWorkers(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // bindingDependencies returns the worker nodes of the Workers a
-// deployable's service bindings name, sorted, which its own worker node
-// depends on: Cloudflare refuses to delete a Worker another Worker's
-// binding names, so a destroy must remove the caller first.
+// deployable's service or cross-script Durable Object bindings name, sorted,
+// which its own worker node depends on: Cloudflare refuses to delete a Worker
+// another Worker's binding names, so a destroy must remove the caller first.
 func bindingDependencies(d ir.ResolvedDeployable) []string {
 	var out []string
 	for _, b := range d.Bindings {
@@ -101,9 +102,16 @@ func bindingDependencies(d ir.ResolvedDeployable) []string {
 			if v.Binding != nil {
 				worker = v.Binding.Worker
 			}
+		case ir.MemoryStoreConnection:
+			if v.DurableObject != nil {
+				worker = v.DurableObject.ScriptName
+			}
 		case map[string]any:
 			if binding, ok := v["binding"].(map[string]any); ok {
 				worker = binding["worker"]
+			}
+			if do, ok := v["durableObject"].(map[string]any); ok {
+				worker = do["scriptName"]
 			}
 		}
 		outputs, _ := ir.ValueRefs(worker)
@@ -113,4 +121,49 @@ func bindingDependencies(d ir.ResolvedDeployable) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// memoryStoreDeploymentDependencies returns the deployment nodes of the
+// memory-store Workers a deployable's cross-script Durable Object bindings
+// reference, sorted.
+func memoryStoreDeploymentDependencies(d ir.ResolvedDeployable) []string {
+	var out []string
+	for _, b := range d.Bindings {
+		if b.Source != ir.BindingDerived {
+			continue
+		}
+		var script any
+		switch v := b.Value.(type) {
+		case ir.MemoryStoreConnection:
+			if v.DurableObject != nil {
+				script = v.DurableObject.ScriptName
+			}
+		case map[string]any:
+			if do, ok := v["durableObject"].(map[string]any); ok {
+				script = do["scriptName"]
+			}
+		}
+		outputs, _ := ir.ValueRefs(script)
+		for _, o := range outputs {
+			if store, ok := strings.CutSuffix(o.Resource, ".worker"); ok {
+				out = append(out, deploymentID(store))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// waitForMemoryStores adds each memory store's deployment node to the
+// deployable's WorkerVersion DependsOn so Cloudflare sees the exported
+// Durable Object class before uploading a cross-script binding.
+func waitForMemoryStores(resources []*ir.Resource, d ir.ResolvedDeployable) {
+	deps := memoryStoreDeploymentDependencies(d)
+	if len(deps) == 0 || len(resources) < 2 {
+		return
+	}
+	version := resources[1]
+	version.DependsOn = append(version.DependsOn, deps...)
+	slices.Sort(version.DependsOn)
+	version.DependsOn = slices.Compact(version.DependsOn)
 }

@@ -388,6 +388,36 @@ func parityCorpus(t *testing.T) parityFile {
 				"environment variable SHOP_CACHE_MEMORY_STORE_CA is set with a redis:// URL",
 				"environment variable SHOP_CACHE_MEMORY_STORE_AUTH is iam with a redis:// URL",
 			}},
+		{Name: "memoryStore: a Durable Object binding on Workers", Reader: readerMemoryStore, Field: "SHOP_CACHE_MEMORY_STORE",
+			Value: map[string]any{
+				"store": "shop-cache",
+				"durableObject": map[string]any{
+					"binding":    "SHOP_CACHE_MEMORY_STORE",
+					"className":  "MemoryStoreObject",
+					"scriptName": "acme-shop-staging-shop-cache",
+				},
+				"member": "pr-12",
+			},
+			Want: map[string]any{
+				"store": "shop-cache",
+				"durableObject": map[string]any{
+					"binding":    "SHOP_CACHE_MEMORY_STORE",
+					"className":  "MemoryStoreObject",
+					"scriptName": "acme-shop-staging-shop-cache",
+				},
+				"member": "pr-12",
+			},
+			WorkerOnly: []string{"environment variables SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING, SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_CLASS_NAME, SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_SCRIPT_NAME are set: only a Worker reads a Durable Object binding (D64)"}},
+		{Name: "memoryStore: a Durable Object binding missing className and scriptName", Reader: readerMemoryStore, Field: "SHOP_CACHE_MEMORY_STORE",
+			Value: map[string]any{
+				"store":         "shop-cache",
+				"durableObject": map[string]any{"binding": "SHOP_CACHE_MEMORY_STORE"},
+			},
+			Refusals: []string{
+				"required environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_CLASS_NAME is not set",
+				"required environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_SCRIPT_NAME is not set",
+			},
+			WorkerOnly: []string{"environment variable SHOP_CACHE_MEMORY_STORE_DURABLE_OBJECT_BINDING is set: only a Worker reads a Durable Object binding (D64)"}},
 
 		{Name: "callers: a local issuer with keys", Reader: readerCallers, Field: "SHOP_API_CALLERS",
 			Value: local, Edits: map[string]*string{"SHOP_API_SERVICE_URL": str("http://unrelated")},

@@ -966,7 +966,7 @@ var tsReserved = []string{
 	"d1Database", "SqlDatabase", "unavailable",
 	// fetch.ts's, the Workers entrypoint's (D64).
 	"env", "build", "perIsolate", "requestIP", "stackEnvOf", "stackEnvWithSecrets", "binding", "serviceFetch",
-	"openR2Bucket", "bindingName", "values", "bindings", "Handle",
+	"openR2Bucket", "openDurableObjectMemoryStore", "openWorkersMemoryStore", "bindingName", "values", "bindings", "Handle",
 	// scheduled.ts's, a job's on Cron Triggers (D64).
 	"ScheduledController", "TIMEOUT_MS", "TRIES", "tryOnce", "untilAborted", "controller", "attempt", "last",
 	"timer", "deadline", "failure",
@@ -1560,17 +1560,19 @@ func (s *TypeScriptServer) planLoopback(taken names) {
 // registered operations, which the router mounts behind their auth gates.
 // RouterOptions returns the router options object properties for main.ts.
 func (a *TypeScriptAPI) RouterOptions() []string {
-	return a.routerOptions(true)
-}
-
-// WorkersRouterOptions returns the router options object properties for
-// fetch.ts: Workers memory stores are disabled, so MCP confirmations keep
-// their in-process fallback instead of wiring a fail-closed disabled store.
-func (a *TypeScriptAPI) WorkersRouterOptions() []string {
 	return a.routerOptions(false)
 }
 
-func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
+// WorkersRouterOptions returns the router options object properties for
+// fetch.ts: when a Durable Object memory store is available, MCP confirmations
+// share single-use claims across isolates; when the store is disabled
+// (`enabled: false`), confirmations keep their in-process fallback instead of
+// wiring a fail-closed disabled store.
+func (a *TypeScriptAPI) WorkersRouterOptions() []string {
+	return a.routerOptions(true)
+}
+
+func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	var out []string
 	if a.Authenticate != "" {
 		out = append(out, "authenticate: "+a.Authenticate)
@@ -1599,9 +1601,13 @@ func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
 	if a.MCPConfirmationKey != "" {
 		// Its MCP endpoint signs confirmations with the secret (D93).
 		mcp = append(mcp, "confirmationKey: "+a.MCPConfirmationKey)
-		if includeConfirmationStore && a.MCPConfirmationStore != nil {
-			// Share single-use confirmation claims across replicas in the configured memory store (#668).
-			mcp = append(mcp, fmt.Sprintf("confirmationStore: memoryStoreConfirmationStore(%s, %s)", a.MCPConfirmationStore.Var, tsQuote(a.Service)))
+		if a.MCPConfirmationStore != nil {
+			// Share single-use confirmation claims across replicas/isolates in the configured memory store (#668, #652).
+			if workers {
+				mcp = append(mcp, fmt.Sprintf("...(%s.available() ? { confirmationStore: memoryStoreConfirmationStore(%s, %s) } : {})", a.MCPConfirmationStore.Var, a.MCPConfirmationStore.Var, tsQuote(a.Service)))
+			} else {
+				mcp = append(mcp, fmt.Sprintf("confirmationStore: memoryStoreConfirmationStore(%s, %s)", a.MCPConfirmationStore.Var, tsQuote(a.Service)))
+			}
 		}
 	}
 	if a.Agents && a.MCP {
@@ -1646,7 +1652,7 @@ func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
 		// Its triage operations run through the inbound path (#746).
 		out = append(out, "inbound: "+a.Deps+".inbound")
 	}
-	if includeConfirmationStore && a.Subscriptions != "" {
+	if !workers && a.Subscriptions != "" {
 		// Its @subscribable routes share the Postgres LISTEN hub (#696).
 		out = append(out, "subscriptions: "+a.Subscriptions)
 	}
@@ -1867,9 +1873,6 @@ func (s *TypeScriptServer) DrainSeconds() int { return ir.DefaultWorkerDrainSeco
 func (s *TypeScriptServer) WorkersRuntimeImports() []string {
 	var out []string
 	for _, name := range s.RuntimeImports() {
-		if name == "memoryStoreConfirmationStore" {
-			continue
-		}
 		if name == "type Database" {
 			name = "type DatabaseConnection"
 		}
@@ -1951,8 +1954,11 @@ func (s *TypeScriptServer) CallsInProcess() bool {
 // database.
 func (s *TypeScriptServer) WorkersImports() []string {
 	var out []string
-	if s.BindsServices() || len(s.Buckets) > 0 || len(s.Databases) > 0 {
+	if s.BindsServices() || len(s.Buckets) > 0 || len(s.Databases) > 0 || len(s.MemoryStores) > 0 {
 		out = append(out, "binding")
+	}
+	if len(s.MemoryStores) > 0 {
+		out = append(out, "openDurableObjectMemoryStore")
 	}
 	if s.Job == nil && s.Worker == nil {
 		// A job's scheduled.ts and a worker's drain.ts build per firing and

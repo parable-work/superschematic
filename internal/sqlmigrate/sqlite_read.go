@@ -966,7 +966,8 @@ func sqliteTriggerWhen(definition string) string {
 					break
 				}
 			}
-			if end > 0 && strings.Contains(clause[:end+1], " IS NOT ") {
+			if end > 0 && strings.Contains(clause[:end+1], " IS NOT ") &&
+				strings.Contains(clause[:end+1], "OLD.") && strings.Contains(clause[:end+1], "NEW.") {
 				rest := strings.TrimSpace(clause[end+1:])
 				if rest == "" {
 					return ""
@@ -987,6 +988,25 @@ func sqliteTriggerWhen(definition string) string {
 				b.WriteString(q(tokens[i+2].value))
 				i += 2
 				continue
+			}
+			// Normalize SQLite null-safe inequality `IS NOT <non-NULL>` -> `IS DISTINCT FROM`
+			// so live-read SQLite WHEN clauses match canonical EnqueueTrigger.WhenSQL (#659).
+			if tok.kind == tokIdent && strings.EqualFold(tok.text, "IS") {
+				j := i + 1
+				for j < len(tokens) && tokens[j].kind == tokSpace {
+					j++
+				}
+				if j < len(tokens) && tokens[j].kind == tokIdent && strings.EqualFold(tokens[j].text, "NOT") {
+					k := j + 1
+					for k < len(tokens) && tokens[k].kind == tokSpace {
+						k++
+					}
+					if k < len(tokens) && !(tokens[k].kind == tokIdent && strings.EqualFold(tokens[k].text, "NULL")) {
+						b.WriteString("IS DISTINCT FROM")
+						i = j
+						continue
+					}
+				}
 			}
 			b.WriteString(tok.text)
 		}

@@ -100,8 +100,42 @@ func documentTableOperations(schema *ir.Schema, policy registry.ToolInvocationPo
 		case mcpPayloadEncrypted(set, op):
 			op.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: "Its payload is encrypted, which only the SDK seals."}
 		default:
-			op.MCP = &ir.OperationMCP{Handle: handle, Invocation: ir.MCPInvocation{Key: policy.Key, Value: policy.Default}}
+			invocationValue := policy.Default
+			if set.MCP != nil {
+				if override := set.MCP.PolicyForKind(op.TableOperation.Kind); override != "" {
+					invocationValue = override
+				}
+			}
+			op.MCP = &ir.OperationMCP{Handle: handle, Invocation: ir.MCPInvocation{Key: policy.Key, Value: invocationValue}}
 			handles[handle] = true
+		}
+	}
+}
+
+// checkOperationSetMCP verifies a set-level @mcp declaration (#683): it
+// applies only to a hand-authored operation set containing at least one
+// @tableOperation, and its policy key and values must fit the registry's
+// ToolInvocationPolicy.
+func checkOperationSetMCP(set *ir.OperationSet, hasTableOp bool, policy registry.ToolInvocationPolicy, r *Result) {
+	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() {
+		r.errorf("", "%s: set-level @mcp applies only to an operation set of @tableOperation methods; generated operation sets configure MCP through their own decorator options", set.Name)
+		return
+	}
+	if !hasTableOp {
+		r.errorf("", "%s: set-level @mcp applies only to an operation set with @tableOperation methods, and %s declares none", set.Name, set.Name)
+		return
+	}
+	if err := ir.ValidateOperationSetMCP(set.MCP); err != nil {
+		r.errorf("", "%s: invalid set @mcp: %v", set.Name, err)
+		return
+	}
+	if set.MCP.Key != "" && set.MCP.Key != policy.Key {
+		r.errorf("", "%s: set @mcp uses invocation policy key %q, and this build's key is %q", set.Name, set.MCP.Key, policy.Key)
+		return
+	}
+	for _, kv := range set.MCP.Values() {
+		if err := policy.CheckValue(kv[1]); err != nil {
+			r.errorf("", "%s: invalid set @mcp %s: %v", set.Name, kv[0], err)
 		}
 	}
 }

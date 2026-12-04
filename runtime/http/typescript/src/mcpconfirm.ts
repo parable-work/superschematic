@@ -79,6 +79,12 @@ export interface McpConfirmationToken {
 export interface McpConfirmationStore {
   /** Takes id until now + ttlMs unless it is taken: true when this call took it. */
   claim(id: string, ttlMs: number, now: number): boolean | Promise<boolean>;
+  /**
+   * Releases a previously claimed nonce when the confirmed call was refused
+   * before completing (e.g. 429 rate limit or 4xx/503 refusal, #675). Optional
+   * for custom stores.
+   */
+  release?(id: string): void | Promise<void>;
 }
 
 /** The reserved declaration shared MCP confirmation claims use (#668). */
@@ -105,6 +111,10 @@ export class MemoryMcpConfirmationStore implements McpConfirmationStore {
     }
     this.claims.set(id, now + ttlMs);
     return true;
+  }
+
+  release(id: string): void {
+    this.claims.delete(id);
   }
 }
 
@@ -138,6 +148,17 @@ export class MemoryStoreMcpConfirmationStore implements McpConfirmationStore {
       name: memoryStoreName(MCP_CONFIRMATION_DECLARATION, this.service, id),
     };
     return this.store.claim(ref, clampedTtl);
+  }
+
+  async release(id: string): Promise<void> {
+    if (!this.store.available()) {
+      return;
+    }
+    const ref: Ref = {
+      declaration: MCP_CONFIRMATION_DECLARATION,
+      name: memoryStoreName(MCP_CONFIRMATION_DECLARATION, this.service, id),
+    };
+    await this.store.delete(ref);
   }
 }
 
@@ -219,6 +240,23 @@ export class McpConfirmations {
     if (bound !== (await this.bind(binding))) return 'mismatch';
     if (!(await this.store.claim(nonce, expiresMs - now, now))) return 'used';
     return undefined;
+  }
+
+  /**
+   * Undoes the single-use claim of a verified token whose confirmed call was
+   * refused before completing (e.g. 429 rate limit, #675). Ignores invalid or
+   * tampered tokens so an attacker cannot probe or release arbitrary nonces.
+   */
+  async release(token: unknown): Promise<void> {
+    if (!this.store.release || typeof token !== 'string') return;
+    const parts = token.split('.');
+    if (parts.length !== 6 || parts[0] !== 'v1' || !MODES.includes(parts[1]) || !/^[0-9]{1,12}$/u.test(parts[2])) return;
+    const [, , , nonce, , mac] = parts;
+    const signature = base64urlDecode(mac);
+    if (signature?.byteLength !== 32 || base64urlDecode(nonce)?.byteLength !== 16) return;
+    const head = parts.slice(0, 5).join('.');
+    if (!(await crypto.subtle.verify('HMAC', await this.key, signature, encoder.encode(MAC_DOMAIN + head)))) return;
+    await this.store.release(nonce);
   }
 
   // bind is the binding's MAC: the scope, the tool, the caller and the

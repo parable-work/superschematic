@@ -63,6 +63,10 @@ type EnqueueTrigger struct {
 	Conflict       string
 	SQLiteConflict string
 
+	// DelaySeconds schedules each enqueued message's due_at this many
+	// seconds in the future (D80, #659); 0 leaves due_at to its default.
+	DelaySeconds int
+
 	// Backfill is the declaration's backfill (D88): the migration step
 	// that creates the trigger on a table with rows also runs
 	// BackfillSQL, or SQLiteBackfillSQL.
@@ -125,12 +129,35 @@ func (v *EnqueueThrough) value(col string, quote func(string) string) string {
 }
 
 // EnqueueWhen is one condition of an EnqueueTrigger on the row's quoted
-// column: IS NULL, IS NOT NULL, or = a literal, written per dialect.
+// column, written per dialect (D80, #659).
 type EnqueueWhen struct {
-	Column  string
-	IsNull  bool
-	NotNull bool
-	Equals  any
+	Column    string
+	IsNull    bool
+	NotNull   bool
+	Equals    any
+	NotEquals any
+	In        []any
+	NotIn     []any
+	Gt        any
+	Gte       any
+	Lt        any
+	Lte       any
+}
+
+func enqueueWhenFromCondition(col string, cond *ir.EnqueueCondition) EnqueueWhen {
+	return EnqueueWhen{
+		Column:    col,
+		IsNull:    cond.IsNull,
+		NotNull:   cond.NotNull,
+		Equals:    cond.Equals,
+		NotEquals: cond.NotEquals,
+		In:        cond.In,
+		NotIn:     cond.NotIn,
+		Gt:        cond.Gt,
+		Gte:       cond.Gte,
+		Lt:        cond.Lt,
+		Lte:       cond.Lte,
+	}
 }
 
 // buildEnqueueTriggers builds each @enqueueOnChange of the schema's tables
@@ -258,7 +285,7 @@ func buildRaiseTriggers(tableTypes []*ir.TypeDef, tables map[string]*Table, sche
 				if err != nil {
 					return nil, err
 				}
-				t.When = append(t.When, EnqueueWhen{Column: c.QuotedName, IsNull: cond.IsNull, NotNull: cond.NotNull, Equals: cond.Equals})
+				t.When = append(t.When, enqueueWhenFromCondition(c.QuotedName, cond))
 			}
 			spec := sqlutil.QueueSpecOf(dispatch, queue.QuotedName, []string{step.QuotedName, eventColumn.QuotedName}, true)
 			t.Conflict = sqlutil.PostgresQueueStatements(spec).Conflict
@@ -283,6 +310,7 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 		FunctionName:     source.Name + "_enqueue_" + base,
 		TriggerName:      "trg_" + source.Name + "_enqueue_" + base,
 		On:               append([]string(nil), def.On...),
+		DelaySeconds:     def.DelaySeconds,
 	}
 	for _, name := range []string{t.FunctionName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate, t.TriggerName + "_" + ir.EnqueueOnDelete} {
 		if len(name) > sqlutil.PostgresIdentifierLimit {
@@ -310,7 +338,7 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 		if err != nil {
 			return t, err
 		}
-		t.When = append(t.When, EnqueueWhen{Column: c.QuotedName, IsNull: cond.IsNull, NotNull: cond.NotNull, Equals: cond.Equals})
+		t.When = append(t.When, enqueueWhenFromCondition(c.QuotedName, cond))
 	}
 	columns := make([]string, 0, len(queueDef.Fields))
 	for _, f := range queueDef.Fields {
@@ -409,7 +437,7 @@ func (t EnqueueTrigger) WhenSQL() string {
 	}
 	conds := make([]string, len(t.When))
 	for i, w := range t.When {
-		conds[i] = w.sql(w.Column, "TRUE", "FALSE")
+		conds[i] = w.sql(w.Column, "TRUE", "FALSE", "IS DISTINCT FROM")
 	}
 	return strings.Join(conds, " AND ")
 }
@@ -472,8 +500,12 @@ func (t EnqueueTrigger) backfillSQL(quote func(string) string, table, queue, yes
 	conds := []string{yes}
 	if len(t.When) > 0 {
 		conds = conds[:0]
+		distinct := "IS DISTINCT FROM"
+		if yes == "1" {
+			distinct = "IS NOT"
+		}
 		for _, w := range t.When {
-			conds = append(conds, w.sql(row+"."+quote(w.Column), yes, no))
+			conds = append(conds, w.sql(row+"."+quote(w.Column), yes, no, distinct))
 		}
 	}
 	selectList := strings.Join(values, ", ")
@@ -582,7 +614,7 @@ func (t EnqueueTrigger) pgInsert(row, indent string) string {
 	}
 	var conds []string
 	for _, w := range t.When {
-		conds = append(conds, w.sql(row+"."+w.Column, "TRUE", "FALSE"))
+		conds = append(conds, w.sql(row+"."+w.Column, "TRUE", "FALSE", "IS DISTINCT FROM"))
 	}
 	return indent + "IF " + strings.Join(conds, " AND ") + " THEN\n" + indentLines(insert, indent+"  ") + "\n" + indent + "END IF;\n"
 }
@@ -626,6 +658,14 @@ func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, 
 			values[i] = t.Through[i].value(values[i], quote)
 		}
 	}
+	if t.DelaySeconds > 0 {
+		columns = append(columns, quote("due_at"))
+		if sqlite {
+			values = append(values, fmt.Sprintf("strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now', '+%d seconds')", t.DelaySeconds))
+		} else {
+			values = append(values, fmt.Sprintf("clock_timestamp() + make_interval(secs => %d)", t.DelaySeconds))
+		}
+	}
 	return columns, values
 }
 
@@ -644,26 +684,58 @@ func (t EnqueueTrigger) changedQuoted(distinct string, quote func(string) string
 }
 
 // sql renders the condition on the column expression col, with the
-// dialect's booleans.
-func (w EnqueueWhen) sql(col, yes, no string) string {
+// dialect's booleans and null-safe inequality operator (D80, #659).
+func (w EnqueueWhen) sql(col, yes, no, distinct string) string {
 	switch {
 	case w.IsNull:
 		return col + " IS NULL"
 	case w.NotNull:
 		return col + " IS NOT NULL"
+	case w.Equals != nil:
+		return col + " = " + enqueueLiteralSQL(w.Equals, yes, no)
+	case w.NotEquals != nil:
+		return col + " " + distinct + " " + enqueueLiteralSQL(w.NotEquals, yes, no)
+	case len(w.In) > 0:
+		return col + " IN (" + enqueueLiteralListSQL(w.In, yes, no) + ")"
+	case len(w.NotIn) > 0:
+		return "(" + col + " IS NULL OR " + col + " NOT IN (" + enqueueLiteralListSQL(w.NotIn, yes, no) + "))"
+	case w.Gt != nil:
+		return col + " > " + enqueueLiteralSQL(w.Gt, yes, no)
+	case w.Gte != nil:
+		return col + " >= " + enqueueLiteralSQL(w.Gte, yes, no)
+	case w.Lt != nil:
+		return col + " < " + enqueueLiteralSQL(w.Lt, yes, no)
+	case w.Lte != nil:
+		return col + " <= " + enqueueLiteralSQL(w.Lte, yes, no)
 	}
-	switch v := w.Equals.(type) {
+	return col + " = " + enqueueLiteralSQL(w.Equals, yes, no)
+}
+
+func enqueueLiteralSQL(val any, yes, no string) string {
+	switch v := val.(type) {
 	case bool:
 		if v {
-			return col + " = " + yes
+			return yes
 		}
-		return col + " = " + no
+		return no
 	case float64:
-		return col + " = " + strconv.FormatFloat(v, 'f', -1, 64)
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
 	case string:
-		return col + " = " + sqlutil.QuoteLiteral(v)
+		return sqlutil.QuoteLiteral(v)
 	}
-	return col + " = " + sqlutil.QuoteLiteral(fmt.Sprint(w.Equals))
+	return sqlutil.QuoteLiteral(fmt.Sprint(val))
+}
+
+func enqueueLiteralListSQL(items []any, yes, no string) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = enqueueLiteralSQL(item, yes, no)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // SQLiteTrigger is a trigger on SQLite, which holds its statements: one of
@@ -695,7 +767,7 @@ func (t EnqueueTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigge
 			when = append(when, "("+t.changedQuoted("IS NOT", unquote)+")")
 		}
 		for _, w := range t.When {
-			when = append(when, w.sql(row+"."+unquote(w.Column), "1", "0"))
+			when = append(when, w.sql(row+"."+unquote(w.Column), "1", "0", "IS NOT"))
 		}
 		name := t.TriggerName + "_" + event
 		var b strings.Builder

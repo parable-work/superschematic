@@ -663,3 +663,94 @@ func TestConfirmingIdempotentReplayShortCircuitsConfirmation(t *testing.T) {
 		t.Fatalf("mismatch call ran %d times, want 1", runs.Load())
 	}
 }
+
+func TestConfirmationSurvivesCleanRefusalAndStaysSpentOn500(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		store func() ConfirmationStore
+	}{
+		{"memory", func() ConfirmationStore { return NewMemoryConfirmationStore(0) }},
+		{"memorystore", func() ConfirmationStore {
+			return NewMemoryStoreConfirmationStore(memorystore.NewInProcess("shop-cache"), "items-api")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var nextStatus atomic.Int32
+			var runs atomic.Int32
+			mux := chi.NewRouter()
+			mux.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if token, ok := session.BearerToken(r.Header); ok {
+						r = r.WithContext(session.ContextWithPrincipalID(r.Context(), token))
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			mux.Post("/api/items/{id}/rename", func(w http.ResponseWriter, r *http.Request) {
+				if err := requestctx.CheckContext(r.Context()); err != nil {
+					apperror.Respond(w, nil, err)
+					return
+				}
+				if code := int(nextStatus.Load()); code != 0 {
+					w.Header().Set("Content-Type", "application/problem+json")
+					w.WriteHeader(code)
+					_, _ = fmt.Fprintf(w, `{"type":"about:blank","title":"Refused","status":%d,"detail":"refused %d"}`, code, code)
+					return
+				}
+				runs.Add(1)
+				response.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"id": chi.URLParam(r, "id"), "name": "Desk"}})
+			})
+			tools, err := ParseRouteTools(itemTools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := Mount{
+				API:          "items-api",
+				Version:      "1.0.0",
+				RequiresAuth: true,
+				Tools:        tools,
+				Routes:       mux,
+				Checked:      map[string]bool{"rename_item": true},
+			}.Handler(EndpointOptions{ConfirmationKey: testKey, ConfirmationStore: tc.store()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux.Handle(Path, handler)
+			it := &items{mux: mux}
+
+			// Mint confirmation token.
+			asked := it.call(t, "ada", "rename_item", `{"id":"i1","newName":"Desk"}`)
+			token := structured(asked)["details"].(map[string]any)[ConfirmationArgument].(string)
+
+			// 429 rate limit, 409 conflict, and 503 unavailable are clean refusals:
+			// the confirmation claim is released so the same token can retry.
+			for _, status := range []int32{http.StatusTooManyRequests, http.StatusConflict, http.StatusServiceUnavailable} {
+				nextStatus.Store(status)
+				refused := it.call(t, "ada", "rename_item", `{"id":"i1","newName":"Desk","confirmationToken":"`+token+`"}`)
+				if p := structured(refused); refused["isError"] != true || p["status"] != float64(status) {
+					t.Fatalf("status %d answered %v", status, refused)
+				}
+			}
+			// Retry with the same token succeeds once the refusal clears.
+			nextStatus.Store(0)
+			okRes := it.call(t, "ada", "rename_item", `{"id":"i1","newName":"Desk","confirmationToken":"`+token+`"}`)
+			if okRes["isError"] != nil || runs.Load() != 1 {
+				t.Fatalf("retry after clean refusal answered %v (runs=%d)", okRes, runs.Load())
+			}
+
+			// 500 internal error is ambiguous: the confirmation stays spent.
+			asked500 := it.call(t, "ada", "rename_item", `{"id":"i2","newName":"Lamp"}`)
+			token500 := structured(asked500)["details"].(map[string]any)[ConfirmationArgument].(string)
+			nextStatus.Store(http.StatusInternalServerError)
+			fail500 := it.call(t, "ada", "rename_item", `{"id":"i2","newName":"Lamp","confirmationToken":"`+token500+`"}`)
+			if p := structured(fail500); fail500["isError"] != true || p["status"] != float64(500) {
+				t.Fatalf("500 answered %v", fail500)
+			}
+			nextStatus.Store(0)
+			replayed := structured(it.call(t, "ada", "rename_item", `{"id":"i2","newName":"Lamp","confirmationToken":"`+token500+`"}`))
+			if replayed["code"] != ConfirmationRequired || replayed["details"].(map[string]any)["refused"] != "used" {
+				t.Fatalf("token after 500 should be spent as used, got %v", replayed)
+			}
+		})
+	}
+}

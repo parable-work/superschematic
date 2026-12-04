@@ -184,6 +184,13 @@ pub trait ConfirmationStore: Send + Sync {
     /// that could not be asked, which fails the call with the JSON-RPC
     /// internal error and runs nothing.
     async fn claim(&self, id: &str, ttl_ms: u64, now_ms: u64) -> Result<bool, BoxError>;
+
+    /// Releases a previously claimed nonce when the confirmed call was refused
+    /// before completing (e.g. 429 rate limit or 4xx/503 refusal, #675).
+    /// Defaults to a no-op so custom stores remain source-compatible.
+    async fn release(&self, _id: &str) -> Result<(), BoxError> {
+        Ok(())
+    }
 }
 
 /// Claims in process memory. Its bound keeps it from growing without end:
@@ -240,6 +247,12 @@ impl ConfirmationStore for MemoryConfirmationStore {
     async fn claim(&self, id: &str, ttl_ms: u64, now_ms: u64) -> Result<bool, BoxError> {
         Ok(self.claim_now(id, ttl_ms, now_ms))
     }
+
+    async fn release(&self, id: &str) -> Result<(), BoxError> {
+        let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        claims.remove(id);
+        Ok(())
+    }
 }
 
 /// Single-use confirmation claims backed by a shared [`MemoryStore`] (#668).
@@ -287,6 +300,15 @@ impl ConfirmationStore for MemoryStoreConfirmationStore {
         let full = memorystore::name(CONFIRMATION_DECLARATION, &[&self.service, id])?;
         let reference = memorystore::Ref::new(CONFIRMATION_DECLARATION, full);
         self.store.claim(&reference, ttl).await.map_err(Into::into)
+    }
+
+    async fn release(&self, id: &str) -> Result<(), BoxError> {
+        if !self.store.available() {
+            return Ok(());
+        }
+        let full = memorystore::name(CONFIRMATION_DECLARATION, &[&self.service, id])?;
+        let reference = memorystore::Ref::new(CONFIRMATION_DECLARATION, full);
+        self.store.delete(&reference).await.map_err(Into::into)
     }
 }
 
@@ -460,6 +482,20 @@ impl Confirmations {
             return Ok(Some(ConfirmationRefusal::Used));
         }
         Ok(None)
+    }
+
+    /// Releases the single-use claim of a verified token whose confirmed call
+    /// was refused before completing (e.g. 429 rate limit, #675). Invalid or
+    /// tampered tokens are ignored.
+    pub async fn release(&self, token: &Value) -> Result<(), BoxError> {
+        let Some(parts) = token.as_str().and_then(Parts::of) else {
+            return Ok(());
+        };
+        let signed = format!("{MAC_DOMAIN}{}", parts.head);
+        if hmac::verify(&self.key, signed.as_bytes(), &parts.mac).is_err() {
+            return Ok(());
+        }
+        self.store.release(parts.nonce).await
     }
 
     // bind is the binding's MAC.

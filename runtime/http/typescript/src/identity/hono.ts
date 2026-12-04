@@ -231,7 +231,10 @@ export const DEFAULT_USER_SESSIONS_PATH = 'auth';
 export const DEFAULT_USER_ADMINISTRATION_PATH = 'auth/admin';
 
 /** A handler of one identity route; ManualRouteHandler's shape, so mountManualOperation mounts it. */
-export type IdentityHandler<E extends Env = Env> = (c: Context<E>, ctx?: RequestContext) => Promise<Response>;
+export type IdentityHandler<E extends Env = Env> = ((c: Context<E>, ctx?: RequestContext) => Promise<Response>) & {
+  /** Dry-run pre-check validating request body/params/query without mutating state (D98, #675). */
+  readonly check?: (c: Context<E>, ctx: RequestContext) => Promise<void> | void;
+};
 
 /** The cap on an identity route's JSON body. */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -405,29 +408,49 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
     }
   };
 
+  const withCheck = (
+    handler: IdentityHandler<E>,
+    check?: (c: Context<E>, ctx: RequestContext) => Promise<void> | void
+  ): IdentityHandler<E> => {
+    if (!check) return handler;
+    return Object.assign(handler, { check });
+  };
+
   switch (op) {
     case 'login':
-      return handle(async (c, requestId) => {
-        const input = await decodeBody<LoginInput>(c.req.raw, LOGIN_FIELDS);
-        checkCookieLogin(c, input.session);
-        return issued(await service.login(input), requestId);
-      });
-    case 'register':
-      return handle(async (c, requestId) => {
-        const input = await decodeBody<RegisterInput>(c.req.raw, REGISTER_FIELDS);
-        checkCookieLogin(c, input.session);
-        const registered = await service.register(input);
-        if (!service.registration.approval) {
-          if (registered.pending) throw new Error('identity: open registration left the user pending');
-          return issued(registered.session, requestId);
+      return withCheck(
+        handle(async (c, requestId) => {
+          const input = await decodeBody<LoginInput>(c.req.raw, LOGIN_FIELDS);
+          checkCookieLogin(c, input.session);
+          return issued(await service.login(input), requestId);
+        }),
+        async c => {
+          const input = await decodeBody<LoginInput>(c.req.raw, LOGIN_FIELDS);
+          checkCookieLogin(c, input.session);
         }
-        // Under approval register answers RegisterResult (D81): 202 with
-        // no session for a pending user, 200 with one otherwise.
-        if (registered.pending) return envelopeResponse(registerResultOf(registered), requestId, 202);
-        const cookie: Record<string, string> =
-          registered.session.transport === 'cookie' ? { 'set-cookie': service.sessionCookie(registered.session.token) } : {};
-        return envelopeResponse(registerResultOf(registered), requestId, 200, cookie);
-      });
+      );
+    case 'register':
+      return withCheck(
+        handle(async (c, requestId) => {
+          const input = await decodeBody<RegisterInput>(c.req.raw, REGISTER_FIELDS);
+          checkCookieLogin(c, input.session);
+          const registered = await service.register(input);
+          if (!service.registration.approval) {
+            if (registered.pending) throw new Error('identity: open registration left the user pending');
+            return issued(registered.session, requestId);
+          }
+          // Under approval register answers RegisterResult (D81): 202 with
+          // no session for a pending user, 200 with one otherwise.
+          if (registered.pending) return envelopeResponse(registerResultOf(registered), requestId, 202);
+          const cookie: Record<string, string> =
+            registered.session.transport === 'cookie' ? { 'set-cookie': service.sessionCookie(registered.session.token) } : {};
+          return envelopeResponse(registerResultOf(registered), requestId, 200, cookie);
+        }),
+        async c => {
+          const input = await decodeBody<RegisterInput>(c.req.raw, REGISTER_FIELDS);
+          checkCookieLogin(c, input.session);
+        }
+      );
     case 'logout':
       return authed(async (_c, requestId, p) => {
         await service.logout(p);
@@ -438,127 +461,291 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
     case 'capabilities':
       return authed(async (_c, requestId, p) => ok(await service.capabilities(p), requestId));
     case 'changePassword':
-      return authed(async (c, requestId, p) => {
-        await service.changePassword(p, await decodeBody<ChangePasswordInput>(c.req.raw, CHANGE_PASSWORD_FIELDS));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          await service.changePassword(p, await decodeBody<ChangePasswordInput>(c.req.raw, CHANGE_PASSWORD_FIELDS));
+          return done(requestId);
+        }),
+        async c => {
+          await decodeBody<ChangePasswordInput>(c.req.raw, CHANGE_PASSWORD_FIELDS);
+        }
+      );
     case 'listSessions':
       return authed(async (_c, requestId, p) => ok(await service.listSessions(p), requestId));
     case 'revokeSession':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        await service.revokeSession(p, id);
-        return done(requestId, p.transport === 'cookie' && idKey(id) === idKey(p.sessionId) ? { 'set-cookie': service.clearCookie() } : {});
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          await service.revokeSession(p, id);
+          return done(requestId, p.transport === 'cookie' && idKey(id) === idKey(p.sessionId) ? { 'set-cookie': service.clearCookie() } : {});
+        }),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'sendEmailConfirmation':
       return authed(async (_c, requestId, p) => {
         await service.sendEmailConfirmation(p);
         return done(requestId);
       });
     case 'confirmEmail':
-      return authed(async (c, requestId, p) => {
-        await service.confirmEmail(p, await decodeBody<ConfirmEmailInput>(c.req.raw, CONFIRM_EMAIL_FIELDS));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          await service.confirmEmail(p, await decodeBody<ConfirmEmailInput>(c.req.raw, CONFIRM_EMAIL_FIELDS));
+          return done(requestId);
+        }),
+        async c => {
+          await decodeBody<ConfirmEmailInput>(c.req.raw, CONFIRM_EMAIL_FIELDS);
+        }
+      );
     case 'createUser':
-      return authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS)), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS)), requestId)),
+        async c => {
+          await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS);
+        }
+      );
     case 'listUsers':
-      return authed(async (c, requestId, p) => ok(await service.listUsers(p, pendingParam(c)), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.listUsers(p, pendingParam(c)), requestId)),
+        c => {
+          pendingParam(c);
+        }
+      );
     case 'getUser':
-      return authed(async (c, requestId, p) => ok(await service.getUser(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.getUser(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'disableUser':
-      return authed(async (c, requestId, p) => ok(await service.disableUser(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.disableUser(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'enableUser':
-      return authed(async (c, requestId, p) => ok(await service.enableUser(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.enableUser(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'approveUser':
-      return authed(async (c, requestId, p) => ok(await service.approveUser(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.approveUser(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'setUserPassword':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        await service.setUserPassword(p, id, await decodeBody<SetPasswordInput>(c.req.raw, SET_PASSWORD_FIELDS));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          await service.setUserPassword(p, id, await decodeBody<SetPasswordInput>(c.req.raw, SET_PASSWORD_FIELDS));
+          return done(requestId);
+        }),
+        async c => {
+          pathParam(c, 'id');
+          await decodeBody<SetPasswordInput>(c.req.raw, SET_PASSWORD_FIELDS);
+        }
+      );
     case 'listRoles':
       return authed(async (_c, requestId, p) => ok(await service.listRoles(p), requestId));
     case 'createRole':
-      return authed(async (c, requestId, p) => ok(await service.createRole(p, await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS)), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.createRole(p, await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS)), requestId)),
+        async c => {
+          await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS);
+        }
+      );
     case 'updateRole':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        const input = await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS);
-        return ok(service.roleReview ? await service.proposeRoleUpdate(p, id, input) : await service.updateRole(p, id, input), requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          const input = await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS);
+          return ok(service.roleReview ? await service.proposeRoleUpdate(p, id, input) : await service.updateRole(p, id, input), requestId);
+        }),
+        async c => {
+          pathParam(c, 'id');
+          await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS);
+        }
+      );
     case 'deleteRole':
-      return authed(async (c, requestId, p) => {
-        await service.deleteRole(p, pathParam(c, 'id'));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          await service.deleteRole(p, pathParam(c, 'id'));
+          return done(requestId);
+        }),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'grantRole':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        const roleId = pathParam(c, 'roleId');
-        return ok(service.roleReview ? await service.proposeRoleGrant(p, id, roleId) : await service.grantRole(p, id, roleId), requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          const roleId = pathParam(c, 'roleId');
+          return ok(service.roleReview ? await service.proposeRoleGrant(p, id, roleId) : await service.grantRole(p, id, roleId), requestId);
+        }),
+        c => {
+          pathParam(c, 'id');
+          pathParam(c, 'roleId');
+        }
+      );
     case 'revokeRole':
-      return authed(async (c, requestId, p) => ok(await service.revokeRole(p, pathParam(c, 'id'), pathParam(c, 'roleId')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.revokeRole(p, pathParam(c, 'id'), pathParam(c, 'roleId')), requestId)),
+        c => {
+          pathParam(c, 'id');
+          pathParam(c, 'roleId');
+        }
+      );
     case 'listRoleProposals':
-      return authed(async (c, requestId, p) => ok(await service.listRoleProposals(p, statusParam(c)), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.listRoleProposals(p, statusParam(c)), requestId)),
+        c => {
+          statusParam(c);
+        }
+      );
     case 'approveRoleProposal':
-      return authed(async (c, requestId, p) => ok(await service.approveRoleProposal(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.approveRoleProposal(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'denyRoleProposal':
-      return authed(async (c, requestId, p) => ok(await service.denyRoleProposal(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.denyRoleProposal(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'createApiKey':
-      return authed(async (c, requestId, p) =>
-        ok(await service.createApiKey(p, await decodeBody<CreateApiKeyInput>(c.req.raw, CREATE_API_KEY_FIELDS)), requestId)
+      return withCheck(
+        authed(async (c, requestId, p) =>
+          ok(await service.createApiKey(p, await decodeBody<CreateApiKeyInput>(c.req.raw, CREATE_API_KEY_FIELDS)), requestId)
+        ),
+        async c => {
+          await decodeBody<CreateApiKeyInput>(c.req.raw, CREATE_API_KEY_FIELDS);
+        }
       );
     case 'listApiKeys':
       return authed(async (_c, requestId, p) => ok(await service.listApiKeys(p), requestId));
     case 'rotateApiKey':
-      return authed(async (c, requestId, p) => ok(await service.rotateApiKey(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.rotateApiKey(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'revokeApiKey':
-      return authed(async (c, requestId, p) => {
-        await service.revokeApiKey(p, pathParam(c, 'id'));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          await service.revokeApiKey(p, pathParam(c, 'id'));
+          return done(requestId);
+        }),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'listUserApiKeys':
-      return authed(async (c, requestId, p) => ok(await service.listUserApiKeys(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await service.listUserApiKeys(p, pathParam(c, 'id')), requestId)),
+        c => {
+          pathParam(c, 'id');
+        }
+      );
     case 'revokeUserApiKey':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        await service.revokeUserApiKey(p, id, pathParam(c, 'keyId'));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          await service.revokeUserApiKey(p, id, pathParam(c, 'keyId'));
+          return done(requestId);
+        }),
+        c => {
+          pathParam(c, 'id');
+          pathParam(c, 'keyId');
+        }
+      );
     case 'getOAuthRequest':
-      return authed(async (c, requestId, p) => ok(await oauthOf(service).getRequest(p, pathParam(c, 'id')), requestId));
+      return withCheck(
+        authed(async (c, requestId, p) => ok(await oauthOf(service).getRequest(p, pathParam(c, 'id')), requestId)),
+        c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+        }
+      );
     case 'approveOAuthRequest':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        const input = await decodeBody<ApproveOAuthRequestInput>(c.req.raw, APPROVE_OAUTH_FIELDS);
-        return ok(await oauthOf(service).approve(p, id, input, oauthBaseOf(service, c.req.raw)), requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          const input = await decodeBody<ApproveOAuthRequestInput>(c.req.raw, APPROVE_OAUTH_FIELDS);
+          return ok(await oauthOf(service).approve(p, id, input, oauthBaseOf(service, c.req.raw)), requestId);
+        }),
+        async c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+          await decodeBody<ApproveOAuthRequestInput>(c.req.raw, APPROVE_OAUTH_FIELDS);
+        }
+      );
     case 'denyOAuthRequest':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        const input = await decodeBody<DenyOAuthRequestInput>(c.req.raw, DENY_OAUTH_FIELDS);
-        return ok(await oauthOf(service).deny(p, id, input, oauthBaseOf(service, c.req.raw)), requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          const input = await decodeBody<DenyOAuthRequestInput>(c.req.raw, DENY_OAUTH_FIELDS);
+          return ok(await oauthOf(service).deny(p, id, input, oauthBaseOf(service, c.req.raw)), requestId);
+        }),
+        async c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+          await decodeBody<DenyOAuthRequestInput>(c.req.raw, DENY_OAUTH_FIELDS);
+        }
+      );
     case 'listOAuthGrants':
-      return authed(async (_c, requestId, p) => ok(await oauthOf(service).listGrants(p), requestId));
+      return withCheck(
+        authed(async (_c, requestId, p) => ok(await oauthOf(service).listGrants(p), requestId)),
+        () => {
+          oauthOf(service);
+        }
+      );
     case 'revokeOAuthGrant':
-      return authed(async (c, requestId, p) => {
-        await oauthOf(service).revokeGrant(p, pathParam(c, 'id'));
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          await oauthOf(service).revokeGrant(p, pathParam(c, 'id'));
+          return done(requestId);
+        }),
+        c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+        }
+      );
     case 'listUserOAuthGrants':
-      return authed(async (c, requestId, p) =>
-        ok(await oauthOf(service).listUserGrants(p, pathParam(c, 'id'), PERMISSION_USERS_READ), requestId)
+      return withCheck(
+        authed(async (c, requestId, p) =>
+          ok(await oauthOf(service).listUserGrants(p, pathParam(c, 'id'), PERMISSION_USERS_READ), requestId)
+        ),
+        c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+        }
       );
     case 'revokeUserOAuthGrant':
-      return authed(async (c, requestId, p) => {
-        const id = pathParam(c, 'id');
-        await oauthOf(service).revokeUserGrant(p, id, pathParam(c, 'grantId'), PERMISSION_USERS_WRITE);
-        return done(requestId);
-      });
+      return withCheck(
+        authed(async (c, requestId, p) => {
+          const id = pathParam(c, 'id');
+          await oauthOf(service).revokeUserGrant(p, id, pathParam(c, 'grantId'), PERMISSION_USERS_WRITE);
+          return done(requestId);
+        }),
+        c => {
+          oauthOf(service);
+          pathParam(c, 'id');
+          pathParam(c, 'grantId');
+        }
+      );
     default:
       return undefined;
   }

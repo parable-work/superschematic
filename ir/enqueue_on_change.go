@@ -32,6 +32,11 @@ type EnqueueOnChange struct {
 	// column's default, so every required field of the message is mapped.
 	Message map[string]string `json:"message" yaml:"message"`
 
+	// DelaySeconds schedules each enqueued message to become due this many
+	// seconds after the triggering write (D80, #659). Zero (the default)
+	// makes messages due immediately.
+	DelaySeconds int `json:"delaySeconds,omitempty" yaml:"delaySeconds,omitempty"`
+
 	// Backfill makes the migration step that creates the trigger on a
 	// table the database already has also enqueue one message for each row
 	// that meets When, as an insert of the row would (D88). Without it the
@@ -60,10 +65,9 @@ type EnqueueOnChange struct {
 // (#625): a role grant's event.
 const EnqueueOfGrants = "grants"
 
-// EnqueueCondition is one condition of an EnqueueOnChange: a field of the
-// table that is null, that is not, or that equals a literal, as a
-// @projection's literal rules write one. Exactly one of IsNull, NotNull
-// and Equals is set.
+// EnqueueCondition is one condition of an EnqueueOnChange (D80, #659): a
+// typed predicate over one column of the row. Exactly one operator field
+// is set.
 type EnqueueCondition struct {
 	// Field is a field of the table; a relation is its key's column.
 	Field string `json:"field" yaml:"field"`
@@ -74,6 +78,23 @@ type EnqueueCondition struct {
 	// Equals is a string, a number or a boolean the field's value equals:
 	// an enum field's member, a text, a number or a boolean.
 	Equals any `json:"equals,omitempty" yaml:"equals,omitempty" jsonschema:"oneof_type=string;number;boolean"`
+
+	// NotEquals is a string, a number or a boolean the field's value must
+	// differ from (null-safe: NULL rows satisfy NotEquals, matching D112).
+	NotEquals any `json:"notEquals,omitempty" yaml:"notEquals,omitempty" jsonschema:"oneof_type=string;number;boolean"`
+
+	// In is a non-empty list of literals the field's value must belong to.
+	In []any `json:"in,omitempty" yaml:"in,omitempty"`
+
+	// NotIn is a non-empty list of literals the field's value must not
+	// belong to (null-safe: NULL rows satisfy NotIn, matching D112).
+	NotIn []any `json:"notIn,omitempty" yaml:"notIn,omitempty"`
+
+	// Ordered comparisons against a numeric or ordered text/time literal.
+	Gt  any `json:"gt,omitempty" yaml:"gt,omitempty" jsonschema:"oneof_type=string;number"`
+	Gte any `json:"gte,omitempty" yaml:"gte,omitempty" jsonschema:"oneof_type=string;number"`
+	Lt  any `json:"lt,omitempty" yaml:"lt,omitempty" jsonschema:"oneof_type=string;number"`
+	Lte any `json:"lte,omitempty" yaml:"lte,omitempty" jsonschema:"oneof_type=string;number"`
 }
 
 // The writes an EnqueueOnChange enqueues on.

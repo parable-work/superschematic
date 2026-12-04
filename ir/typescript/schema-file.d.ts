@@ -274,13 +274,21 @@ export interface Document {
 export interface EnqueueCondition {
   equals?: string | number | boolean;
   field: string;
+  gt?: string | number;
+  gte?: string | number;
+  in?: (string | number | boolean)[];
   isNull?: boolean;
+  lt?: string | number;
+  lte?: string | number;
+  notEquals?: string | number | boolean;
+  notIn?: (string | number | boolean)[];
   notNull?: boolean;
 }
 
 export interface EnqueueOnChange {
   backfill?: boolean;
   backfillOnWhenChange?: boolean;
+  delaySeconds?: number;
   fields?: string[];
   message: { [key: string]: string };
   of?: string;
@@ -706,6 +714,7 @@ export interface OperationSet {
   encrypted?: boolean;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
+  mcp?: OperationSetMCP;
   middleware?: MiddlewareConfig;
   name: string;
   operations: FieldDef[];
@@ -728,6 +737,7 @@ export interface OperationSetFile {
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   kind: 'OperationSet';
+  mcp?: OperationSetMCP;
   middleware?: MiddlewareConfig;
   name: string;
   operations: FieldDef[];
@@ -738,6 +748,19 @@ export interface OperationSetFile {
   triageOperations?: TriageOperationsConfig;
   userAdministration?: UserAdministrationConfig;
   userSessions?: UserSessionsConfig;
+}
+
+export interface OperationSetMCP {
+  create?: string;
+  default?: string;
+  delete?: string;
+  key?: string;
+  list?: string;
+  merge?: string;
+  read?: string;
+  reads?: string;
+  update?: string;
+  writes?: string;
 }
 
 export interface Origin {

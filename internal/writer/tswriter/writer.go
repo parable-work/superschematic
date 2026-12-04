@@ -486,6 +486,9 @@ func enqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
 		message = append(message, propertyName(field)+": "+quote(def.Message[field]))
 	}
 	parts = append(parts, "message: "+objectLiteral(message))
+	if def.DelaySeconds > 0 {
+		parts = append(parts, fmt.Sprintf("delaySeconds: %d", def.DelaySeconds))
+	}
 	if def.Backfill {
 		parts = append(parts, "backfill: true")
 	}
@@ -496,8 +499,7 @@ func enqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
 }
 
 // enqueueConditionsLiteral renders an @enqueueOnChange's or an @event
-// raise's when: a list of { field, isNull: true }, { field, notNull: true }
-// and { field, equals: literal }.
+// raise's when conditions (D80, #659).
 func enqueueConditionsLiteral(when []*ir.EnqueueCondition) string {
 	conditions := make([]string, len(when))
 	for i, c := range when {
@@ -507,6 +509,30 @@ func enqueueConditionsLiteral(when []*ir.EnqueueCondition) string {
 			cond = append(cond, "isNull: true")
 		case c.NotNull:
 			cond = append(cond, "notNull: true")
+		case c.Equals != nil:
+			literal, _ := json.Marshal(c.Equals)
+			cond = append(cond, "equals: "+string(literal))
+		case c.NotEquals != nil:
+			literal, _ := json.Marshal(c.NotEquals)
+			cond = append(cond, "notEquals: "+string(literal))
+		case len(c.In) > 0:
+			literal, _ := json.Marshal(c.In)
+			cond = append(cond, "in: "+string(literal))
+		case len(c.NotIn) > 0:
+			literal, _ := json.Marshal(c.NotIn)
+			cond = append(cond, "notIn: "+string(literal))
+		case c.Gt != nil:
+			literal, _ := json.Marshal(c.Gt)
+			cond = append(cond, "gt: "+string(literal))
+		case c.Gte != nil:
+			literal, _ := json.Marshal(c.Gte)
+			cond = append(cond, "gte: "+string(literal))
+		case c.Lt != nil:
+			literal, _ := json.Marshal(c.Lt)
+			cond = append(cond, "lt: "+string(literal))
+		case c.Lte != nil:
+			literal, _ := json.Marshal(c.Lte)
+			cond = append(cond, "lte: "+string(literal))
 		default:
 			literal, _ := json.Marshal(c.Equals)
 			cond = append(cond, "equals: "+string(literal))

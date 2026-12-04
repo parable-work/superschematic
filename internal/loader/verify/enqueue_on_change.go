@@ -182,14 +182,55 @@ func checkChangeFilter(schema *ir.Schema, td *ir.TypeDef, where, does string, fi
 		if !ok {
 			continue
 		}
-		switch {
-		case cond.Equals != nil && encryptedColumn(c):
+		if cond.Equals != nil && encryptedColumn(c) {
 			r.errorf(td.Owner, "%s: when %s equals %v: %s is an Encrypted<T> field, whose column holds a ciphertext no value equals; test whether it is null, or test another field", where, cond.Field, cond.Equals, cond.Field)
+			continue
+		}
+		if (cond.NotEquals != nil || len(cond.In) > 0 || len(cond.NotIn) > 0 ||
+			cond.Gt != nil || cond.Gte != nil || cond.Lt != nil || cond.Lte != nil) && encryptedColumn(c) {
+			r.errorf(td.Owner, "%s: when on %s: %s is an Encrypted<T> field, whose column holds a ciphertext no predicate can compare; test whether it is null, or test another field", where, cond.Field, cond.Field)
+			continue
+		}
+		switch {
 		case (cond.IsNull || cond.NotNull) && !c.column.Nullable:
 			r.errorf(td.Owner, "%s: when tests whether %s is null, and it is required, so it never is; leave the condition out", where, cond.Field)
 		case cond.Equals != nil:
 			if err := equalsFits(schema, c, cond.Equals); err != nil {
 				r.errorf(td.Owner, "%s: when %s equals %v: %v", where, cond.Field, cond.Equals, err)
+			}
+		case cond.NotEquals != nil:
+			if err := equalsFits(schema, c, cond.NotEquals); err != nil {
+				r.errorf(td.Owner, "%s: when %s notEquals %v: %v", where, cond.Field, cond.NotEquals, err)
+			}
+		case len(cond.In) > 0:
+			for _, item := range cond.In {
+				if err := equalsFits(schema, c, item); err != nil {
+					r.errorf(td.Owner, "%s: when %s in %v: %v", where, cond.Field, item, err)
+					break
+				}
+			}
+		case len(cond.NotIn) > 0:
+			for _, item := range cond.NotIn {
+				if err := equalsFits(schema, c, item); err != nil {
+					r.errorf(td.Owner, "%s: when %s notIn %v: %v", where, cond.Field, item, err)
+					break
+				}
+			}
+		case cond.Gt != nil:
+			if err := orderFits(schema, c, "gt", cond.Gt); err != nil {
+				r.errorf(td.Owner, "%s: when %s gt %v: %v", where, cond.Field, cond.Gt, err)
+			}
+		case cond.Gte != nil:
+			if err := orderFits(schema, c, "gte", cond.Gte); err != nil {
+				r.errorf(td.Owner, "%s: when %s gte %v: %v", where, cond.Field, cond.Gte, err)
+			}
+		case cond.Lt != nil:
+			if err := orderFits(schema, c, "lt", cond.Lt); err != nil {
+				r.errorf(td.Owner, "%s: when %s lt %v: %v", where, cond.Field, cond.Lt, err)
+			}
+		case cond.Lte != nil:
+			if err := orderFits(schema, c, "lte", cond.Lte); err != nil {
+				r.errorf(td.Owner, "%s: when %s lte %v: %v", where, cond.Field, cond.Lte, err)
 			}
 		}
 		if cond.NotNull {
@@ -211,6 +252,19 @@ func encryptedColumn(c tableColumn) bool {
 // sqlType: a POINT and the PostGIS types have no equality operator.
 func comparable(sqlType string) bool {
 	return sqlutil.HasEquality(sqlType)
+}
+
+func asNumber(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
 }
 
 // equalsFits checks a condition's literal against its field: an enum's
@@ -243,16 +297,48 @@ func equalsFits(schema *ir.Schema, c tableColumn, literal any) error {
 			return fmt.Errorf("%s is a BOOLEAN column, which equals compares with true or false", c.field.Name)
 		}
 	case base == "INTEGER" || base == "BIGINT" || base == "SMALLINT":
-		n, ok := literal.(float64)
+		n, ok := asNumber(literal)
 		if !ok || n != float64(int64(n)) {
 			return fmt.Errorf("%s is an %s column, which equals compares with a whole number", c.field.Name, c.column.Type)
 		}
 	case base == "REAL" || base == "DOUBLE PRECISION" || strings.HasPrefix(base, "NUMERIC"):
-		if _, ok := literal.(float64); !ok {
+		if _, ok := asNumber(literal); !ok {
 			return fmt.Errorf("%s is a %s column, which equals compares with a number", c.field.Name, c.column.Type)
 		}
 	default:
 		return fmt.Errorf("%s is a %s column; equals compares an enum, text, number or boolean field", c.field.Name, c.column.Type)
+	}
+	return nil
+}
+
+// orderFits checks an ordered comparison (gt, gte, lt, lte) literal against
+// its field (#659): numeric columns take numbers (whole numbers for integer
+// columns), and text or date/time columns take strings. Booleans, enums,
+// relations, JSON and arrays cannot be ordered here.
+func orderFits(schema *ir.Schema, c tableColumn, op string, literal any) error {
+	if c.field == nil || c.column.Relation || c.field.TypeRef.IsArray || c.field.TypeRef.IsMap || c.field.JsonField {
+		return fmt.Errorf("%s compares a number, text or temporal field", op)
+	}
+	if schema.Enums[c.field.TypeRef.Name] != nil {
+		return fmt.Errorf("%s is an enum; %s compares a number, text or temporal field", c.field.Name, op)
+	}
+	switch base := strings.ToUpper(c.column.Type); {
+	case base == "INTEGER" || base == "BIGINT" || base == "SMALLINT":
+		n, ok := asNumber(literal)
+		if !ok || n != float64(int64(n)) {
+			return fmt.Errorf("%s is an %s column, which %s compares with a whole number", c.field.Name, c.column.Type, op)
+		}
+	case base == "REAL" || base == "DOUBLE PRECISION" || strings.HasPrefix(base, "NUMERIC"):
+		if _, ok := asNumber(literal); !ok {
+			return fmt.Errorf("%s is a %s column, which %s compares with a number", c.field.Name, c.column.Type, op)
+		}
+	case base == "TEXT" || base == "CITEXT" || strings.HasPrefix(base, "VARCHAR") || strings.HasPrefix(base, "CHAR") ||
+		base == "DATE" || base == "TIME" || strings.HasPrefix(base, "TIMESTAMP"):
+		if _, ok := literal.(string); !ok {
+			return fmt.Errorf("%s is a %s column, which %s compares with a string", c.field.Name, c.column.Type, op)
+		}
+	default:
+		return fmt.Errorf("%s is a %s column; %s compares a number, text or temporal field", c.field.Name, c.column.Type, op)
 	}
 	return nil
 }

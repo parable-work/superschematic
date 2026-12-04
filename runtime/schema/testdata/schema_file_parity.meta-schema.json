@@ -4796,9 +4796,101 @@
         "field": {
           "type": "string"
         },
+        "gt": {
+          "default": null,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "gte": {
+          "default": null,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "in": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "type": "array"
+        },
         "isNull": {
           "default": false,
           "type": "boolean"
+        },
+        "lt": {
+          "default": null,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "lte": {
+          "default": null,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "notEquals": {
+          "default": null,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "notIn": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "type": "array"
         },
         "notNull": {
           "default": false,
@@ -4820,6 +4912,10 @@
         "backfillOnWhenChange": {
           "default": false,
           "type": "boolean"
+        },
+        "delaySeconds": {
+          "default": 0,
+          "type": "integer"
         },
         "fields": {
           "default": [],
@@ -6479,6 +6575,9 @@
         "graphOperations": {
           "$ref": "#/$defs/GraphOperationsConfig"
         },
+        "mcp": {
+          "$ref": "#/$defs/OperationSetMCP"
+        },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
@@ -6579,6 +6678,9 @@
         "kind": {
           "const": "OperationSet"
         },
+        "mcp": {
+          "$ref": "#/$defs/OperationSetMCP"
+        },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
@@ -6623,6 +6725,52 @@
         "operations",
         "kind"
       ],
+      "type": "object"
+    },
+    "OperationSetMCP": {
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "default": "",
+          "type": "string"
+        },
+        "default": {
+          "default": "",
+          "type": "string"
+        },
+        "delete": {
+          "default": "",
+          "type": "string"
+        },
+        "key": {
+          "default": "",
+          "type": "string"
+        },
+        "list": {
+          "default": "",
+          "type": "string"
+        },
+        "merge": {
+          "default": "",
+          "type": "string"
+        },
+        "read": {
+          "default": "",
+          "type": "string"
+        },
+        "reads": {
+          "default": "",
+          "type": "string"
+        },
+        "update": {
+          "default": "",
+          "type": "string"
+        },
+        "writes": {
+          "default": "",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "Origin": {

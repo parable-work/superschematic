@@ -151,8 +151,10 @@ func lowerJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	// The Worker waits for each Worker its service bindings name, so a
 	// destroy removes it, with its bindings, first (calls.go).
 	out.Resources[0].DependsOn = bindingDependencies(d)
-	// Its version waits for each Workflow that wakes a worker (wakes.go).
+	// Its version waits for each Workflow that wakes a worker (wakes.go) and
+	// each memory store's deployment whose Durable Object class it binds.
 	waitForWakes(out.Resources, waits)
+	waitForMemoryStores(out.Resources, d)
 	// The Workflow through which the job runner runs the job once, of the
 	// class the deployment's version exports, so it waits for the
 	// deployment.

@@ -263,6 +263,7 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	// version waits for each wake relay's bootstrap deployment (#862).
 	out.Resources[0].DependsOn = bindingDependencies(d)
 	waitForWakes(out.Resources, waits)
+	waitForMemoryStores(out.Resources, d)
 	if run.Instances > 0 {
 		// The Workflow a wake creates an instance of, of the class the
 		// deployment's version exports, so it waits for the deployment

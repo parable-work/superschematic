@@ -377,11 +377,25 @@ func (d *MemoryStoreDeclaration) NamePattern() string {
 	return b.String()
 }
 
+// DurableObjectMemoryStore is a Cloudflare Workers Durable Object namespace
+// binding backing a MemoryStore (D75, #652).
+type DurableObjectMemoryStore struct {
+	// Binding is the Worker's durable_object_namespace binding name.
+	Binding string `json:"binding"`
+
+	// ClassName is the Durable Object class name (e.g. MemoryStoreObject).
+	ClassName string `json:"className"`
+
+	// ScriptName is the Worker script hosting the Durable Object class.
+	ScriptName any `json:"scriptName"`
+}
+
 // MemoryStoreConnection is what a memoryStore edge's connector derives:
 // how a server, a job or a worker reaches a memory store an API of it
 // lists (D75). It holds no credential: on gcp the workload authenticates
-// as its own account with an access token, and locally the server checks
-// none. A platform sets one variable per member, as every derived field's
+// as its own account with an access token, locally the server checks
+// none, and on Cloudflare Workers it binds a Durable Object namespace (#652).
+// A platform sets one variable per member, as every derived field's
 // (DerivedVariables): `SHOP_CACHE_MEMORY_STORE_URL`, and so on. A field
 // none of whose variables is set is a disabled store.
 type MemoryStoreConnection struct {
@@ -391,7 +405,8 @@ type MemoryStoreConnection struct {
 
 	// URL is the server's address: `rediss://10.1.2.3:6379` on gcp,
 	// `redis://127.0.0.1:26379/0` locally. Its scheme is redis or rediss.
-	URL any `json:"url"`
+	// Absent when DurableObject is set.
+	URL any `json:"url,omitempty"`
 
 	// CA is the PEM of the server's CA, which a rediss URL is verified
 	// against; set only with rediss.
@@ -399,7 +414,12 @@ type MemoryStoreConnection struct {
 
 	// Auth is how the client authenticates: MemoryStoreAuthIAM, with the
 	// workload's access token as the password, or MemoryStoreAuthNone.
-	Auth any `json:"auth"`
+	// Absent when DurableObject is set.
+	Auth any `json:"auth,omitempty"`
+
+	// DurableObject is the Cloudflare Workers Durable Object binding when
+	// the memory store runs on cloudflare.memorystore (#652). Worker-only.
+	DurableObject *DurableObjectMemoryStore `json:"durableObject,omitempty"`
 
 	// Member is the member's name in a member of a parameterized
 	// environment, which shares its parent's server and prefixes its

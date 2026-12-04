@@ -314,8 +314,9 @@ func (s *server) call(ctx context.Context, params any, modern bool) (any, error)
 	if err != nil {
 		return nil, s.toolFailure(err)
 	}
+	var confirmedToken any
 	if asks != nil {
-		confirmed, answer, err := s.confirm(ctx, *asks, args, message, modern)
+		confirmed, token, answer, err := s.confirm(ctx, *asks, args, message, modern)
 		if err != nil {
 			return nil, s.toolFailure(err)
 		}
@@ -323,12 +324,28 @@ func (s *server) call(ctx context.Context, params any, modern bool) (any, error)
 			return answer, nil
 		}
 		args = confirmed
+		confirmedToken = token
 	}
 	outcome, err := s.tools.Call(ctx, name, args)
 	if err != nil {
 		return nil, s.toolFailure(err)
 	}
+	if confirmedToken != nil && outcome.Problem != nil && s.opts.Confirmations != nil && isReleasableProblem(outcome.Problem) {
+		_ = s.opts.Confirmations.Release(ctx, confirmedToken)
+	}
 	return toolResult(outcome), nil
+}
+
+// isReleasableProblem reports whether a tool refusal's HTTP status guarantees
+// no mutation occurred (4xx or 503), so a claimed confirmation survives (#675).
+func isReleasableProblem(raw json.RawMessage) bool {
+	var body struct {
+		Status int `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return false
+	}
+	return body.Status >= 400 && (body.Status < 500 || body.Status == http.StatusServiceUnavailable)
 }
 
 // toolResult is what a call answers for outcome.
@@ -391,7 +408,7 @@ var refusals = map[ConfirmationRefusal]string{
 // the call carries a confirmation that redeems, else what the call answers
 // instead, the refusal its check met, a confirmation to ask for or the
 // person's refusal.
-func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, params map[string]any, modern bool) (map[string]any, map[string]any, error) {
+func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, params map[string]any, modern bool) (map[string]any, any, map[string]any, error) {
 	token, hasToken := args[ConfirmationArgument]
 	rest := make(map[string]any, len(args))
 	for key, value := range args {
@@ -404,14 +421,14 @@ func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, pa
 	// claims nothing (D98, #594).
 	outcome, err := s.tools.Check(ctx, tool.Name, rest)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if outcome != nil {
-		return nil, toolResult(*outcome), nil
+		return nil, nil, toolResult(*outcome), nil
 	}
 	confirmations := s.opts.Confirmations
 	if confirmations == nil {
-		return nil, toolError(s.problem(http.StatusInternalServerError, tool.Name+" runs only once the person confirms it, and this endpoint has no confirmation key", "internal_error", nil)), nil
+		return nil, nil, toolError(s.problem(http.StatusInternalServerError, tool.Name+" runs only once the person confirms it, and this endpoint has no confirmation key", "internal_error", nil)), nil
 	}
 	binding := ConfirmationBinding{Tool: tool.Name, Caller: s.opts.Caller, Args: rest}
 	elicits := modern && elicitsForms(clientCapabilities(params))
@@ -419,10 +436,10 @@ func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, pa
 	switch {
 	case hasToken:
 		if refused, err = confirmations.Redeem(ctx, token, ModeToken, binding); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if refused == "" {
-			return rest, nil, nil
+			return rest, token, nil, nil
 		}
 	case elicits && params["requestState"] != nil:
 		var action string
@@ -433,17 +450,17 @@ func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, pa
 		}
 		if action == "accept" || action == "decline" || action == "cancel" {
 			if refused, err = confirmations.Redeem(ctx, params["requestState"], ModeElicit, binding); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if refused == "" && action == "accept" {
-				return rest, nil, nil
+				return rest, params["requestState"], nil, nil
 			}
 			if refused == "" {
 				what := "dismissed the confirmation of"
 				if action == "decline" {
 					what = "declined"
 				}
-				return nil, toolError(s.problem(http.StatusForbidden, "The person "+what+" "+tool.Name+", which did not run", ConfirmationDeclined, map[string]any{"tool": tool.Name, "action": action})), nil
+				return nil, nil, toolError(s.problem(http.StatusForbidden, "The person "+what+" "+tool.Name+", which did not run", ConfirmationDeclined, map[string]any{"tool": tool.Name, "action": action})), nil
 			}
 		}
 	}
@@ -455,24 +472,24 @@ func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, pa
 	if elicits {
 		minted, err := confirmations.Mint(ModeElicit, binding)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ask := map[string]any{
 			"method": "elicitation/create",
 			"params": map[string]any{"mode": "form", "message": why + "Run " + summary + "?", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		}
-		return nil, map[string]any{"resultType": "input_required", "inputRequests": map[string]any{ConfirmationInput: ask}, "requestState": minted.Token}, nil
+		return nil, nil, map[string]any{"resultType": "input_required", "inputRequests": map[string]any{ConfirmationInput: ask}, "requestState": minted.Token}, nil
 	}
 	minted, err := confirmations.Mint(ModeToken, binding)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	detail := why + tool.Name + " runs only once the person confirms it: " + summary + ". Show them the call, and once they confirm, call " + tool.Name + " again with the same arguments and " + ConfirmationArgument + " set to details." + ConfirmationArgument + ", before " + minted.ExpiresAt
 	details := map[string]any{"tool": tool.Name, "summary": summary, ConfirmationArgument: minted.Token, "expiresAt": minted.ExpiresAt}
 	if refused != "" {
 		details["refused"] = string(refused)
 	}
-	return nil, toolError(s.problem(http.StatusPreconditionRequired, detail, ConfirmationRequired, details)), nil
+	return nil, nil, toolError(s.problem(http.StatusPreconditionRequired, detail, ConfirmationRequired, details)), nil
 }
 
 // problem is a problem document of the endpoint's own, as the routes write

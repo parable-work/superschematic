@@ -204,6 +204,7 @@ func (e Extension) platforms() []registry.PlatformSpec {
 		sitesPlatform(),
 		drainerPlatform(),
 		hyperdrivePlatform(),
+		memoryStorePlatform(),
 	}
 }
 
@@ -231,6 +232,9 @@ func connectors() []registry.ConnectorSpec {
 		{Name: DrainerHTTPConnector, Edge: ir.EdgeHTTP, From: Drainer, To: Workers, Connect: connectWorkers},
 		{Name: DrainerR2Connector, Edge: ir.EdgeBucket, From: Drainer, To: R2, Connect: connectR2},
 		{Name: DrainerD1Connector, Edge: ir.EdgeSQL, From: Drainer, To: D1Platform, Connect: connectD1},
+		{Name: WorkersMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Workers, To: MemoryStorePlatform, Connect: connectMemoryStore},
+		{Name: CronMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Cron, To: MemoryStorePlatform, Connect: connectMemoryStore},
+		{Name: DrainerMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Drainer, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: ContainerHTTPConnector, Edge: ir.EdgeHTTP, From: Container, To: Container, Connect: connectWorkers},
 		{Name: ContainerToWorkersConnector, Edge: ir.EdgeHTTP, From: Container, To: Workers, Connect: connectWorkers},
 		{Name: WorkersToContainerConnector, Edge: ir.EdgeHTTP, From: Workers, To: Container, Connect: connectWorkers},

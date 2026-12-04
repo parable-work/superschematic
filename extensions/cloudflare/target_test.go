@@ -28,13 +28,14 @@ func TestTarget(t *testing.T) {
 		t.Errorf("target DNS %q, provisioner %q", target.DNS, target.Provisioner)
 	}
 	if want := map[ir.DeployableKind]string{
-		ir.DeployableServer:   cloudflare.Workers,
-		ir.DeployableApp:      cloudflare.ContainerApp,
-		ir.DeployableBucket:   cloudflare.R2,
-		ir.DeployableDatabase: cloudflare.D1Platform,
-		ir.DeployableJob:      cloudflare.Cron,
-		ir.DeployableSite:     cloudflare.Sites,
-		ir.DeployableWorker:   cloudflare.Drainer,
+		ir.DeployableServer:      cloudflare.Workers,
+		ir.DeployableApp:         cloudflare.ContainerApp,
+		ir.DeployableBucket:      cloudflare.R2,
+		ir.DeployableDatabase:    cloudflare.D1Platform,
+		ir.DeployableJob:         cloudflare.Cron,
+		ir.DeployableMemoryStore: cloudflare.MemoryStorePlatform,
+		ir.DeployableSite:        cloudflare.Sites,
+		ir.DeployableWorker:      cloudflare.Drainer,
 	}; !reflect.DeepEqual(target.Platforms, want) {
 		t.Errorf("the target places %v, want %v", target.Platforms, want)
 	}

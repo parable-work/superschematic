@@ -120,12 +120,37 @@ import { pgPool as {{ .VersionGraphPool }} } from '{{ .Naming.VersionGraphNpmPac
 {{- define "ts-workers-memory-stores" }}
 {{- if .MemoryStores }}
 
-  // One memory store per store, disabled: a Worker reaches no memory store,
-  // so every call takes its fallback path (D75).
+  // One memory store per store, shared by every API that lists it (D75, #652):
+  // on Cloudflare Durable Objects, or disabled when its field is unset.
 {{- range .MemoryStores }}
-  const {{ .Var }} = disabledMemoryStore({{ tsQuote .Service }});
+  const {{ .Var }} = openWorkersMemoryStore({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
 {{- end }}
 {{- end }}
+{{- end }}
+
+{{- define "ts-open-workers-memory-store" -}}
+/**
+ * Opens the memory store service from the memory store field named field,
+ * connection (D75, #652): on Cloudflare Workers, through the Durable Object
+ * namespace binding its connection names, or disabled when its field is unset
+ * (`enabled: false`) or does not name a Durable Object binding.
+ */
+function openWorkersMemoryStore(service: string, field: string, connection: MemoryStoreConnection | null): MemoryStore {
+  if (connection === null) {
+    logger.info('memory store disabled: its field is unset', { memoryStore: service, field });
+    return disabledMemoryStore(service);
+  }
+  if (!('durableObject' in connection)) {
+    logger.error('memory store refused on Workers: expected a Durable Object binding; running without it', { memoryStore: service, field });
+    return disabledMemoryStore(service);
+  }
+  try {
+    return openDurableObjectMemoryStore(binding(env, connection.durableObject.binding, 'durableObject'), connection, { logger });
+  } catch (error) {
+    logger.error('memory store refused; running without it', { memoryStore: service, field, error });
+    return disabledMemoryStore(service);
+  }
+}
 {{- end }}
 
 {{- define "ts-open-memory-store" -}}

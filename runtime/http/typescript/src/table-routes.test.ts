@@ -9,10 +9,13 @@ import {
   refusedCursor,
   tableCreate,
   tableDelete,
+  tableDeleteCheck,
   tableFilter,
   tableList,
+  tableMergeCheck,
   tableRead,
   tableUpdate,
+  tableUpdateCheck,
   type RequestContext,
   type TableOperation,
   type TableRequest,
@@ -1352,5 +1355,107 @@ describe('a view member a behavior computes at a read (#812)', () => {
     await expect(tableRead(orm, { ...readBatch, computed: { progress: 'tally.values' } }, ctx, request({ id: 'b1' }))).rejects.toThrow(
       "table operation: Batch's view computes progress from tally.values, and its repository holds no view under tally; rebuild the database's types"
     );
+  });
+});
+
+describe('table operation dry-run pre-checks (#675)', () => {
+  test('tableUpdateCheck refuses missing rows, row-rule denials, nulling required fields, and invalid state transitions without mutating', async () => {
+    // Missing row -> 404, findOne only.
+    const missing = fake('issue', issueColumns, { findOne: () => null });
+    expect(await problemOf(tableUpdateCheck(missing.orm, update, ctx, request({ id: 'missing' }, { title: 'New' })))).toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(missing.calls.map(c => c[0])).toEqual(['findOne']);
+
+    // Row rule restricts findOne filter to caller; non-matching caller sees 404 without mutating.
+    const ruledCols = [...issueColumns, { name: 'createdBy', column: 'created_by', filter: ['eq'] }];
+    const ruled: TableOperation = { ...update, by: ['createdBy'] };
+    const otherCtx = { principal: { subject: 'eve', permissions: ['issues.write'] }, serviceCaller: null } as unknown as RequestContext;
+    const denied = fake('issue', ruledCols, { findOne: () => null });
+    expect(await problemOf(tableUpdateCheck(denied.orm, ruled, otherCtx, request({ id: 'i1' }, { title: 'Hijack' })))).toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(denied.calls.map(c => c[0])).toEqual(['findOne']);
+    expect(denied.calls[0]?.[1]).toEqual({ id: { eq: 'i1' }, allOf: [{ anyOf: [{ createdBy: { eq: 'eve' } }] }] });
+
+    // Nulling required field -> 400, findOne only.
+    const nulled = fake('issue', issueColumns, { findOne: () => row });
+    expect(await problemOf(tableUpdateCheck(nulled.orm, update, ctx, request({ id: 'i1' }, { title: null })))).toMatchObject({
+      status: 400,
+    });
+    expect(nulled.calls.map(c => c[0])).toEqual(['findOne']);
+
+    // Invalid state machine transition -> 409, findOne only.
+    const smOp: TableOperation = {
+      ...update,
+      body: ['title', 'status'],
+      transitions: { status: (from, to) => from === 'open' && to === 'closed' },
+    };
+    const smColumns = [...issueColumns, { name: 'status', column: 'status', required: true }];
+    const badSm = fake('issue', smColumns, { findOne: () => ({ ...row, status: 'closed' }) });
+    expect(await problemOf(tableUpdateCheck(badSm.orm, smOp, ctx, request({ id: 'i1' }, { status: 'open' })))).toMatchObject({
+      status: 409,
+    });
+    expect(badSm.calls.map(c => c[0])).toEqual(['findOne']);
+
+    // Valid update pre-check succeeds with only findOne (never calls updateOne).
+    const valid = fake('issue', smColumns, { findOne: () => ({ ...row, status: 'open' }) });
+    await expect(tableUpdateCheck(valid.orm, smOp, ctx, request({ id: 'i1' }, { status: 'closed' }))).resolves.toBeUndefined();
+    expect(valid.calls.map(c => c[0])).toEqual(['findOne']);
+  });
+
+  test('tableDeleteCheck refuses missing or unauthorized rows without calling deleteOne', async () => {
+    const missing = fake('issue', issueColumns, { findOne: () => null });
+    expect(await problemOf(tableDeleteCheck(missing.orm, remove, ctx, request({ id: 'missing', teamId: 't1' })))).toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(missing.calls.map(c => c[0])).toEqual(['findOne']);
+
+    const ok = fake('issue', issueColumns, { findOne: () => row });
+    await expect(tableDeleteCheck(ok.orm, remove, ctx, request({ id: 'i1', teamId: 't1' }))).resolves.toBeUndefined();
+    expect(ok.calls.map(c => c[0])).toEqual(['findOne']);
+  });
+
+  test('tableMergeCheck refuses self-merge and missing source/target without mutating', async () => {
+    const mergeOp: TableOperation = { kind: 'merge', type: 'Issue', repository: 'issue', key: 'id', view: issueView };
+    let mergeCalls = 0;
+    const withMerge = (findOne?: (filter: Record<string, unknown>) => unknown) => {
+      const f = fake('issue', issueColumns, findOne ? { findOne } : {});
+      const baseTx = f.orm.transaction.bind(f.orm);
+      f.orm.transaction = async <T>(fn: (tx: Record<string, unknown>) => Promise<T>): Promise<T> =>
+        baseTx(tx => {
+          (tx.issue as Record<string, unknown>).mergeInto = async () => {
+            mergeCalls++;
+            throw new Error('mergeInto must not run during pre-check');
+          };
+          return fn(tx);
+        });
+      return f;
+    };
+
+    // Self-merge -> 409 conflict after verifying source/target exist, without mutating.
+    const self = withMerge(() => row);
+    expect(await problemOf(tableMergeCheck(self.orm, mergeOp, ctx, request({ id: 'i1', into: 'i1' })))).toMatchObject({
+      status: 409,
+      code: 'conflict',
+    });
+    expect(self.calls.map(c => c[0])).toEqual(['findOne', 'findOne']);
+
+    // Missing target -> 404, read-only.
+    const missingTarget = withMerge(filter => ((filter.id as { eq?: string })?.eq === 'i1' ? row : null));
+    expect(await problemOf(tableMergeCheck(missingTarget.orm, mergeOp, ctx, request({ id: 'i1', into: 'i2' })))).toMatchObject({
+      status: 404,
+      code: 'not_found',
+    });
+    expect(missingTarget.calls.map(c => c[0])).toEqual(['findOne', 'findOne']);
+
+    // Both exist -> passes cleanly without mutating.
+    const ok = withMerge(filter => ((filter.id as { eq?: string })?.eq === 'i1' ? row : { ...row, id: 'i2' }));
+    await expect(tableMergeCheck(ok.orm, mergeOp, ctx, request({ id: 'i1', into: 'i2' }))).resolves.toBeUndefined();
+    expect(ok.calls.map(c => c[0])).toEqual(['findOne', 'findOne']);
+    expect(mergeCalls).toBe(0);
   });
 });

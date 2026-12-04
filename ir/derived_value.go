@@ -243,26 +243,48 @@ func CheckDerivedValue(kind EdgeKind, v any) error {
 	return fmt.Errorf("edge kind %q has no derived value", kind)
 }
 
-// checkMemoryStoreConnection checks a memory store connection (D75): a
-// store, a URL and an authentication, a CA and a member when set. A
-// literal URL's scheme is redis or rediss, a CA goes with rediss, and a
-// literal authentication is iam or none, iam with rediss; a reference is
-// the platform's to resolve.
+// checkMemoryStoreConnection checks a memory store connection (D75, #652):
+// either a Redis/Valkey connection (store, url, auth, optional ca/member) or
+// a Cloudflare Workers Durable Object binding (store, durableObject, optional
+// member).
 func checkMemoryStoreConnection(v any) error {
-	m, err := members(v, "a memory store connection", "store", "url", "ca", "auth", "member")
+	m, err := members(v, "a memory store connection", "store", "url", "ca", "auth", "member", "durableObject")
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"store", "url", "auth"} {
+	if err := requiredString(m, "", "store"); err != nil {
+		return err
+	}
+	if value, ok := m["member"]; ok {
+		if err := stringMember("member", value); err != nil {
+			return err
+		}
+	}
+	if rawDO, hasDO := m["durableObject"]; hasDO {
+		for _, conflict := range []string{"url", "ca", "auth"} {
+			if _, ok := m[conflict]; ok {
+				return fmt.Errorf("a memory store connection sets either url/auth or durableObject, not both (%s with durableObject)", conflict)
+			}
+		}
+		doMap, err := members(rawDO, "durableObject", "binding", "className", "scriptName")
+		if err != nil {
+			return err
+		}
+		for _, name := range []string{"binding", "className", "scriptName"} {
+			if err := requiredString(doMap, "durableObject", name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, name := range []string{"url", "auth"} {
 		if err := requiredString(m, "", name); err != nil {
 			return err
 		}
 	}
-	for _, name := range []string{"ca", "member"} {
-		if value, ok := m[name]; ok {
-			if err := stringMember(name, value); err != nil {
-				return err
-			}
+	if value, ok := m["ca"]; ok {
+		if err := stringMember("ca", value); err != nil {
+			return err
 		}
 	}
 	scheme := ""

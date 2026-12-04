@@ -84,6 +84,12 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 				return nil, ArgErrorf(1, "@enqueueOnChange of is %q, a UserRole table's grants (#625); got %v", ir.EnqueueOfGrants, value)
 			}
 			def.Of = s
+		case "delaySeconds":
+			n, ok := value.(float64)
+			if !ok || n < 0 || n != float64(int(n)) {
+				return nil, ArgErrorf(1, "@enqueueOnChange delaySeconds is a non-negative whole number of seconds; got %v", value)
+			}
+			def.DelaySeconds = int(n)
 		case "backfill":
 			b, ok := value.(bool)
 			if !ok {
@@ -97,7 +103,7 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 			}
 			def.BackfillOnWhenChange = b
 		default:
-			return nil, ArgErrorf(1, "@enqueueOnChange has no option %q; it takes on, fields, when, message, backfill, backfillOnWhenChange and of", key)
+			return nil, ArgErrorf(1, "@enqueueOnChange has no option %q; it takes on, fields, when, message, delaySeconds, backfill, backfillOnWhenChange and of", key)
 		}
 	}
 	if err := CheckEnqueueOnChange(def); err != nil {
@@ -113,8 +119,8 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 // CheckEnqueueOnChange checks an @enqueueOnChange's shape in every form: a
 // queue, writes that are insert, update or delete, each once, fields only
 // with an update, backfill only with an insert or an update (D88), each
-// condition one of isNull, notNull and equals, and a message that maps at
-// least one field. Whether the fields name the
+// condition setting one operator, non-negative delaySeconds (#659), and a
+// message that maps at least one field. Whether the fields name the
 // table's, and the message's fields line up with the queue's, is
 // verification's to check.
 func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
@@ -140,6 +146,9 @@ func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
 	if (def.Backfill || def.BackfillOnWhenChange) && !seen[ir.EnqueueOnInsert] && !seen[ir.EnqueueOnUpdate] {
 		return fmt.Errorf("backfill enqueues for the rows already there as an insert of each would, and on names neither insert nor update")
 	}
+	if def.DelaySeconds < 0 {
+		return fmt.Errorf("delaySeconds is %d; delaySeconds must be a non-negative whole number of seconds", def.DelaySeconds)
+	}
 	fields := map[string]bool{}
 	for _, f := range def.Fields {
 		if f == "" || fields[f] {
@@ -148,26 +157,8 @@ func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
 		fields[f] = true
 	}
 	for i, c := range def.When {
-		set := 0
-		if c.IsNull {
-			set++
-		}
-		if c.NotNull {
-			set++
-		}
-		if c.Equals != nil {
-			set++
-			switch c.Equals.(type) {
-			case string, float64, bool:
-			default:
-				return fmt.Errorf("when[%d] equals %v; it compares with a string, a number or a boolean", i, c.Equals)
-			}
-		}
-		switch {
-		case c.Field == "":
-			return fmt.Errorf("when[%d] names no field", i)
-		case set != 1:
-			return fmt.Errorf("when[%d] on %s sets %d of isNull, notNull and equals; a condition sets one", i, c.Field, set)
+		if err := CheckEnqueueCondition(i, c); err != nil {
+			return err
 		}
 	}
 	if len(def.Message) == 0 {
@@ -177,6 +168,101 @@ func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
 		if field == "" || from == "" {
 			return fmt.Errorf("message maps %q to %q; both name a field", field, from)
 		}
+	}
+	return nil
+}
+
+// CheckEnqueueCondition validates the shape of a single EnqueueCondition (#659).
+func CheckEnqueueCondition(i int, c *ir.EnqueueCondition) error {
+	if c == nil {
+		return fmt.Errorf("when[%d] is empty", i)
+	}
+	set := 0
+	if c.IsNull {
+		set++
+	}
+	if c.NotNull {
+		set++
+	}
+	checkLiteral := func(op string, val any) error {
+		switch val.(type) {
+		case string, float64, int, int64, bool:
+			return nil
+		default:
+			return fmt.Errorf("when[%d] %s %v; it compares with a string, a number or a boolean", i, op, val)
+		}
+	}
+	checkOrdered := func(op string, val any) error {
+		switch val.(type) {
+		case string, float64, int, int64:
+			return nil
+		default:
+			return fmt.Errorf("when[%d] %s %v; it compares with a number or string", i, op, val)
+		}
+	}
+	if c.Equals != nil {
+		set++
+		if err := checkLiteral("equals", c.Equals); err != nil {
+			return err
+		}
+	}
+	if c.NotEquals != nil {
+		set++
+		if err := checkLiteral("notEquals", c.NotEquals); err != nil {
+			return err
+		}
+	}
+	if c.In != nil {
+		set++
+		if len(c.In) == 0 {
+			return fmt.Errorf("when[%d] in is empty; list at least one literal", i)
+		}
+		for _, item := range c.In {
+			if err := checkLiteral("in", item); err != nil {
+				return err
+			}
+		}
+	}
+	if c.NotIn != nil {
+		set++
+		if len(c.NotIn) == 0 {
+			return fmt.Errorf("when[%d] notIn is empty; list at least one literal", i)
+		}
+		for _, item := range c.NotIn {
+			if err := checkLiteral("notIn", item); err != nil {
+				return err
+			}
+		}
+	}
+	if c.Gt != nil {
+		set++
+		if err := checkOrdered("gt", c.Gt); err != nil {
+			return err
+		}
+	}
+	if c.Gte != nil {
+		set++
+		if err := checkOrdered("gte", c.Gte); err != nil {
+			return err
+		}
+	}
+	if c.Lt != nil {
+		set++
+		if err := checkOrdered("lt", c.Lt); err != nil {
+			return err
+		}
+	}
+	if c.Lte != nil {
+		set++
+		if err := checkOrdered("lte", c.Lte); err != nil {
+			return err
+		}
+	}
+	switch {
+	case c.Field == "":
+		return fmt.Errorf("when[%d] names no field", i)
+	case set != 1:
+		return fmt.Errorf("when[%d] on %s sets %d of isNull, notNull, equals, notEquals, in, notIn, gt, gte, lt and lte; a condition sets one", i, c.Field, set)
 	}
 	return nil
 }
@@ -198,9 +284,8 @@ func stringList(value any) ([]string, error) {
 	return out, nil
 }
 
-// enqueueConditions reads @enqueueOnChange's when: a list of
-// { field, isNull: true }, { field, notNull: true } and
-// { field, equals: literal }.
+// enqueueConditions reads @enqueueOnChange's and @event raise's when: a list
+// of typed conditions (#659).
 func enqueueConditions(value any) ([]*ir.EnqueueCondition, error) {
 	list, ok := value.([]any)
 	if !ok {
@@ -210,7 +295,7 @@ func enqueueConditions(value any) ([]*ir.EnqueueCondition, error) {
 	for i, item := range list {
 		obj, ok := item.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("condition %d is %v; write { field, isNull: true }, { field, notNull: true } or { field, equals: literal }", i, item)
+			return nil, fmt.Errorf("condition %d is %v; write a condition object with field and one operator", i, item)
 		}
 		c := &ir.EnqueueCondition{}
 		for key, v := range obj {
@@ -236,8 +321,42 @@ func enqueueConditions(value any) ([]*ir.EnqueueCondition, error) {
 					return nil, fmt.Errorf("condition %d equals null; write isNull: true", i)
 				}
 				c.Equals = v
+			case "notEquals":
+				if v == nil {
+					return nil, fmt.Errorf("condition %d notEquals null; write notNull: true", i)
+				}
+				c.NotEquals = v
+			case "in", "notIn":
+				items, ok := v.([]any)
+				if !ok || len(items) == 0 {
+					return nil, fmt.Errorf("condition %d's %s must be a non-empty list of literals", i, key)
+				}
+				for _, elem := range items {
+					if elem == nil {
+						return nil, fmt.Errorf("condition %d's %s cannot contain null; use isNull or notNull", i, key)
+					}
+				}
+				if key == "in" {
+					c.In = items
+				} else {
+					c.NotIn = items
+				}
+			case "gt", "gte", "lt", "lte":
+				if v == nil {
+					return nil, fmt.Errorf("condition %d's %s cannot be null", i, key)
+				}
+				switch key {
+				case "gt":
+					c.Gt = v
+				case "gte":
+					c.Gte = v
+				case "lt":
+					c.Lt = v
+				case "lte":
+					c.Lte = v
+				}
 			default:
-				return nil, fmt.Errorf("condition %d has no key %q; it takes field and one of isNull, notNull and equals", i, key)
+				return nil, fmt.Errorf("condition %d has no key %q; it takes field and one of isNull, notNull, equals, notEquals, in, notIn, gt, gte, lt and lte", i, key)
 			}
 		}
 		out = append(out, c)

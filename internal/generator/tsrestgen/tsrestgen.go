@@ -302,6 +302,21 @@ func (r *TableRoute) Handler() string {
 	return "table" + codegen.ToPascalCase(r.Kind)
 }
 
+// CheckHandler is the runtime's dry-run pre-check handler for mutating row
+// operations (D98, #675), or "" for read, list, and create.
+func (r *TableRoute) CheckHandler() string {
+	switch r.Kind {
+	case ir.TableOperationUpdate:
+		return "tableUpdateCheck"
+	case ir.TableOperationDelete:
+		return "tableDeleteCheck"
+	case ir.TableOperationMerge:
+		return "tableMergeCheck"
+	default:
+		return ""
+	}
+}
+
 // Article is the operation's kind with its article, as a sentence starts
 // with it: A read, An update.
 func (r *TableRoute) Article() string {
@@ -989,6 +1004,9 @@ func (o *APIOutput) TableHandlers() []string {
 	handlers := map[string]struct{}{}
 	for _, route := range o.TableRoutes() {
 		handlers[route.Handler()] = struct{}{}
+		if check := route.CheckHandler(); check != "" {
+			handlers[check] = struct{}{}
+		}
 	}
 	return slices.Sorted(maps.Keys(handlers))
 }

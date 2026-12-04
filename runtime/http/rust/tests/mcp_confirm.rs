@@ -1613,3 +1613,88 @@ fn memory_store_confirmation_store_shares_claims_and_fails_closed() {
     );
     assert!(tools.runs().is_empty());
 }
+
+#[test]
+fn confirmation_claim_survives_clean_refusal_and_stays_spent_on_500() {
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+    struct Refusing {
+        status: AtomicU16,
+        runs: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ToolSet for Refusing {
+        async fn list(&self) -> Result<Vec<Tool>, ToolError> {
+            Ok(vec![Asking::tool()])
+        }
+        async fn confirms(&self, name: &str) -> Result<Option<Tool>, ToolError> {
+            Ok((name == "rename_item").then(Asking::tool))
+        }
+        async fn call(
+            &self,
+            _name: &str,
+            arguments: &Map<String, Value>,
+        ) -> Result<CallOutcome, ToolError> {
+            let status = self.status.load(Ordering::SeqCst);
+            if status != 0 {
+                return Ok(CallOutcome::Problem(json!({
+                    "type": "about:blank",
+                    "title": "Refused",
+                    "status": status,
+                    "detail": format!("refused {status}"),
+                })));
+            }
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            Ok(CallOutcome::Result(Value::Object(arguments.clone())))
+        }
+    }
+
+    let shared: Arc<dyn MemoryStore> = Arc::new(InProcessMemoryStore::new("shop-cache"));
+    let stores: Vec<(&str, Arc<dyn ConfirmationStore>)> = vec![
+        ("memory", Arc::new(MemoryConfirmationStore::new())),
+        (
+            "memorystore",
+            Arc::new(MemoryStoreConfirmationStore::new("items-api", shared)),
+        ),
+    ];
+
+    for (label, store) in stores {
+        let tools = Refusing {
+            status: AtomicU16::new(0),
+            runs: AtomicUsize::new(0),
+        };
+        let conf = Arc::new(confirmations(KEY, "items-api").with_store(store));
+
+        // 429, 409, and 503 release the confirmation claim so retry succeeds.
+        let token = token_of(&post(&tools, Some(&conf), rename(desk()))["result"]);
+        for status in [429u16, 409, 503] {
+            tools.status.store(status, Ordering::SeqCst);
+            let res = post(&tools, Some(&conf), confirmed(desk(), &token));
+            assert_eq!(
+                res["result"]["structuredContent"]["status"], status,
+                "{label} status {status}"
+            );
+        }
+        tools.status.store(0, Ordering::SeqCst);
+        let ok = post(&tools, Some(&conf), confirmed(desk(), &token));
+        assert_eq!(ok["result"]["isError"], Value::Null, "{label} retry");
+        assert_eq!(tools.runs.load(Ordering::SeqCst), 1, "{label} ran once");
+
+        // 500 stays spent (ambiguous side effects).
+        let token_500 = token_of(&post(&tools, Some(&conf), rename(desk()))["result"]);
+        tools.status.store(500, Ordering::SeqCst);
+        let err_500 = post(&tools, Some(&conf), confirmed(desk(), &token_500));
+        assert_eq!(
+            err_500["result"]["structuredContent"]["status"], 500,
+            "{label} 500"
+        );
+        tools.status.store(0, Ordering::SeqCst);
+        let replay = post(&tools, Some(&conf), confirmed(desk(), &token_500));
+        assert_eq!(
+            replay["result"]["structuredContent"]["details"]["refused"], "used",
+            "{label} token after 500 must stay spent"
+        );
+        assert_eq!(tools.runs.load(Ordering::SeqCst), 1, "{label} did not rerun");
+    }
+}

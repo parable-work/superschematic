@@ -156,6 +156,149 @@ func ValidateOperationMCP(mcp *OperationMCP) error {
 	return nil
 }
 
+// OperationSetMCP is a set-level @mcp declaration on an OperationSet
+// (D111, #683): per-kind MCP invocation policies for the set's
+// @tableOperation methods that declare no @mcp of their own.
+//
+// Resolution precedence for a table operation without its own @mcp:
+//  1. Exact kind (List, Read, Create, Update, Delete, Merge)
+//  2. Group shorthand (Reads for list/read; Writes for create/update/delete/merge)
+//  3. Set default (Default)
+//  4. Registry ToolInvocationPolicy.Default
+type OperationSetMCP struct {
+	// Key is the invocation policy key (e.g. "invocationPolicy", or an
+	// extension's registered key). Empty uses the registry's key.
+	Key string `json:"key,omitempty" yaml:"key,omitempty"`
+
+	// Default is the fallback policy value for all table operations in the set.
+	Default string `json:"default,omitempty" yaml:"default,omitempty"`
+
+	// Reads is the policy value for read-only table operations (list, read).
+	Reads string `json:"reads,omitempty" yaml:"reads,omitempty"`
+
+	// Writes is the policy value for mutating table operations (create, update, delete, merge).
+	Writes string `json:"writes,omitempty" yaml:"writes,omitempty"`
+
+	// List is the policy value for list table operations.
+	List string `json:"list,omitempty" yaml:"list,omitempty"`
+
+	// Read is the policy value for read table operations.
+	Read string `json:"read,omitempty" yaml:"read,omitempty"`
+
+	// Create is the policy value for create table operations.
+	Create string `json:"create,omitempty" yaml:"create,omitempty"`
+
+	// Update is the policy value for update table operations.
+	Update string `json:"update,omitempty" yaml:"update,omitempty"`
+
+	// Delete is the policy value for delete table operations.
+	Delete string `json:"delete,omitempty" yaml:"delete,omitempty"`
+
+	// Merge is the policy value for merge table operations.
+	Merge string `json:"merge,omitempty" yaml:"merge,omitempty"`
+}
+
+// PolicyForKind returns the configured invocation policy value for a
+// @tableOperation kind, or "" when no rule in m matches.
+func (m *OperationSetMCP) PolicyForKind(kind string) string {
+	if m == nil {
+		return ""
+	}
+	switch kind {
+	case TableOperationList:
+		if m.List != "" {
+			return m.List
+		}
+		if m.Reads != "" {
+			return m.Reads
+		}
+	case TableOperationRead:
+		if m.Read != "" {
+			return m.Read
+		}
+		if m.Reads != "" {
+			return m.Reads
+		}
+	case TableOperationCreate:
+		if m.Create != "" {
+			return m.Create
+		}
+		if m.Writes != "" {
+			return m.Writes
+		}
+	case TableOperationUpdate:
+		if m.Update != "" {
+			return m.Update
+		}
+		if m.Writes != "" {
+			return m.Writes
+		}
+	case TableOperationDelete:
+		if m.Delete != "" {
+			return m.Delete
+		}
+		if m.Writes != "" {
+			return m.Writes
+		}
+	case TableOperationMerge:
+		if m.Merge != "" {
+			return m.Merge
+		}
+		if m.Writes != "" {
+			return m.Writes
+		}
+	}
+	return m.Default
+}
+
+// Values returns every non-empty (fieldName, value) pair declared on m in
+// canonical order.
+func (m *OperationSetMCP) Values() [][2]string {
+	if m == nil {
+		return nil
+	}
+	candidates := [][2]string{
+		{"default", m.Default},
+		{"reads", m.Reads},
+		{"writes", m.Writes},
+		{"list", m.List},
+		{"read", m.Read},
+		{"create", m.Create},
+		{"update", m.Update},
+		{"delete", m.Delete},
+		{"merge", m.Merge},
+	}
+	var out [][2]string
+	for _, kv := range candidates {
+		if kv[1] != "" {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// ValidateOperationSetMCP checks the shape of a set-level @mcp record (#683).
+func ValidateOperationSetMCP(m *OperationSetMCP) error {
+	if m == nil {
+		return nil
+	}
+	if m.Key != "" {
+		if err := ValidateMCPInvocationKey(m.Key); err != nil {
+			return err
+		}
+	}
+	vals := m.Values()
+	if len(vals) == 0 {
+		return fmt.Errorf("set @mcp must declare at least one invocation policy (default, reads, writes, list, read, create, update, delete, or merge)")
+	}
+	for _, kv := range vals {
+		if strings.TrimSpace(kv[1]) != kv[1] {
+			return fmt.Errorf("set @mcp %s must not contain surrounding whitespace", kv[0])
+		}
+	}
+	return nil
+}
+
 // ValidateOperationIcon checks the glyph name an operation's @icon stores:
 // non-blank, with no surrounding whitespace. Which names exist is an icon
 // set's rule, which an extension registers as a check.

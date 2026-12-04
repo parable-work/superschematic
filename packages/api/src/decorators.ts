@@ -184,6 +184,29 @@ export type MCPConfig =
       readonly reason: string;
     };
 
+/**
+ * Per-kind MCP invocation policy on an operation-set class of
+ * `@tableOperation` methods (D111, #683). Operations in the set that
+ * declare no `@mcp` inherit the most specific matching policy:
+ * exact kind (`list`, `read`, `create`, `update`, `delete`, `merge`),
+ * then `reads` / `writes`, then `default` (or `invocationPolicy`),
+ * then the build's default invocation policy.
+ */
+export interface OperationSetMCPConfig extends MCPToolOptions {
+  /** Fallback policy for every `@tableOperation` in the set without its own `@mcp`. */
+  readonly default?: MCPInvocationPolicy;
+  /** Policy for read-only `@tableOperation`s (`list`, `read`). */
+  readonly reads?: MCPInvocationPolicy;
+  /** Policy for mutating `@tableOperation`s (`create`, `update`, `delete`, `merge`). */
+  readonly writes?: MCPInvocationPolicy;
+  readonly list?: MCPInvocationPolicy;
+  readonly read?: MCPInvocationPolicy;
+  readonly create?: MCPInvocationPolicy;
+  readonly update?: MCPInvocationPolicy;
+  readonly delete?: MCPInvocationPolicy;
+  readonly merge?: MCPInvocationPolicy;
+}
+
 const noopClassDecorator: ClassDecorator = () => {};
 const noopMethodDecorator: MethodDecorator = () => {};
 const noopPropertyDecorator: PropertyDecorator = () => {};
@@ -199,9 +222,14 @@ export function docs(_config: DocsConfig): MethodDecorator {
   return noopMethodDecorator;
 }
 
-/** Publishes the operation as an MCP tool, or says why it is not one. */
-export function mcp(_config: MCPConfig): MethodDecorator {
-  return noopMethodDecorator;
+/**
+ * Publishes an operation as an MCP tool (or hides it), or sets a per-kind
+ * MCP invocation policy on a class of `@tableOperation` methods (D111, #683).
+ */
+export function mcp(_config: MCPConfig): MethodDecorator;
+export function mcp(_config: OperationSetMCPConfig): ClassDecorator;
+export function mcp(_config: MCPConfig | OperationSetMCPConfig): ClassDecorator & MethodDecorator {
+  return noopClassOrMethodDecorator;
 }
 
 /**

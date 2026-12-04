@@ -196,8 +196,10 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	// The Worker waits for each Worker its service bindings name, so a
 	// destroy removes it, with its bindings, first (calls.go).
 	out.Resources[0].DependsOn = bindingDependencies(d)
-	// Its version waits for each Workflow that wakes a worker (wakes.go).
+	// Its version waits for each Workflow that wakes a worker (wakes.go) and
+	// each memory store's deployment whose Durable Object class it binds.
 	waitForWakes(out.Resources, waits)
+	waitForMemoryStores(out.Resources, d)
 	if d.Exposed && env.Domain != "" {
 		out.Resources = append(out.Resources, customDomain(d, v, env))
 	}
@@ -454,6 +456,19 @@ func resourceBinding(field string, value any) (map[string]any, error) {
 			return nil, bad("a Hyperdrive connection names its binding and its config")
 		}
 		return map[string]any{"type": bindingHyperdrive, "name": name, "id": hyperdrive["config"]}, nil
+	}
+	if do, ok := m["durableObject"].(map[string]any); ok {
+		name, _ := do["binding"].(string)
+		className, _ := do["className"].(string)
+		if name == "" || className == "" || do["scriptName"] == nil {
+			return nil, bad("a Durable Object memory store connection names its binding, className and scriptName")
+		}
+		return map[string]any{
+			"type":       bindingDurableObject,
+			"name":       name,
+			"className":  className,
+			"scriptName": do["scriptName"],
+		}, nil
 	}
 	switch binding := m["binding"].(type) {
 	case nil:

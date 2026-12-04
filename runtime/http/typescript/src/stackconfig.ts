@@ -190,13 +190,20 @@ export interface BucketConnection {
 }
 
 /**
- * A memory store connection: how the server, a job or a worker reaches a
- * memory store an API it serves uses (D75). It holds no credential: with
- * auth iam the client sends the workload's access token. loadMemoryStore
- * returns null for a field none of whose variables is set, a disabled
- * store.
+ * A Cloudflare Workers Durable Object namespace binding backing a MemoryStore
+ * (D75, #652). Worker-only.
  */
-export interface MemoryStoreConnection {
+export interface DurableObjectMemoryStore {
+  /** The Worker's durable_object_namespace binding name. */
+  readonly binding: string;
+  /** The Durable Object class name (MemoryStoreObject). */
+  readonly className: string;
+  /** The Worker script hosting the Durable Object class. */
+  readonly scriptName: string;
+}
+
+/** A Redis/Valkey memory store connection (D75). */
+export interface RedisMemoryStoreConnection {
   /** The MemoryStore service's name, the first segment of every name the store holds for it. */
   readonly store: string;
   /** The server's redis:// or rediss:// URL. */
@@ -208,6 +215,24 @@ export interface MemoryStoreConnection {
   /** The member's name in a member of a parameterized environment, which prefixes the store's names `<store>@<member>`. */
   readonly member?: string;
 }
+
+/** A Cloudflare Workers Durable Object memory store connection (D75, #652). */
+export interface DurableObjectMemoryStoreConnection {
+  /** The MemoryStore service's name, the first segment of every name the store holds for it. */
+  readonly store: string;
+  /** The Durable Object namespace binding that backs the store on Workers. */
+  readonly durableObject: DurableObjectMemoryStore;
+  /** The member's name in a member of a parameterized environment, which prefixes the store's names `<store>@<member>`. */
+  readonly member?: string;
+}
+
+/**
+ * A memory store connection: how the server, a job or a worker reaches a
+ * memory store an API it serves uses (D75, #652) — either Redis/Valkey or a
+ * Cloudflare Durable Object namespace binding on Workers. loadMemoryStore
+ * returns null for a field none of whose variables is set, a disabled store.
+ */
+export type MemoryStoreConnection = RedisMemoryStoreConnection | DurableObjectMemoryStoreConnection;
 
 /** The authentications of a memory store connection. */
 export const MEMORY_STORE_AUTHS = ['iam', 'none'] as const;
@@ -398,8 +423,39 @@ export function loadMemoryStore(field: string, env: StackEnv = processEnv()): Me
   const ca = getenv(env, `${field}_CA`);
   const auth = getenv(env, `${field}_AUTH`);
   const member = getenv(env, `${field}_MEMBER`);
-  if (store === '' && url === '' && ca === '' && auth === '' && member === '') return null;
+  const doBinding = getenv(env, `${field}_DURABLE_OBJECT_BINDING`);
+  const doClassName = getenv(env, `${field}_DURABLE_OBJECT_CLASS_NAME`);
+  const doScriptName = getenv(env, `${field}_DURABLE_OBJECT_SCRIPT_NAME`);
+  if (store === '' && url === '' && ca === '' && auth === '' && member === '' && doBinding === '' && doClassName === '' && doScriptName === '') {
+    return null;
+  }
   const problems: string[] = [];
+  const segment = 'want one segment: 1 to 128 bytes, with no : * ? [ ] @ \\ or control character';
+  if (doBinding !== '' || doClassName !== '' || doScriptName !== '') {
+    if (url !== '' || ca !== '' || auth !== '') {
+      problems.push(`environment variable ${field}_DURABLE_OBJECT_BINDING cannot be combined with URL, CA or AUTH`);
+    }
+    for (const [name, value] of [
+      ['STORE', store],
+      ['DURABLE_OBJECT_BINDING', doBinding],
+      ['DURABLE_OBJECT_CLASS_NAME', doClassName],
+      ['DURABLE_OBJECT_SCRIPT_NAME', doScriptName],
+    ] as const) {
+      if (value === '') {
+        problems.push(
+          `required environment variable ${field}_${name} is not set: a Durable Object memory store connection sets STORE, DURABLE_OBJECT_BINDING, DURABLE_OBJECT_CLASS_NAME and DURABLE_OBJECT_SCRIPT_NAME`
+        );
+      }
+    }
+    if (store !== '' && !memoryStoreSegment(store)) problems.push(`environment variable ${field}_STORE is ${quote(store)}; ${segment}`);
+    if (member !== '' && !memoryStoreSegment(member)) problems.push(`environment variable ${field}_MEMBER is ${quote(member)}; ${segment}`);
+    if (problems.length > 0) throw new StackConfigError(problems);
+    return {
+      store,
+      durableObject: { binding: doBinding, className: doClassName, scriptName: doScriptName },
+      ...(member !== '' ? { member } : {}),
+    };
+  }
   for (const [name, value] of [
     ['STORE', store],
     ['URL', url],
@@ -411,7 +467,6 @@ export function loadMemoryStore(field: string, env: StackEnv = processEnv()): Me
       );
     }
   }
-  const segment = 'want one segment: 1 to 128 bytes, with no : * ? [ ] @ \\ or control character';
   if (store !== '' && !memoryStoreSegment(store)) problems.push(`environment variable ${field}_STORE is ${quote(store)}; ${segment}`);
   if (member !== '' && !memoryStoreSegment(member)) problems.push(`environment variable ${field}_MEMBER is ${quote(member)}; ${segment}`);
   if (url !== '' && !MEMORY_STORE_URL.test(url)) {

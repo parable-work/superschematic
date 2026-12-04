@@ -236,3 +236,100 @@ func TestEnqueueTriggerReadsAFieldThroughARelation(t *testing.T) {
 		}
 	}
 }
+
+func TestEnqueueTriggerExtendedWhenAndDelaySeconds(t *testing.T) {
+	schema := ir.NewSchema("orders-db", ir.SchemaKindDB)
+	schema.Types["OrderQueued"] = &ir.TypeDef{
+		Name:   "OrderQueued",
+		Role:   ir.RoleEmbeddedStruct,
+		Queue:  &ir.QueueDef{Key: "orderId", OnDuplicate: "replace"},
+		Fields: []*ir.FieldDef{{Name: "orderId", TypeRef: ir.TypeRef{Name: "string"}, Required: true}},
+	}
+	schema.Types["Order"] = &ir.TypeDef{
+		Name: "Order",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+			{Name: "status", TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "tier", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "amount", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+		},
+		EnqueueOnChange: []*ir.EnqueueOnChange{{
+			Queue:        "OrderQueued",
+			On:           []string{"insert", "update"},
+			DelaySeconds: 45,
+			When: []*ir.EnqueueCondition{
+				{Field: "status", NotEquals: "cancelled"},
+				{Field: "tier", In: []any{"pro", "enterprise"}},
+				{Field: "status", NotIn: []any{"archived", "deleted"}},
+				{Field: "amount", Gt: 10.0},
+				{Field: "amount", Lte: 500.0},
+			},
+			Message: map[string]string{"orderId": "id"},
+		}},
+	}
+
+	out, err := Generate(schema, Options{SchemaName: "orders-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.EnqueueTriggers) != 1 {
+		t.Fatalf("EnqueueTriggers = %d, want 1", len(out.EnqueueTriggers))
+	}
+	e := out.EnqueueTriggers[0]
+
+	// Postgres trigger WHEN & function SQL with due_at delay.
+	whenSQL := e.WhenSQL()
+	for _, want := range []string{
+		"status IS DISTINCT FROM 'cancelled'",
+		"tier IN ('pro', 'enterprise')",
+		"(status IS NULL OR status NOT IN ('archived', 'deleted'))",
+		"amount > 10",
+		"amount <= 500",
+	} {
+		if !strings.Contains(whenSQL, want) {
+			t.Errorf("WhenSQL missing %q:\n%s", want, whenSQL)
+		}
+	}
+	pgFn := e.FunctionSQL()
+	for _, want := range []string{
+		"IF NEW.status IS DISTINCT FROM 'cancelled' AND NEW.tier IN ('pro', 'enterprise') AND (NEW.status IS NULL OR NEW.status NOT IN ('archived', 'deleted')) AND NEW.amount > 10 AND NEW.amount <= 500 THEN",
+		"INSERT INTO order_queued_queue (order_id, due_at) VALUES (NEW.id, clock_timestamp() + make_interval(secs => 45))",
+	} {
+		if !strings.Contains(pgFn, want) {
+			t.Errorf("FunctionSQL missing %q:\n%s", want, pgFn)
+		}
+	}
+
+	// SQLite triggers with IS NOT and strftime delay.
+	quote := func(s string) string { return `"` + s + `"` }
+	sqlite := e.SQLiteTriggers(quote)
+	if len(sqlite) != 2 {
+		t.Fatalf("SQLiteTriggers = %d, want 2", len(sqlite))
+	}
+	for _, want := range []string{
+		`NEW."status" IS NOT 'cancelled'`,
+		`NEW."tier" IN ('pro', 'enterprise')`,
+		`(NEW."status" IS NULL OR NEW."status" NOT IN ('archived', 'deleted'))`,
+		`NEW."amount" > 10`,
+		`NEW."amount" <= 500`,
+		`INSERT INTO "order_queued_queue" ("order_id", "due_at") VALUES (NEW."id", strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+45 seconds'))`,
+	} {
+		if !strings.Contains(sqlite[0].Definition, want) {
+			t.Errorf("SQLite trigger missing %q:\n%s", want, sqlite[0].Definition)
+		}
+	}
+
+	// Backfill SQL includes extended WHERE predicates and delayed due_at.
+	backfill := e.BackfillSQL()
+	for _, want := range []string{
+		"INSERT INTO order_queued_queue (order_id, due_at)",
+		"clock_timestamp() + make_interval(secs => 45)",
+		"src.status IS DISTINCT FROM 'cancelled'",
+		"(src.status IS NULL OR src.status NOT IN ('archived', 'deleted'))",
+	} {
+		if !strings.Contains(backfill, want) {
+			t.Errorf("BackfillSQL missing %q:\n%s", want, backfill)
+		}
+	}
+}

@@ -680,6 +680,15 @@ fn read_memory_store(
     field: &str,
     vars: &impl Vars,
 ) -> Result<Option<MemoryStore>, StackConfigError> {
+    worker_only(
+        vars,
+        "a Durable Object binding",
+        &[
+            format!("{field}_DURABLE_OBJECT_BINDING"),
+            format!("{field}_DURABLE_OBJECT_CLASS_NAME"),
+            format!("{field}_DURABLE_OBJECT_SCRIPT_NAME"),
+        ],
+    )?;
     let store = vars.get(&format!("{field}_STORE"));
     let url = vars.get(&format!("{field}_URL"));
     let ca = vars.get(&format!("{field}_CA"));

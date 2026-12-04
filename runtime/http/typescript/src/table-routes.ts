@@ -1140,3 +1140,62 @@ export function tableDelete(orm: object, operation: TableOperation, ctx: Request
     return view;
   });
 }
+
+/**
+ * Dry-run pre-check for tableUpdate (D98, #675): reads the target row as the
+ * caller (enforcing existence, parent scope, @audience, and row rules),
+ * checks required-field null writes, and validates state-machine transitions
+ * without writing to the database.
+ */
+export async function tableUpdateCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    const row = await liveRow(repository, operation, ctx, request);
+    const body = bodyOf(operation, request);
+    const columns = columnsOf(repository);
+    const update: Values = {};
+    for (const member of operation.body ?? []) {
+      if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
+      if (body[member] === null && columns.find(column => column.name === member)?.required) {
+        throw memberRefusal(member, 'required', 'required field', undefined);
+      }
+      update[member] = body[member];
+    }
+    if (operation.transitions) {
+      for (const [member, canTransition] of Object.entries(operation.transitions)) {
+        if (!Object.hasOwn(update, member)) continue;
+        const from = row[member] ?? null;
+        const to = update[member] ?? null;
+        if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
+          throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Dry-run pre-check for tableDelete (D98, #675): verifies the target row
+ * exists and is reachable by the caller without deleting it.
+ */
+export async function tableDeleteCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    await liveRow(repository, operation, ctx, request);
+  });
+}
+
+/**
+ * Dry-run pre-check for tableMerge (D98, #675): verifies both source and
+ * destination rows exist, are reachable by the caller, and are distinct
+ * without mutating them.
+ */
+export async function tableMergeCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    const key = operation.key!;
+    if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
+    const from = await liveRow(repository, operation, ctx, request);
+    const into = await liveRow(repository, operation, ctx, { ...request, path: { ...request.path, [key]: request.path.into } });
+    if (from[key] === into[key]) {
+      throw conflict(`${operation.type} cannot be merged into itself`);
+    }
+  });
+}

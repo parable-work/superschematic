@@ -203,9 +203,10 @@ struct Server<'a> {
 }
 
 // What the confirmation of a call came to: the arguments it runs with, the
-// token's taken out, or what the call answers instead.
+// redeemed confirmation token (so a clean refusal at the run can undo the
+// single-use claim, #675), or what the call answers instead.
 enum Gate {
-    Run(Map<String, Value>),
+    Run(Map<String, Value>, Value),
     Answer(Value),
 }
 
@@ -464,18 +465,31 @@ impl Server<'_> {
             }
         };
         let asks = self.tools.confirms(name).await.map_err(RpcError::of_call)?;
-        let confirmed = match asks {
+        let (confirmed, confirmed_token) = match asks {
             Some(tool) => match self.confirm(&tool, arguments, params, modern).await? {
-                Gate::Run(rest) => Some(rest),
+                Gate::Run(rest, token) => (Some(rest), Some(token)),
                 Gate::Answer(result) => return Ok(result),
             },
-            None => None,
+            None => (None, None),
         };
         let outcome = self
             .tools
             .call(name, confirmed.as_ref().unwrap_or(arguments))
             .await
             .map_err(RpcError::of_call)?;
+        if let (Some(token), CallOutcome::Problem(ref problem), Some(confirmations)) = (
+            confirmed_token.as_ref(),
+            &outcome,
+            self.options.confirmations.as_deref(),
+        ) {
+            let status = problem
+                .get("status")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if (400..500).contains(&status) || status == 503 {
+                let _ = confirmations.release(token).await;
+            }
+        }
         Ok(tool_result(outcome))
     }
 
@@ -530,7 +544,7 @@ impl Server<'_> {
                 .await
                 .map_err(failed)?;
             if refused.is_none() {
-                return Ok(Gate::Run(rest));
+                return Ok(Gate::Run(rest, token.clone()));
             }
         } else if let Some(state) = params.get("requestState").filter(|_| elicits) {
             let action = params
@@ -544,7 +558,7 @@ impl Server<'_> {
                     .await
                     .map_err(failed)?;
                 if refused.is_none() && action == "accept" {
-                    return Ok(Gate::Run(rest));
+                    return Ok(Gate::Run(rest, state.clone()));
                 }
                 if refused.is_none() {
                     let what = if action == "decline" {

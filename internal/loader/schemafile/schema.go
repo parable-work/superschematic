@@ -115,6 +115,10 @@ func generateDefinition(reg *registry.Registry) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := constrainEnqueueConditionLists(defs); err != nil {
+		return nil, err
+	}
+
 	if err := closeExtensionSlots(defs, reg); err != nil {
 		return nil, err
 	}
@@ -225,6 +229,31 @@ func constrainEnumTitles(defs map[string]any) error {
 	title["description"] = "The member's reader-facing label: no ASCII control character, U+2028 or U+2029, no space at either end, and no */."
 	title["pattern"] = ir.EnumTitlePattern
 	title["not"] = map[string]any{"pattern": `\*/`}
+	return nil
+}
+
+// constrainEnqueueConditionLists types the elements of EnqueueCondition's
+// `in` and `notIn` lists as string, number or boolean literals (#659): the
+// reflector emits `items: true` for Go's `[]any`, which neither validates
+// element types nor gives schemafiletypes a schema object.
+func constrainEnqueueConditionLists(defs map[string]any) error {
+	props, err := propertiesOf(defs, "EnqueueCondition")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"in", "notIn"} {
+		prop, ok := props[name].(map[string]any)
+		if !ok {
+			return fmt.Errorf("$defs/EnqueueCondition has no %q property", name)
+		}
+		prop["items"] = map[string]any{
+			"oneOf": []any{
+				map[string]any{"type": "string"},
+				map[string]any{"type": "number"},
+				map[string]any{"type": "boolean"},
+			},
+		}
+	}
 	return nil
 }
 

@@ -234,7 +234,7 @@ func TestGenerateTableOperations(t *testing.T) {
 		t.Errorf("ImplementsPages %t, FilteredEndpoints %d, ReadsFilters %t, HasPages %t, HasSortedPages %t, HasFilters %t",
 			output.ImplementsPages(), len(output.FilteredEndpoints()), output.ReadsFilters(), output.HasPages, output.HasSortedPages, output.HasFilters)
 	}
-	wantImport := "import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableMerge, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
+	wantImport := "import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
 	if got := output.RuntimeImport(); got != wantImport {
 		t.Errorf("router.ts's runtime import =\n%s\nwant\n%s", got, wantImport)
 	}

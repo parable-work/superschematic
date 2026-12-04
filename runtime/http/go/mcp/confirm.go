@@ -108,6 +108,13 @@ type ConfirmationStore interface {
 	Claim(ctx context.Context, id string, ttl time.Duration, now time.Time) (bool, error)
 }
 
+// ReleasableConfirmationStore is an optional extension of ConfirmationStore
+// that undoes a single-use claim when the confirmed call is refused before
+// completing (e.g. 429 rate limit or 4xx/503 refusal, #675).
+type ReleasableConfirmationStore interface {
+	Release(ctx context.Context, id string) error
+}
+
 // MemoryConfirmationStore claims in process memory. Past its bound,
 // expired claims are dropped, and while it is full of live ones a claim is
 // refused rather than one forgotten, which would let its token redeem
@@ -149,6 +156,14 @@ func (s *MemoryConfirmationStore) Claim(_ context.Context, id string, ttl time.D
 	return true, nil
 }
 
+// Release implements ReleasableConfirmationStore (#675).
+func (s *MemoryConfirmationStore) Release(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.claims, id)
+	return nil
+}
+
 // MemoryStoreConfirmationStore claims confirmation nonces in a shared
 // memorystore.Store under the reserved mcp-confirmation declaration (#668).
 // Unlike rate limiting, an unavailable or failing store fails closed: Claim
@@ -183,6 +198,18 @@ func (s *MemoryStoreConfirmationStore) Claim(ctx context.Context, id string, ttl
 		return false, err
 	}
 	return s.store.Claim(ctx, memorystore.Ref{Declaration: ConfirmationDeclaration, Name: name}, ttl)
+}
+
+// Release implements ReleasableConfirmationStore (#675).
+func (s *MemoryStoreConfirmationStore) Release(ctx context.Context, id string) error {
+	if s.store == nil || !s.store.Available() {
+		return nil
+	}
+	name, err := memorystore.Name(ConfirmationDeclaration, s.service, id)
+	if err != nil {
+		return err
+	}
+	return s.store.Delete(ctx, memorystore.Ref{Declaration: ConfirmationDeclaration, Name: name})
 }
 
 // ConfirmationOptions are what NewConfirmations takes.
@@ -320,4 +347,34 @@ func (c *Confirmations) Redeem(ctx context.Context, token any, mode Confirmation
 		return RefusedUsed, nil
 	}
 	return "", nil
+}
+
+// Release undoes the single-use claim of a verified token whose confirmed call
+// was refused before completing (e.g. 429 rate limit, #675). Invalid or
+// tampered tokens are ignored.
+func (c *Confirmations) Release(ctx context.Context, token any) error {
+	releasable, ok := c.store.(ReleasableConfirmationStore)
+	if !ok {
+		return nil
+	}
+	text, ok := token.(string)
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(text, ".")
+	if len(parts) != 6 || parts[0] != "v1" || (parts[1] != string(ModeElicit) && parts[1] != string(ModeToken)) || !expiresPattern.MatchString(parts[2]) {
+		return nil
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[5])
+	if err != nil || len(signature) != 32 {
+		return nil
+	}
+	if nonce, err := base64.RawURLEncoding.DecodeString(parts[3]); err != nil || len(nonce) != 16 {
+		return nil
+	}
+	head := strings.Join(parts[:5], ".")
+	if !hmac.Equal(signature, c.mac(macDomain+head)) {
+		return nil
+	}
+	return releasable.Release(ctx, parts[3])
 }

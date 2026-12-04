@@ -32,7 +32,7 @@
 // body's member.
 
 import { Hono, type Env } from 'hono';
-import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableMerge, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
+import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableDeleteCheck, tableList, tableMerge, tableMergeCheck, tableRead, tableUpdate, tableUpdateCheck, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
 import {
   mountOperation,
   type RouterRuntimeOptions,
@@ -538,6 +538,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.deleteIssue,
       rateLimitPerMinute: rateLimits.deleteIssue,
       timeoutSeconds: timeouts.deleteIssue,
+      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteIssue, ctx, request),
     }
   );
   // A read of Issue (D106): the runtime's handler runs it through the
@@ -566,6 +567,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.updateIssue,
       rateLimitPerMinute: rateLimits.updateIssue,
       timeoutSeconds: timeouts.updateIssue,
+      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateIssue, ctx, request),
     }
   );
   // A list of Comment (D106): the runtime's handler runs it through the
@@ -611,6 +613,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.deleteComment,
       rateLimitPerMinute: rateLimits.deleteComment,
       timeoutSeconds: timeouts.deleteComment,
+      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteComment, ctx, request),
     }
   );
   // A create of Note (D106): the runtime's handler runs it through the
@@ -667,6 +670,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.mergeLabel,
       rateLimitPerMinute: rateLimits.mergeLabel,
       timeoutSeconds: timeouts.mergeLabel,
+      check: (ctx, request) => tableMergeCheck(options.orm, tableOperations.mergeLabel, ctx, request),
     }
   );
   // A list of Member (D106): the runtime's handler runs it through the
@@ -733,6 +737,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.deleteNote,
       rateLimitPerMinute: rateLimits.deleteNote,
       timeoutSeconds: timeouts.deleteNote,
+      check: (ctx, request) => tableDeleteCheck(options.orm, tableOperations.deleteNote, ctx, request),
     }
   );
   // A read of Note (D106): the runtime's handler runs it through the
@@ -761,6 +766,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.updateNote,
       rateLimitPerMinute: rateLimits.updateNote,
       timeoutSeconds: timeouts.updateNote,
+      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateNote, ctx, request),
     }
   );
   // A read of Issue (D106): the runtime's handler runs it through the
@@ -948,6 +954,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.updateWatchedIssue,
       rateLimitPerMinute: rateLimits.updateWatchedIssue,
       timeoutSeconds: timeouts.updateWatchedIssue,
+      check: (ctx, request) => tableUpdateCheck(options.orm, tableOperations.updateWatchedIssue, ctx, request),
     }
   );
   return router;

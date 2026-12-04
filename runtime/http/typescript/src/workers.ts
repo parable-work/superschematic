@@ -1,4 +1,16 @@
 import {
+  isDurableObjectNamespace,
+  MemoryStoreObject,
+  openDurableObjectMemoryStore,
+  type DurableObjectMemoryStoreOptions,
+  type DurableObjectNamespaceBinding,
+  type DurableObjectSqlStorage,
+  type DurableObjectState,
+  type DurableObjectStorage,
+  type DurableObjectStub,
+  type MemoryStoreObjectOptions,
+} from './cloudflare-memorystore.js';
+import {
   createDurableObjectStreamBroker,
   type DurableObjectNamespaceLike,
   type DurableObjectStreamBrokerOptions,
@@ -68,7 +80,7 @@ export function isHyperdriveBinding(value: unknown): value is HyperdriveBinding 
 }
 
 /** The kinds of binding a config names. */
-export type BindingKind = 'd1' | 'hyperdrive' | 'r2' | 'service' | 'secret';
+export type BindingKind = 'd1' | 'hyperdrive' | 'r2' | 'service' | 'secret' | 'durableObject';
 
 /** The binding of each kind. */
 export interface Bindings {
@@ -77,6 +89,7 @@ export interface Bindings {
   readonly r2: R2BucketBinding;
   readonly service: ServiceFetcher;
   readonly secret: SecretsStoreSecret;
+  readonly durableObject: DurableObjectNamespaceBinding;
 }
 
 const KINDS: { readonly [K in BindingKind]: { readonly what: string; readonly is: (value: unknown) => value is Bindings[K] } } = {
@@ -85,6 +98,7 @@ const KINDS: { readonly [K in BindingKind]: { readonly what: string; readonly is
   r2: { what: 'an R2 bucket', is: isR2BucketBinding },
   service: { what: 'a service binding', is: hasMethods<ServiceFetcher>('fetch') },
   secret: { what: 'a Secrets Store secret', is: hasMethods<SecretsStoreSecret>('get') },
+  durableObject: { what: 'a Durable Object namespace', is: isDurableObjectNamespace },
 };
 
 function hasMethods<T>(...methods: string[]): (value: unknown) => value is T {
@@ -344,6 +358,19 @@ export function durableStreamBrokerFrom(
   }
   return createDurableObjectStreamBroker(held as DurableObjectNamespaceLike, options);
 }
+
+export {
+  isDurableObjectNamespace,
+  MemoryStoreObject,
+  openDurableObjectMemoryStore,
+  type DurableObjectMemoryStoreOptions,
+  type DurableObjectNamespaceBinding,
+  type DurableObjectSqlStorage,
+  type DurableObjectState,
+  type DurableObjectStorage,
+  type DurableObjectStub,
+  type MemoryStoreObjectOptions,
+};
 
 export {
   DEFAULT_DURABLE_STREAM_HEARTBEAT_MS,

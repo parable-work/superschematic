@@ -911,6 +911,9 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.{{ .Key }},
       rateLimitPerMinute: rateLimits.{{ .Key }},
       timeoutSeconds: timeouts.{{ .Key }},
+{{- if .Table.CheckHandler }}
+      check: (ctx, request) => {{ .Table.CheckHandler }}(options.orm, tableOperations.{{ .Key }}, ctx, request),
+{{- end }}
 {{- if .WebhookProvider }}
       webhookVerifier: implementations.webhookVerifiers[{{ tsString .WebhookProvider }}],
 {{- end }}

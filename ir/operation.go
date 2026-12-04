@@ -38,6 +38,11 @@ type OperationSet struct {
 	// none and is not @publicRoute (see [EffectiveServiceCallers]).
 	ServiceCallers *ServiceCallers `json:"serviceCallers,omitempty" yaml:"serviceCallers,omitempty"`
 
+	// MCP holds set-level per-kind MCP invocation policy defaults (@mcp on
+	// an operation-set class, D111, #683) inherited by @tableOperation
+	// methods that declare no @mcp of their own.
+	MCP *OperationSetMCP `json:"mcp,omitempty" yaml:"mcp,omitempty"`
+
 	// Encrypted marks this entire operation set as requiring encrypted
 	// payload transport.
 	Encrypted bool `json:"encrypted,omitempty" yaml:"encrypted,omitempty"`

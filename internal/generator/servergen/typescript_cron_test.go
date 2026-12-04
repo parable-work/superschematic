@@ -73,17 +73,24 @@ func TestTypeScriptCronEntrypointGolden(t *testing.T) {
 	}
 }
 
-// checkScheduledStoreDisabled checks that the scheduled.ts at file holds
-// ts-cache as a disabled store and never imports the HTTP runtime's ./redis
-// entry, which a Worker cannot run (D75).
+// checkScheduledStoreDisabled checks that the scheduled.ts at file opens
+// ts-cache through openWorkersMemoryStore (falling back to disabledMemoryStore
+// when its config field is null) and never imports the HTTP runtime's ./redis
+// entry, which a Worker cannot run (D75, #652).
 func checkScheduledStoreDisabled(t *testing.T, file string) {
 	t.Helper()
 	scheduled, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(scheduled, []byte("const tsCacheStore = disabledMemoryStore('ts-cache');")) {
-		t.Errorf("scheduled.ts does not hold ts-cache disabled:\n%s", scheduled)
+	for _, want := range []string{
+		"const tsCacheStore = openWorkersMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsReportsConfig.TS_CACHE_MEMORY_STORE);",
+		"return disabledMemoryStore(service);",
+		"openDurableObjectMemoryStore",
+	} {
+		if !bytes.Contains(scheduled, []byte(want)) {
+			t.Errorf("scheduled.ts missing %q:\n%s", want, scheduled)
+		}
 	}
 	for _, refused := range []string{"/redis", "openRedisMemoryStore"} {
 		if bytes.Contains(scheduled, []byte(refused)) {
