@@ -118,6 +118,14 @@ pattern rewritten so `re` matches what Go's RE2 matches: `\d`, `\w`, `\s`
 and `\b` are ASCII classes and `$` is the end of the text, as every other
 language's validators read them.
 
+A model's field that holds a union is read as the member the types
+package's `unions.pick_union_member` picks, the structural predicate every
+language picks by, before pydantic validates it. With
+[`python.tagged_union_decode`](/superschematic/reference/naming/#pythontagged_union_decode)
+set to `"tag"`, a field of a discriminated union is left to pydantic,
+which takes the member the discriminator names and validates it under the
+caller's `strict`, `extra` and `context`.
+
 ## Load environment variables
 
 A schema with an `@envVars` class gets its loader in the types package,
@@ -219,7 +227,9 @@ pydantic's smart union matching. An enum stays the string the API sent.
 A union field of a model, and a union argument, are read as the member
 the types package's `unions.pick_union_member` picks, the structural
 predicate every language picks by (see the Go, TypeScript and Rust
-pages), so nothing is coerced: `{"radius": "1"}` is no circle.
+pages), so nothing is coerced: `{"radius": "1"}` is no circle. Under
+`python.tagged_union_decode = "tag"`, a discriminated union is read as the
+member its discriminator names, by the member's `model_validate`.
 A value its type cannot read, or data that is not the list or map the
 operation returns, raises `SDKError` naming where it is in the response
 (`data[1]`, `data[a]` for a map's key `a`, `data.items[0]`), with

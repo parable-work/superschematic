@@ -329,3 +329,14 @@ hono_version = ""
 yaml_package = "js-yaml"
 tagged_union_decode = "structural"
 unknown_union_member = "throw"
+
+# Shapes of the generated Python types package beyond the core's. A project
+# whose Python code another compiler's output shaped sets them, so that code
+# runs the same. tagged_union_decode is how a model's field that holds a
+# discriminated union picks its member: "structural" reads it with the
+# structural predicate, its scalars checked by their validators, as the Go,
+# TypeScript and Rust unions pick it; "tag" leaves it to pydantic's
+# discriminated union, which takes the member the discriminator names and
+# validates it under the caller's strict, extra and context.
+[python]
+tagged_union_decode = "structural"

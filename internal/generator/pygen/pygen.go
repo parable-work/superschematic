@@ -82,6 +82,17 @@ type ModuleOutput struct {
 	// readUnions are the unions UnionReads picks the members of.
 	readUnions map[string]bool
 
+	// tagUnions are the discriminated unions whose model fields pydantic
+	// reads by the discriminator, with no read_union_field before it
+	// (python.tagged_union_decode = "tag"); empty under "structural".
+	tagUnions map[string]bool
+
+	// DecodesTaggedUnionsByTag is python.tagged_union_decode = "tag":
+	// unions.py's read_union_value then takes a discriminated union's
+	// member by its discriminator and validates it under the caller's
+	// settings.
+	DecodesTaggedUnionsByTag bool
+
 	// variants are the types' variant fields (D149), by type and field
 	// name.
 	variants map[string]map[string]*PyVariant
@@ -263,9 +274,11 @@ func sortedDependencyNames(dependencies map[string]*ir.Schema) []string {
 }
 
 // ReadsUnion reports whether field holds a union unions.py picks the
-// member of, which its model reads with read_union_field.
+// member of, which its model reads with read_union_field. A discriminated
+// union under python.tagged_union_decode = "tag" is not one: pydantic
+// reads it by its alias's discriminator.
 func (o *ModuleOutput) ReadsUnion(field codegen.FieldInfo) bool {
-	return field.IsUnion && o.readUnions[field.Type]
+	return field.IsUnion && o.readUnions[field.Type] && !o.tagUnions[field.Type]
 }
 
 // HasUnionFieldReads reports whether a model reads a union field with
@@ -460,8 +473,13 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		}
 		output.UnionReads = buildUnionReads(model, output.Scalars)
 		output.readUnions = map[string]bool{}
+		output.tagUnions = map[string]bool{}
+		output.DecodesTaggedUnionsByTag = opts.Naming.Python.DecodesTaggedUnionsByTag()
 		for _, union := range model.Unions {
 			output.readUnions[union.Name] = true
+			if output.DecodesTaggedUnionsByTag && union.IsDiscriminated() {
+				output.tagUnions[union.Name] = true
+			}
 		}
 	}
 	applyUnionDiscriminatorLiterals(output)

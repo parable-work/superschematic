@@ -2291,6 +2291,56 @@ With [`typescript.tagged_union_decode`](#typescripttagged_union_decode)
 `= "tag"`, a payload whose discriminator names no member passes through
 too. Any other value fails the load.
 
+## `[python]`
+
+Shapes of the generated Python types package. The defaults are the core's
+output. A project whose hand-written Python code another compiler's output
+shaped sets these keys, so that code runs the same.
+
+### `python.tagged_union_decode`
+
+Default: `structural`
+
+How a model's field that holds a discriminated union picks its member: a
+union whose members all mark the same field `@internalMetadata`, with a
+default that names the member. The union's alias in `unions.py` is
+`Annotated[Union[...], Field(discriminator=...)]` under either value, and
+each member's discriminator field is a `Literal` of its value.
+
+`structural` gives each such field a `mode="before"` validator that calls
+`read_union_field`: it takes the member the discriminator names when the
+payload reads under that member's types, each scalar field checked by its
+scalar's validator, as the Go, TypeScript and Rust unions pick it, and
+builds the member with `from_dict_non_strict`. A payload whose member holds
+a value its scalar's rules refuse, such as a NaN or an infinity in a
+number field, reads as no member, and the caller's `extra` and `context`
+do not reach the member.
+
+`tag` gives such a field no validator: pydantic takes the member the
+discriminator names and validates it under the caller's settings, so
+`Outer.model_validate(data, strict=False, extra="forbid")` refuses a key
+the member does not declare, and a NaN in the member's integer field is
+the member's own `finite_number` error. A discriminator that is absent or
+names no member is refused as `union_tag_not_found` or
+`union_tag_invalid`. A field that holds the union in a list, in a map, or
+as an optional field reads the same way, and so does one that holds a
+discriminated union another package declares. `unions.read_union_value`,
+which the Python SDK reads a union with, takes the member a discriminated
+union's discriminator names and validates it with `model_validate`, under
+the `strict`, `extra` and `context` its caller passes (non-strict by
+default); a pydantic `ValidationError`, a `ValueError`, carries the
+member's errors. A project whose Python code another compiler's output
+shaped, and which validates such values with its own settings, sets it.
+
+```toml
+[python]
+tagged_union_decode = "tag"
+```
+
+A union with no discriminator, and the structural predicate where it reads
+a discriminated union another union's member holds, pick by the predicate
+under either value. Any other value fails the load.
+
 ## `[tasks.sections.<name>]`
 
 Registers a task section as data (D203). A section is a part of a Tasks

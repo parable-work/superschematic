@@ -251,6 +251,32 @@ def pick_union_member(name: str, payload: Any) -> int:
     return -1
 
 
+{{if .DecodesTaggedUnionsByTag -}}
+def read_union_value(name: str, value: Any, *, strict: bool = False, extra: Any = None, context: Any = None) -> Any:
+    """Read value, a JSON object, as a member of union name, and raise
+    ValueError when no member reads it, or when it is neither an object nor
+    one of the union's member models, which is returned as it is.
+
+    A discriminated union's member is the one its discriminator names,
+    validated by pydantic under strict, extra and context, so the member's
+    own errors are the errors (a pydantic ValidationError, which is a
+    ValueError); a discriminator that is absent or names no member reads
+    as no member. Any other union's member is the one the predicate picks,
+    read non-strict.
+    """
+    if isinstance(value, _UNION_MEMBERS[name]):
+        return value
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} expects an object")
+    union = _READ_UNIONS[name]
+    if union.discriminator is not None:
+        tag = value.get(union.discriminator)
+        for index, member in enumerate(union.members):
+            if member.tag == tag:
+                return _UNION_MEMBERS[name][index].model_validate(value, strict=strict, extra=extra, context=context)
+        raise ValueError(f"no member of {name} reads the payload, whose {union.discriminator} is {tag!r}")
+    index = pick_union_member(name, value)
+{{- else -}}
 def read_union_value(name: str, value: Any) -> Any:
     """Read value, a JSON object, as the member of union name the predicate
     picks, and raise ValueError when no member reads it, or when it is
@@ -261,6 +287,7 @@ def read_union_value(name: str, value: Any) -> Any:
     if not isinstance(value, dict):
         raise ValueError(f"{name} expects an object")
     index = pick_union_member(name, value)
+{{- end}}
     if index < 0:
         raise ValueError(f"no member of {name} reads the payload")
     return _UNION_MEMBERS[name][index].from_dict_non_strict(value)

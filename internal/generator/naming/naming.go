@@ -249,6 +249,10 @@ type Naming struct {
 	// TypeScript types package that a project whose TypeScript code
 	// another compiler's output shaped can set.
 	TypeScript TypeScriptConfig `toml:"typescript"`
+	// Python is the [python] table: shapes of the generated Python types
+	// package that a project whose Python code another compiler's output
+	// shaped can set.
+	Python PythonConfig `toml:"python"`
 
 	// TypeComments is how the TypeScript reader reads the comment of a
 	// declaration: a class, an interface, a type alias or an enum.
@@ -1131,6 +1135,7 @@ func Default() Naming {
 		Go:         defaultGoConfig(),
 		Rust:       defaultRustConfig(),
 		TypeScript: defaultTypeScriptConfig(),
+		Python:     defaultPythonConfig(),
 		AuthoringPackages: []string{
 			"@superschematic/api",
 			"@superschematic/db",
@@ -1207,6 +1212,7 @@ func (n Naming) OrDefault() Naming {
 	n.Go.fill(d.Go, fill)
 	n.Rust.fill(d.Rust, fill)
 	n.TypeScript.fill(d.TypeScript, fill)
+	n.Python.fill(d.Python, fill)
 	if len(n.AuthoringPackages) == 0 {
 		n.AuthoringPackages = append([]string(nil), d.AuthoringPackages...)
 		// The default list names the default scalar package; a fork that
@@ -1633,6 +1639,9 @@ func Parse(data []byte, name string) (Naming, error) {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.TypeScript.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.Python.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.Tasks.check(); err != nil {
