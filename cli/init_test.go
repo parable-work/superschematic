@@ -309,7 +309,7 @@ func TestNewServiceEachKind(t *testing.T) {
 	assert.Contains(t, out, "All 7 schema services built successfully")
 	// The Tasks starter declares one task, which is not hermetic.
 	taskFile := readFile(t, filepath.Join(dist, "tasks", "notes-tasks", "tasks.json"))
-	assert.JSONEq(t, `{"version": 1, "tasks": {"check": {"run": ["true"], "hermetic": false}}}`, taskFile)
+	assert.JSONEq(t, `{"version": 2, "tasks": {"check": {"run": ["true"], "hermetic": false}}}`, taskFile)
 	// The memory store's starter lists Go and TypeScript types, so its
 	// first build writes its definitions in both.
 	assert.FileExists(t, filepath.Join(dist, "types", "go", "notes-cache", "definitions.go"))
