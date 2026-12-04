@@ -65,6 +65,12 @@ type ConfigOutput struct {
 	// "strconv", D162).
 	ParsesIntScalars   bool
 	ParsesFloatScalars bool
+	// ChecksRanges declares the loader's checkRange: a field declares a
+	// Validate<> min or max (ConfigField.RangeChecked). RangeUsesInf is
+	// true when such a field is bounded on one side only, so its check
+	// names math.Inf for the other.
+	ChecksRanges bool
+	RangeUsesInf bool
 	// HasNamed indicates if any field uses a named generated type that is not
 	// available in the local enum map, usually an imported enum.
 	HasNamed bool
@@ -254,10 +260,16 @@ type ConfigField struct {
 	// own range, narrowed by the field's Validate<> min and max. Nil is no
 	// bound, and an integer field's bounds are whole numbers. The Rust
 	// loader refuses a value outside the range. The Go loader checks the
-	// scalar's part through the scalar's Validate, and the TypeScript
-	// loader checks both through the type's validator.
+	// scalar's part through the scalar's Validate, and the whole range with
+	// checkRange when the field declares a Validate<> min or max
+	// (RangeChecked). The TypeScript loader checks both through the type's
+	// validator.
 	Minimum *float64
 	Maximum *float64
+	// RangeChecked marks a number field whose Go loader checks Minimum and
+	// Maximum with checkRange: a plain number, or an integer or float
+	// scalar, that declares a Validate<> min or max.
+	RangeChecked bool
 	// InheritedFrom names the class or trait that declares the field, when
 	// the @envVars class takes it from one it extends or implements; it is
 	// empty for the class's own fields. Under rust.env_fragment_macros the
@@ -465,6 +477,12 @@ func GenerateWithOptions(schema *ir.Schema, opts Options) (*ConfigOutput, error)
 		if configField.IsScalar {
 			output.HasScalars = true
 		}
+		if configField.RangeChecked {
+			output.ChecksRanges = true
+			if configField.Minimum == nil || configField.Maximum == nil {
+				output.RangeUsesInf = true
+			}
+		}
 		switch configField.ScalarNumberParse {
 		case scalarParseInt:
 			output.ParsesIntScalars = true
@@ -606,13 +624,17 @@ func extractConfigFieldIR(field *ir.FieldDef, schema *ir.Schema, enumMap map[str
 // setNumberRange sets the range of a field a loader reads as an integer or
 // a float: the scalar's Minimum and Maximum, narrowed by the field's
 // Validate<> min and max. An integer field's bounds round inward to whole
-// numbers.
+// numbers. The Go loader checks the range of a field that declares a
+// Validate<> bound (RangeChecked): a plain number, which it reads as an
+// integer, or a scalar whose Go type is an integer or a float.
 func setNumberRange(configField *ConfigField, field *ir.FieldDef, scalar scalarInfo, isScalar bool) {
 	primitive := loaderPrimitive(*configField)
 	if primitive != "Int" && primitive != "Float" {
 		return
 	}
 	minimum, maximum := field.ValidateMin, field.ValidateMax
+	configField.RangeChecked = (minimum != nil || maximum != nil) &&
+		(!isScalar || scalar.Primitive == "Int" || scalar.Primitive == "Float")
 	if isScalar && scalar.Minimum != nil {
 		if bound := float64(*scalar.Minimum); minimum == nil || bound > *minimum {
 			minimum = &bound
@@ -934,6 +956,8 @@ func templateFuncs() template.FuncMap {
 		"isNamed":           isNamedConfigField,
 		"primitiveAssign":   primitiveAssignExpr,
 		"scalarParse":       scalarParseExpr,
+		"rangeCheck":        goRangeCheck,
+		"loaderFails":       loaderFails,
 		"envConfigType":     func() string { return EnvConfigTypeName },
 	}
 }
@@ -991,6 +1015,34 @@ func scalarParseExpr(field ConfigField, valueExpr string) string {
 		return fmt.Sprintf("parseFloatScalar[types.%s](%s)", field.GoType, valueExpr)
 	}
 	return fmt.Sprintf("types.Parse%s(%s)", field.GoType, valueExpr)
+}
+
+// goRangeCheck is the Go expression that checks a number field's parsed
+// value, valueExpr, against Minimum and Maximum and returns an error, or ""
+// when the field declares no Validate<> bound (RangeChecked). A side with
+// no bound is math.Inf.
+func goRangeCheck(field ConfigField, valueExpr string) string {
+	if !field.RangeChecked {
+		return ""
+	}
+	bound := func(value *float64, sign int) string {
+		if value == nil {
+			return fmt.Sprintf("math.Inf(%d)", sign)
+		}
+		return strconv.FormatFloat(*value, 'f', -1, 64)
+	}
+	return fmt.Sprintf("checkRange(%q, float64(%s), %s, %s)",
+		field.Key, valueExpr, bound(field.Minimum, -1), bound(field.Maximum, 1))
+}
+
+// loaderFails reports whether a primitive field's loader expression returns
+// a value and an error: an integer, whose text may not parse. Enum, scalar
+// and named fields have their own branches in the template.
+func loaderFails(field ConfigField) bool {
+	if field.IsEnum || field.IsScalar || isNamedConfigField(field) {
+		return false
+	}
+	return languagePrimitiveLoaderName(field.IRType) == "Int"
 }
 
 func isNamedConfigField(field ConfigField) bool {

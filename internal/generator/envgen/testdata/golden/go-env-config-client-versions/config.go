@@ -41,7 +41,13 @@ func loadConfig(lookup func(string) string) (*ShopConfig, error) {
 	cfg.StorefrontRegion = stringOrDefault(lookup, "STOREFRONT_REGION", "eu")
 
 	// MAX_CART_ITEMS
-	cfg.MaxCartItems = float64(intOrDefault(lookup, "MAX_CART_ITEMS", 0))
+	if lookup("MAX_CART_ITEMS") != "" {
+		if val, err := intOrDefault(lookup, "MAX_CART_ITEMS", 0); err != nil {
+			errs = append(errs, err)
+		} else {
+			cfg.MaxCartItems = float64(val)
+		}
+	}
 
 	if len(errs) > 0 {
 		return nil, combineErrors(errs)
@@ -84,14 +90,18 @@ func requireInt(lookup func(string) string, key string) (int, error) {
 	return i, nil
 }
 
-// intOrDefault returns the environment variable value or a default.
-func intOrDefault(lookup func(string) string, key string, defaultVal int) int {
-	if val := lookup(key); val != "" {
-		if i, err := strconv.Atoi(val); err == nil {
-			return i
-		}
+// intOrDefault returns the environment variable value or a default. A set
+// value that is not an integer, or does not fit an int, is an error.
+func intOrDefault(lookup func(string) string, key string, defaultVal int) (int, error) {
+	val := lookup(key)
+	if val == "" {
+		return defaultVal, nil
 	}
-	return defaultVal
+	i, err := strconv.Atoi(val)
+	if err != nil {
+		return 0, fmt.Errorf("environment variable %s is not a valid integer: %w", key, err)
+	}
+	return i, nil
 }
 
 // requireBool requires a boolean environment variable to be set.

@@ -13,7 +13,8 @@ import (
 // two Runtime<T> fields next to its types module and runs it (D129): Live
 // holds the config LoadConfig read, Apply changes a Runtime<T> field and
 // calls each subscriber, ignores a key that is not one, reads a value as
-// LoadConfig does, and reports no change when nothing changed; a cancelled
+// LoadConfig does and keeps the config when it refuses one, and reports no
+// change when nothing changed; a cancelled
 // subscriber is not called. LiveFields lists the Runtime<T> fields.
 func TestGoLiveAppliesRuntimeFields(t *testing.T) {
 	if testing.Short() {
@@ -71,10 +72,10 @@ func TestLive(t *testing.T) {
 		t.Fatalf("subscriber saw %v", seen)
 	}
 
-	// Apply reads a value as LoadConfig does: a BATCH_SIZE that is no
-	// integer takes the default, so nothing changes.
-	if changed, err := live.Apply(map[string]string{"LOG_LEVEL": "debug", "BATCH_SIZE": "many"}); err != nil || changed {
-		t.Fatalf("Apply of an unparsable BATCH_SIZE = %v, %v", changed, err)
+	// Apply reads a value as LoadConfig does: it refuses a BATCH_SIZE that
+	// is no integer, and the config in effect does not change.
+	if changed, err := live.Apply(map[string]string{"LOG_LEVEL": "warn", "BATCH_SIZE": "many"}); err == nil || changed {
+		t.Fatalf("Apply of an unparsable BATCH_SIZE = %v, %v; want an error", changed, err)
 	}
 	if got := live.Current(); got.LogLevel != "debug" || got.BatchSize != 50 {
 		t.Fatalf("after Apply: %+v", got)

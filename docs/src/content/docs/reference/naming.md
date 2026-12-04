@@ -1224,7 +1224,8 @@ the types package's `Parse<Scalar>`, which the scalar library's parser
 backs. `strconv` trims the text and reads it with Go's `strconv`: an
 integer scalar with `ParseInt`, a float scalar with `ParseFloat`, which
 also refuses a value that is not finite. `Validate` then checks the
-scalar's rules, under either value. A text the loader cannot read fails
+scalar's rules, and the field's `Validate<T, { min, max }>` its range,
+under either value. A text the loader cannot read fails
 the load with `environment variable <NAME>: not a valid integer`, `not a
 valid number` or `not a finite number`. Use `strconv` with a scalar
 library whose types package has no `Parse` function for a number scalar.

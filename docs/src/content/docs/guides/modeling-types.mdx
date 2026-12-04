@@ -748,6 +748,16 @@ least <min>` or `must be at most <max>`. An optional field with no default
 is 0 when unset and is checked only when set. A float that is not finite
 is refused too. An optional string or enum with no default is an empty
 `String` when unset, and a set enum must be one of its values.
+
+The Go loader reads a plain number as an `int`, and a set value that is
+not an integer, or does not fit an `int`, fails the load with
+`environment variable <NAME> is not a valid integer`, with a default or
+without. A number scalar's `Validate` checks the scalar's own range.
+When a number field, or an integer or float scalar field, declares
+`Validate<T, { min, max }>`, the Go loader checks the field's range as
+the Rust loader does, the scalar's narrowed by the field's, with the
+same `must be at least <min>` and `must be at most <max>` errors. An
+optional field with no default is checked only when set.
 `src/config.rs` belongs to the Rust API crate when the
 schema has one, and any other crate includes it by `#[path]` and depends
 on `dotenvy`. The functions that read the environment allow clippy's
