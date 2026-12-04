@@ -64,6 +64,18 @@ type RustConfig struct {
 	// in a separate dev target directory; production Dockerfiles and release
 	// builds always remain on stable LLVM.
 	DevCodegenBackend string `toml:"dev_codegen_backend"`
+
+	// VersionField is "on" (default) or "off": whether the Rust struct of
+	// an @versioned or @optimistic table carries the row's version, the
+	// field `version` the JSON key `_version` holds, which reads as 0 when
+	// absent and is always written. "off" leaves the field out of the
+	// struct, its serde, its streaming reader, its validators and the
+	// columns a version graph reads into it, so the struct writes no
+	// `_version` and reads one as any key it does not declare: it ignores
+	// it, and refuses it under @denyUnknownFields or @strictJSON. The
+	// repositories' row types (<Type>Row) keep `version`, which the
+	// fenced writes read, and HistoryRecord keeps its own `version`.
+	VersionField string `toml:"version_field"`
 }
 
 // The values of the [rust] keys.
@@ -98,6 +110,7 @@ func defaultRustConfig() RustConfig {
 		OptionalJSONNull:  RustOptionalJSONNullValue,
 		TaggedUnionDecode: RustTaggedUnionStructural,
 		DevCodegenBackend: RustCodegenLLVM,
+		VersionField:      RustOn,
 	}
 }
 
@@ -109,11 +122,12 @@ func (c *RustConfig) fill(d RustConfig, fill func(dst *string, def string)) {
 	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 	fill(&c.DevCodegenBackend, d.DevCodegenBackend)
+	fill(&c.VersionField, d.VersionField)
 }
 
 // check refuses a value the [rust] table does not take.
 func (c RustConfig) check() error {
-	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"validate_methods", c.ValidateMethods}, {"env_fragment_macros", c.EnvFragmentMacros}} {
+	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"validate_methods", c.ValidateMethods}, {"env_fragment_macros", c.EnvFragmentMacros}, {"version_field", c.VersionField}} {
 		if kv[1] != "" && kv[1] != RustOn && kv[1] != RustOff {
 			return fmt.Errorf("rust.%s is %q: use %q or %q", kv[0], kv[1], RustOn, RustOff)
 		}
@@ -144,6 +158,10 @@ func (c RustConfig) WritesEnvFragmentMacros() bool { return c.EnvFragmentMacros 
 func (c RustConfig) ReadsOptionalJSONNullAsAbsent() bool {
 	return c.OptionalJSONNull == RustOptionalJSONNullAbsent
 }
+
+// WritesVersionField reports whether version_field is "on". A zero
+// RustConfig, which no naming file filled, writes the field.
+func (c RustConfig) WritesVersionField() bool { return c.VersionField != RustOff }
 
 // UsesCraneliftDevCodegen reports whether dev_codegen_backend is "cranelift".
 func (c RustConfig) UsesCraneliftDevCodegen() bool {

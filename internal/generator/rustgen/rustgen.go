@@ -530,7 +530,11 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	}
 
 	objectTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, localObjectRoles...)
-	objectTypes = codegen.AddVersionFields(objectTypes, extraction)
+	// rust.version_field = "off" leaves the row's version out of the
+	// structs; everything that reads it from them follows output.Types.
+	if opts.Naming.Rust.WritesVersionField() {
+		objectTypes = codegen.AddVersionFields(objectTypes, extraction)
+	}
 	inputTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, ir.RoleAPIInput)
 
 	scalarTypes := make(map[string]string, len(output.Scalars))

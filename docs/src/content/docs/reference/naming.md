@@ -1755,6 +1755,43 @@ tagged_union_decode = "tag"
 
 A union with no discriminator picks its member by the structural predicate
 under either value. Any other value fails the load.
+
+### `rust.version_field`
+
+Default: `on`
+
+Whether the Rust struct of an `@versioned` or `@optimistic` table carries
+the row's version: `pub version: i64` under the JSON key `_version`,
+which reads as `0` when the key is absent and is always written, as the
+Go and TypeScript types hold it.
+
+`off` leaves the field out of the struct, so the struct writes no
+`_version` and reads one as any key it does not declare: it ignores it,
+and refuses it when the table is `@denyUnknownFields` or `@strictJSON`.
+The rest of the types crate follows the struct:
+
+- its serde and its streaming reader have no `_version`;
+- the validators in `src/validators.rs` neither check `_version` nor
+  list it among the type's keys, so a `parse_<type>` that refuses
+  undeclared keys refuses it;
+- a version graph's facade reads no column into the field.
+
+The repositories' row types, `<Type>Row` in `src/orm.rs`, keep `version`:
+a fenced write (`WriteOptions::expected_version`) reads it, and a
+`<Type>Filter` filters on it. `HistoryRecord<T>` keeps its own `version`,
+and its `value` reads a `_version` as the struct does. The Rust API
+server and the Rust SDK read and write the types crate's structs, so
+under `off` they write no `_version` either. The key does not change the
+Go, TypeScript or Python types. A project whose stored documents, or
+answers built from them, another compiler's Rust types wrote without the
+key sets it.
+
+```toml
+[rust]
+version_field = "off"
+```
+
+Any other value fails the load.
 ## `[go_api]`
 
 How the generated Go API routers answer a request they refuse, and the

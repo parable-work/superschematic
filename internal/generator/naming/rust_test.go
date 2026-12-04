@@ -30,6 +30,10 @@ func TestTheRustTableDefaultsToTheCore(t *testing.T) {
 			t.Errorf("%s: optional_json_null = %q, ReadsOptionalJSONNullAsAbsent() %t; want %q and false",
 				name, got.Rust.OptionalJSONNull, got.Rust.ReadsOptionalJSONNullAsAbsent(), RustOptionalJSONNullValue)
 		}
+		if got.Rust.VersionField != RustOn || !got.Rust.WritesVersionField() {
+			t.Errorf("%s: version_field = %q, WritesVersionField() %t; want %q and true",
+				name, got.Rust.VersionField, got.Rust.WritesVersionField(), RustOn)
+		}
 		if got.Rust.DevCodegenBackend != RustCodegenLLVM || got.Rust.UsesCraneliftDevCodegen() {
 			t.Errorf("%s: dev_codegen_backend = %q, UsesCraneliftDevCodegen() %t; want %q and false",
 				name, got.Rust.DevCodegenBackend, got.Rust.UsesCraneliftDevCodegen(), RustCodegenLLVM)
@@ -144,6 +148,9 @@ func TestTheDefaultFileListsEveryRustKey(t *testing.T) {
 	if !strings.Contains("\n"+table, "\noptional_json_null = \"value\"\n") {
 		t.Errorf("%s does not write rust.optional_json_null at its default, \"value\"", FileName)
 	}
+	if !strings.Contains("\n"+table, "\nversion_field = \"on\"\n") {
+		t.Errorf("%s does not write rust.version_field at its default, \"on\"", FileName)
+	}
 	if !strings.Contains("\n"+table, "\ndev_codegen_backend = \"llvm\"\n") {
 		t.Errorf("%s does not write rust.dev_codegen_backend at its default, \"llvm\"", FileName)
 	}
@@ -181,6 +188,46 @@ func TestParseReadsTheRustTablesDevCodegenBackend(t *testing.T) {
 	}
 }
 
+// TestParseReadsTheRustTablesVersionField reads version_field apart from
+// the table's other keys: "off" sets it, "on", its default written out,
+// parses to the table a file without the key parses to, and a zero
+// RustConfig, which no file filled, writes the field.
+func TestParseReadsTheRustTablesVersionField(t *testing.T) {
+	n, err := Parse([]byte("[rust]\nversion_field = \"off\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultRustConfig()
+	want.VersionField = RustOff
+	if n.Rust != want {
+		t.Errorf("[rust] = %+v, want %+v", n.Rust, want)
+	}
+	if n.Rust.WritesVersionField() {
+		t.Error("WritesVersionField() is true with the key off")
+	}
+
+	n, err = Parse([]byte("[rust]\nversion_field = \"on\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust != defaultRustConfig() || !n.Rust.WritesVersionField() {
+		t.Errorf("[rust] = %+v with the key on, want the default", n.Rust)
+	}
+
+	// Another key of the table leaves it at its default.
+	n, err = Parse([]byte("[rust]\nvalidate_methods = \"on\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust.VersionField != RustOn || !n.Rust.WritesVersionField() {
+		t.Errorf("version_field = %q beside validate_methods, want %q", n.Rust.VersionField, RustOn)
+	}
+
+	if !(RustConfig{}).WritesVersionField() {
+		t.Error("a zero RustConfig does not write the field")
+	}
+}
+
 // TestParseRefusesAValueTheRustTableDoesNotTake names the key and the
 // values it takes, and a key the table does not have.
 func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
@@ -193,6 +240,9 @@ func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
 		{"[rust]\noptional_json_null = \"off\"\n", `rust.optional_json_null is "off": use "value" or "absent"`},
 		{"[rust]\ndev_codegen_backend = \"gcc\"\n", `rust.dev_codegen_backend is "gcc": use "llvm" or "cranelift"`},
 		{"[rust]\ndev_codegen_backend = \"Cranelift\"\n", `rust.dev_codegen_backend is "Cranelift": use "llvm" or "cranelift"`},
+		{"[rust]\nversion_field = \"none\"\n", `rust.version_field is "none": use "on" or "off"`},
+		{"[rust]\nversion_field = \"Off\"\n", `rust.version_field is "Off": use "on" or "off"`},
+		{"[rust]\nversion_field = \"false\"\n", `rust.version_field is "false": use "on" or "off"`},
 		{"[rust]\nvalidate = \"on\"\n", "unknown keys: rust.validate"},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")

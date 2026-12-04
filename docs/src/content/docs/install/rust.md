@@ -202,7 +202,10 @@ struct and union, which checks the rules its fields declare with
 (`validate_methods`). Both default to `off`, the crate this page
 describes. Its `optional_json_null = "absent"` reads a null in an optional
 single `Generic.JSON` field as `None` rather than `Some(Value::Null)`, so
-the struct leaves the key out when it writes the document back.
+the struct leaves the key out when it writes the document back. Its
+`version_field = "off"` leaves the row's version (`_version`) out of the
+struct of a versioned or optimistic table, so the struct neither writes
+the key nor declares it; the repositories' row types keep it.
 
 ### Repositories
 

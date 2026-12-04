@@ -261,7 +261,11 @@ tagged_union_decode = "structural"
 # dev_codegen_backend is the default Rust codegen backend for local `stack dev`
 # builds ("llvm", or opt-in "cranelift" using the pinned nightly cg_clif
 # backend in a separate dev target directory; production release builds and
-# Dockerfiles always remain on stable LLVM).
+# Dockerfiles always remain on stable LLVM); version_field "off" leaves the
+# row's version (`version`, the key `_version`) out of the struct of an
+# @versioned or @optimistic table, so the struct writes no `_version` and
+# reads one as a key it does not declare; the repositories' row types keep
+# theirs.
 [rust]
 limit_constants = "off"
 validate_methods = "off"
@@ -269,6 +273,7 @@ env_fragment_macros = "off"
 optional_json_null = "value"
 tagged_union_decode = "structural"
 dev_codegen_backend = "llvm"
+version_field = "on"
 
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's
