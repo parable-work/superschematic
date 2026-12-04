@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/tasks"
 )
 
 // imageSpec is the JSON Schema of an image input's spec.
@@ -21,12 +23,96 @@ var imageSpec = []byte(`{
 	}
 }`)
 
+// imageUnitsSpec is the JSON Schema of an image task family's over.spec.
+var imageUnitsSpec = []byte(`{
+	"type": "object",
+	"required": ["paths"],
+	"additionalProperties": false,
+	"properties": {
+		"paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+		"context": {"type": "string", "minLength": 1}
+	}
+}`)
+
 // imageInput is an image input's spec: the Dockerfile, from the
 // repository root, and the build context, the Dockerfile's directory
 // when it is left out and `.` for the repository root.
 type imageInput struct {
 	Dockerfile string `json:"dockerfile"`
-	Context    string `json:"context"`
+	Context    string `json:"context,omitempty"`
+}
+
+// imageUnitsInput is an image task family's over.spec: patterns matching
+// tracked Dockerfiles, and an optional shared build context.
+type imageUnitsInput struct {
+	Paths   []string `json:"paths"`
+	Context string   `json:"context"`
+}
+
+// unitsImage discovers image units from tracked Dockerfiles matching `paths`,
+// excluding any `.dockerignore` files. When `context` is set, it is validated
+// and propagated to each unit's input spec.
+func unitsImage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	var spec imageUnitsInput
+	if err := json.Unmarshal(req.Spec, &spec); err != nil {
+		return nil, err
+	}
+	if len(spec.Paths) == 0 {
+		return nil, fmt.Errorf("image units spec requires at least one path pattern")
+	}
+	for _, p := range spec.Paths {
+		if err := tasks.CheckPattern(p); err != nil {
+			return nil, fmt.Errorf("paths: %w", err)
+		}
+	}
+	contextStr := ""
+	if spec.Context != "" {
+		ctxDir, err := cleanDir(spec.Context)
+		if err != nil {
+			return nil, fmt.Errorf("context: %w", err)
+		}
+		contextStr = show(ctxDir)
+	}
+
+	seen := map[string]bool{}
+	var matched []string
+	for _, p := range spec.Paths {
+		for _, df := range registry.MatchTaskPaths(req.Tree, p) {
+			if strings.HasSuffix(path.Base(df), ".dockerignore") {
+				continue
+			}
+			if seen[df] {
+				continue
+			}
+			seen[df] = true
+			matched = append(matched, df)
+		}
+	}
+	sort.Strings(matched)
+
+	root := ""
+	if len(spec.Paths) == 1 {
+		root = literalPrefix(spec.Paths[0])
+		if root != "" && has(req.Tree, root) {
+			root = parentOf(root)
+		}
+	}
+
+	var units []registry.TaskUnit
+	for _, df := range matched {
+		unitSpec, err := encodeSpec(imageInput{Dockerfile: df, Context: contextStr})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Dir:       parentOf(df),
+			File:      df,
+			FileBased: true,
+			Root:      root,
+			Spec:      unitSpec,
+		})
+	}
+	return units, nil
 }
 
 // resolveImage is the `image` resolver. An image resolves to:

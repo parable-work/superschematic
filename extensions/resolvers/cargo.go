@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
+	"sort"
 
 	"github.com/BurntSushi/toml"
 
@@ -50,6 +52,77 @@ func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution,
 		return registry.TaskResolution{}, err
 	}
 	return c.result(), nil
+}
+
+// unitsRustCrate discovers the Rust crates under an optional directory (`.` by
+// default). When dir holds a workspace manifest (`[workspace]`), it enumerates
+// the workspace's tracked members (less `exclude`) plus dir itself if it also
+// declares `[package]`. Otherwise it scans under dir for every tracked
+// `Cargo.toml` that declares a `[package]` table.
+func unitsRustCrate(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	dir, err := parseOptDir(req.Spec)
+	if err != nil {
+		return nil, err
+	}
+	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
+
+	var crateDirs []string
+	isWorkspace := false
+	if has(req.Tree, file(dir, "Cargo.toml")) {
+		m, err := c.manifest(dir)
+		if err != nil {
+			return nil, err
+		}
+		if ws := table(m, "workspace"); ws != nil {
+			isWorkspace = true
+			included, _, err := cargoWorkspaceMembers(req.Tree, dir, ws)
+			if err != nil {
+				return nil, err
+			}
+			if table(m, "package") != nil {
+				crateDirs = append(crateDirs, dir)
+			}
+			crateDirs = append(crateDirs, included...)
+		}
+	}
+	if !isWorkspace {
+		for _, entry := range registry.TaskEntriesUnder(req.Tree.Entries(), dir) {
+			if path.Base(entry.Path) != "Cargo.toml" || hasSegment(entry.Path, "node_modules", ".git") {
+				continue
+			}
+			crateDirs = append(crateDirs, parentOf(entry.Path))
+		}
+	}
+
+	var units []registry.TaskUnit
+	for _, crateDir := range crateDirs {
+		if hasSegment(crateDir, "node_modules", ".git") {
+			continue
+		}
+		m, err := c.manifest(crateDir)
+		if err != nil {
+			return nil, err
+		}
+		pkg := table(m, "package")
+		if pkg == nil {
+			continue
+		}
+		name, _ := pkg["name"].(string)
+		spec, err := encodeSpec(unitSpec{Dir: show(crateDir)})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Name:   name,
+			Dir:    crateDir,
+			File:   file(crateDir, "Cargo.toml"),
+			Root:   dir,
+			Nested: nested(req.Tree, crateDir, "Cargo.toml"),
+			Spec:   spec,
+		})
+	}
+	sort.Slice(units, func(i, j int) bool { return units[i].Dir < units[j].Dir })
+	return units, nil
 }
 
 type cargoResolution struct {
@@ -238,22 +311,21 @@ func (c *cargoResolution) workspaceOf(dir string, m map[string]any) (string, map
 	return "", nil, nil
 }
 
-// members takes each member of the workspace at dir: a crate a member
-// pattern names and no `exclude` path holds. A member with no wildcard
-// that the commit does not hold is generated, and so is the directory a
-// pattern that names no crate starts at.
-func (c *cargoResolution) members(dir string, workspace map[string]any) error {
+// cargoWorkspaceMembers returns the tracked member directories of the Cargo
+// workspace at dir (less excluded directories), along with the member patterns
+// that matched no tracked crate.
+func cargoWorkspaceMembers(tree registry.TaskTree, dir string, workspace map[string]any) (included []string, unmatched []string, err error) {
 	from := file(dir, "Cargo.toml")
 	patterns := stringList(workspace["members"])
-	found, unmatched, err := members(c.tree, dir, patterns, "Cargo.toml")
+	found, unmatched, err := members(tree, dir, patterns, "Cargo.toml")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	var excluded []string
 	for _, rel := range stringList(workspace["exclude"]) {
 		target, err := joinDir(dir, rel, from)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		excluded = append(excluded, target)
 	}
@@ -265,6 +337,22 @@ func (c *cargoResolution) members(dir string, workspace map[string]any) error {
 		if skip {
 			continue
 		}
+		included = append(included, member)
+	}
+	return included, unmatched, nil
+}
+
+// members takes each member of the workspace at dir: a crate a member
+// pattern names and no `exclude` path holds. A member with no wildcard
+// that the commit does not hold is generated, and so is the directory a
+// pattern that names no crate starts at.
+func (c *cargoResolution) members(dir string, workspace map[string]any) error {
+	from := file(dir, "Cargo.toml")
+	included, unmatched, err := cargoWorkspaceMembers(c.tree, dir, workspace)
+	if err != nil {
+		return err
+	}
+	for _, member := range included {
 		if err := c.crate(member, from); err != nil {
 			return err
 		}

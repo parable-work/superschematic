@@ -43,11 +43,16 @@ type PlanInput struct {
 	// resolved holds each input resolved once: tasks that name one unit
 	// read one resolution.
 	resolved map[string]*resolvedInput
+
+	// unitsCache holds each family unit discovery once per (kind, spec).
+	unitsCache map[string]*unitsResult
 }
 
-// Timings is what a plan's inputs cost to resolve, by resolver kind.
+// Timings is what a plan's inputs and family unit discovery cost to resolve,
+// by resolver kind.
 type Timings struct {
 	Kinds map[string]*KindTiming
+	Units map[string]*UnitTiming
 }
 
 // KindTiming is the cost of one kind's inputs: how many inputs the tasks
@@ -58,6 +63,26 @@ type KindTiming struct {
 	Resolved int
 	Files    int
 	Duration time.Duration
+}
+
+// UnitTiming is the cost of one kind's unit discovery: how many families
+// expand over it, how many distinct specs were resolved, the discovered
+// units, and the time the resolver took.
+type UnitTiming struct {
+	Families int
+	Resolved int
+	Units    int
+	Duration time.Duration
+}
+
+func (t *Timings) unitTiming(kind string) *UnitTiming {
+	if t.Units == nil {
+		t.Units = map[string]*UnitTiming{}
+	}
+	if t.Units[kind] == nil {
+		t.Units[kind] = &UnitTiming{}
+	}
+	return t.Units[kind]
 }
 
 // resolvedInput is one input's resolution, or the error it met.
@@ -107,8 +132,26 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 		return nil, fmt.Errorf("object format %q is neither sha1 nor sha256", in.Format)
 	}
 	in.resolved = map[string]*resolvedInput{}
-	if in.Timings != nil && in.Timings.Kinds == nil {
-		in.Timings.Kinds = map[string]*KindTiming{}
+	in.unitsCache = map[string]*unitsResult{}
+	if in.Timings != nil {
+		if in.Timings.Kinds == nil {
+			in.Timings.Kinds = map[string]*KindTiming{}
+		}
+		if in.Timings.Units == nil {
+			in.Timings.Units = map[string]*UnitTiming{}
+		}
+	}
+	expanded, err := ExpandFile(&in, in.File, true)
+	if err != nil {
+		return nil, err
+	}
+	in.File = expanded.file
+	if in.BaseFile != nil {
+		baseExpanded, err := ExpandFile(&in, in.BaseFile, false)
+		if err != nil {
+			return nil, err
+		}
+		in.BaseFile = baseExpanded.file
 	}
 	order, err := Order(in.File)
 	if err != nil {
@@ -146,6 +189,15 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 			return nil, err
 		}
 		planned := tasks.PlanTask{WorkHash: work, Uses: task.Uses, After: task.After, Sections: task.Sections}
+		if meta, ok := expanded.members[name]; ok {
+			planned.Family = meta.Family
+			planned.Unit = meta.Unit
+			planned.UnitDir = showDir(meta.Dir)
+			planned.UnitFile = meta.File
+			planned.Run = task.Run
+			planned.Env = task.Env
+			planned.Outputs = task.Outputs
+		}
 
 		lines := []string{"version " + plan.KeyVersion, "work " + work}
 		digests, err := resolveInputs(in, name, task, true)
@@ -231,42 +283,9 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 func resolveInputs(in PlanInput, name string, task tasks.Task, strict bool) ([]tasks.PlanInput, error) {
 	out := make([]tasks.PlanInput, 0, len(task.Inputs))
 	for i, input := range task.Inputs {
-		resolver, ok := in.Registry.TaskResolver(input.Kind)
-		if !ok {
-			return nil, fmt.Errorf("task %s: inputs[%d] is of kind %q, which no resolver of this binary resolves (registered: %s)", name, i, input.Kind, strings.Join(in.Registry.TaskResolvers(), ", "))
-		}
-		if err := in.Registry.CheckTaskInput(input.Kind, input.Spec); err != nil {
-			return nil, fmt.Errorf("task %s: inputs[%d]: %w", name, i, err)
-		}
-		// A resolver is pure, so one kind and one spec resolve once for
-		// the plan, however many tasks name them.
-		key := input.Kind + "\x00" + string(input.Spec)
-		res, seen := in.resolved[key]
-		if !seen {
-			start := time.Now()
-			res = &resolvedInput{}
-			resolution, err := resolver.Resolve(registry.TaskResolveRequest{Tree: in.Tree, Task: name, Spec: input.Spec})
-			if err == nil {
-				res.generated = resolution.Generated
-				var lines, values []string
-				if lines, err = entryLines(in.Tree, resolution.Paths); err == nil {
-					values, err = valueLines(resolution.Values)
-				}
-				if err == nil {
-					res.digest, res.files = digest(merge(lines, values)), len(lines)
-				}
-			}
-			res.err = err
-			in.resolved[key] = res
-			if in.Timings != nil {
-				timing := in.timing(input.Kind)
-				timing.Resolved++
-				timing.Files += res.files
-				timing.Duration += time.Since(start)
-			}
-		}
-		if in.Timings != nil {
-			in.timing(input.Kind).Inputs++
+		res, err := resolveOneInput(in, name, i, input, true)
+		if err != nil {
+			return nil, err
 		}
 		if res.err != nil {
 			if !strict {
@@ -287,8 +306,55 @@ func resolveInputs(in PlanInput, name string, task tasks.Task, strict bool) ([]t
 	return out, nil
 }
 
+// resolveOneInput resolves a single task input against the commit's tree,
+// memoized in in.resolved by (kind, spec). When countInput is true, it
+// increments Timings.Kinds[kind].Inputs.
+func resolveOneInput(in PlanInput, name string, index int, input tasks.Input, countInput bool) (*resolvedInput, error) {
+	resolver, ok := in.Registry.TaskResolver(input.Kind)
+	if !ok {
+		return nil, fmt.Errorf("task %s: inputs[%d] is of kind %q, which no resolver of this binary resolves (registered: %s)", name, index, input.Kind, strings.Join(in.Registry.TaskResolvers(), ", "))
+	}
+	if err := in.Registry.CheckTaskInput(input.Kind, input.Spec); err != nil {
+		return nil, fmt.Errorf("task %s: inputs[%d]: %w", name, index, err)
+	}
+	// A resolver is pure, so one kind and one spec resolve once for
+	// the plan, however many tasks name them.
+	key := input.Kind + "\x00" + string(input.Spec)
+	res, seen := in.resolved[key]
+	if !seen {
+		start := time.Now()
+		res = &resolvedInput{}
+		resolution, err := resolver.Resolve(registry.TaskResolveRequest{Tree: in.Tree, Task: name, Spec: input.Spec})
+		if err == nil {
+			res.generated = resolution.Generated
+			var lines, values []string
+			if lines, err = entryLines(in.Tree, resolution.Paths); err == nil {
+				values, err = valueLines(resolution.Values)
+			}
+			if err == nil {
+				res.digest, res.files = digest(merge(lines, values)), len(lines)
+			}
+		}
+		res.err = err
+		in.resolved[key] = res
+		if in.Timings != nil {
+			timing := in.timing(input.Kind)
+			timing.Resolved++
+			timing.Files += res.files
+			timing.Duration += time.Since(start)
+		}
+	}
+	if countInput && in.Timings != nil {
+		in.timing(input.Kind).Inputs++
+	}
+	return res, nil
+}
+
 // timing returns the timing of a kind.
 func (in PlanInput) timing(kind string) *KindTiming {
+	if in.Timings.Kinds == nil {
+		in.Timings.Kinds = map[string]*KindTiming{}
+	}
 	if in.Timings.Kinds[kind] == nil {
 		in.Timings.Kinds[kind] = &KindTiming{}
 	}

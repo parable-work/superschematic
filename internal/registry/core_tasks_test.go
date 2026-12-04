@@ -326,3 +326,412 @@ func TestTaskTreeHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterAndCheckTaskUnits(t *testing.T) {
+	reg := tasksRegistry(t)
+	resolve := func(TaskResolveRequest) (TaskResolution, error) { return TaskResolution{}, nil }
+	units := func(TaskUnitsRequest) ([]TaskUnit, error) { return nil, nil }
+
+	// UnitsSpec without Units is refused.
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:      "bad-no-units",
+		Resolve:   resolve,
+		UnitsSpec: json.RawMessage(`{"type":"object"}`),
+	}); err == nil || !strings.Contains(err.Error(), "UnitsSpec without a Units function") {
+		t.Fatalf("UnitsSpec without Units = %v", err)
+	}
+	// Malformed UnitsSpec is refused.
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:      "bad-units-schema",
+		Resolve:   resolve,
+		UnitsSpec: json.RawMessage(`{"type": 3}`),
+		Units:     units,
+	}); err == nil || !strings.Contains(err.Error(), `task resolver "bad-units-schema" UnitsSpec:`) {
+		t.Fatalf("malformed UnitsSpec = %v", err)
+	}
+
+	// Register three resolvers: no UnitsSpec, optional-only UnitsSpec, required-field UnitsSpec.
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:    "bare-units",
+		Resolve: resolve,
+		Units:   units,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:      "go-module",
+		Resolve:   resolve,
+		UnitsSpec: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"root":{"type":"string","minLength":1}}}`),
+		Units:     units,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:      "req-units",
+		Resolve:   resolve,
+		UnitsSpec: json.RawMessage(`{"type":"object","required":["pattern"],"additionalProperties":false,"properties":{"pattern":{"type":"string","minLength":1}}}`),
+		Units:     units,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Join(reg.TaskUnitResolvers(), ","); got != "bare-units,go-module,req-units" {
+		t.Errorf("TaskUnitResolvers() = %s, want bare-units,go-module,req-units", got)
+	}
+
+	// Valid checks.
+	for _, tc := range []struct {
+		name string
+		kind string
+		spec json.RawMessage
+	}{
+		{"bare-units nil spec", "bare-units", nil},
+		{"bare-units null spec", "bare-units", json.RawMessage("null")},
+		{"go-module omitted spec", "go-module", nil},
+		{"go-module empty object spec", "go-module", json.RawMessage("{}")},
+		{"go-module with root", "go-module", json.RawMessage(`{"root":"go"}`)},
+		{"req-units with required pattern", "req-units", json.RawMessage(`{"pattern":"tools/*"}`)},
+	} {
+		if err := reg.CheckTaskUnits(tc.kind, tc.spec); err != nil {
+			t.Errorf("%s: unexpected error: %v", tc.name, err)
+		}
+	}
+
+	// Refusals.
+	for _, tc := range []struct {
+		name string
+		kind string
+		spec json.RawMessage
+		want string
+	}{
+		{"unregistered kind", "cargo", nil, `unit kind "cargo" has no resolver`},
+		{"resolver without Units", "path", nil, `resolver "path" does not support task family units (supported: [bare-units go-module req-units])`},
+		{"non-empty spec when UnitsSpec is nil", "bare-units", json.RawMessage(`{"a":1}`), `unit kind "bare-units" takes no spec`},
+		{"unknown property in optional UnitsSpec", "go-module", json.RawMessage(`{"dir":"go"}`), `unit kind "go-module" spec:`},
+		{"omitted spec when required field exists", "req-units", nil, `unit kind "req-units" spec:`},
+	} {
+		err := reg.CheckTaskUnits(tc.kind, tc.spec)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error holding %q, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
+	reg := New(naming.Naming{})
+	famSpec, ok := reg.Decorator("taskFamily", TargetType)
+	if !ok {
+		t.Fatal("core @taskFamily decorator not registered")
+	}
+	taskSpec, ok := reg.Decorator("task", TargetType)
+	if !ok {
+		t.Fatal("core @task decorator not registered")
+	}
+
+	// @taskFamily with string holds, uses (task + family), after (bare + object), unitSections.
+	famArg := map[string]any{
+		"name": "go-test",
+		"over": map[string]any{
+			"kind":       "go-module",
+			"spec":       map[string]any{"root": "go"},
+			"include":    []any{"go/*"},
+			"exclude":    []any{"go/legacy"},
+			"holds":      "**/*_test.go",
+			"name":       "dir",
+			"allowEmpty": true,
+		},
+		"run":    []any{"go", "test", "./{unit.dir}/..."},
+		"inputs": []any{"go.work"},
+		"uses": []any{
+			map[string]any{"task": map[string]any{"class": "Prepare"}, "output": "deps"},
+			map[string]any{"family": map[string]any{"class": "BuildFamily"}, "output": "bin", "by": "unit", "optional": true},
+			map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "covering"},
+		},
+		"after": []any{
+			map[string]any{"class": "Lint"},
+			map[string]any{"family": map[string]any{"class": "BuildFamily"}, "by": "unit", "optional": true},
+		},
+		"outputs":  []any{map[string]any{"name": "report", "paths": []any{"reports/{unit}.json"}, "keyBy": "content"}},
+		"sections": map[string]any{"forge": map[string]any{"tier": "pr"}},
+		"unitSections": map[string]any{
+			"shop-api": map[string]any{"forge": map[string]any{"tier": "nightly"}},
+		},
+	}
+	if err := famSpec.ValidateArgs([]any{famArg}); err != nil {
+		t.Fatalf("ValidateArgs(valid @taskFamily): %v", err)
+	}
+	td := &ir.TypeDef{Name: "GoTest"}
+	if err := famSpec.Apply(Node{Type: td}, []any{famArg}, Site{}); err != nil {
+		t.Fatalf("Apply(valid @taskFamily): %v", err)
+	}
+	if td.TaskFamily == nil {
+		t.Fatal("td.TaskFamily is nil")
+	}
+	if got := td.TaskFamily.Over.Holds; len(got) != 1 || got[0] != "**/*_test.go" {
+		t.Errorf("over.holds = %v, want [**/*_test.go]", got)
+	}
+	if len(td.TaskFamily.Uses) != 3 || td.TaskFamily.Uses[0].Task != "Prepare" || td.TaskFamily.Uses[1].Family != "BuildFamily" || !td.TaskFamily.Uses[1].Optional || td.TaskFamily.Uses[2].By != "covering" {
+		t.Errorf("uses = %+v", td.TaskFamily.Uses)
+	}
+	if len(td.TaskFamily.After) != 2 || td.TaskFamily.After[0].Task != "Lint" || td.TaskFamily.After[1].Family != "BuildFamily" || td.TaskFamily.After[1].By != "unit" || !td.TaskFamily.After[1].Optional {
+		t.Errorf("after = %+v", td.TaskFamily.After)
+	}
+
+	// Second decorator on same class is refused.
+	if err := taskSpec.Apply(Node{Type: td}, []any{map[string]any{"run": []any{"true"}}}, Site{}); err == nil {
+		t.Fatal("expected error applying @task on a @taskFamily class")
+	}
+
+	// over.holds as array normalizes cleanly.
+	tdArr := &ir.TypeDef{Name: "ArrHolds"}
+	arrArg := map[string]any{
+		"over": map[string]any{"kind": "go-module", "holds": []any{"go.mod", "**/*_test.go"}},
+		"run":  []any{"go", "test"},
+	}
+	if err := famSpec.ValidateArgs([]any{arrArg}); err != nil {
+		t.Fatalf("ValidateArgs(array holds): %v", err)
+	}
+	if err := famSpec.Apply(Node{Type: tdArr}, []any{arrArg}, Site{}); err != nil {
+		t.Fatalf("Apply(array holds): %v", err)
+	}
+	if got := strings.Join(tdArr.TaskFamily.Over.Holds, ","); got != "go.mod,**/*_test.go" {
+		t.Errorf("array holds = %s", got)
+	}
+
+	// @task accepts { family, output, by: "covering" } and refuses by: "unit" / optional.
+	taskValidFamUse := map[string]any{
+		"run": []any{"deploy"},
+		"uses": []any{
+			map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "covering"},
+		},
+	}
+	if err := taskSpec.ValidateArgs([]any{taskValidFamUse}); err != nil {
+		t.Fatalf("ValidateArgs(@task using family covering): %v", err)
+	}
+	tdTask := &ir.TypeDef{Name: "Deploy"}
+	if err := taskSpec.Apply(Node{Type: tdTask}, []any{taskValidFamUse}, Site{}); err != nil {
+		t.Fatalf("Apply(@task using family covering): %v", err)
+	}
+	if len(tdTask.Task.Uses) != 1 || tdTask.Task.Uses[0].Family != "SchemaFamily" || tdTask.Task.Uses[0].By != "covering" {
+		t.Errorf("@task uses = %+v", tdTask.Task.Uses)
+	}
+	for name, bad := range map[string]map[string]any{
+		"task uses by unit": {
+			"run":  []any{"deploy"},
+			"uses": []any{map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "unit"}},
+		},
+		"task uses optional": {
+			"run":  []any{"deploy"},
+			"uses": []any{map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "optional": true}},
+		},
+	} {
+		if err := taskSpec.ValidateArgs([]any{bad}); err == nil {
+			t.Errorf("%s: expected ValidateArgs error", name)
+		}
+	}
+}
+
+func TestVerifyTaskFamilies(t *testing.T) {
+	var seenReq TaskSectionRequest
+	var seenOnlyOnFile bool
+	reg := tasksRegistry(t)
+	if err := reg.RegisterTaskResolver(TaskResolverSpec{
+		Kind:      "go-module",
+		Spec:      json.RawMessage(`{"type":"object","required":["dir"],"additionalProperties":false,"properties":{"dir":{"type":"string","minLength":1}}}`),
+		Resolve:   func(TaskResolveRequest) (TaskResolution, error) { return TaskResolution{}, nil },
+		UnitsSpec: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"root":{"type":"string","minLength":1}}}`),
+		Units:     func(TaskUnitsRequest) ([]TaskUnit, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterTaskSection(TaskSectionSpec{
+		Name: "ci",
+		File: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"runner":{"type":"string"}}}`),
+		Task: json.RawMessage(`{"type":"object","required":["tier"],"additionalProperties":false,"properties":{"tier":{"type":"string"},"timeout":{"type":"integer"}}}`),
+		Verify: func(req TaskSectionRequest, r VerifyReporter) {
+			seenReq = req
+			if req.File != nil && len(req.Tasks) == 0 && len(req.Families) == 0 {
+				seenOnlyOnFile = true
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := reg.Kind(string(ir.SchemaKindTasks))
+	no := false
+
+	valid := func() *ir.Schema {
+		s := ir.NewSchema("repo-tasks", ir.SchemaKindTasks)
+		s.Types["Repo"] = &ir.TypeDef{Name: "Repo", Tasks: &ir.TasksDecl{
+			Image: taskTestImage, Platform: "linux/amd64",
+			Sections: map[string]map[string]any{
+				"forge": {"tiers": []any{"pr", "nightly"}},
+				"ci":    {"runner": "ubuntu-24.04"},
+			},
+		}}
+		s.Types["Lint"] = &ir.TypeDef{Name: "Lint", Task: &ir.TaskDecl{
+			Run:      []string{"golangci-lint", "run"},
+			Outputs:  []ir.TaskOutput{{Name: "report", Kind: ir.TaskOutputValue}},
+			Sections: map[string]map[string]any{"forge": {"tier": "pr"}},
+		}}
+		s.Types["BuildFamily"] = &ir.TypeDef{Name: "BuildFamily", TaskFamily: &ir.TaskFamilyDecl{
+			Over: ir.TaskFamilyOver{
+				Kind:    "go-module",
+				Spec:    map[string]any{"root": "go"},
+				Include: []string{"go/*"},
+				Exclude: []string{"go/legacy"},
+				Holds:   []string{"**/*.go"},
+				Name:    "dir",
+			},
+			Run: []string{"bash", "-c", "cd {unit.dir} && echo ${HOME} && go build -o ../../dist/{unit}"},
+			Outputs: []ir.TaskOutput{
+				{Name: "bin", Paths: []string{"dist/{unit}", "{unit.dir}/out"}, KeyBy: ir.TaskOutputKeyByContent},
+				{Name: "digest", Kind: ir.TaskOutputValue},
+			},
+			Env:      map[string]string{"UNIT_NAME": "{unit}", "UNIT_DIR": "{unit.dir}", "UNIT_FILE": "{unit.file}"},
+			Sections: map[string]map[string]any{"ci": {"tier": "pr"}},
+			UnitSections: map[string]map[string]map[string]any{
+				"shop-api": {"ci": {"timeout": 300}},
+			},
+		}}
+		s.Types["TestFamily"] = &ir.TypeDef{Name: "TestFamily", TaskFamily: &ir.TaskFamilyDecl{
+			Over: ir.TaskFamilyOver{Kind: "go-module"},
+			Run:  []string{"go", "test", "./{unit.dir}/..."},
+			Uses: []ir.TaskUse{
+				{Task: "Lint", Output: "report"},
+				{Family: "BuildFamily", Output: "bin", By: "unit", Optional: true},
+			},
+			After: []ir.TaskFamilyAfter{
+				{Task: "Lint"},
+				{Family: "BuildFamily", By: "unit", Optional: true},
+			},
+		}}
+		s.Types["Release"] = &ir.TypeDef{Name: "Release", Task: &ir.TaskDecl{
+			Run:      []string{"release.sh"},
+			Uses:     []ir.TaskUse{{Family: "BuildFamily", Output: "bin", By: "covering"}},
+			After:    []string{"TestFamily"},
+			Sections: map[string]map[string]any{"forge": {"tier": "nightly"}},
+		}}
+		s.Types["UncheckedFamily"] = &ir.TypeDef{Name: "UncheckedFamily", TaskFamily: &ir.TaskFamilyDecl{
+			Over:     ir.TaskFamilyOver{Kind: "go-module"},
+			Run:      []string{"bench.sh", "{unit}"},
+			Hermetic: &no,
+			Outputs:  []ir.TaskOutput{{Name: "result", Kind: ir.TaskOutputValue}},
+		}}
+		return s
+	}
+
+	var f findings
+	spec.Verify(valid(), &f)
+	if len(f.errs) > 0 {
+		t.Fatalf("valid family schema failed verification: %v", f.errs)
+	}
+	if seenReq.Decl == nil || len(seenReq.FamilyNames) != 3 || strings.Join(seenReq.FamilyNames, ",") != "build-family,test-family,unchecked-family" {
+		t.Errorf("TaskSectionRequest families/Decl = %+v", seenReq)
+	}
+	if string(seenReq.Families["build-family"]) != `{"tier":"pr"}` {
+		t.Errorf("TaskSectionRequest Families[build-family] = %s", seenReq.Families["build-family"])
+	}
+	var merged map[string]any
+	if err := json.Unmarshal(seenReq.UnitSections["build-family"]["shop-api"], &merged); err != nil || merged["tier"] != "pr" || merged["timeout"] != float64(300) {
+		t.Errorf("TaskSectionRequest merged UnitSections = %s (err=%v)", seenReq.UnitSections["build-family"]["shop-api"], err)
+	}
+
+	// Section appearing ONLY on @tasks still triggers Verify with Decl & FamilyNames.
+	onlyFile := ir.NewSchema("file-sec", ir.SchemaKindTasks)
+	onlyFile.Types["Repo"] = &ir.TypeDef{Name: "Repo", Tasks: &ir.TasksDecl{
+		Image: taskTestImage, Platform: "linux/amd64",
+		Sections: map[string]map[string]any{"ci": {"runner": "ubuntu-24.04"}},
+	}}
+	onlyFile.Types["Mods"] = &ir.TypeDef{Name: "Mods", TaskFamily: &ir.TaskFamilyDecl{
+		Over: ir.TaskFamilyOver{Kind: "go-module"},
+		Run:  []string{"go", "vet", "./{unit.dir}/..."},
+	}}
+	seenOnlyOnFile = false
+	var fOnly findings
+	spec.Verify(onlyFile, &fOnly)
+	if len(fOnly.errs) > 0 || !seenOnlyOnFile || seenReq.Decl == nil || len(seenReq.FamilyNames) != 1 {
+		t.Fatalf("section only on @tasks: errs=%v seenOnlyOnFile=%v familyNames=%v", fOnly.errs, seenOnlyOnFile, seenReq.FamilyNames)
+	}
+
+	fam := func(s *ir.Schema, class string) *ir.TaskFamilyDecl { return s.Types[class].TaskFamily }
+	task := func(s *ir.Schema, class string) *ir.TaskDecl { return s.Types[class].Task }
+
+	for _, tc := range []struct {
+		name   string
+		change func(*ir.Schema)
+		want   string
+	}{
+		{"class with both @task and @taskFamily", func(s *ir.Schema) {
+			s.Types["Lint"].TaskFamily = &ir.TaskFamilyDecl{Over: ir.TaskFamilyOver{Kind: "go-module"}, Run: []string{"true"}}
+		}, "class Lint is both an @task and an @taskFamily class"},
+		{"invalid family name", func(s *ir.Schema) { fam(s, "BuildFamily").Name = "Bad Name" }, "task family Bad Name (class BuildFamily): its name is lowercase words joined by hyphens"},
+		{"family collides with task name", func(s *ir.Schema) { fam(s, "BuildFamily").Name = "lint" }, "task family lint (class BuildFamily) and task (class Lint) are both named lint"},
+		{"two families share a name", func(s *ir.Schema) { fam(s, "TestFamily").Name = "build-family" }, "task family build-family (class TestFamily) and task family (class BuildFamily) are both named build-family"},
+		{"over unknown kind", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Kind = "cargo" }, `over: unit kind "cargo" has no resolver`},
+		{"over resolver without Units", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Kind = "path" }, `over: resolver "path" does not support task family units`},
+		{"over invalid spec", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Spec = map[string]any{"bad": true} }, `over: unit kind "go-module" spec:`},
+		{"over invalid name mode", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Name = "file" }, `over.name is "file"; name is "dir" or "manifest"`},
+		{"over bad include pattern", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Include = []string{"../escape"} }, "over.include[0]:"},
+		{"over bad exclude pattern", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Exclude = []string{"/abs"} }, "over.exclude[0]:"},
+		{"over bad holds pattern", func(s *ir.Schema) { fam(s, "BuildFamily").Over.Holds = []string{"a/**b"} }, "over.holds[0]:"},
+		{"unknown placeholder in run", func(s *ir.Schema) { fam(s, "BuildFamily").Run = []string{"cargo", "test", "{crate}"} }, `run[2]: unknown placeholder "{crate}"`},
+		{"unknown placeholder in env", func(s *ir.Schema) { fam(s, "BuildFamily").Env = map[string]string{"FOO": "{foo}"} }, `env["FOO"]: unknown placeholder "{foo}"`},
+		{"unknown placeholder in output path", func(s *ir.Schema) { fam(s, "BuildFamily").Outputs[0].Paths = []string{"dist/{crate}"} }, `output bin: path "dist/{crate}": unknown placeholder "{crate}"`},
+		{"output path escaping repo with placeholder", func(s *ir.Schema) { fam(s, "BuildFamily").Outputs[0].Paths = []string{"../{unit}"} }, `output bin: path "../{unit}"`},
+		{"output absolute path with placeholder", func(s *ir.Schema) { fam(s, "BuildFamily").Outputs[0].Paths = []string{"/abs/{unit}"} }, `output bin: path "/abs/{unit}"`},
+		{"keyBy content on non-hermetic family", func(s *ir.Schema) { fam(s, "UncheckedFamily").Outputs[0].KeyBy = ir.TaskOutputKeyByContent }, `output result sets keyBy "content" on a task that is not hermetic`},
+		{"task uses family with by unit", func(s *ir.Schema) { task(s, "Release").Uses[0].By = "unit" }, `a task may only use a family with no by or by: "covering"`},
+		{"task uses family with optional", func(s *ir.Schema) { task(s, "Release").Uses[0].Optional = true }, `optional is only valid on a family's by: "unit" use`},
+		{"task uses family covering on value output", func(s *ir.Schema) { task(s, "Release").Uses[0].Output = "digest" }, `by: "covering", which requires an output of kind paths`},
+		{"task uses family via task field", func(s *ir.Schema) { task(s, "Release").Uses = []ir.TaskUse{{Task: "BuildFamily", Output: "bin"}} }, "with task, which is a task family (use family instead)"},
+		{"task uses task via family field", func(s *ir.Schema) { task(s, "Release").Uses = []ir.TaskUse{{Family: "Lint", Output: "report"}} }, "with family, which is a task (use task instead)"},
+		{"hermetic task uses non-hermetic family", func(s *ir.Schema) {
+			task(s, "Release").Uses = []ir.TaskUse{{Family: "UncheckedFamily", Output: "result"}}
+		}, "is hermetic and uses output result of task family unchecked-family, which is not"},
+		{"family self use", func(s *ir.Schema) { fam(s, "BuildFamily").Uses = []ir.TaskUse{{Family: "BuildFamily", Output: "bin"}} }, "uses its own output bin"},
+		{"family optional use without by unit", func(s *ir.Schema) { fam(s, "TestFamily").Uses[1].By = "covering" }, `optional requires by: "unit"`},
+		{"family covering use on value output", func(s *ir.Schema) {
+			fam(s, "TestFamily").Uses = []ir.TaskUse{{Family: "BuildFamily", Output: "digest", By: "covering"}}
+		}, `by: "covering", which requires an output of kind paths`},
+		{"hermetic family uses non-hermetic family", func(s *ir.Schema) {
+			fam(s, "TestFamily").Uses = []ir.TaskUse{{Family: "UncheckedFamily", Output: "result"}}
+		}, "is hermetic and uses output result of task family unchecked-family, which is not"},
+		{"family after self", func(s *ir.Schema) { fam(s, "BuildFamily").After = []ir.TaskFamilyAfter{{Family: "BuildFamily"}} }, "comes after itself"},
+		{"family after optional without by unit", func(s *ir.Schema) { fam(s, "TestFamily").After[1].By = "" }, `optional requires by: "unit"`},
+		{"family after by covering", func(s *ir.Schema) { fam(s, "TestFamily").After[1].By = "covering" }, `after only supports by: "unit"`},
+		{"family after by unit on task", func(s *ir.Schema) { fam(s, "TestFamily").After[0].By = "unit" }, `by: "unit" requires a task family`},
+		{"family after family pointing to task", func(s *ir.Schema) { fam(s, "TestFamily").After = []ir.TaskFamilyAfter{{Family: "Lint"}} }, "comes after lint with family, which is a task"},
+		{"family after duplicate", func(s *ir.Schema) {
+			fam(s, "TestFamily").After = []ir.TaskFamilyAfter{{Task: "BuildFamily"}, {Family: "BuildFamily", By: "unit"}}
+		}, "names build-family twice in after"},
+		{"cycle between task and family", func(s *ir.Schema) {
+			fam(s, "BuildFamily").After = []ir.TaskFamilyAfter{{Task: "Release"}}
+		}, "form a cycle through uses and after"},
+		{"cycle between two families", func(s *ir.Schema) {
+			fam(s, "BuildFamily").After = []ir.TaskFamilyAfter{{Family: "TestFamily"}}
+		}, "form a cycle through uses and after"},
+		{"unitSections invalid unit name", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitSections = map[string]map[string]map[string]any{"Bad Unit": {"ci": {"timeout": 10}}}
+		}, `unitSections names unit "Bad Unit"`},
+		{"unitSections unregistered section", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitSections = map[string]map[string]map[string]any{"shop-api": {"jenkins": {"node": "big"}}}
+		}, `unitSections["shop-api"]: section "jenkins" is not registered`},
+		{"unitSections merged fails schema", func(s *ir.Schema) {
+			fam(s, "BuildFamily").UnitSections = map[string]map[string]map[string]any{"shop-api": {"ci": {"timeout": "slow"}}}
+		}, `unitSections["shop-api"]: section "ci":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := valid()
+			tc.change(s)
+			var f findings
+			spec.Verify(s, &f)
+			for _, err := range f.errs {
+				if strings.Contains(err, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("want an error holding %q, got %v", tc.want, f.errs)
+		})
+	}
+}

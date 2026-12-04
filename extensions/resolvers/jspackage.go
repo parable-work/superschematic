@@ -104,12 +104,98 @@ var jsSpecSchema = []byte(`{
 	}
 }`)
 
+// jsUnitsSpec is the JSON Schema of a js-package task family's over.spec.
+var jsUnitsSpec = []byte(`{
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"dir": {"type": "string", "minLength": 1},
+		"workspace": {"type": "string", "minLength": 1}
+	}
+}`)
+
 // jsSpec is a js-package input's spec: the package's directory, and the
 // directory of its workspace's root when that is not found above the
 // package, because it sits elsewhere or because a build writes it.
 type jsSpec struct {
 	Dir       string `json:"dir"`
-	Workspace string `json:"workspace"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// unitsJSPackage discovers the JS packages under an optional directory (`.` by
+// default). When dir declares a workspace (`pnpm-workspace.yaml` or a
+// `package.json` with `workspaces`), it enumerates the workspace's tracked
+// member packages; otherwise it scans under dir for tracked `package.json`
+// files, skipping paths inside `node_modules/` or `.git/`. When `workspace` is
+// set in the spec, it is validated and propagated to each unit's input spec.
+func unitsJSPackage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	var spec jsSpec
+	if err := unmarshalOptSpec(req.Spec, &spec); err != nil {
+		return nil, err
+	}
+	dir := ""
+	if spec.Dir != "" {
+		var err error
+		if dir, err = cleanDir(spec.Dir); err != nil {
+			return nil, err
+		}
+	}
+	workspace := ""
+	if spec.Workspace != "" {
+		wsRoot, err := cleanDir(spec.Workspace)
+		if err != nil {
+			return nil, fmt.Errorf("workspace: %w", err)
+		}
+		workspace = show(wsRoot)
+	}
+
+	j := &jsResolution{resolution: newResolution(req.Tree), names: map[string]string{}}
+	var pkgDirs []string
+	patterns, _, ok, err := j.declared(dir)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		found, _, err := members(req.Tree, dir, patterns, "package.json")
+		if err != nil {
+			return nil, err
+		}
+		for _, pkgDir := range found {
+			if hasSegment(pkgDir, "node_modules", ".git") {
+				continue
+			}
+			pkgDirs = append(pkgDirs, pkgDir)
+		}
+	} else {
+		for _, entry := range registry.TaskEntriesUnder(req.Tree.Entries(), dir) {
+			if path.Base(entry.Path) != "package.json" || hasSegment(entry.Path, "node_modules", ".git") {
+				continue
+			}
+			pkgDirs = append(pkgDirs, parentOf(entry.Path))
+		}
+	}
+
+	var units []registry.TaskUnit
+	for _, pkgDir := range pkgDirs {
+		pkg, err := j.read(pkgDir)
+		if err != nil {
+			return nil, err
+		}
+		unitSpec, err := encodeSpec(jsSpec{Dir: show(pkgDir), Workspace: workspace})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Name:   pkg.Name,
+			Dir:    pkgDir,
+			File:   file(pkgDir, "package.json"),
+			Root:   dir,
+			Nested: nested(req.Tree, pkgDir, "package.json"),
+			Spec:   unitSpec,
+		})
+	}
+	sort.Slice(units, func(i, j int) bool { return units[i].Dir < units[j].Dir })
+	return units, nil
 }
 
 // specWorkspace is what names a workspace root the spec gives, in an

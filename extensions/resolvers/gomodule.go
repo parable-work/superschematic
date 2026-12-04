@@ -3,6 +3,8 @@ package resolvers
 import (
 	"encoding/json"
 	"fmt"
+	"path"
+	"sort"
 
 	"golang.org/x/mod/modfile"
 
@@ -45,6 +47,36 @@ func resolveGoModule(req registry.TaskResolveRequest) (registry.TaskResolution, 
 		return registry.TaskResolution{}, err
 	}
 	return g.result(), nil
+}
+
+// unitsGoModule discovers the Go modules under an optional directory (`.` by
+// default): one unit per tracked `go.mod`, skipping paths inside
+// `node_modules/` or `.git/`.
+func unitsGoModule(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	dir, err := parseOptDir(req.Spec)
+	if err != nil {
+		return nil, err
+	}
+	var units []registry.TaskUnit
+	for _, entry := range registry.TaskEntriesUnder(req.Tree.Entries(), dir) {
+		if path.Base(entry.Path) != "go.mod" || hasSegment(entry.Path, "node_modules", ".git") {
+			continue
+		}
+		modDir := parentOf(entry.Path)
+		spec, err := encodeSpec(unitSpec{Dir: show(modDir)})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Dir:    modDir,
+			File:   entry.Path,
+			Root:   dir,
+			Nested: nested(req.Tree, modDir, "go.mod"),
+			Spec:   spec,
+		})
+	}
+	sort.Slice(units, func(i, j int) bool { return units[i].Dir < units[j].Dir })
+	return units, nil
 }
 
 type goResolution struct {

@@ -70,6 +70,56 @@ export interface InputKinds {
 }
 
 /**
+ * The unit kinds a task family may expand over (`over.kind`), each with the
+ * spec its resolver's `Units` function reads: the core's `path` and `schema`;
+ * the four of the official `resolvers` extension, `go-module`, `rust-crate`,
+ * `js-package` and `image`; and each kind whose authoring package augments
+ * this interface when an extension registers a unit-discovering resolver.
+ *
+ * ```ts
+ * declare module "@superschematic/tasks" {
+ *   interface UnitKinds {
+ *     "bazel-package": { readonly root?: string };
+ *   }
+ * }
+ * ```
+ */
+export interface UnitKinds {
+  /**
+   * Directories matching `paths` that hold a file named `marker` (such as
+   * `pyproject.toml`), from the repository root. `exclude` leaves paths out.
+   */
+  path: { readonly paths: readonly string[]; readonly marker: string; readonly exclude?: readonly string[] };
+  /**
+   * Schema services of a schemas root. `root` names the schemas root when
+   * the repository has several.
+   */
+  schema: { readonly root?: string };
+  /**
+   * Go modules, one unit per `go.mod`. `dir` limits discovery to a
+   * directory of the repository (`.` by default).
+   */
+  "go-module": { readonly dir?: string };
+  /**
+   * Rust crates, one unit per package `Cargo.toml` (workspace members and
+   * root package when `dir` holds a workspace). `dir` defaults to `.`.
+   */
+  "rust-crate": { readonly dir?: string };
+  /**
+   * JS packages, one unit per `package.json` (workspace members when `dir`
+   * holds a workspace). `dir` defaults to `.`, and `workspace` names a
+   * workspace root that sits elsewhere or is generated.
+   */
+  "js-package": { readonly dir?: string; readonly workspace?: string };
+  /**
+   * Images, one unit per tracked Dockerfile matching `paths`. `context`
+   * names the build context when it is not each Dockerfile's directory
+   * (`.` for the repository root).
+   */
+  image: { readonly paths: readonly string[]; readonly context?: string };
+}
+
+/**
  * The part of each section that belongs to one task, by the section's
  * name. A section is a part of the task file that one forge owns: the core
  * checks it against the section's schema and copies it. An extension that
@@ -124,11 +174,49 @@ export interface FileSections {
 /** One input: a path or a glob, or a kind with the spec its resolver reads. */
 export type Input = string | { readonly [K in keyof InputKinds]: { readonly kind: K; readonly spec: InputKinds[K] } }[keyof InputKinds];
 
-/** A task, named as a value: its `@task` class. */
+type OverSpec<T> = [T] extends [never]
+  ? { readonly spec?: never }
+  : {} extends T
+    ? { readonly spec?: T }
+    : { readonly spec: T };
+
+type FamilyOverCommon = {
+  /** Path patterns selecting which discovered units to include. */
+  readonly include?: readonly string[];
+  /** Path patterns excluding discovered units. */
+  readonly exclude?: readonly string[];
+  /** One or more path patterns a unit must contain at least one tracked file matching. */
+  readonly holds?: string | readonly string[];
+  /** How unit names are derived when a resolver supports both: `"dir"` or `"manifest"`. */
+  readonly name?: "dir" | "manifest";
+  /** True to allow the family to expand to zero units without error. */
+  readonly allowEmpty?: boolean;
+};
+
+/** What a task family expands over: a unit resolver's kind, its spec, and filters. */
+export type FamilyOver = {
+  readonly [K in keyof UnitKinds]: { readonly kind: K } & OverSpec<UnitKinds[K]> & FamilyOverCommon;
+}[keyof UnitKinds];
+
+/** A task or task family, named as a value: its `@task` or `@taskFamily` class. */
 export type TaskClass = abstract new (...args: never[]) => unknown;
 
-/** One output of another task that this one reads. */
-export type Use = { readonly task: TaskClass; readonly output: string };
+/** One output of another task or task family that a task reads. */
+export type Use =
+  | { readonly task: TaskClass; readonly output: string }
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering" };
+
+/** One output of another task or task family that each unit of a family reads. */
+export type FamilyUse =
+  | { readonly task: TaskClass; readonly output: string; readonly by?: never; readonly optional?: never }
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly optional?: never }
+  | { readonly family: TaskClass; readonly output: string; readonly by: "unit"; readonly optional?: boolean };
+
+/** A task or task family that must pass before each unit of a family starts. */
+export type FamilyAfter =
+  | TaskClass
+  | { readonly family: TaskClass; readonly by?: never; readonly optional?: never }
+  | { readonly family: TaskClass; readonly by: "unit"; readonly optional?: boolean };
 
 /**
  * One named result of a task. An output of kind `paths`, which is what an
@@ -202,6 +290,38 @@ export type TaskOptions = {
   readonly sections?: Sections<TaskSections>;
 };
 
+/** A task family: one template expanded over discovered units. */
+export type TaskFamilyOptions = {
+  /** The family's name when it is not the class's in kebab case. */
+  readonly name?: string;
+  /** The units the family expands over. */
+  readonly over: FamilyOver;
+  /** The command, an argument list. May use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly run: readonly [string, ...string[]];
+  /** Additional inputs read by every unit of the family. A string is a path or a glob. */
+  readonly inputs?: readonly Input[];
+  /** The outputs of other tasks or task families each unit reads. */
+  readonly uses?: readonly FamilyUse[];
+  /** The tasks or task families that must pass before each unit starts. */
+  readonly after?: readonly FamilyAfter[];
+  /** The named results each unit declares. Output paths may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly outputs?: readonly Output[];
+  /** The service containers each unit runs beside. */
+  readonly services?: readonly Service[];
+  /** The environment each unit's command starts with. Values may use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
+  readonly env?: { readonly [name: string]: string };
+  /** The digest of the image each unit runs from, in place of the file's. */
+  readonly image?: `sha256:${string}`;
+  /** The platform each unit runs on, in place of the file's. */
+  readonly platform?: `${string}/${string}`;
+  /** False for a family whose units' results their inputs do not decide. */
+  readonly hermetic?: boolean;
+  /** Each section's base part for every unit of the family. */
+  readonly sections?: Sections<TaskSections>;
+  /** Per-unit section overrides, shallow-merged onto `sections`, keyed by unit name. */
+  readonly unitSections?: { readonly [unit: string]: Sections<TaskSections> };
+};
+
 const noop: ClassDecorator = () => {};
 
 /**
@@ -214,5 +334,10 @@ export function tasks(_options: TasksOptions): ClassDecorator {
 
 /** Declares a task: one unit of work, a class of its own. */
 export function task(_options: TaskOptions): ClassDecorator {
+  return noop;
+}
+
+/** Declares a task family: one template expanded over discovered units, a class of its own. */
+export function taskFamily(_options: TaskFamilyOptions): ClassDecorator {
   return noop;
 }

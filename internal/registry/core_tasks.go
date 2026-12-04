@@ -55,6 +55,30 @@ const taskClassSchema = `{"type":"object","required":["class"],"additionalProper
 // object per section, which the section's own schema then checks.
 const taskSectionsSchema = `{"type":"object","additionalProperties":{"type":"object"}}`
 
+// taskUnitSectionsSchema is the JSON Schema of a family's `unitSections`:
+// unit name -> section name -> section object.
+const taskUnitSectionsSchema = `{"type":"object","additionalProperties":` + taskSectionsSchema + `}`
+
+const taskInputsSchema = `{"type": "array", "items": {"oneOf": [
+	{"type": "string", "minLength": 1},
+	{"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {"kind": {"type": "string", "minLength": 1}, "spec": {"type": "object"}}}
+]}}`
+
+const taskOutputsSchema = `{"type": "array", "items": {
+	"type": "object", "required": ["name"], "additionalProperties": false,
+	"properties": {
+		"name": {"type": "string", "minLength": 1},
+		"kind": {"enum": ["paths", "image", "value"]},
+		"paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+		"keyBy": {"enum": ["key", "content"]}
+	}
+}}`
+
+const taskServicesSchema = `{"type": "array", "items": {
+	"type": "object", "required": ["name", "image"], "additionalProperties": false,
+	"properties": {"name": {"type": "string", "minLength": 1}, "image": {"type": "string", "minLength": 1}}
+}}`
+
 var (
 	tasksArgs = json.RawMessage(`{
 		"type": "object",
@@ -72,28 +96,20 @@ var (
 		"properties": {
 			"name": {"type": "string", "minLength": 1},
 			"run": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-			"inputs": {"type": "array", "items": {"oneOf": [
-				{"type": "string", "minLength": 1},
-				{"type": "object", "required": ["kind"], "additionalProperties": false, "properties": {"kind": {"type": "string", "minLength": 1}, "spec": {"type": "object"}}}
-			]}},
-			"uses": {"type": "array", "items": {
-				"type": "object", "required": ["task", "output"], "additionalProperties": false,
-				"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
-			}},
-			"after": {"type": "array", "items": ` + taskClassSchema + `},
-			"outputs": {"type": "array", "items": {
-				"type": "object", "required": ["name"], "additionalProperties": false,
-				"properties": {
-					"name": {"type": "string", "minLength": 1},
-					"kind": {"enum": ["paths", "image", "value"]},
-					"paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
-					"keyBy": {"enum": ["key", "content"]}
+			"inputs": ` + taskInputsSchema + `,
+			"uses": {"type": "array", "items": {"oneOf": [
+				{
+					"type": "object", "required": ["task", "output"], "additionalProperties": false,
+					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
+				},
+				{
+					"type": "object", "required": ["family", "output"], "additionalProperties": false,
+					"properties": {"family": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}}
 				}
-			}},
-			"services": {"type": "array", "items": {
-				"type": "object", "required": ["name", "image"], "additionalProperties": false,
-				"properties": {"name": {"type": "string", "minLength": 1}, "image": {"type": "string", "minLength": 1}}
-			}},
+			]}},
+			"after": {"type": "array", "items": ` + taskClassSchema + `},
+			"outputs": ` + taskOutputsSchema + `,
+			"services": ` + taskServicesSchema + `,
 			"env": {"type": "object", "additionalProperties": {"type": "string"}},
 			"image": {"type": "string", "minLength": 1},
 			"platform": {"type": "string", "minLength": 1},
@@ -101,14 +117,75 @@ var (
 			"sections": ` + taskSectionsSchema + `
 		}
 	}`)
+	taskFamilyArgs = json.RawMessage(`{
+		"type": "object",
+		"required": ["over", "run"],
+		"additionalProperties": false,
+		"properties": {
+			"name": {"type": "string", "minLength": 1},
+			"over": {
+				"type": "object",
+				"required": ["kind"],
+				"additionalProperties": false,
+				"properties": {
+					"kind": {"type": "string", "minLength": 1},
+					"spec": {"type": "object"},
+					"include": {"type": "array", "items": {"type": "string", "minLength": 1}},
+					"exclude": {"type": "array", "items": {"type": "string", "minLength": 1}},
+					"holds": {"oneOf": [
+						{"type": "string", "minLength": 1},
+						{"type": "array", "items": {"type": "string", "minLength": 1}}
+					]},
+					"name": {"enum": ["dir", "manifest"]},
+					"allowEmpty": {"type": "boolean"}
+				}
+			},
+			"run": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+			"inputs": ` + taskInputsSchema + `,
+			"uses": {"type": "array", "items": {"oneOf": [
+				{
+					"type": "object", "required": ["task", "output"], "additionalProperties": false,
+					"properties": {"task": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}}
+				},
+				{
+					"type": "object", "required": ["family", "output"], "additionalProperties": false,
+					"properties": {
+						"family": ` + taskClassSchema + `,
+						"output": {"type": "string", "minLength": 1},
+						"by": {"enum": ["unit", "covering"]},
+						"optional": {"type": "boolean"}
+					}
+				}
+			]}},
+			"after": {"type": "array", "items": {"oneOf": [
+				` + taskClassSchema + `,
+				{
+					"type": "object", "required": ["family"], "additionalProperties": false,
+					"properties": {
+						"family": ` + taskClassSchema + `,
+						"by": {"enum": ["unit"]},
+						"optional": {"type": "boolean"}
+					}
+				}
+			]}},
+			"outputs": ` + taskOutputsSchema + `,
+			"services": ` + taskServicesSchema + `,
+			"env": {"type": "object", "additionalProperties": {"type": "string"}},
+			"image": {"type": "string", "minLength": 1},
+			"platform": {"type": "string", "minLength": 1},
+			"hermetic": {"type": "boolean"},
+			"sections": ` + taskSectionsSchema + `,
+			"unitSections": ` + taskUnitSectionsSchema + `
+		}
+	}`)
 )
 
-// tasksDecorators returns @tasks and @task, from @superschematic/tasks and
-// only in Tasks schemas. Each writes its class's declaration (ir.TypeDef's
-// Tasks or Task), and a class takes one. A task named as a value is a
-// class reference in every form, so Apply reads the same value from each.
-// Whether an edge names a task of the schema is verifyTasks's, so it holds
-// for the data forms too.
+// tasksDecorators returns @tasks, @task and @taskFamily, from
+// @superschematic/tasks and only in Tasks schemas. Each writes its class's
+// declaration (ir.TypeDef's Tasks, Task or TaskFamily), and a class takes
+// one. A task or family named as a value is a class reference in every form,
+// so Apply reads the same value from each. Whether an edge names a task or
+// family of the schema is verifyTasks's, so it holds for the data forms too.
 func tasksDecorators() []DecoratorSpec {
 	kinds := []string{string(ir.SchemaKindTasks)}
 	spec := func(name string, args json.RawMessage, apply func(*ir.TypeDef, any) error) DecoratorSpec {
@@ -119,8 +196,8 @@ func tasksDecorators() []DecoratorSpec {
 			// build of a Tasks schema reads nothing of the service.
 			Identities: []string{"inputs"},
 			Apply: func(n Node, args []any, _ Site) error {
-				if n.Type.Tasks != nil || n.Type.Task != nil {
-					return fmt.Errorf("class %s already has a declaration; a class takes one of @tasks and @task", n.Type.Name)
+				if n.Type.Tasks != nil || n.Type.Task != nil || n.Type.TaskFamily != nil {
+					return fmt.Errorf("class %s already has a declaration; a class takes one of @tasks, @task and @taskFamily", n.Type.Name)
 				}
 				if len(args) != 1 {
 					return fmt.Errorf("@%s takes exactly one argument", name)
@@ -143,41 +220,23 @@ func tasksDecorators() []DecoratorSpec {
 			return nil
 		}),
 		spec("task", taskArgs, applyTask),
+		spec("taskFamily", taskFamilyArgs, applyTaskFamily),
 	}
 }
 
-// applyTask reads @task's argument. An input written as a string is a path
-// input, a schema input's service written as a handle is its name, and a
-// task named as a value is its class.
-func applyTask(td *ir.TypeDef, arg any) error {
-	var args struct {
-		Name   string   `json:"name"`
-		Run    []string `json:"run"`
-		Inputs []any    `json:"inputs"`
-		Uses   []struct {
-			Task   any    `json:"task"`
-			Output string `json:"output"`
-		} `json:"uses"`
-		After    []any                     `json:"after"`
-		Outputs  []ir.TaskOutput           `json:"outputs"`
-		Services []ir.TaskService          `json:"services"`
-		Env      map[string]string         `json:"env"`
-		Image    string                    `json:"image"`
-		Platform string                    `json:"platform"`
-		Hermetic *bool                     `json:"hermetic"`
-		Sections map[string]map[string]any `json:"sections"`
-	}
-	if err := DecodeArgs([]any{arg}, &args); err != nil {
-		return err
-	}
-	decl := &ir.TaskDecl{
-		Name: args.Name, Run: args.Run, Outputs: args.Outputs, Services: args.Services,
-		Env: args.Env, Image: args.Image, Platform: args.Platform, Hermetic: args.Hermetic,
-		Sections: args.Sections,
-	}
-	for _, v := range args.Inputs {
+type taskUseArg struct {
+	Task     any    `json:"task"`
+	Family   any    `json:"family"`
+	Output   string `json:"output"`
+	By       string `json:"by"`
+	Optional bool   `json:"optional"`
+}
+
+func decodeTaskInputs(raw []any, decorator string) ([]ir.TaskInput, error) {
+	var out []ir.TaskInput
+	for _, v := range raw {
 		if s, ok := v.(string); ok {
-			decl.Inputs = append(decl.Inputs, ir.TaskInput{Kind: ir.TaskPathInput, Spec: map[string]any{"paths": []any{s}}})
+			out = append(out, ir.TaskInput{Kind: ir.TaskPathInput, Spec: map[string]any{"paths": []any{s}}})
 			continue
 		}
 		obj, _ := v.(map[string]any)
@@ -190,7 +249,7 @@ func applyTask(td *ir.TypeDef, arg any) error {
 		if handle, ok := input.Spec["service"].(map[string]any); ok && input.Kind == ir.TaskSchemaInput {
 			name, _ := handle["name"].(string)
 			if name == "" {
-				return ArgErrorf(0, "@task inputs: a schema input's service is a service's name or its handle")
+				return nil, ArgErrorf(0, "%s inputs: a schema input's service is a service's name or its handle", decorator)
 			}
 			spec := make(map[string]any, len(input.Spec))
 			for key, value := range input.Spec {
@@ -199,19 +258,74 @@ func applyTask(td *ir.TypeDef, arg any) error {
 			spec["service"] = name
 			input.Spec = spec
 		}
-		decl.Inputs = append(decl.Inputs, input)
+		out = append(out, input)
 	}
-	for i, use := range args.Uses {
-		class, err := DecodeClassRef(use.Task)
-		if err != nil {
-			return ArgErrorf(0, "@task uses[%d] task is the class of the task whose output this one reads: %v", i, err)
+	return out, nil
+}
+
+func decodeTaskUses(raw []taskUseArg, decorator string) ([]ir.TaskUse, error) {
+	var out []ir.TaskUse
+	for i, use := range raw {
+		switch {
+		case use.Task != nil && use.Family != nil:
+			return nil, ArgErrorf(0, "%s uses[%d] sets both task and family; name one", decorator, i)
+		case use.Task != nil:
+			class, err := DecodeClassRef(use.Task)
+			if err != nil {
+				return nil, ArgErrorf(0, "%s uses[%d] task is the class of the task whose output this one reads: %v", decorator, i, err)
+			}
+			out = append(out, ir.TaskUse{Task: class, Output: use.Output, By: use.By, Optional: use.Optional})
+		case use.Family != nil:
+			class, err := DecodeClassRef(use.Family)
+			if err != nil {
+				return nil, ArgErrorf(0, "%s uses[%d] family is the class of the task family whose output this one reads: %v", decorator, i, err)
+			}
+			out = append(out, ir.TaskUse{Family: class, Output: use.Output, By: use.By, Optional: use.Optional})
+		default:
+			return nil, ArgErrorf(0, "%s uses[%d] must name task or family", decorator, i)
 		}
-		decl.Uses = append(decl.Uses, ir.TaskUse{Task: class, Output: use.Output})
+	}
+	return out, nil
+}
+
+// applyTask reads @task's argument. An input written as a string is a path
+// input, a schema input's service written as a handle is its name, and a
+// task or task family named as a value is its class.
+func applyTask(td *ir.TypeDef, arg any) error {
+	var args struct {
+		Name     string                    `json:"name"`
+		Run      []string                  `json:"run"`
+		Inputs   []any                     `json:"inputs"`
+		Uses     []taskUseArg              `json:"uses"`
+		After    []any                     `json:"after"`
+		Outputs  []ir.TaskOutput           `json:"outputs"`
+		Services []ir.TaskService          `json:"services"`
+		Env      map[string]string         `json:"env"`
+		Image    string                    `json:"image"`
+		Platform string                    `json:"platform"`
+		Hermetic *bool                     `json:"hermetic"`
+		Sections map[string]map[string]any `json:"sections"`
+	}
+	if err := DecodeArgs([]any{arg}, &args); err != nil {
+		return err
+	}
+	inputs, err := decodeTaskInputs(args.Inputs, "@task")
+	if err != nil {
+		return err
+	}
+	uses, err := decodeTaskUses(args.Uses, "@task")
+	if err != nil {
+		return err
+	}
+	decl := &ir.TaskDecl{
+		Name: args.Name, Run: args.Run, Inputs: inputs, Uses: uses, Outputs: args.Outputs, Services: args.Services,
+		Env: args.Env, Image: args.Image, Platform: args.Platform, Hermetic: args.Hermetic,
+		Sections: args.Sections,
 	}
 	for i, v := range args.After {
 		class, err := DecodeClassRef(v)
 		if err != nil {
-			return ArgErrorf(0, "@task after[%d] is the class of a task this one follows: %v", i, err)
+			return ArgErrorf(0, "@task after[%d] is the class of a task or task family this one follows: %v", i, err)
 		}
 		decl.After = append(decl.After, class)
 	}
@@ -219,29 +333,158 @@ func applyTask(td *ir.TypeDef, arg any) error {
 	return nil
 }
 
+// applyTaskFamily reads @taskFamily's argument. over.holds accepts either a
+// single pattern string or an array of patterns, normalized to a slice. Each
+// bare class reference in after is recorded in Task (which TasksOf resolves
+// to Task or Family once every class is read), and an object { family, by?,
+// optional? } is recorded in Family.
+func applyTaskFamily(td *ir.TypeDef, arg any) error {
+	var args struct {
+		Name string `json:"name"`
+		Over struct {
+			Kind       string         `json:"kind"`
+			Spec       map[string]any `json:"spec"`
+			Include    []string       `json:"include"`
+			Exclude    []string       `json:"exclude"`
+			Holds      any            `json:"holds"`
+			Name       string         `json:"name"`
+			AllowEmpty bool           `json:"allowEmpty"`
+		} `json:"over"`
+		Run          []string                             `json:"run"`
+		Inputs       []any                                `json:"inputs"`
+		Uses         []taskUseArg                         `json:"uses"`
+		After        []any                                `json:"after"`
+		Outputs      []ir.TaskOutput                      `json:"outputs"`
+		Services     []ir.TaskService                     `json:"services"`
+		Env          map[string]string                    `json:"env"`
+		Image        string                               `json:"image"`
+		Platform     string                               `json:"platform"`
+		Hermetic     *bool                                `json:"hermetic"`
+		Sections     map[string]map[string]any            `json:"sections"`
+		UnitSections map[string]map[string]map[string]any `json:"unitSections"`
+	}
+	if err := DecodeArgs([]any{arg}, &args); err != nil {
+		return err
+	}
+	var holds []string
+	switch v := args.Over.Holds.(type) {
+	case nil:
+	case string:
+		holds = []string{v}
+	case []any:
+		if len(v) > 0 {
+			holds = make([]string, len(v))
+			for i, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return ArgErrorf(0, "@taskFamily over.holds[%d] must be a string", i)
+				}
+				holds[i] = s
+			}
+		}
+	default:
+		return ArgErrorf(0, "@taskFamily over.holds must be a string or an array of strings")
+	}
+	inputs, err := decodeTaskInputs(args.Inputs, "@taskFamily")
+	if err != nil {
+		return err
+	}
+	uses, err := decodeTaskUses(args.Uses, "@taskFamily")
+	if err != nil {
+		return err
+	}
+	var after []ir.TaskFamilyAfter
+	for i, v := range args.After {
+		if class, err := DecodeClassRef(v); err == nil {
+			after = append(after, ir.TaskFamilyAfter{Task: class})
+			continue
+		}
+		obj, ok := v.(map[string]any)
+		if !ok || obj["family"] == nil {
+			return ArgErrorf(0, "@taskFamily after[%d] is a task/family class or { family, by?, optional? }", i)
+		}
+		class, err := DecodeClassRef(obj["family"])
+		if err != nil {
+			return ArgErrorf(0, "@taskFamily after[%d] family is the class of a task family this one follows: %v", i, err)
+		}
+		by, _ := obj["by"].(string)
+		optional, _ := obj["optional"].(bool)
+		after = append(after, ir.TaskFamilyAfter{Family: class, By: by, Optional: optional})
+	}
+	td.TaskFamily = &ir.TaskFamilyDecl{
+		Name: args.Name,
+		Over: ir.TaskFamilyOver{
+			Kind:       args.Over.Kind,
+			Spec:       args.Over.Spec,
+			Include:    args.Over.Include,
+			Exclude:    args.Over.Exclude,
+			Holds:      holds,
+			Name:       args.Over.Name,
+			AllowEmpty: args.Over.AllowEmpty,
+		},
+		Run:          args.Run,
+		Inputs:       inputs,
+		Uses:         uses,
+		After:        after,
+		Outputs:      args.Outputs,
+		Services:     args.Services,
+		Env:          args.Env,
+		Image:        args.Image,
+		Platform:     args.Platform,
+		Hermetic:     args.Hermetic,
+		Sections:     args.Sections,
+		UnitSections: args.UnitSections,
+	}
+	return nil
+}
+
 var (
-	taskImagePattern        = regexp.MustCompile(tasks.ImagePattern)
-	taskServiceImagePattern = regexp.MustCompile(tasks.ServiceImagePattern)
-	taskPlatformPattern     = regexp.MustCompile(tasks.PlatformPattern)
-	taskEnvPattern          = regexp.MustCompile(tasks.EnvPattern)
+	taskImagePattern          = regexp.MustCompile(tasks.ImagePattern)
+	taskServiceImagePattern   = regexp.MustCompile(tasks.ServiceImagePattern)
+	taskPlatformPattern       = regexp.MustCompile(tasks.PlatformPattern)
+	taskEnvPattern            = regexp.MustCompile(tasks.EnvPattern)
+	familyPlaceholderPattern  = regexp.MustCompile(`\{[^{}]*\}`)
+	familyPlaceholderReplacer = strings.NewReplacer("{unit}", "unit", "{unit.dir}", "unit", "{unit.file}", "unit")
 )
+
+// checkFamilyPlaceholders verifies that every {...} placeholder in s is one
+// of {unit}, {unit.dir}, or {unit.file}. When allowShellVars is true, shell
+// parameter expansions (${...}) are permitted.
+func checkFamilyPlaceholders(s string, allowShellVars bool) error {
+	for _, loc := range familyPlaceholderPattern.FindAllStringIndex(s, -1) {
+		tok := s[loc[0]:loc[1]]
+		switch tok {
+		case "{unit}", "{unit.dir}", "{unit.file}":
+			continue
+		}
+		if allowShellVars && loc[0] > 0 && s[loc[0]-1] == '$' {
+			continue
+		}
+		return fmt.Errorf("unknown placeholder %q; only {unit}, {unit.dir} and {unit.file} are permitted", tok)
+	}
+	return nil
+}
 
 // CheckTaskPath checks one path of an output or of a path input: a path
 // or a glob from the repository root, slash-separated, that stays inside
 // it.
 func CheckTaskPath(p string) error { return tasks.CheckPath(p) }
 
-// verifyTasks is the Tasks kind's verification (D203), in every form.
+// verifyTasks is the Tasks kind's verification (D203, amended), in every
+// form.
 //
-// Every class is an @tasks or an @task class, and at most one is @tasks.
-// Each task has a name of its own, a command, inputs whose kind a resolver
-// registers and whose spec that resolver's schema takes, and outputs,
-// service containers and environment variables that are well formed. An
-// image and a service container's image are digests. An edge names a task
-// of the schema, a `uses` edge an output that task declares, and the two
-// kinds of edge together hold no cycle. A hermetic task has an image and
-// a platform, and uses no task that is not hermetic: its key would not
-// decide its result. Each section is registered and passes its schema.
+// Every class is an @tasks, @task or @taskFamily class, and at most one is
+// @tasks. Tasks and task families share one namespace. Each task or family
+// has a name of its own, a command, inputs whose kind a resolver registers
+// and whose spec that resolver's schema takes, and outputs, service
+// containers and environment variables that are well formed. A family's over
+// names a resolver with Units, passes its UnitsSpec, and validates its
+// patterns and placeholders. An image and a service container's image are
+// digests. Edges name tasks or families of the schema, `uses` edges an
+// output that target declares, and the two kinds of edge together hold no
+// cycle across tasks and families. A hermetic task or family has an image
+// and a platform, and uses no task or family that is not hermetic. Each
+// section (and merged unitSection) is registered and passes its schema.
 func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 	classes := make([]string, 0, len(schema.Types))
 	for name := range schema.Types {
@@ -254,13 +497,27 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		if td == nil {
 			continue
 		}
-		switch {
-		case td.Tasks != nil && td.Task != nil:
-			r.Errorf(td.Owner, "class %s is both an @tasks and an @task class; a class takes one", class)
-		case td.Tasks != nil:
-			defaults = append(defaults, class)
-		case td.Task == nil:
-			r.Errorf(td.Owner, "class %s declares nothing; every class of a %s schema is an @task class, or the one @tasks class, from %s", class, ir.SchemaKindTasks, pkgTasks)
+		var decls []string
+		if td.Tasks != nil {
+			decls = append(decls, "@tasks")
+		}
+		if td.Task != nil {
+			decls = append(decls, "@task")
+		}
+		if td.TaskFamily != nil {
+			decls = append(decls, "@taskFamily")
+		}
+		switch len(decls) {
+		case 0:
+			r.Errorf(td.Owner, "class %s declares nothing; every class of a %s schema is an @task class, or the one @tasks class, or an @taskFamily class, from %s", class, ir.SchemaKindTasks, pkgTasks)
+		case 1:
+			if td.Tasks != nil {
+				defaults = append(defaults, class)
+			}
+		case 2:
+			r.Errorf(td.Owner, "class %s is both an %s and an %s class; a class takes one", class, decls[0], decls[1])
+		default:
+			r.Errorf(td.Owner, "class %s declares %s; a class takes one", class, strings.Join(decls, ", "))
 		}
 		if len(td.Fields) > 0 || td.Extends != "" || len(td.Implements) > 0 {
 			r.Errorf(td.Owner, "class %s has fields or a parent; a class of a %s schema is a declaration, and its decorator's argument holds all it says", class, ir.SchemaKindTasks)
@@ -308,17 +565,36 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 	}
 
 	byName := map[string]*ir.Task{}
+	familiesByName := map[string]*ir.TaskFamily{}
+	ownerClass := map[string]string{}
+	ownerKind := map[string]string{}
 	for _, task := range decl.Tasks {
 		where := fmt.Sprintf("task %s (class %s)", task.Name, task.Class)
 		if !taskNamePattern.MatchString(task.Name) {
 			r.Errorf(task.File, "%s: its name is lowercase words joined by hyphens", where)
 			continue
 		}
-		if other, dup := byName[task.Name]; dup {
-			r.Errorf(task.File, "%s and class %s are both named %s; each task takes its own name", where, other.Class, task.Name)
+		if otherClass, dup := ownerClass[task.Name]; dup {
+			r.Errorf(task.File, "%s and class %s are both named %s; each task takes its own name", where, otherClass, task.Name)
 			continue
 		}
 		byName[task.Name] = task
+		ownerClass[task.Name] = task.Class
+		ownerKind[task.Name] = "task"
+	}
+	for _, family := range decl.Families {
+		where := fmt.Sprintf("task family %s (class %s)", family.Name, family.Class)
+		if !taskNamePattern.MatchString(family.Name) {
+			r.Errorf(family.File, "%s: its name is lowercase words joined by hyphens", where)
+			continue
+		}
+		if otherClass, dup := ownerClass[family.Name]; dup {
+			r.Errorf(family.File, "%s and %s (class %s) are both named %s; tasks and task families share one namespace", where, ownerKind[family.Name], otherClass, family.Name)
+			continue
+		}
+		familiesByName[family.Name] = family
+		ownerClass[family.Name] = family.Class
+		ownerKind[family.Name] = "task family"
 	}
 
 	for _, task := range decl.Tasks {
@@ -329,10 +605,21 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		errorf := func(format string, args ...any) {
 			r.Errorf(task.File, "%s: %s", where, fmt.Sprintf(format, args...))
 		}
-		verifyTaskWork(reg, task, errorf)
-		verifyTaskEdges(task, byName, errorf)
+		verifyWorkFields(reg, taskWorkFields{
+			run:         task.Run,
+			inputs:      task.Inputs,
+			outputs:     task.Outputs,
+			services:    task.Services,
+			env:         task.Env,
+			image:       task.Image,
+			platform:    task.Platform,
+			hermetic:    task.Hermetic,
+			ownImage:    task.OwnImage,
+			ownPlatform: task.OwnPlatform,
+		}, errorf)
+		verifyTaskEdges(task, byName, familiesByName, errorf)
 		for _, name := range keysOf(task.Sections) {
-			part, err := rawObject(task.Sections[name])
+			part, err := rawSectionObject(task.Sections[name])
 			if err == nil {
 				err = reg.CheckTaskSectionTask(name, part)
 			}
@@ -341,7 +628,58 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			}
 		}
 	}
-	for _, cycle := range taskCycles(decl.Tasks, byName) {
+
+	for _, family := range decl.Families {
+		if familiesByName[family.Name] != family {
+			continue
+		}
+		where := fmt.Sprintf("task family %s (class %s)", family.Name, family.Class)
+		errorf := func(format string, args ...any) {
+			r.Errorf(family.File, "%s: %s", where, fmt.Sprintf(format, args...))
+		}
+		verifyFamilyOver(reg, family.Over, errorf)
+		verifyWorkFields(reg, taskWorkFields{
+			run:         family.Run,
+			inputs:      family.Inputs,
+			outputs:     family.Outputs,
+			services:    family.Services,
+			env:         family.Env,
+			image:       family.Image,
+			platform:    family.Platform,
+			hermetic:    family.Hermetic,
+			ownImage:    family.OwnImage,
+			ownPlatform: family.OwnPlatform,
+			isFamily:    true,
+		}, errorf)
+		verifyFamilyEdges(family, byName, familiesByName, errorf)
+		for _, name := range keysOf(family.Sections) {
+			part, err := rawSectionObject(family.Sections[name])
+			if err == nil {
+				err = reg.CheckTaskSectionTask(name, part)
+			}
+			if err != nil {
+				errorf("%v", err)
+			}
+		}
+		for _, unitName := range keysOf(family.UnitSections) {
+			if !taskNamePattern.MatchString(unitName) {
+				errorf("unitSections names unit %q; a unit's name is lowercase words joined by hyphens", unitName)
+				continue
+			}
+			for _, secName := range keysOf(family.UnitSections[unitName]) {
+				merged := mergeSectionMaps(family.Sections[secName], family.UnitSections[unitName][secName])
+				part, err := rawSectionObject(merged)
+				if err == nil {
+					err = reg.CheckTaskSectionTask(secName, part)
+				}
+				if err != nil {
+					errorf("unitSections[%q]: %v", unitName, err)
+				}
+			}
+		}
+	}
+
+	for _, cycle := range taskCycles(byName, familiesByName) {
 		r.Errorf("", "%s: the tasks %s form a cycle through uses and after, so none of them can start first", schema.Name, strings.Join(cycle, " -> "))
 	}
 
@@ -349,7 +687,7 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 	// Verify over the parts the schema holds.
 	held := map[string]TaskSectionRequest{}
 	for _, name := range keysOf(decl.Sections) {
-		part, err := rawObject(decl.Sections[name])
+		part, err := rawSectionObject(decl.Sections[name])
 		if err == nil {
 			err = reg.CheckTaskSectionFile(name, part)
 		}
@@ -360,8 +698,11 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		held[name] = TaskSectionRequest{File: part}
 	}
 	for _, task := range decl.Tasks {
-		for name, value := range task.Sections {
-			part, err := rawObject(value)
+		if byName[task.Name] != task {
+			continue
+		}
+		for _, name := range keysOf(task.Sections) {
+			part, err := rawSectionObject(task.Sections[name])
 			if err != nil {
 				continue
 			}
@@ -373,11 +714,46 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 			held[name] = req
 		}
 	}
-	names := make([]string, 0, len(byName))
-	for name := range byName {
-		names = append(names, name)
+	for _, family := range decl.Families {
+		if familiesByName[family.Name] != family {
+			continue
+		}
+		for _, name := range keysOf(family.Sections) {
+			part, err := rawSectionObject(family.Sections[name])
+			if err != nil {
+				continue
+			}
+			req := held[name]
+			if req.Families == nil {
+				req.Families = map[string]json.RawMessage{}
+			}
+			req.Families[family.Name] = part
+			held[name] = req
+		}
+		for _, unitName := range keysOf(family.UnitSections) {
+			if !taskNamePattern.MatchString(unitName) {
+				continue
+			}
+			for _, secName := range keysOf(family.UnitSections[unitName]) {
+				merged := mergeSectionMaps(family.Sections[secName], family.UnitSections[unitName][secName])
+				part, err := rawSectionObject(merged)
+				if err != nil {
+					continue
+				}
+				req := held[secName]
+				if req.UnitSections == nil {
+					req.UnitSections = map[string]map[string]json.RawMessage{}
+				}
+				if req.UnitSections[family.Name] == nil {
+					req.UnitSections[family.Name] = map[string]json.RawMessage{}
+				}
+				req.UnitSections[family.Name][unitName] = part
+				held[secName] = req
+			}
+		}
 	}
-	sort.Strings(names)
+	names := keysOf(byName)
+	familyNames := keysOf(familiesByName)
 	for _, name := range keysOf(held) {
 		section, ok := reg.TaskSection(name)
 		if !ok || section.Verify == nil {
@@ -385,16 +761,69 @@ func verifyTasks(reg *Registry, schema *ir.Schema, r VerifyReporter) {
 		}
 		req := held[name]
 		req.Names = names
+		req.FamilyNames = familyNames
+		req.Decl = decl
 		section.Verify(req, r)
 	}
 }
 
-// verifyTaskWork checks one task's work fields.
-func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
-	if len(task.Run) == 0 || task.Run[0] == "" {
+func verifyFamilyOver(reg *Registry, over ir.TaskFamilyOver, errorf func(string, ...any)) {
+	spec, err := rawObject(over.Spec)
+	if err == nil {
+		err = reg.CheckTaskUnits(over.Kind, spec)
+	}
+	if err != nil {
+		errorf("over: %v", err)
+	}
+	switch over.Name {
+	case "", "dir", "manifest":
+	default:
+		errorf("over.name is %q; name is \"dir\" or \"manifest\"", over.Name)
+	}
+	for i, p := range over.Include {
+		if err := tasks.CheckPattern(p); err != nil {
+			errorf("over.include[%d]: %v", i, err)
+		}
+	}
+	for i, p := range over.Exclude {
+		if err := tasks.CheckPattern(p); err != nil {
+			errorf("over.exclude[%d]: %v", i, err)
+		}
+	}
+	for i, p := range over.Holds {
+		if err := tasks.CheckPattern(p); err != nil {
+			errorf("over.holds[%d]: %v", i, err)
+		}
+	}
+}
+
+type taskWorkFields struct {
+	run         []string
+	inputs      []ir.TaskInput
+	outputs     []ir.TaskOutput
+	services    []ir.TaskService
+	env         map[string]string
+	image       string
+	platform    string
+	hermetic    bool
+	ownImage    bool
+	ownPlatform bool
+	isFamily    bool
+}
+
+// verifyWorkFields checks one task's or task family's work fields.
+func verifyWorkFields(reg *Registry, work taskWorkFields, errorf func(string, ...any)) {
+	if len(work.run) == 0 || work.run[0] == "" {
 		errorf("run is empty; it is the command as an argument list, as [\"go\", \"test\", \"./...\"]")
 	}
-	for i, input := range task.Inputs {
+	if work.isFamily {
+		for i, arg := range work.run {
+			if err := checkFamilyPlaceholders(arg, true); err != nil {
+				errorf("run[%d]: %v", i, err)
+			}
+		}
+	}
+	for i, input := range work.inputs {
 		spec, err := rawObject(input.Spec)
 		if err == nil {
 			err = reg.CheckTaskInput(input.Kind, spec)
@@ -404,7 +833,7 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 		}
 	}
 	outputs := map[string]bool{}
-	for i, out := range task.Outputs {
+	for i, out := range work.outputs {
 		switch {
 		case !taskNamePattern.MatchString(out.Name):
 			errorf("outputs[%d] is named %q; an output's name is lowercase words joined by hyphens", i, out.Name)
@@ -420,6 +849,21 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 				errorf("output %s names no paths; an output of kind paths is the files the task writes there", out.Name)
 			}
 			for _, p := range out.Paths {
+				if work.isFamily {
+					if err := checkFamilyPlaceholders(p, false); err != nil {
+						errorf("output %s: path %q: %v", out.Name, p, err)
+						continue
+					}
+					subst := familyPlaceholderReplacer.Replace(p)
+					if err := CheckTaskPath(subst); err != nil {
+						if subst == p {
+							errorf("output %s: path %v", out.Name, err)
+						} else {
+							errorf("output %s: path %q (%v)", out.Name, p, err)
+						}
+					}
+					continue
+				}
 				if err := CheckTaskPath(p); err != nil {
 					errorf("output %s: path %v", out.Name, err)
 				}
@@ -434,7 +878,7 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 		switch out.OutputKeyBy() {
 		case ir.TaskOutputKeyByKey:
 		case ir.TaskOutputKeyByContent:
-			if !task.Hermetic {
+			if !work.hermetic {
 				errorf("output %s sets keyBy %q on a task that is not hermetic; its bytes are that run's and stored under no key, so no digest is trusted", out.Name, out.KeyBy)
 			}
 		default:
@@ -442,7 +886,7 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 		}
 	}
 	services := map[string]bool{}
-	for i, svc := range task.Services {
+	for i, svc := range work.services {
 		switch {
 		case !taskNamePattern.MatchString(svc.Name):
 			errorf("services[%d] is named %q; a service container's name is lowercase words joined by hyphens", i, svc.Name)
@@ -454,58 +898,41 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 			errorf("service container %s runs image %q; an image is named by its digest, <repository>@sha256:<64 hex>, since a tag names no bytes", svc.Name, svc.Image)
 		}
 	}
-	for _, name := range keysOf(task.Env) {
+	for _, name := range keysOf(work.env) {
 		if !taskEnvPattern.MatchString(name) {
 			errorf("env names the variable %q; a name is letters, digits and underscores, and starts with no digit", name)
 		}
+		if work.isFamily {
+			if err := checkFamilyPlaceholders(work.env[name], false); err != nil {
+				errorf("env[%q]: %v", name, err)
+			}
+		}
 	}
-	if task.Image != "" && task.OwnImage && !taskImagePattern.MatchString(task.Image) {
-		errorf("image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", task.Image)
+	if work.image != "" && work.ownImage && !taskImagePattern.MatchString(work.image) {
+		errorf("image is %q; an image is named by its digest, sha256:<64 hex>, since a tag names no bytes", work.image)
 	}
-	if task.Platform != "" && task.OwnPlatform && !taskPlatformPattern.MatchString(task.Platform) {
-		errorf("platform is %q; a platform is an operating system and an architecture, as linux/amd64", task.Platform)
+	if work.platform != "" && work.ownPlatform && !taskPlatformPattern.MatchString(work.platform) {
+		errorf("platform is %q; a platform is an operating system and an architecture, as linux/amd64", work.platform)
 	}
-	if task.Hermetic {
-		if task.Image == "" {
+	if work.hermetic {
+		if work.image == "" {
 			errorf("is hermetic and has no image; its tools would be a machine's, so its inputs would not decide its result. Give @tasks an image, give the task one, or say hermetic: false")
 		}
-		if task.Platform == "" {
+		if work.platform == "" {
 			errorf("is hermetic and has no platform; its key would not say where it ran. Give @tasks a platform, give the task one, or say hermetic: false")
 		}
 	}
 }
 
 // verifyTaskEdges checks one task's uses and after.
-func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, errorf func(string, ...any)) {
-	used := map[string]bool{}
-	for _, use := range task.Uses {
-		other := byName[use.Task]
-		edge := use.Task + "." + use.Output
-		switch {
-		case use.Task == task.Name:
-			errorf("uses its own output %s", use.Output)
-			continue
-		case other == nil:
-			errorf("uses output %s of %s, which is no task of this schema", use.Output, use.Task)
-			continue
-		case used[edge]:
-			errorf("uses output %s of task %s twice", use.Output, use.Task)
-			continue
-		}
-		used[edge] = true
-		if _, ok := other.Output(use.Output); !ok {
-			errorf("uses output %s of task %s, which declares no such output (declared: %s)", use.Output, use.Task, outputNames(other))
-		}
-		if task.Hermetic && !other.Hermetic {
-			errorf("is hermetic and uses output %s of task %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Task, task.Name, use.Task)
-		}
-	}
+func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
+	verifyUsesEdges(task.Name, task.Hermetic, false, task.Uses, byName, familiesByName, errorf)
 	followed := map[string]bool{}
 	for _, after := range task.After {
 		switch {
 		case after == task.Name:
 			errorf("comes after itself")
-		case byName[after] == nil:
+		case byName[after] == nil && familiesByName[after] == nil:
 			errorf("comes after %s, which is no task of this schema", after)
 		case followed[after]:
 			errorf("names task %s twice in after", after)
@@ -514,27 +941,220 @@ func verifyTaskEdges(task *ir.Task, byName map[string]*ir.Task, errorf func(stri
 	}
 }
 
-// outputNames lists a task's outputs for an error message.
-func outputNames(task *ir.Task) string {
-	if len(task.Outputs) == 0 {
+// verifyFamilyEdges checks one task family's uses and after.
+func verifyFamilyEdges(family *ir.TaskFamily, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
+	verifyUsesEdges(family.Name, family.Hermetic, true, family.Uses, byName, familiesByName, errorf)
+	followed := map[string]bool{}
+	for _, after := range family.After {
+		switch {
+		case after.Task != "" && after.Family != "":
+			errorf("after sets both task %s and family %s; name one", after.Task, after.Family)
+			continue
+		case after.Task == "" && after.Family == "":
+			errorf("after names neither a task nor a family")
+			continue
+		}
+		switch after.By {
+		case "", "unit":
+		default:
+			errorf("after has by %q; after only supports by: \"unit\"", after.By)
+		}
+		if after.By != "" && after.Family == "" {
+			errorf("after sets by %q on task %s; by: \"unit\" requires a task family", after.By, after.Task)
+		}
+		if after.Optional && after.By != "unit" {
+			errorf("after sets optional: true; optional requires by: \"unit\"")
+		}
+		if after.Task != "" {
+			switch {
+			case after.Task == family.Name:
+				errorf("comes after itself")
+			case byName[after.Task] == nil:
+				errorf("comes after %s, which is no task or task family of this schema", after.Task)
+			case followed[after.Task]:
+				errorf("names %s twice in after", after.Task)
+			}
+			followed[after.Task] = true
+			continue
+		}
+		switch {
+		case after.Family == family.Name:
+			errorf("comes after itself")
+		case familiesByName[after.Family] == nil:
+			if byName[after.Family] != nil {
+				errorf("comes after %s with family, which is a task (not a task family)", after.Family)
+			} else {
+				errorf("comes after %s, which is no task family of this schema", after.Family)
+			}
+		case followed[after.Family]:
+			errorf("names %s twice in after", after.Family)
+		}
+		followed[after.Family] = true
+	}
+}
+
+// verifyUsesEdges checks the uses list of a task or task family.
+func verifyUsesEdges(self string, hermetic, isFamily bool, uses []ir.TaskUse, byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily, errorf func(string, ...any)) {
+	used := map[string]bool{}
+	for _, use := range uses {
+		switch {
+		case use.Task != "" && use.Family != "":
+			errorf("uses sets both task %s and family %s; name one", use.Task, use.Family)
+			continue
+		case use.Task == "" && use.Family == "":
+			errorf("uses names neither a task nor a family")
+			continue
+		}
+		if use.Task != "" {
+			if use.By != "" {
+				errorf("uses task %s output %s with by %q; by is only valid when using a task family", use.Task, use.Output, use.By)
+			}
+			if use.Optional {
+				errorf("uses task %s output %s with optional: true; optional is only valid on a family's by: \"unit\" use", use.Task, use.Output)
+			}
+			other := byName[use.Task]
+			edge := use.Task + "." + use.Output
+			switch {
+			case use.Task == self:
+				errorf("uses its own output %s", use.Output)
+				continue
+			case other == nil:
+				if familiesByName[use.Task] != nil {
+					errorf("uses output %s of %s with task, which is a task family (use family instead)", use.Output, use.Task)
+				} else {
+					errorf("uses output %s of %s, which is no task of this schema", use.Output, use.Task)
+				}
+				continue
+			case used[edge]:
+				errorf("uses output %s of task %s twice", use.Output, use.Task)
+				continue
+			}
+			used[edge] = true
+			if _, ok := other.Output(use.Output); !ok {
+				errorf("uses output %s of task %s, which declares no such output (declared: %s)", use.Output, use.Task, outputNames(other.Outputs))
+			}
+			if hermetic && !other.Hermetic {
+				errorf("is hermetic and uses output %s of task %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Task, self, use.Task)
+			}
+			continue
+		}
+
+		// use.Family != ""
+		if isFamily {
+			switch use.By {
+			case "", "unit", "covering":
+			default:
+				errorf("uses family %s output %s with by %q; by is \"unit\" or \"covering\"", use.Family, use.Output, use.By)
+			}
+			if use.Optional && use.By != "unit" {
+				errorf("uses family %s output %s with optional: true; optional requires by: \"unit\"", use.Family, use.Output)
+			}
+		} else {
+			if use.By != "" && use.By != "covering" {
+				errorf("uses family %s output %s with by %q; a task may only use a family with no by or by: \"covering\"", use.Family, use.Output, use.By)
+			}
+			if use.Optional {
+				errorf("uses family %s output %s with optional: true; optional is only valid on a family's by: \"unit\" use", use.Family, use.Output)
+			}
+		}
+		fam := familiesByName[use.Family]
+		edge := use.Family + "." + use.Output
+		switch {
+		case use.Family == self:
+			errorf("uses its own output %s", use.Output)
+			continue
+		case fam == nil:
+			if byName[use.Family] != nil {
+				errorf("uses output %s of %s with family, which is a task (use task instead)", use.Output, use.Family)
+			} else {
+				errorf("uses output %s of %s, which is no task family of this schema", use.Output, use.Family)
+			}
+			continue
+		case used[edge]:
+			errorf("uses output %s of task family %s twice", use.Output, use.Family)
+			continue
+		}
+		used[edge] = true
+		out, ok := fam.Output(use.Output)
+		if !ok {
+			errorf("uses output %s of task family %s, which declares no such output (declared: %s)", use.Output, use.Family, outputNames(fam.Outputs))
+		} else if use.By == "covering" && out.OutputKind() != ir.TaskOutputPaths {
+			errorf("uses output %s of task family %s with by: \"covering\", which requires an output of kind paths (output %s is %s)", use.Output, use.Family, out.Name, out.OutputKind())
+		}
+		if hermetic && !fam.Hermetic {
+			errorf("is hermetic and uses output %s of task family %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Family, self, use.Family)
+		}
+	}
+}
+
+// outputNames lists outputs for an error message.
+func outputNames(outs []ir.TaskOutput) string {
+	if len(outs) == 0 {
 		return "none"
 	}
-	names := make([]string, len(task.Outputs))
-	for i, out := range task.Outputs {
+	names := make([]string, len(outs))
+	for i, out := range outs {
 		names[i] = out.Name
 	}
 	return strings.Join(names, ", ")
 }
 
-// taskCycles returns each cycle the tasks' edges hold, uses and after
-// together, as the names along it with the first repeated at the end. The
-// tasks are visited by name, so the result is the same on every run.
-func taskCycles(list []*ir.Task, byName map[string]*ir.Task) [][]string {
+// taskCycles returns each cycle the tasks' and task families' edges hold,
+// uses and after together, as the names along it with the first repeated at
+// the end. Nodes are visited by name, so the result is the same on every
+// run.
+func taskCycles(byName map[string]*ir.Task, familiesByName map[string]*ir.TaskFamily) [][]string {
 	const (
 		unseen = iota
 		open
 		done
 	)
+	exists := func(name string) bool {
+		return byName[name] != nil || familiesByName[name] != nil
+	}
+	neighbors := func(name string) []string {
+		var next []string
+		if task := byName[name]; task != nil {
+			for _, use := range task.Uses {
+				if use.Task != "" {
+					next = append(next, use.Task)
+				}
+				if use.Family != "" {
+					next = append(next, use.Family)
+				}
+			}
+			next = append(next, task.After...)
+		} else if family := familiesByName[name]; family != nil {
+			for _, use := range family.Uses {
+				if use.Task != "" {
+					next = append(next, use.Task)
+				}
+				if use.Family != "" {
+					next = append(next, use.Family)
+				}
+			}
+			for _, after := range family.After {
+				if after.Task != "" {
+					next = append(next, after.Task)
+				}
+				if after.Family != "" {
+					next = append(next, after.Family)
+				}
+			}
+		}
+		sort.Strings(next)
+		return next
+	}
+
+	all := make([]string, 0, len(byName)+len(familiesByName))
+	for name := range byName {
+		all = append(all, name)
+	}
+	for name := range familiesByName {
+		all = append(all, name)
+	}
+	sort.Strings(all)
+
 	state := map[string]int{}
 	var stack []string
 	var cycles [][]string
@@ -542,15 +1162,8 @@ func taskCycles(list []*ir.Task, byName map[string]*ir.Task) [][]string {
 	visit = func(name string) {
 		state[name] = open
 		stack = append(stack, name)
-		task := byName[name]
-		var next []string
-		for _, use := range task.Uses {
-			next = append(next, use.Task)
-		}
-		next = append(next, task.After...)
-		sort.Strings(next)
-		for _, other := range next {
-			if byName[other] == nil || other == name {
+		for _, other := range neighbors(name) {
+			if !exists(other) || other == name {
 				continue
 			}
 			switch state[other] {
@@ -569,9 +1182,9 @@ func taskCycles(list []*ir.Task, byName map[string]*ir.Task) [][]string {
 		stack = stack[:len(stack)-1]
 		state[name] = done
 	}
-	for _, task := range list {
-		if byName[task.Name] == task && state[task.Name] == unseen {
-			visit(task.Name)
+	for _, name := range all {
+		if state[name] == unseen {
+			visit(name)
 		}
 	}
 	return cycles
@@ -584,6 +1197,28 @@ func rawObject(value map[string]any) (json.RawMessage, error) {
 		return nil, nil
 	}
 	return json.Marshal(value)
+}
+
+// rawSectionObject encodes a decoded section JSON object, keeping an empty
+// map as "{}" so JSON Schema validation checks an empty object rather than
+// empty bytes.
+func rawSectionObject(value map[string]any) (json.RawMessage, error) {
+	if len(value) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	return json.Marshal(value)
+}
+
+// mergeSectionMaps shallow-merges override onto base, returning a new map.
+func mergeSectionMaps(base, override map[string]any) map[string]any {
+	merged := make(map[string]any, len(base)+len(override))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range override {
+		merged[k] = v
+	}
+	return merged
 }
 
 // pathInputSpec is the JSON Schema of a path input's spec.

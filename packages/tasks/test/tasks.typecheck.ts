@@ -3,13 +3,16 @@
 // an @ts-expect-error that no longer errors.
 import { service } from "@superschematic/schema-config";
 
-import { task, tasks } from "../src/index";
+import { task, taskFamily, tasks } from "../src/index";
 
 const ShopApi = service({ name: "shop-api", kind: "API" });
 
 declare module "../src/index" {
   interface InputKinds {
     "bazel-target": { readonly label: string };
+  }
+  interface UnitKinds {
+    "bazel-package": { readonly root?: string };
   }
   interface TaskSections {
     forge?: { readonly tier: "pr" | "nightly"; readonly timeoutSeconds?: number };
@@ -131,3 +134,130 @@ export abstract class BadKeyBy {}
 // @ts-expect-error an image or value output's keyBy is "key" or "content"
 @task({ run: ["true"], outputs: [{ name: "version", kind: "value", keyBy: "hash" }] })
 export abstract class BadValueKeyBy {}
+
+// --- @taskFamily valid cases ---
+
+@taskFamily({
+  over: { kind: "schema", spec: { root: "schemas" }, include: ["schemas/services/*"] },
+  run: ["superschematic", "build", "{unit.dir}"],
+  outputs: [{ name: "generated", paths: ["schemas/dist/{unit}"], keyBy: "content" }]
+})
+export abstract class SchemaFamily {}
+
+@taskFamily({
+  name: "go-test",
+  over: {
+    kind: "go-module",
+    include: ["go/*"],
+    exclude: ["go/legacy"],
+    holds: "**/*_test.go",
+    name: "dir",
+    allowEmpty: true
+  },
+  run: ["go", "test", "./{unit.dir}/..."],
+  inputs: ["go.work"],
+  uses: [
+    { task: SchemaBuild, output: "generated" },
+    { family: SchemaFamily, output: "generated" },
+    { family: SchemaFamily, output: "generated", by: "covering" },
+    { family: SchemaFamily, output: "generated", by: "unit", optional: true }
+  ],
+  after: [Lint, SchemaFamily, { family: SchemaFamily }, { family: SchemaFamily, by: "unit", optional: true }],
+  outputs: [{ name: "report", paths: ["reports/{unit}.json"] }],
+  env: { UNIT: "{unit}", DIR: "{unit.dir}", FILE: "{unit.file}" },
+  sections: { forge: { tier: "pr" }, github: { runsOn: "ubuntu-24.04" } },
+  unitSections: {
+    "shop-api": { forge: { tier: "nightly", timeoutSeconds: 900 }, github: { timeoutMinutes: 30 } }
+  }
+})
+export abstract class GoTestFamily {}
+
+@taskFamily({
+  over: { kind: "rust-crate", holds: ["Cargo.toml", "src/**/*.rs"], name: "manifest" },
+  run: ["cargo", "test", "--manifest-path", "{unit.file}"]
+})
+export abstract class RustTestFamily {}
+
+@taskFamily({
+  over: { kind: "js-package", spec: { workspace: "schemas/dist" } },
+  run: ["bun", "test", "{unit.dir}"]
+})
+export abstract class JsTestFamily {}
+
+@taskFamily({
+  over: { kind: "image", spec: { paths: ["**/Dockerfile*"], context: "." } },
+  run: ["docker", "build", "-f", "{unit.file}", "."]
+})
+export abstract class ImageBuildFamily {}
+
+@taskFamily({
+  over: { kind: "path", spec: { paths: ["python/*"], marker: "pyproject.toml", exclude: ["python/legacy/**"] } },
+  run: ["pytest", "{unit.dir}"]
+})
+export abstract class PythonTestFamily {}
+
+@taskFamily({
+  over: { kind: "bazel-package", spec: { root: "services" } },
+  run: ["bazel", "test", "//{unit.dir}/..."]
+})
+export abstract class BazelFamily {}
+
+@task({
+  run: ["deploy.sh"],
+  uses: [
+    { family: SchemaFamily, output: "generated" },
+    { family: SchemaFamily, output: "generated", by: "covering" }
+  ],
+  after: [GoTestFamily]
+})
+export abstract class DeployWithFamily {}
+
+// --- @taskFamily negative cases ---
+
+// @ts-expect-error a task family requires over
+@taskFamily({ run: ["go", "test"] })
+export abstract class FamilyMissingOver {}
+
+// @ts-expect-error over.kind names a registered unit kind
+@taskFamily({ over: { kind: "cargo" }, run: ["cargo", "test"] })
+export abstract class FamilyUnknownUnitKind {}
+
+// @ts-expect-error path unit kind requires spec with paths
+@taskFamily({ over: { kind: "path" }, run: ["true"] })
+export abstract class FamilyPathMissingSpec {}
+
+// @ts-expect-error go-module unit spec rejects unknown properties
+@taskFamily({ over: { kind: "go-module", spec: { root: "go" } }, run: ["go", "test"] })
+export abstract class FamilyWrongUnitSpec {}
+
+// @ts-expect-error over.name is "dir" or "manifest"
+@taskFamily({ over: { kind: "go-module", name: "file" }, run: ["go", "test"] })
+export abstract class FamilyBadOverName {}
+
+// @ts-expect-error a regular @task cannot use a family by unit
+@task({ run: ["true"], uses: [{ family: SchemaFamily, output: "generated", by: "unit" }] })
+export abstract class TaskUsesByUnit {}
+
+// @ts-expect-error a regular @task cannot mark a family use optional
+@task({ run: ["true"], uses: [{ family: SchemaFamily, output: "generated", optional: true }] })
+export abstract class TaskUsesOptional {}
+
+// @ts-expect-error family use optional requires by: "unit"
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], uses: [{ family: SchemaFamily, output: "generated", optional: true }] })
+export abstract class FamilyUseOptionalWithoutUnit {}
+
+// @ts-expect-error family use optional is invalid with by: "covering"
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], uses: [{ family: SchemaFamily, output: "generated", by: "covering", optional: true }] })
+export abstract class FamilyUseOptionalWithCovering {}
+
+// @ts-expect-error family after only supports by: "unit"
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], after: [{ family: SchemaFamily, by: "covering" }] })
+export abstract class FamilyAfterByCovering {}
+
+// @ts-expect-error family after optional requires by: "unit"
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], after: [{ family: SchemaFamily, optional: true }] })
+export abstract class FamilyAfterOptionalWithoutUnit {}
+
+// @ts-expect-error unitSections checks registered section types
+@taskFamily({ over: { kind: "go-module" }, run: ["true"], unitSections: { "shop-api": { forge: { tier: "weekly" } } } })
+export abstract class FamilyBadUnitSection {}

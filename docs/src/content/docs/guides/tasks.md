@@ -411,6 +411,247 @@ A resolver's set is wider than what one build reads and never narrower
 by design. A `COPY --from` another stage, an `ADD` of a URL and a base
 image are not the commit's.
 
+## Task families
+
+When a repository holds many units of one kind (many Go modules, Rust
+crates, JS packages, Dockerfiles or schema services), writing a separate
+`@task` class for each goes stale whenever a unit is added or removed.
+A **task family** (`@taskFamily`, from `@superschematic/tasks`,
+[#936](https://github.com/parable-work/superschematic/issues/936))
+declares one template that `tasks plan` expands into one concrete task
+per discovered unit at a commit.
+
+```ts
+import { task, taskFamily, tasks } from "@superschematic/tasks";
+
+@tasks({
+  image: "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918",
+  platform: "linux/amd64",
+  sections: { forge: { tiers: [{ name: "pr", budgetSeconds: 180 }] } }
+})
+export abstract class Repo {}
+
+@taskFamily({
+  over: { kind: "schema", exclude: ["schemas/services/repo-tasks"] },
+  run: ["superschematic", "build", "{unit.dir}"],
+  outputs: [{ name: "generated", paths: ["schemas/dist/{unit}"], keyBy: "content" }],
+  sections: { forge: { tier: "pr" } }
+})
+export abstract class SchemaBuild {}
+
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" }, holds: "**/*_test.go" },
+  run: ["go", "vet", "./..."],
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
+  sections: { forge: { tier: "pr" } }
+})
+export abstract class GoLint {}
+
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" } },
+  run: ["go", "test", "./..."],
+  env: { MODULE_DIR: "{unit.dir}" },
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
+  after: [{ family: GoLint, by: "unit", optional: true }],
+  sections: { forge: { tier: "pr" } },
+  unitSections: {
+    api: { forge: { timeoutSeconds: 120 } }
+  }
+})
+export abstract class GoTest {}
+```
+
+A family's name is its class's in kebab case (`go-test` above) unless
+`name` sets it. Tasks and task families share one namespace, so a task
+and a family cannot take the same name. A family takes the same work
+fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
+`services`, `env`, `image`, `platform`, `hermetic`), plus `over` and
+`unitSections`:
+
+| Field | What it is |
+| --- | --- |
+| `over` | Required. `{ kind, spec?, include?, exclude?, holds?, name?, allowEmpty? }`: the unit resolver, its discovery spec, filters, naming mode and empty-set policy |
+| `run` | Required. Command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `inputs` | Additional inputs read by every unit, beside each unit's own discovered input |
+| `uses` | Outputs of tasks or families each unit reads (whole-family, `by: "unit"` with optional `optional: true`, or `by: "covering"`) |
+| `after` | Tasks or families that must pass before each unit starts (whole-family, or `by: "unit"` with optional `optional: true`) |
+| `outputs` | Named results each unit declares (`paths`, `image` or `value`, with optional `keyBy`). `paths` patterns support `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `services` | Service containers each unit runs beside, by image digest |
+| `env` | Environment variables each unit starts with. Values support `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `image`, `platform`, `hermetic` | Same as `@task`; `hermetic` defaults to `true` |
+| `sections` | Base section values for every unit of the family |
+| `unitSections` | Per-unit section overrides keyed by normalized unit name, shallow-merged onto `sections` |
+
+### Unit discovery
+
+A task resolver opts into task family discovery by setting `Units` and
+optional `UnitsSpec` on `registry.TaskResolverSpec` (an extension
+registering `UnitsSpec` without `Units` is refused). `Units` follows the
+same four purity rules as `Resolve`: tracked files only, no build tool
+or subprocess, no network, and at most 1 MiB per file.
+
+Both core resolvers and all four resolvers in the official `resolvers`
+extension discover units:
+
+| `over.kind` | `over.spec` | Discovers | Manifest name |
+| --- | --- | --- | --- |
+| `path` | `{ paths, marker, exclude? }` (required) | Every directory holding a tracked file named `marker` (single filename, no slash or wildcard) covered by `paths` and not `exclude`. Each unit's own input covers its directory less nested marker directories | none |
+| `schema` | `{ root? }` (optional) | Every schema service (`services/<name>/schema.config.{ts,json,yaml}`) of the schemas root (`root` required when a repository has several) | service name |
+| `go-module` | `{ dir? }` (optional, default `.`) | One unit per tracked `go.mod` under `dir`, skipping `node_modules` and `.git` | none |
+| `rust-crate` | `{ dir? }` (optional, default `.`) | When `dir` holds a `[workspace]` `Cargo.toml`, its tracked members (less `exclude`) plus `dir` if it also has `[package]`; otherwise every tracked `Cargo.toml` with `[package]` under `dir` | `package.name` |
+| `js-package` | `{ dir?, workspace? }` (optional, `dir` default `.`) | When `dir` declares a workspace (`pnpm-workspace.yaml` or `package.json` `workspaces`), its tracked member packages; otherwise every tracked `package.json` under `dir`, skipping `node_modules` and `.git`. `workspace` is passed through to each unit's input spec | `package.json` `name` |
+| `image` | `{ paths, context? }` (required) | One file-based unit per tracked Dockerfile matching `paths`, skipping `*.dockerignore`. `context` is passed through to each unit's input spec | none (file-based) |
+
+Each expanded member receives its unit's discovered input
+(`{ kind: over.kind, spec: unitSpec }`) together with any shared
+`inputs` declared on the family.
+
+### Filtering and naming
+
+`over` filters discovered units in order:
+
+- **`include`**: keep only units whose target path matches at least one
+  pattern (the unit's directory, or its file path for file-based units
+  such as `image`).
+- **`exclude`**: drop units whose target path matches any pattern.
+- **`holds`**: a pattern or list of patterns (relative to the unit's
+  directory). Keep only units that hold at least one matching tracked
+  file among their own files, excluding files inside nested units. For
+  example, `holds: "**/*_test.go"` selects only Go modules that contain
+  their own test files, not modules that merely enclose a nested module
+  with tests.
+- **`allowEmpty`**: defaults to `false`. A family that expands to zero
+  units fails `tasks plan` and `tasks units` unless `allowEmpty: true`
+  is set.
+
+Unit names follow these rules:
+
+- **Source (`over.name`)**: by default, a unit with a manifest name
+  (`schema`, `rust-crate`, `js-package`) takes that name; a file-based
+  unit (`image`) derives its name from its Dockerfile path relative to
+  the pattern's literal prefix (`docker/api.Dockerfile` and
+  `docker/Dockerfile.api` both become `api`, and `services/api/Dockerfile`
+  becomes `services-api`, while a root `Dockerfile` with no directory is
+  refused); any other unit (`go-module`, `path`) takes its directory
+  path relative to the discovery root. Set `name: "manifest"` to require
+  a manifest name (refused when absent), or `name: "dir"` to force
+  directory-based naming (refused on the root directory `.`).
+- **Normalization**: a leading `@scope/` prefix is stripped
+  (`@acme/web_app` becomes `web-app`), `/` and `_` become `-`, and
+  leading or trailing `-` are trimmed. The result must match lowercase
+  words joined by hyphens.
+- **Member task name**: `<family>-<unit>` (for example, `go-test-api`).
+- **Collisions**: duplicate normalized unit names within one family, or
+  an expanded `<family>-<unit>` colliding with a declared task, a
+  declared family or another family's expanded member, are refused.
+
+### Placeholders
+
+A family may use three placeholders in `run` arguments, `env` values and
+`outputs[].paths`:
+
+- `{unit}`: the normalized unit name;
+- `{unit.dir}`: the unit's directory from the repository root (`.` for
+  the root);
+- `{unit.file}`: the unit's manifest or Dockerfile path from the
+  repository root (refused if the unit has no file).
+
+Placeholders are not expanded in `inputs`, `uses`, `after`, `sections`
+or `unitSections`. In `run`, shell parameter expansions such as `${VAR}`
+are left untouched; any unknown `{ident}` placeholder is refused at both
+`check` and plan time. Expanded output paths are cleaned and checked as
+valid repository-relative paths or globs.
+
+### Edges across families
+
+Tasks and families can depend on a task family in three ways:
+
+| Form | Valid on | Meaning |
+| --- | --- | --- |
+| `{ family: F, output: "o" }` / `after: [F]` | `@task`, `@taskFamily` | **Whole family**: depends on every expanded member of `F` |
+| `{ family: F, output: "o", by: "unit", optional? }` / `after: [{ family: F, by: "unit", optional? }]` | `@taskFamily` | **Per unit**: member `<self>-<u>` depends only on `<F>-<u>`. Fails at plan time if `F` has no unit `<u>`, unless `optional: true` |
+| `{ family: F, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering**: resolves the consumer's inputs first and wires `uses` only to the member(s) of `F` whose `paths` output covers a generated path reported by the consumer's manifests. Fails if multiple members cover the same generated path |
+
+`by: "covering"` requires an output of kind `paths` and works with
+`keyBy: "content"`: in the example above, if `go/api/go.mod` has a
+`replace` pointing at `schemas/dist/shop-db` while `go/worker/go.mod`
+uses no generated schema, `go-test-api` is wired only to
+`schema-build-shop-db.generated` (pending on its content digest) and
+`go-test-worker` gets no edge and a ready key.
+
+### Per-unit section overrides
+
+`unitSections` overrides forge section settings for individual units,
+keyed by normalized unit name:
+
+```ts
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" } },
+  run: ["go", "test", "./..."],
+  sections: { github: { runsOn: "ubuntu-latest", timeoutMinutes: 15 } },
+  unitSections: {
+    api: { github: { runsOn: "ubuntu-latest-8-cores", timeoutMinutes: 30 } }
+  }
+})
+export abstract class GoTest {}
+```
+
+For each unit and section, `unitSections[unit][section]` is
+shallow-merged onto `sections[section]` (override keys replace base
+keys at the top level of that section object). Schema verification
+validates every merged section object against the section's task JSON
+Schema and passes it to the section's `Verify`. At plan time, any
+`unitSections` key that does not match an expanded unit fails the plan,
+so stale overrides for removed or renamed units are caught immediately.
+
+### Expansion, keys and inspection
+
+In `tasks.json` (version `2`), task families are written under
+`"families"` alongside `"tasks"`. When `tasks plan` runs, every family
+expands into concrete tasks in `order` and `tasks["<family>-<unit>"]`.
+Compared to regular tasks, expanded members carry these additional plan
+fields:
+
+- `family`: the declaring family's name;
+- `unit`: the normalized unit name;
+- `unitDir`: the unit's directory (`.` for root);
+- `unitFile`: the unit's manifest or Dockerfile path, when present;
+- `run`, `env` and `outputs`: the member's placeholder-expanded values;
+- `sections`: the shallow-merged sections for that unit.
+
+All `uses` and `after` edges in the plan hold concrete task names.
+
+**Key equivalence.** An expanded member `<family>-<unit>` has the exact
+same `workHash`, input digests and input key (or `preKey` and `awaits`)
+as a hand-written `@task` named `<family>-<unit>` with the same expanded
+`run`, `env`, `outputs`, inputs and `uses`. You can migrate hand-written
+tasks into a `@taskFamily` incrementally: under `--base`, unchanged
+members keep their `workHash` and reuse existing cached passes across
+the migration.
+
+Inspect discovered units without computing a full plan using
+`tasks units`:
+
+```sh
+superschematic tasks units HEAD --file ci/tasks.json
+superschematic tasks units HEAD --file ci/tasks.json go-test --json
+```
+
+Emit compact per-family JSON arrays for matrix runners with
+`tasks plan --matrix` and bound expansion size with `--max-matrix`:
+
+```sh
+superschematic tasks plan HEAD --file ci/tasks.json --matrix --max-matrix 256
+superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys --matrix >> "$GITHUB_OUTPUT"
+```
+
+Each `--matrix` line prints `<family>=<compact-json-array>` (empty
+families print `<family>=[]`), with elements sorted by `unit` and
+holding `{ name, unit, dir, file?, key?, preKey?, sections? }`.
+`tasks plan --profile` also prints a `discover family units` timing
+section. See [Task families as matrix jobs](#task-families-as-matrix-jobs)
+for how the GitHub Actions renderer consumes these outputs.
+
 ## The task file
 
 The build writes the file under the output root, at
@@ -548,10 +789,12 @@ an image on its own list.
 task, as `<task>=<key>`, sorted by task name; pending tasks (those with
 `preKey`) and non-hermetic tasks are omitted. `--pre-keys` prints the
 pending tasks alone, as `pre_<task>=<preKey>`, sorted by task name,
-omitting ready and non-hermetic tasks. Pass `--keys --pre-keys` in one
-invocation to emit all ready `<task>=<key>` lines followed by all
-pending `pre_<task>=<preKey>` lines. It is what a CI step appends to the
-file its job's outputs are read from.
+omitting ready and non-hermetic tasks. `--matrix` prints one line per
+task family, sorted by family name, as `<family>=<compact-json-array>`
+(with `--max-matrix N` failing if any family exceeds `N` units). Pass
+`--keys`, `--pre-keys` and `--matrix` together in one invocation to emit
+ready keys, pending pre-keys and family matrices in that order for a CI
+plan job's outputs.
 
 ### The sandbox
 
@@ -851,6 +1094,81 @@ Things to know:
 - **The key decides, not the result's age.** A pass is kept only after
   the task's command and every declared output succeeded.
 
+### Task families as matrix jobs
+
+When a Tasks service declares any `@taskFamily`, the `github` renderer
+emits a `plan` job (even without `reuse`) and renders each family as a
+single matrix job. Like `reuse`, this requires `outputs.tasks.install`,
+an `image` on `@tasks`, `sections.github.imageRepository`, and `git` in
+the image.
+
+What the workflow does for each task family:
+
+- **Planning**: the `plan` job runs
+  `tasks plan HEAD --file <task-file> --matrix --max-matrix 256` (adding
+  `--keys` and `--pre-keys` when `reuse` is set and regular tasks need
+  them) and publishes each family's compact JSON array as
+  `needs.plan.outputs.<family>`.
+- **Matrix expansion and empty guard**: each family job sets
+  `strategy.fail-fast: false`,
+  `strategy.matrix.include: ${{ fromJSON(needs.plan.outputs.<family>) }}`,
+  `name: ${{ matrix.name }}`, and
+  `if: needs.plan.outputs.<family> != '[]'` so an empty family skips
+  cleanly instead of failing GitHub Actions matrix validation. When the
+  family also sets `sections.github.if`, the two conditions are joined
+  with `&&`.
+- **Dynamic `runs-on` and `timeout-minutes`**: when any entry in
+  `unitSections` overrides `sections.github.runsOn`, the job renders
+  `runs-on: ${{ matrix.sections.github.runsOn || '<default>' }}`. When
+  any entry overrides `timeoutMinutes`, it renders
+  `timeout-minutes: ${{ matrix.sections.github.timeoutMinutes || <default> }}`
+  (falling back to the family's `timeoutMinutes`, or GitHub's default
+  `360`).
+- **Injection-safe placeholder expansion**: in `Run` and `Pack` steps,
+  `{unit}`, `{unit.dir}` and `{unit.file}` are bound via step `env`
+  (`UNIT`, `UNIT_DIR`, `UNIT_FILE` from `${{ matrix.unit }}`,
+  `${{ matrix.dir }}`, `${{ matrix.file }}`) and expanded as
+  double-quoted `"$UNIT"`, `"$UNIT_DIR"` and `"$UNIT_FILE"` so matrix
+  values are never interpolated raw into shell scripts. In step `env`
+  values, placeholders map to `${{ matrix.* }}`.
+- **Artifacts**: a family's `paths` output uploads per member as
+  `${{ matrix.name }}.<output>`. Downstream jobs download whole-family
+  uses with `pattern: <family>-*.<output>`, required `by: "unit"` uses
+  by exact `name: <family>-${{ matrix.unit }}.<output>`, and optional
+  `by: "unit"` uses with `pattern: <family>-${{ matrix.unit }}.<output>`.
+- **Reuse**: with `sections.github.reuse`, ready hermetic family members
+  look up passes under
+  `tasks-v2-<service>-${{ matrix.name }}-${{ env.TASK_KEY }}` using
+  `${{ matrix.key }}`. Pending hermetic families (awaiting regular
+  tasks' content-keyed outputs or pending regular tasks' `_key`)
+  complete `TASK_KEY` from `${{ matrix.preKey }}` before
+  `actions/cache/restore`.
+
+GitHub Actions matrix jobs share one job-level `outputs` map, evaluate
+job-level `if` before matrix expansion, cannot download a dynamic set of
+artifacts per leg, and cap matrices at 256 jobs. Because of those
+platform limits, the following six features are refused **only** when
+`sections.github` is present (the first five at both `superschematic
+check` and workflow generation; the sixth at plan time). Core Tasks
+schemas and non-GitHub forges accept all of them without restriction:
+
+1. **Family `keyBy: "content"` outputs under `sections.github.reuse`**:
+   a matrix job cannot publish per-member `_digest_<output>` job
+   outputs.
+2. **A pending family used by key by a downstream hermetic task or
+   family under `sections.github.reuse`**: a matrix job cannot publish
+   per-member `_key` job outputs.
+3. **`by: "covering"` over a family's `paths` output**: a matrix job
+   cannot run dynamic per-member `actions/download-artifact` steps.
+4. **Using a family's `value` or `image` output**: matrix legs overwrite
+   one shared job-level `outputs` map.
+5. **Per-unit `if` inside `unitSections.<unit>.github`**: GitHub Actions
+   evaluates job-level `if` before matrix expansion, so `matrix.*`
+   cannot be referenced there. Set `if` on the family's
+   `sections.github` instead.
+6. **Matrices over 256 units**: enforced by `--max-matrix 256` in the
+   generated `plan` job.
+
 ## Measure a schema input's reach
 
 ```sh
@@ -906,8 +1224,10 @@ superschematic tasks inputs schemas/services/repo-tasks
 A schema input's set is found from tracked text, before a build. A build
 records what it read: the services its schema files reference and the
 files its documents import. `tasks inputs` compares the two for every
-schema input, and fails with each service or file the set at HEAD lacks.
-The fix is an input that covers it: another schema input, or a path.
+schema input of every task and of every expanded member of a task family
+with `schema` inputs, and fails with each service or file the set at
+HEAD lacks. The fix is an input that covers it: another schema input, or
+a path.
 
 Run it in the task that builds your schemas. A schemas root with no
 Tasks service never runs it, so a build changes for no one else.
@@ -937,6 +1257,7 @@ Tasks service never runs it, so a build changes for no one else.
   pull request alone.
 
 [D203](https://github.com/parable-work/superschematic/issues/692),
-[#920](https://github.com/parable-work/superschematic/issues/920) and
-[#921](https://github.com/parable-work/superschematic/issues/921) list
+[#920](https://github.com/parable-work/superschematic/issues/920),
+[#921](https://github.com/parable-work/superschematic/issues/921) and
+[#936](https://github.com/parable-work/superschematic/issues/936) list
 these under Left.

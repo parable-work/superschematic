@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "superschematic://tasks/task-file.schema.json",
   "title": "Task file",
-  "description": "A repository's tasks at a commit (D203). A Tasks schema's build writes it, and a forge reads it. A reader refuses a field this schema does not name and a version newer than it reads. Three places are open by design: an input's spec, sections.<name> and a task's sections.<name>.",
+  "description": "A repository's tasks at a commit (D203). A Tasks schema's build writes it, and a forge reads it. A reader refuses a field this schema does not name and a version newer than it reads. Open by design: an input's spec, a family's over.spec, sections.<name>, a task's or family's sections.<name>, and a family's unitSections.<unit>.<name>.",
   "type": "object",
   "required": ["version", "tasks"],
   "additionalProperties": false,
@@ -25,6 +25,12 @@
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/name" },
       "additionalProperties": { "$ref": "#/$defs/task" }
+    },
+    "families": {
+      "description": "The task families by name, each expanded per unit when tasks plan runs.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/family" }
     },
     "sections": {
       "description": "By section name, the part of each section that belongs to the file. Open: only the reader that registered a section reads it.",
@@ -64,7 +70,7 @@
           "items": { "$ref": "#/$defs/input" }
         },
         "uses": {
-          "description": "The outputs of other tasks this one reads. Each enters the key by the other task's key or, when the output sets keyBy to content, by the output's content digest.",
+          "description": "The outputs of other tasks or task families this one reads. Each enters the key by the producer task's key or, when the output sets keyBy to content, by the output's content digest.",
           "type": "array",
           "items": { "$ref": "#/$defs/use" }
         },
@@ -109,6 +115,142 @@
         }
       }
     },
+    "family": {
+      "description": "A task template expanded per unit when tasks plan runs.",
+      "type": "object",
+      "required": ["over", "run", "hermetic"],
+      "additionalProperties": false,
+      "properties": {
+        "over": {
+          "description": "The resolver and unit set this family expands over.",
+          "$ref": "#/$defs/familyOver"
+        },
+        "run": {
+          "description": "The command template, an argument list. Nothing starts a shell.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "inputs": {
+          "description": "What each expanded task reads of the commit.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/input" }
+        },
+        "uses": {
+          "description": "The outputs of other tasks or task families each expanded task reads.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/use" }
+        },
+        "after": {
+          "description": "The tasks or task families that must pass before each expanded task starts, and from which it reads nothing. It enters no key.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/familyAfter" }
+        },
+        "outputs": {
+          "description": "The named results each expanded task declares.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/output" }
+        },
+        "services": {
+          "description": "The service containers each expanded task runs beside.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/service" }
+        },
+        "env": {
+          "description": "The environment each expanded command starts with.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "image": {
+          "description": "The digest of the image this family runs from, in place of the file's.",
+          "$ref": "#/$defs/image"
+        },
+        "platform": {
+          "description": "The platform this family runs on, in place of the file's.",
+          "$ref": "#/$defs/platform"
+        },
+        "hermetic": {
+          "description": "False for a family whose expanded tasks' results their inputs do not decide.",
+          "type": "boolean"
+        },
+        "sections": {
+          "description": "By section name, the part of each section that belongs to this family. Open.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": true
+        },
+        "unitSections": {
+          "description": "By unit name, then by section name, the part of each section for that unit. Open.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "$ref": "#/$defs/name" },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "familyOver": {
+      "description": "The resolver and unit set a task family expands over.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "$ref": "#/$defs/name" },
+        "spec": true,
+        "include": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "holds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "name": { "enum": ["dir", "manifest"] },
+        "allowEmpty": { "type": "boolean" }
+      }
+    },
+    "familyAfter": {
+      "description": "One ordering edge of a task family: a task, a whole family, or a family by unit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task": { "$ref": "#/$defs/name" },
+        "family": { "$ref": "#/$defs/name" },
+        "by": { "enum": ["unit"] },
+        "optional": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "required": ["task"],
+          "not": {
+            "anyOf": [
+              { "required": ["family"] },
+              { "required": ["by"] },
+              { "required": ["optional"] }
+            ]
+          }
+        },
+        {
+          "required": ["family"],
+          "not": { "required": ["task"] },
+          "if": {
+            "properties": { "optional": { "const": true } },
+            "required": ["optional"]
+          },
+          "then": {
+            "properties": { "by": { "const": "unit" } },
+            "required": ["by"]
+          }
+        }
+      ]
+    },
     "input": {
       "description": "One input: the kind of the resolver that turns it into tracked files, and the spec that resolver reads. Open: a registered resolver adds a kind and checks its spec.",
       "type": "object",
@@ -120,13 +262,41 @@
       }
     },
     "use": {
+      "description": "One output of another task or of a task family.",
       "type": "object",
-      "required": ["task", "output"],
+      "required": ["output"],
       "additionalProperties": false,
       "properties": {
         "task": { "$ref": "#/$defs/name" },
-        "output": { "$ref": "#/$defs/name" }
-      }
+        "family": { "$ref": "#/$defs/name" },
+        "output": { "$ref": "#/$defs/name" },
+        "by": { "enum": ["unit", "covering"] },
+        "optional": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "required": ["task"],
+          "not": {
+            "anyOf": [
+              { "required": ["family"] },
+              { "required": ["by"] },
+              { "required": ["optional"] }
+            ]
+          }
+        },
+        {
+          "required": ["family"],
+          "not": { "required": ["task"] },
+          "if": {
+            "properties": { "optional": { "const": true } },
+            "required": ["optional"]
+          },
+          "then": {
+            "properties": { "by": { "const": "unit" } },
+            "required": ["by"]
+          }
+        }
+      ]
     },
     "output": {
       "description": "One named result: the files at paths, an image's digest, or a value.",

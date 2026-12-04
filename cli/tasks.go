@@ -56,6 +56,7 @@ Examples:
   superschematic tasks ./schemas/services/repo-tasks
   superschematic tasks ./schemas/services/repo-tasks --check
   superschematic tasks plan HEAD --file ci/tasks.json
+  superschematic tasks units HEAD --file ci/tasks.json
   superschematic tasks inputs ./schemas/services/repo-tasks`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,6 +66,7 @@ Examples:
 	cmd.Flags().BoolVar(&flags.check, "check", false, "write nothing; fail when the committed task file is not what would be written")
 	addNamingFlag(cmd, &flags.namingPath, "(default <service-dir>/../../superschematic.toml)")
 	cmd.AddCommand(newTasksPlanCmd(a))
+	cmd.AddCommand(newTasksUnitsCmd(a))
 	cmd.AddCommand(newTasksInputsCmd(a))
 	cmd.AddCommand(newTasksReachCmd(a))
 	return cmd
@@ -210,6 +212,8 @@ type tasksPlanFlags struct {
 	profile    bool
 	keys       bool
 	preKeys    bool
+	matrix     bool
+	maxMatrix  int
 }
 
 func newTasksPlanCmd(a *app) *cobra.Command {
@@ -268,6 +272,15 @@ name, and not the plan. Ready tasks and tasks that are not hermetic are
 omitted. Combine --keys and --pre-keys in one invocation to emit all ready
 <task>=<key> lines followed by all pending pre_<task>=<preKey> lines.
 
+--matrix prints one line per task family in the task file, sorted by family
+name, as <family>=<compact-json-array>, where each element holds the member's
+name, unit, dir, optional file, optional key or preKey, and optional sections.
+Empty families print <family>=[]. Combine --keys, --pre-keys, and --matrix in
+one invocation to emit all forge step outputs together.
+
+--max-matrix refuses any task family that expands to more than N units (0
+disables the limit).
+
 --profile writes what the plan cost to standard error: the time to read
 the commit, and for each resolver kind the inputs the tasks name, how
 many of those differ, the tracked files they resolve to and the time.
@@ -278,7 +291,7 @@ Examples:
   superschematic tasks plan "$MERGE_COMMIT" --base origin/main --file ci/tasks.json
   superschematic tasks plan HEAD --file ci/tasks.json --sandbox --profile
   superschematic tasks plan HEAD --file ci/tasks.json --keys >> "$GITHUB_OUTPUT"
-  superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys >> "$GITHUB_OUTPUT"`,
+  superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys --matrix >> "$GITHUB_OUTPUT"`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTasksPlan(cmd, a, flags, args[0])
@@ -292,6 +305,8 @@ Examples:
 	cmd.Flags().BoolVar(&flags.profile, "profile", false, "write what the plan cost, by resolver kind, to standard error")
 	cmd.Flags().BoolVar(&flags.keys, "keys", false, "print each ready keyed task as <task>=<key>, a line each, and not the plan")
 	cmd.Flags().BoolVar(&flags.preKeys, "pre-keys", false, "print each pending task as pre_<task>=<preKey>, a line each, and not the plan")
+	cmd.Flags().BoolVar(&flags.matrix, "matrix", false, "print each task family as <family>=<json-array>, a line each, and not the plan")
+	cmd.Flags().IntVar(&flags.maxMatrix, "max-matrix", 0, "fail when any task family expands to more than this many units (0 disables the limit)")
 	return cmd
 }
 
@@ -301,6 +316,9 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 	}
 	if err := tasksgen.CheckInstall(flags.file); err != nil {
 		return fmt.Errorf("tasks plan: --file %q is no task file's path from the repository root", flags.file)
+	}
+	if flags.maxMatrix < 0 {
+		return fmt.Errorf("tasks plan: --max-matrix must be 0 or positive, got %d", flags.maxMatrix)
 	}
 	names := naming.Default()
 	if flags.namingPath != "" {
@@ -366,11 +384,22 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 		}
 		return fmt.Errorf("tasks plan: %w", err)
 	}
+	if flags.maxMatrix > 0 {
+		if err := checkMaxMatrix(plan, in.File, flags.maxMatrix); err != nil {
+			return err
+		}
+	}
 	if flags.profile {
 		writePlanProfile(cmd.ErrOrStderr(), plan, in, read, time.Since(resolving), flags.sandbox)
 	}
-	if flags.keys || flags.preKeys {
-		return writePlanKeys(cmd.OutOrStdout(), plan, flags.keys, flags.preKeys)
+	if flags.keys || flags.preKeys || flags.matrix {
+		if err := writePlanKeys(cmd.OutOrStdout(), plan, flags.keys, flags.preKeys); err != nil {
+			return err
+		}
+		if flags.matrix {
+			return writePlanMatrix(cmd.OutOrStdout(), plan, in.File)
+		}
+		return nil
 	}
 	data, err := plan.Encode()
 	if err != nil {
@@ -378,6 +407,68 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 	}
 	_, err = cmd.OutOrStdout().Write(data)
 	return err
+}
+
+func checkMaxMatrix(plan *tasks.Plan, file *tasks.File, limit int) error {
+	counts := map[string]int{}
+	for _, pt := range plan.Tasks {
+		if pt.Family != "" {
+			counts[pt.Family]++
+		}
+	}
+	for _, fam := range file.FamilyNames() {
+		if counts[fam] > limit {
+			return fmt.Errorf("tasks plan: family %s expanded to %d units, over --max-matrix %d", fam, counts[fam], limit)
+		}
+	}
+	return nil
+}
+
+type planMatrixEntry struct {
+	Name     string                     `json:"name"`
+	Unit     string                     `json:"unit"`
+	Dir      string                     `json:"dir"`
+	File     string                     `json:"file,omitempty"`
+	Key      *string                    `json:"key,omitempty"`
+	PreKey   *string                    `json:"preKey,omitempty"`
+	Sections map[string]json.RawMessage `json:"sections,omitempty"`
+}
+
+// writePlanMatrix writes one <family>=<compact-json-array> line per task
+// family in file, sorted by family name, with members sorted by unit name.
+func writePlanMatrix(w io.Writer, plan *tasks.Plan, file *tasks.File) error {
+	byFamily := make(map[string][]planMatrixEntry, len(file.Families))
+	for name, pt := range plan.Tasks {
+		if pt.Family == "" {
+			continue
+		}
+		byFamily[pt.Family] = append(byFamily[pt.Family], planMatrixEntry{
+			Name:     name,
+			Unit:     pt.Unit,
+			Dir:      pt.UnitDir,
+			File:     pt.UnitFile,
+			Key:      pt.Key,
+			PreKey:   pt.PreKey,
+			Sections: pt.Sections,
+		})
+	}
+	for _, fam := range file.FamilyNames() {
+		entries := byFamily[fam]
+		if entries == nil {
+			entries = []planMatrixEntry{}
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Unit < entries[j].Unit })
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(entries); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%s=%s", fam, buf.String()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writePlanKeys writes ready keyed tasks as <task>=<key> (when keys is set)
@@ -436,6 +527,171 @@ func writePlanProfile(w io.Writer, plan *tasks.Plan, in inttasks.PlanInput, read
 		t := in.Timings.Kinds[kind]
 		_, _ = fmt.Fprintf(w, "    %-12s %5d inputs, %5d resolved, %8d files %10s\n", kind, t.Inputs, t.Resolved, t.Files, round(t.Duration))
 	}
+	if len(in.Timings.Units) > 0 {
+		unitKinds := make([]string, 0, len(in.Timings.Units))
+		for kind := range in.Timings.Units {
+			unitKinds = append(unitKinds, kind)
+		}
+		sort.Strings(unitKinds)
+		_, _ = fmt.Fprintf(w, "  %-34s\n", "discover family units")
+		for _, kind := range unitKinds {
+			t := in.Timings.Units[kind]
+			_, _ = fmt.Fprintf(w, "    %-12s %5d families, %5d resolved, %6d units %10s\n", kind, t.Families, t.Resolved, t.Units, round(t.Duration))
+		}
+	}
+}
+
+// tasksUnitsFlags holds one tasks units command's flag values.
+type tasksUnitsFlags struct {
+	file       string
+	repo       string
+	namingPath string
+	json       bool
+}
+
+func newTasksUnitsCmd(a *app) *cobra.Command {
+	flags := &tasksUnitsFlags{}
+	cmd := &cobra.Command{
+		Use:   "units <commit> --file <path> [family]",
+		Short: "List the expanded units of a task file's task families at a commit",
+		Long: `units reads the task file a commit holds at --file and the commit's tree,
+expands each task family (or only the named family), and prints each
+discovered member as <member>\t<unit>\t<dir-or-file> (or JSON with --json).
+
+Examples:
+  superschematic tasks units HEAD --file ci/tasks.json
+  superschematic tasks units HEAD --file ci/tasks.json go-test --json`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			family := ""
+			if len(args) == 2 {
+				family = args[1]
+			}
+			return runTasksUnits(cmd, a, flags, args[0], family)
+		},
+	}
+	cmd.Flags().StringVar(&flags.file, "file", "", "the task file's path from the repository root, as the Tasks service's outputs.tasks.install names it (required)")
+	cmd.Flags().StringVar(&flags.repo, "repo", ".", "a directory of the repository")
+	addNamingFlag(cmd, &flags.namingPath, "(default: the defaults)")
+	cmd.Flags().BoolVar(&flags.json, "json", false, "write the expanded units as one JSON document")
+	return cmd
+}
+
+type tasksUnitsEntry struct {
+	Name string `json:"name"`
+	Unit string `json:"unit"`
+	Dir  string `json:"dir"`
+	File string `json:"file,omitempty"`
+}
+
+type tasksUnitsOutput struct {
+	Commit   string                       `json:"commit"`
+	Families map[string][]tasksUnitsEntry `json:"families"`
+}
+
+func runTasksUnits(cmd *cobra.Command, a *app, flags *tasksUnitsFlags, revision, familyFilter string) error {
+	if flags.file == "" {
+		return fmt.Errorf("tasks units: --file names the task file's path from the repository root, as ci/%s", tasks.FileName)
+	}
+	if err := tasksgen.CheckInstall(flags.file); err != nil {
+		return fmt.Errorf("tasks units: --file %q is no task file's path from the repository root", flags.file)
+	}
+	names := naming.Default()
+	if flags.namingPath != "" {
+		loaded, err := naming.LoadFile(flags.namingPath)
+		if err != nil {
+			return err
+		}
+		names = loaded
+	}
+	reg, err := a.resolveRegistry(names)
+	if err != nil {
+		return err
+	}
+	repo, err := inttasks.OpenRepository(flags.repo)
+	if err != nil {
+		return fmt.Errorf("tasks units: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	repo.CacheBlobs()
+
+	commit, err := repo.Commit(revision)
+	if err != nil {
+		return fmt.Errorf("tasks units: %w", err)
+	}
+	file, err := readTaskFile(repo, commit, flags.file)
+	if err != nil {
+		return fmt.Errorf("tasks units: %w", err)
+	}
+	tree, err := repo.Tree(commit)
+	if err != nil {
+		return fmt.Errorf("tasks units: %w", err)
+	}
+
+	var familyNames []string
+	if familyFilter != "" {
+		if _, ok := file.Families[familyFilter]; !ok {
+			avail := file.FamilyNames()
+			if len(avail) == 0 {
+				return fmt.Errorf("tasks units: %s holds no task family %q (file declares no families)", flags.file, familyFilter)
+			}
+			return fmt.Errorf("tasks units: %s holds no task family %q (declared: %s)", flags.file, familyFilter, strings.Join(avail, ", "))
+		}
+		familyNames = []string{familyFilter}
+	} else {
+		familyNames = file.FamilyNames()
+	}
+
+	expanded, err := inttasks.ExpandFamilies(reg, tree, file, familyNames)
+	if err != nil {
+		return fmt.Errorf("tasks units: %w", err)
+	}
+
+	out := cmd.OutOrStdout()
+	if flags.json {
+		doc := tasksUnitsOutput{
+			Commit:   commit,
+			Families: make(map[string][]tasksUnitsEntry, len(familyNames)),
+		}
+		for _, fam := range familyNames {
+			units := expanded[fam]
+			entries := make([]tasksUnitsEntry, 0, len(units))
+			for _, u := range units {
+				dir := u.Dir
+				if dir == "" {
+					dir = "."
+				}
+				entries = append(entries, tasksUnitsEntry{
+					Name: u.Member,
+					Unit: u.Unit,
+					Dir:  dir,
+					File: u.File,
+				})
+			}
+			doc.Families[fam] = entries
+		}
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(append(data, '\n'))
+		return err
+	}
+
+	for _, fam := range familyNames {
+		for _, u := range expanded[fam] {
+			loc := u.Dir
+			if u.FileBased {
+				loc = u.File
+			} else if loc == "" {
+				loc = "."
+			}
+			if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", u.Member, u.Unit, loc); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // readTaskFile reads and decodes the task file a commit holds at path.
@@ -538,10 +794,50 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 
 	buildcache.SetSchemasRoot(schemasRoot)
 	repoRoot := filepath.Dir(schemasRoot)
+	type namedInputs struct {
+		name   string
+		inputs []tasks.Input
+	}
+	var toCheck []namedInputs
+	for _, taskName := range file.Names() {
+		toCheck = append(toCheck, namedInputs{name: taskName, inputs: file.Tasks[taskName].Inputs})
+	}
+	var schemaFamilies []string
+	for _, famName := range file.FamilyNames() {
+		fam := file.Families[famName]
+		hasSchema := fam.Over.Kind == tasks.InputSchema
+		for _, input := range fam.Inputs {
+			if input.Kind == tasks.InputSchema {
+				hasSchema = true
+				break
+			}
+		}
+		if hasSchema {
+			schemaFamilies = append(schemaFamilies, famName)
+		}
+	}
+	if len(schemaFamilies) > 0 {
+		expanded, err := inttasks.ExpandFamilies(opened.version.reg, tree, file, schemaFamilies)
+		if err != nil {
+			return fmt.Errorf("tasks inputs: %w", err)
+		}
+		for _, famName := range schemaFamilies {
+			fam := file.Families[famName]
+			for _, u := range expanded[famName] {
+				inputs := make([]tasks.Input, 0, 1+len(fam.Inputs))
+				inputs = append(inputs, tasks.Input{Kind: fam.Over.Kind, Spec: u.Spec})
+				inputs = append(inputs, fam.Inputs...)
+				toCheck = append(toCheck, namedInputs{name: u.Member, inputs: inputs})
+			}
+		}
+	}
+	sort.Slice(toCheck, func(i, j int) bool { return toCheck[i].name < toCheck[j].name })
+
 	var problems []string
 	checked := 0
-	for _, taskName := range file.Names() {
-		for _, input := range file.Tasks[taskName].Inputs {
+	for _, item := range toCheck {
+		taskName := item.name
+		for _, input := range item.inputs {
 			if input.Kind != tasks.InputSchema {
 				continue
 			}

@@ -112,6 +112,12 @@ func TestTheExtensionRegistersItsFourKinds(t *testing.T) {
 	if got := strings.Join(reg.TaskResolvers(), ","); got != "go-module,image,js-package,path,rust-crate,schema" {
 		t.Fatalf("resolvers = %s", got)
 	}
+	unitResolvers := reg.TaskUnitResolvers()
+	for _, kind := range []string{resolvers.GoModule, resolvers.RustCrate, resolvers.JSPackage, resolvers.Image} {
+		if !contains(unitResolvers, kind) {
+			t.Errorf("TaskUnitResolvers() = %v, missing %s", unitResolvers, kind)
+		}
+	}
 	for kind, spec := range map[string]string{
 		resolvers.GoModule:  `{"dir":"go","tags":["x"]}`,
 		resolvers.RustCrate: `{}`,
@@ -120,6 +126,53 @@ func TestTheExtensionRegistersItsFourKinds(t *testing.T) {
 	} {
 		if err := reg.CheckTaskInput(kind, json.RawMessage(spec)); err == nil {
 			t.Errorf("%s takes the spec %s", kind, spec)
+		}
+	}
+	// UnitsSpec accepts valid over.spec values and refuses invalid ones.
+	for _, tc := range []struct {
+		kind string
+		spec string
+	}{
+		{resolvers.GoModule, ""},
+		{resolvers.GoModule, "null"},
+		{resolvers.GoModule, `{}`},
+		{resolvers.GoModule, `{"dir":"go"}`},
+		{resolvers.RustCrate, ""},
+		{resolvers.RustCrate, `{}`},
+		{resolvers.RustCrate, `{"dir":"crates"}`},
+		{resolvers.JSPackage, ""},
+		{resolvers.JSPackage, `{}`},
+		{resolvers.JSPackage, `{"dir":"web"}`},
+		{resolvers.JSPackage, `{"workspace":"schemas/dist"}`},
+		{resolvers.JSPackage, `{"dir":"typescript","workspace":"schemas/dist"}`},
+		{resolvers.Image, `{"paths":["docker/*.Dockerfile"]}`},
+		{resolvers.Image, `{"paths":["**/Dockerfile"],"context":"."}`},
+	} {
+		if err := reg.CheckTaskUnits(tc.kind, json.RawMessage(tc.spec)); err != nil {
+			t.Errorf("CheckTaskUnits(%s, %q) = %v, want nil", tc.kind, tc.spec, err)
+		}
+	}
+	for _, tc := range []struct {
+		kind string
+		spec string
+	}{
+		{resolvers.GoModule, `{"dir":""}`},
+		{resolvers.GoModule, `{"dir":"go","extra":true}`},
+		{resolvers.RustCrate, `{"dir":""}`},
+		{resolvers.RustCrate, `{"root":"crates"}`},
+		{resolvers.JSPackage, `{"dir":""}`},
+		{resolvers.JSPackage, `{"workspace":""}`},
+		{resolvers.JSPackage, `{"dir":"web","extra":true}`},
+		{resolvers.Image, ""},
+		{resolvers.Image, `{}`},
+		{resolvers.Image, `{"paths":[]}`},
+		{resolvers.Image, `{"paths":[""]}`},
+		{resolvers.Image, `{"context":"."}`},
+		{resolvers.Image, `{"paths":["docker/*.Dockerfile"],"context":""}`},
+		{resolvers.Image, `{"paths":["docker/*.Dockerfile"],"extra":true}`},
+	} {
+		if err := reg.CheckTaskUnits(tc.kind, json.RawMessage(tc.spec)); err == nil {
+			t.Errorf("CheckTaskUnits(%s, %q) = nil, want error", tc.kind, tc.spec)
 		}
 	}
 }
@@ -926,4 +979,360 @@ func generatedPaths(res registry.TaskResolution) []string {
 		out = append(out, g.Path)
 	}
 	return out
+}
+
+// discoverUnits runs the registered Units function of a kind on a commit,
+// validating over.spec against UnitsSpec first.
+func discoverUnits(t *testing.T, files map[string]string, kind, spec string) ([]registry.TaskUnit, error) {
+	t.Helper()
+	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	resolver, ok := reg.TaskResolver(kind)
+	if !ok || resolver.Units == nil {
+		t.Fatalf("unit resolver %s: %+v, %v", kind, resolver, ok)
+	}
+	if err := reg.CheckTaskUnits(kind, json.RawMessage(spec)); err != nil {
+		return nil, err
+	}
+	return resolver.Units(registry.TaskUnitsRequest{Tree: newCommit(files), Family: "family", Spec: json.RawMessage(spec)})
+}
+
+// mustDiscoverUnits calls discoverUnits and verifies that every returned unit's
+// Spec passes CheckTaskInput and resolves cleanly through Resolve.
+func mustDiscoverUnits(t *testing.T, files map[string]string, kind, spec string) []registry.TaskUnit {
+	t.Helper()
+	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	resolver, ok := reg.TaskResolver(kind)
+	if !ok || resolver.Units == nil {
+		t.Fatalf("unit resolver %s: %+v, %v", kind, resolver, ok)
+	}
+	if err := reg.CheckTaskUnits(kind, json.RawMessage(spec)); err != nil {
+		t.Fatalf("CheckTaskUnits(%s, %q): %v", kind, spec, err)
+	}
+	tree := newCommit(files)
+	units, err := resolver.Units(registry.TaskUnitsRequest{Tree: tree, Family: "family", Spec: json.RawMessage(spec)})
+	if err != nil {
+		t.Fatalf("Units(%s, %q): %v", kind, spec, err)
+	}
+	for i, u := range units {
+		if err := reg.CheckTaskInput(kind, u.Spec); err != nil {
+			t.Fatalf("unit[%d] (%s) Spec %s failed CheckTaskInput: %v", i, u.File, u.Spec, err)
+		}
+		if _, err := resolver.Resolve(registry.TaskResolveRequest{Tree: tree, Task: "family/" + u.File, Spec: u.Spec}); err != nil {
+			t.Fatalf("unit[%d] (%s) Spec %s failed Resolve: %v", i, u.File, u.Spec, err)
+		}
+	}
+	return units
+}
+
+func wantUnits(t *testing.T, got, want []registry.TaskUnit) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("units:\n got  %+v\n want %+v", got, want)
+	}
+}
+
+func TestUnitsGoModule(t *testing.T) {
+	files := goFiles()
+	files["node_modules/fake/go.mod"] = "module example.com/fake\n"
+	files[".git/hooks/go.mod"] = "module example.com/git\n"
+
+	// Default (empty) spec discovers every tracked go.mod outside node_modules and .git.
+	got := mustDiscoverUnits(t, files, resolvers.GoModule, "")
+	want := []registry.TaskUnit{
+		{Dir: "go/api", File: "go/api/go.mod", Root: "", Nested: []string{"go/api/tools"}, Spec: json.RawMessage(`{"dir":"go/api"}`)},
+		{Dir: "go/api/tools", File: "go/api/tools/go.mod", Root: "", Spec: json.RawMessage(`{"dir":"go/api/tools"}`)},
+		{Dir: "go/base", File: "go/base/go.mod", Root: "", Spec: json.RawMessage(`{"dir":"go/base"}`)},
+		{Dir: "go/lib", File: "go/lib/go.mod", Root: "", Spec: json.RawMessage(`{"dir":"go/lib"}`)},
+		{Dir: "go/tools", File: "go/tools/go.mod", Root: "", Spec: json.RawMessage(`{"dir":"go/tools"}`)},
+	}
+	wantUnits(t, got, want)
+
+	// `{}` and `{"dir":"."}` produce the same units.
+	wantUnits(t, mustDiscoverUnits(t, files, resolvers.GoModule, `{}`), want)
+	wantUnits(t, mustDiscoverUnits(t, files, resolvers.GoModule, `{"dir":"."}`), want)
+
+	// Subdirectory filter sets Root and limits discovered modules.
+	got = mustDiscoverUnits(t, files, resolvers.GoModule, `{"dir":"go/api"}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Dir: "go/api", File: "go/api/go.mod", Root: "go/api", Nested: []string{"go/api/tools"}, Spec: json.RawMessage(`{"dir":"go/api"}`)},
+		{Dir: "go/api/tools", File: "go/api/tools/go.mod", Root: "go/api", Spec: json.RawMessage(`{"dir":"go/api/tools"}`)},
+	})
+
+	// Root module with nested modules (including deeply nested, sorted).
+	rootFiles := map[string]string{
+		"go.mod":                  "module example.com/root\n",
+		"main.go":                 "package main\n",
+		"sub/go.mod":              "module example.com/root/sub\n",
+		"sub/deep/go.mod":         "module example.com/root/sub/deep\n",
+		"node_modules/dep/go.mod": "module example.com/ignored\n",
+	}
+	got = mustDiscoverUnits(t, rootFiles, resolvers.GoModule, `{}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Dir: "", File: "go.mod", Root: "", Nested: []string{"sub", "sub/deep"}, Spec: json.RawMessage(`{"dir":"."}`)},
+		{Dir: "sub", File: "sub/go.mod", Root: "", Nested: []string{"sub/deep"}, Spec: json.RawMessage(`{"dir":"sub"}`)},
+		{Dir: "sub/deep", File: "sub/deep/go.mod", Root: "", Spec: json.RawMessage(`{"dir":"sub/deep"}`)},
+	})
+
+	_, err := discoverUnits(t, files, resolvers.GoModule, `{"dir":"../outside"}`)
+	wantError(t, err, `"../outside" is outside the repository`)
+}
+
+func TestUnitsRustCrate(t *testing.T) {
+	// Virtual workspace (no root [package]): enumerates members less exclude,
+	// omits non-member crates (vendor/tokio, standalone, crates/api/fuzz).
+	got := mustDiscoverUnits(t, cargoFiles(), resolvers.RustCrate, "")
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "shop-api", Dir: "crates/api", File: "crates/api/Cargo.toml", Root: "", Nested: []string{"crates/api/fuzz"}, Spec: json.RawMessage(`{"dir":"crates/api"}`)},
+		{Name: "shop-build", Dir: "crates/build", File: "crates/build/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/build"}`)},
+		{Name: "shop-model", Dir: "crates/model", File: "crates/model/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/model"}`)},
+		{Name: "shop-testkit", Dir: "crates/testkit", File: "crates/testkit/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/testkit"}`)},
+		{Name: "shop-unix", Dir: "crates/unix", File: "crates/unix/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/unix"}`)},
+		{Name: "unrelated", Dir: "crates/unrelated", File: "crates/unrelated/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/unrelated"}`)},
+	})
+
+	// Workspace with a root [package] includes the root crate along with non-excluded members.
+	wsWithRoot := map[string]string{
+		"Cargo.toml": `[workspace]
+members = ["crates/*"]
+exclude = ["crates/scratch"]
+
+[package]
+name = "root-app"
+`,
+		"src/main.rs":               "\n",
+		"crates/api/Cargo.toml":     "[package]\nname = \"shop-api\"\n",
+		"crates/api/src/lib.rs":     "\n",
+		"crates/scratch/Cargo.toml": "[package]\nname = \"scratch\"\n",
+		"crates/scratch/src/lib.rs": "\n",
+	}
+	got = mustDiscoverUnits(t, wsWithRoot, resolvers.RustCrate, `{}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "root-app", Dir: "", File: "Cargo.toml", Root: "", Nested: []string{"crates/api", "crates/scratch"}, Spec: json.RawMessage(`{"dir":"."}`)},
+		{Name: "shop-api", Dir: "crates/api", File: "crates/api/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"crates/api"}`)},
+	})
+
+	// Subdirectory workspace with sibling member outside dir.
+	siblingWS := map[string]string{
+		"engine/rust/Cargo.toml":      "[workspace]\nmembers = [\"core\", \"../../commerce/rust\"]\n",
+		"engine/rust/core/Cargo.toml": "[package]\nname = \"core\"\n",
+		"engine/rust/core/src/lib.rs": "\n",
+		"commerce/rust/Cargo.toml":    "[package]\nname = \"commerce\"\n",
+		"commerce/rust/src/lib.rs":    "\n",
+	}
+	got = mustDiscoverUnits(t, siblingWS, resolvers.RustCrate, `{"dir":"engine/rust"}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "commerce", Dir: "commerce/rust", File: "commerce/rust/Cargo.toml", Root: "engine/rust", Spec: json.RawMessage(`{"dir":"commerce/rust"}`)},
+		{Name: "core", Dir: "engine/rust/core", File: "engine/rust/core/Cargo.toml", Root: "engine/rust", Spec: json.RawMessage(`{"dir":"engine/rust/core"}`)},
+	})
+
+	// Non-workspace directory scan discovers every Cargo.toml with [package]
+	// (including nested crates) and skips virtual manifests and node_modules.
+	scanFiles := map[string]string{
+		"rust/Cargo.toml":                 "[workspace]\nmembers = [\"crates/*\"]\n",
+		"rust/crates/a/Cargo.toml":        "[package]\nname = \"crate-a\"\n",
+		"rust/crates/a/src/lib.rs":        "\n",
+		"rust/crates/a/fuzz/Cargo.toml":   "[package]\nname = \"crate-a-fuzz\"\n",
+		"rust/crates/a/fuzz/src/main.rs":  "\n",
+		"rust/crates/b/Cargo.toml":        "[package]\nname = \"crate-b\"\n",
+		"rust/crates/b/src/lib.rs":        "\n",
+		"node_modules/ignored/Cargo.toml": "[package]\nname = \"ignored\"\n",
+	}
+	got = mustDiscoverUnits(t, scanFiles, resolvers.RustCrate, `{}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "crate-a", Dir: "rust/crates/a", File: "rust/crates/a/Cargo.toml", Root: "", Nested: []string{"rust/crates/a/fuzz"}, Spec: json.RawMessage(`{"dir":"rust/crates/a"}`)},
+		{Name: "crate-a-fuzz", Dir: "rust/crates/a/fuzz", File: "rust/crates/a/fuzz/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"rust/crates/a/fuzz"}`)},
+		{Name: "crate-b", Dir: "rust/crates/b", File: "rust/crates/b/Cargo.toml", Root: "", Spec: json.RawMessage(`{"dir":"rust/crates/b"}`)},
+	})
+
+	// Standalone [package] at dir (no [workspace]) also discovers nested crates.
+	got = mustDiscoverUnits(t, scanFiles, resolvers.RustCrate, `{"dir":"rust/crates/a"}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "crate-a", Dir: "rust/crates/a", File: "rust/crates/a/Cargo.toml", Root: "rust/crates/a", Nested: []string{"rust/crates/a/fuzz"}, Spec: json.RawMessage(`{"dir":"rust/crates/a"}`)},
+		{Name: "crate-a-fuzz", Dir: "rust/crates/a/fuzz", File: "rust/crates/a/fuzz/Cargo.toml", Root: "rust/crates/a", Spec: json.RawMessage(`{"dir":"rust/crates/a/fuzz"}`)},
+	})
+
+	// Malformed Cargo.toml fails cleanly.
+	bad := cargoFiles()
+	bad["crates/unix/Cargo.toml"] = "[package\n"
+	_, err := discoverUnits(t, bad, resolvers.RustCrate, `{}`)
+	wantError(t, err, "crates/unix/Cargo.toml:")
+}
+
+func TestUnitsJSPackage(t *testing.T) {
+	// npm/bun workspace: enumerates tracked workspace members, respecting
+	// `!` exclusions and skipping non-member fixtures, vendor, and standalone.
+	got := mustDiscoverUnits(t, jsFiles(), resolvers.JSPackage, "")
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "@acme/eslint-config", Dir: "packages/eslint-config", File: "packages/eslint-config/package.json", Root: "", Spec: json.RawMessage(`{"dir":"packages/eslint-config"}`)},
+		{Name: "@acme/ui", Dir: "packages/ui", File: "packages/ui/package.json", Root: "", Nested: []string{"packages/ui/tokens"}, Spec: json.RawMessage(`{"dir":"packages/ui"}`)},
+		{Name: "@acme/tokens", Dir: "packages/ui/tokens", File: "packages/ui/tokens/package.json", Root: "", Spec: json.RawMessage(`{"dir":"packages/ui/tokens"}`)},
+		{Name: "@acme/unrelated", Dir: "packages/unrelated", File: "packages/unrelated/package.json", Root: "", Spec: json.RawMessage(`{"dir":"packages/unrelated"}`)},
+		{Name: "@acme/web-shop", Dir: "web/shop", File: "web/shop/package.json", Root: "", Nested: []string{"web/shop/fixtures/pkg"}, Spec: json.RawMessage(`{"dir":"web/shop"}`)},
+	})
+
+	// pnpm-workspace.yaml with scoped package names and negation.
+	pnpmFiles := map[string]string{
+		"pnpm-workspace.yaml":      "packages:\n  - 'apps/*'\n  - 'libs/*'\n  - '!apps/legacy'\n",
+		"pnpm-lock.yaml":           "lock\n",
+		"package.json":             `{"name": "root", "private": true}`,
+		"apps/web/package.json":    `{"name": "@acme/web-app", "dependencies": {"@acme/lib": "workspace:*"}}`,
+		"apps/legacy/package.json": `{"name": "@acme/legacy"}`,
+		"libs/lib/package.json":    `{"name": "@acme/lib"}`,
+		"libs/lib/index.ts":        "\n",
+	}
+	got = mustDiscoverUnits(t, pnpmFiles, resolvers.JSPackage, `{}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "@acme/web-app", Dir: "apps/web", File: "apps/web/package.json", Root: "", Spec: json.RawMessage(`{"dir":"apps/web"}`)},
+		{Name: "@acme/lib", Dir: "libs/lib", File: "libs/lib/package.json", Root: "", Spec: json.RawMessage(`{"dir":"libs/lib"}`)},
+	})
+
+	// Non-workspace scan skips node_modules and .git and accepts unnamed packages.
+	nonWS := map[string]string{
+		"services/a/package.json":                  `{"name": "@acme/web-app"}`,
+		"services/a/index.ts":                      "\n",
+		"services/a/node_modules/dep/package.json": `{"name": "dep"}`,
+		"services/b/package.json":                  `{}`,
+		"services/b/index.ts":                      "\n",
+		"node_modules/top/package.json":            `{"name": "top"}`,
+		".git/hooks/package.json":                  `{"name": "hook"}`,
+	}
+	got = mustDiscoverUnits(t, nonWS, resolvers.JSPackage, `{}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "@acme/web-app", Dir: "services/a", File: "services/a/package.json", Root: "", Spec: json.RawMessage(`{"dir":"services/a"}`)},
+		{Name: "", Dir: "services/b", File: "services/b/package.json", Root: "", Spec: json.RawMessage(`{"dir":"services/b"}`)},
+	})
+
+	// `workspace` field is validated and propagated to each unit's Spec, so
+	// every unit resolves cleanly against a generated workspace root.
+	got = mustDiscoverUnits(t, generatedRootFiles(), resolvers.JSPackage, `{"dir":"typescript","workspace":"schemas/dist"}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Name: "@acme/shared", Dir: "typescript/shared", File: "typescript/shared/package.json", Root: "typescript", Nested: []string{"typescript/shared/inner"}, Spec: json.RawMessage(`{"dir":"typescript/shared","workspace":"schemas/dist"}`)},
+		{Name: "@acme/inner", Dir: "typescript/shared/inner", File: "typescript/shared/inner/package.json", Root: "typescript", Spec: json.RawMessage(`{"dir":"typescript/shared/inner","workspace":"schemas/dist"}`)},
+		{Name: "@acme/shop-cart-implementation", Dir: "typescript/shop-cart", File: "typescript/shop-cart/package.json", Root: "typescript", Spec: json.RawMessage(`{"dir":"typescript/shop-cart","workspace":"schemas/dist"}`)},
+		{Name: "@acme/unrelated", Dir: "typescript/unrelated", File: "typescript/unrelated/package.json", Root: "typescript", Spec: json.RawMessage(`{"dir":"typescript/unrelated","workspace":"schemas/dist"}`)},
+	})
+
+	_, err := discoverUnits(t, generatedRootFiles(), resolvers.JSPackage, `{"dir":"typescript","workspace":"../outside"}`)
+	wantError(t, err, "outside the repository")
+}
+
+func TestUnitsImage(t *testing.T) {
+	files := imageFiles()
+	files["docker/worker.Dockerfile"] = "FROM scratch\nCOPY go.mod ./\n"
+	files["docker/worker.Dockerfile.dockerignore"] = "*.tmp\n"
+	files["docker/.dockerignore"] = "*.log\n"
+	files["Dockerfile"] = "FROM scratch\nCOPY go.mod ./\n"
+
+	// Multiple Dockerfiles in one directory; .dockerignore files excluded;
+	// context propagated in canonical JSON order.
+	got := mustDiscoverUnits(t, files, resolvers.Image, `{"paths":["docker/*"],"context":"."}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{
+			Dir:       "docker",
+			File:      "docker/api.Dockerfile",
+			FileBased: true,
+			Root:      "docker",
+			Spec:      json.RawMessage(`{"context":".","dockerfile":"docker/api.Dockerfile"}`),
+		},
+		{
+			Dir:       "docker",
+			File:      "docker/worker.Dockerfile",
+			FileBased: true,
+			Root:      "docker",
+			Spec:      json.RawMessage(`{"context":".","dockerfile":"docker/worker.Dockerfile"}`),
+		},
+	})
+
+	// Without context, Spec holds only dockerfile.
+	got = mustDiscoverUnits(t, files, resolvers.Image, `{"paths":["web/Dockerfile"]}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{
+			Dir:       "web",
+			File:      "web/Dockerfile",
+			FileBased: true,
+			Root:      "web",
+			Spec:      json.RawMessage(`{"dockerfile":"web/Dockerfile"}`),
+		},
+	})
+
+	// Single root-level Dockerfile sets Root to "" (parent of root file).
+	got = mustDiscoverUnits(t, files, resolvers.Image, `{"paths":["Dockerfile"]}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{
+			Dir:       "",
+			File:      "Dockerfile",
+			FileBased: true,
+			Root:      "",
+			Spec:      json.RawMessage(`{"dockerfile":"Dockerfile"}`),
+		},
+	})
+
+	// Multiple patterns set Root to "" and deduplicate overlapping matches.
+	got = mustDiscoverUnits(t, files, resolvers.Image, `{"paths":["docker/*.Dockerfile","docker/api.Dockerfile","web/Dockerfile"],"context":"."}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Dir: "docker", File: "docker/api.Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"context":".","dockerfile":"docker/api.Dockerfile"}`)},
+		{Dir: "docker", File: "docker/worker.Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"context":".","dockerfile":"docker/worker.Dockerfile"}`)},
+		{Dir: "web", File: "web/Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"context":".","dockerfile":"web/Dockerfile"}`)},
+	})
+
+	// Wildcard with no leading literal directory sets Root to "".
+	got = mustDiscoverUnits(t, files, resolvers.Image, `{"paths":["**/Dockerfile"]}`)
+	wantUnits(t, got, []registry.TaskUnit{
+		{Dir: "", File: "Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"dockerfile":"Dockerfile"}`)},
+		{Dir: "var", File: "var/Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"dockerfile":"var/Dockerfile"}`)},
+		{Dir: "web", File: "web/Dockerfile", FileBased: true, Root: "", Spec: json.RawMessage(`{"dockerfile":"web/Dockerfile"}`)},
+	})
+
+	// Invalid patterns and context are refused.
+	_, err := discoverUnits(t, files, resolvers.Image, `{"paths":["../outside/Dockerfile"]}`)
+	wantError(t, err, "paths:")
+	_, err = discoverUnits(t, files, resolvers.Image, `{"paths":["docker/**.Dockerfile"]}`)
+	wantError(t, err, "paths:")
+	_, err = discoverUnits(t, files, resolvers.Image, `{"paths":["docker/*.Dockerfile"],"context":"../outside"}`)
+	wantError(t, err, "outside the repository")
+}
+
+// TestUnitsReadsManifestsAndIsDeterministic: unit discovery reads only
+// manifests (never source files) and returns the same units on every run.
+func TestUnitsReadsManifestsAndIsDeterministic(t *testing.T) {
+	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, c := range map[string]struct {
+		files map[string]string
+		spec  string
+	}{
+		resolvers.GoModule:  {goFiles(), `{}`},
+		resolvers.RustCrate: {cargoFiles(), `{}`},
+		resolvers.JSPackage: {jsFiles(), `{}`},
+		resolvers.Image:     {imageFiles(), `{"paths":["docker/*.Dockerfile"],"context":"."}`},
+	} {
+		tree := newCommit(c.files)
+		resolver, _ := reg.TaskResolver(kind)
+		first, err := resolver.Units(registry.TaskUnitsRequest{Tree: tree, Family: "f", Spec: json.RawMessage(c.spec)})
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		for _, name := range tree.read {
+			base := name[strings.LastIndex(name, "/")+1:]
+			manifest := base == "Cargo.toml" || base == "package.json" || base == "pnpm-workspace.yaml"
+			if !manifest {
+				t.Errorf("%s Units read %s, which is no manifest", kind, name)
+			}
+		}
+		second, err := resolver.Units(registry.TaskUnitsRequest{Tree: newCommit(c.files), Family: "f", Spec: json.RawMessage(c.spec)})
+		if err != nil || !reflect.DeepEqual(first, second) {
+			t.Errorf("%s Units returned two answers for one commit: %v", kind, err)
+		}
+	}
 }

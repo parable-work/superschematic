@@ -271,6 +271,26 @@ func TestCanonical(t *testing.T) {
 // its Go type has, so the published schema and the type a Go reader
 // decodes into cannot drift apart.
 func TestTheSchemasHoldTheTypes(t *testing.T) {
+	// Concrete plans narrow PlanTask.Uses to {task, output}; verify those
+	// fields remain a subset of Use.
+	type planUse struct {
+		Task   string `json:"task"`
+		Output string `json:"output"`
+	}
+	useFields := map[string]bool{}
+	useType := reflect.TypeOf(Use{})
+	for i := 0; i < useType.NumField(); i++ {
+		name, _, _ := strings.Cut(useType.Field(i).Tag.Get("json"), ",")
+		useFields[name] = true
+	}
+	planUseType := reflect.TypeOf(planUse{})
+	for i := 0; i < planUseType.NumField(); i++ {
+		name, _, _ := strings.Cut(planUseType.Field(i).Tag.Get("json"), ",")
+		if !useFields[name] {
+			t.Fatalf("planUse field %q is not a field of Use", name)
+		}
+	}
+
 	for _, tc := range []struct {
 		schema []byte
 		path   []string
@@ -278,15 +298,19 @@ func TestTheSchemasHoldTheTypes(t *testing.T) {
 	}{
 		{fileSchema, nil, reflect.TypeOf(File{})},
 		{fileSchema, []string{"$defs", "task"}, reflect.TypeOf(Task{})},
+		{fileSchema, []string{"$defs", "family"}, reflect.TypeOf(Family{})},
+		{fileSchema, []string{"$defs", "familyOver"}, reflect.TypeOf(FamilyOver{})},
+		{fileSchema, []string{"$defs", "familyAfter"}, reflect.TypeOf(FamilyAfter{})},
 		{fileSchema, []string{"$defs", "input"}, reflect.TypeOf(Input{})},
 		{fileSchema, []string{"$defs", "use"}, reflect.TypeOf(Use{})},
 		{fileSchema, []string{"$defs", "output"}, reflect.TypeOf(Output{})},
 		{fileSchema, []string{"$defs", "service"}, reflect.TypeOf(Service{})},
 		{planSchema, nil, reflect.TypeOf(Plan{})},
 		{planSchema, []string{"$defs", "await"}, reflect.TypeOf(Await{})},
+		{planSchema, []string{"$defs", "output"}, reflect.TypeOf(Output{})},
 		{planSchema, []string{"$defs", "task"}, reflect.TypeOf(PlanTask{})},
 		{planSchema, []string{"$defs", "task", "properties", "inputs", "items"}, reflect.TypeOf(PlanInput{})},
-		{planSchema, []string{"$defs", "task", "properties", "uses", "items"}, reflect.TypeOf(Use{})},
+		{planSchema, []string{"$defs", "task", "properties", "uses", "items"}, planUseType},
 	} {
 		var node map[string]any
 		if err := json.Unmarshal(tc.schema, &node); err != nil {
@@ -302,8 +326,10 @@ func TestTheSchemasHoldTheTypes(t *testing.T) {
 		for name := range node["properties"].(map[string]any) {
 			inSchema = append(inSchema, name)
 		}
-		for _, name := range node["required"].([]any) {
-			required = append(required, name.(string))
+		if req, ok := node["required"].([]any); ok {
+			for _, name := range req {
+				required = append(required, name.(string))
+			}
 		}
 		for i := 0; i < tc.typ.NumField(); i++ {
 			name, options, _ := strings.Cut(tc.typ.Field(i).Tag.Get("json"), ",")
@@ -524,5 +550,452 @@ func TestTheSchemasAreTheirOwnCopies(t *testing.T) {
 	a[0] = 'x'
 	if b[0] == 'x' || PlanSchema()[0] != '{' {
 		t.Error("a caller's edit reached the package's schema")
+	}
+}
+
+func TestTaskFamiliesFileEncodeDecodeAndHelpers(t *testing.T) {
+	altImage := strings.Replace(testImage, "6a", "7b", 1)
+	file := &File{
+		Version:  FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]Task{
+			"setup": {
+				Run:      []string{"make", "setup"},
+				Outputs:  []Output{{Name: "tools", Kind: OutputPaths, Paths: []string{"tools"}}},
+				Hermetic: true,
+			},
+			"release": {
+				Run: []string{"make", "release"},
+				Uses: []Use{
+					{Task: "setup", Output: "tools"},
+					{Family: "go-build", Output: "bin"},
+					{Family: "go-build", Output: "bin", By: EdgeByCovering},
+				},
+				Hermetic: true,
+			},
+		},
+		Families: map[string]Family{
+			"go-test": {
+				Over: FamilyOver{
+					Kind:       "go-module",
+					Spec:       json.RawMessage(`{"z":1,"a":2}`),
+					Include:    []string{"services/**"},
+					Exclude:    []string{"services/legacy/**"},
+					Holds:      []string{"go.mod"},
+					Name:       FamilyNameManifest,
+					AllowEmpty: true,
+				},
+				Run: []string{"go", "test", "./..."},
+				Inputs: []Input{
+					{Kind: InputPath, Spec: json.RawMessage(`{"paths":["{unitDir}/**"]}`)},
+				},
+				Uses: []Use{
+					{Task: "setup", Output: "tools"},
+					{Family: "go-build", Output: "bin"},
+					{Family: "go-build", Output: "bin", By: EdgeByUnit},
+					{Family: "go-build", Output: "bin", By: EdgeByUnit, Optional: true},
+					{Family: "go-build", Output: "bin", By: EdgeByCovering},
+				},
+				After: []FamilyAfter{
+					{Task: "setup"},
+					{Family: "go-build"},
+					{Family: "go-build", By: EdgeByUnit},
+					{Family: "go-build", By: EdgeByUnit, Optional: true},
+				},
+				Outputs: []Output{
+					{Name: "report", Kind: OutputValue, KeyBy: OutputKeyByContent},
+				},
+				Services: []Service{{Name: "postgres", Image: "postgres@" + testImage}},
+				Env:      map[string]string{"Z": "1", "A": "2"},
+				Image:    altImage,
+				Platform: "linux/arm64",
+				Hermetic: true,
+				Sections: map[string]json.RawMessage{"forge": json.RawMessage(`{"b":1,"a":2}`)},
+				UnitSections: map[string]map[string]json.RawMessage{
+					"api": {"forge": json.RawMessage(`{"tier":"merge","z":true,"a":false}`)},
+				},
+			},
+			"go-build": {
+				Over: FamilyOver{
+					Kind: "go-module",
+					Name: FamilyNameDir,
+				},
+				Run:      []string{"go", "build", "./..."},
+				Outputs:  []Output{{Name: "bin", Kind: OutputPaths, Paths: []string{"{unitDir}/bin"}}},
+				Hermetic: true,
+			},
+		},
+	}
+
+	if got, want := file.FamilyNames(), []string{"go-build", "go-test"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("FamilyNames() = %v, want %v", got, want)
+	}
+	if got := file.ImageOfFamily("go-test"); got != altImage {
+		t.Errorf("ImageOfFamily(go-test) = %q, want %q", got, altImage)
+	}
+	if got := file.ImageOfFamily("go-build"); got != testImage {
+		t.Errorf("ImageOfFamily(go-build) = %q, want fallback %q", got, testImage)
+	}
+	if got := file.PlatformOfFamily("go-test"); got != "linux/arm64" {
+		t.Errorf("PlatformOfFamily(go-test) = %q, want linux/arm64", got)
+	}
+	if got := file.PlatformOfFamily("go-build"); got != "linux/amd64" {
+		t.Errorf("PlatformOfFamily(go-build) = %q, want fallback linux/amd64", got)
+	}
+
+	data, err := file.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(data)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	again, err := decoded.Encode()
+	if err != nil {
+		t.Fatalf("re-Encode: %v", err)
+	}
+	if string(again) != string(data) {
+		t.Errorf("round-trip encode mismatch:\n%s\nvs\n%s", data, again)
+	}
+	if !strings.Contains(string(data), "\"a\": false,\n            \"tier\": \"merge\",\n            \"z\": true") {
+		t.Errorf("expected sorted unitSections payload keys:\n%s", data)
+	}
+}
+
+func TestTaskFamiliesFileValidationAndV1Refusals(t *testing.T) {
+	baseFamily := func() map[string]any {
+		return map[string]any{
+			"over":     map[string]any{"kind": "go-module"},
+			"run":      []any{"go", "test", "./..."},
+			"hermetic": true,
+		}
+	}
+	makeDoc := func(edit func(map[string]any)) []byte {
+		doc := map[string]any{
+			"version": FileVersion,
+			"tasks": map[string]any{
+				"build": map[string]any{
+					"run":      []any{"make", "build"},
+					"hermetic": true,
+				},
+			},
+			"families": map[string]any{
+				"go-test": baseFamily(),
+			},
+		}
+		edit(doc)
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	fam := func(doc map[string]any) map[string]any {
+		return doc["families"].(map[string]any)["go-test"].(map[string]any)
+	}
+	task := func(doc map[string]any) map[string]any {
+		return doc["tasks"].(map[string]any)["build"].(map[string]any)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+		want string
+	}{
+		// Use edge validation
+		{"use neither task nor family", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"output": "bin"}}
+		}, "use"},
+		{"use both task and family", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"task": "build", "family": "go-build", "output": "bin"}}
+		}, "use"},
+		{"task use with by", func(d map[string]any) {
+			task(d)["uses"] = []any{map[string]any{"task": "build", "output": "bin", "by": "unit"}}
+		}, "use"},
+		{"task use with optional", func(d map[string]any) {
+			task(d)["uses"] = []any{map[string]any{"task": "build", "output": "bin", "optional": true}}
+		}, "use"},
+		{"family use optional without by", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"family": "go-build", "output": "bin", "optional": true}}
+		}, "use"},
+		{"family use optional with covering", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"family": "go-build", "output": "bin", "by": "covering", "optional": true}}
+		}, "use"},
+		{"family use invalid by", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"family": "go-build", "output": "bin", "by": "all"}}
+		}, "by"},
+		{"use unknown field", func(d map[string]any) {
+			fam(d)["uses"] = []any{map[string]any{"family": "go-build", "output": "bin", "extra": true}}
+		}, `unknown field "extra"`},
+
+		// FamilyAfter edge validation
+		{"familyAfter empty", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{}}
+		}, "after"},
+		{"familyAfter both task and family", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"task": "build", "family": "go-build"}}
+		}, "after"},
+		{"familyAfter task with by", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"task": "build", "by": "unit"}}
+		}, "after"},
+		{"familyAfter task with optional", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"task": "build", "optional": true}}
+		}, "after"},
+		{"familyAfter family with covering", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"family": "go-build", "by": "covering"}}
+		}, "by"},
+		{"familyAfter optional without by", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"family": "go-build", "optional": true}}
+		}, "after"},
+		{"familyAfter unknown field", func(d map[string]any) {
+			fam(d)["after"] = []any{map[string]any{"task": "build", "extra": 1}}
+		}, `unknown field "extra"`},
+
+		// FamilyOver validation
+		{"familyOver missing kind", func(d map[string]any) {
+			fam(d)["over"] = map[string]any{}
+		}, "kind"},
+		{"familyOver invalid name", func(d map[string]any) {
+			fam(d)["over"].(map[string]any)["name"] = "path"
+		}, "name"},
+		{"familyOver empty include entry", func(d map[string]any) {
+			fam(d)["over"].(map[string]any)["include"] = []any{""}
+		}, "include"},
+		{"familyOver empty exclude entry", func(d map[string]any) {
+			fam(d)["over"].(map[string]any)["exclude"] = []any{""}
+		}, "exclude"},
+		{"familyOver empty holds entry", func(d map[string]any) {
+			fam(d)["over"].(map[string]any)["holds"] = []any{""}
+		}, "holds"},
+		{"familyOver unknown field", func(d map[string]any) {
+			fam(d)["over"].(map[string]any)["extra"] = true
+		}, `unknown field "extra"`},
+
+		// Family object validation
+		{"family missing over", func(d map[string]any) {
+			delete(fam(d), "over")
+		}, "over"},
+		{"family empty run", func(d map[string]any) {
+			fam(d)["run"] = []any{}
+		}, "run"},
+		{"family missing hermetic", func(d map[string]any) {
+			delete(fam(d), "hermetic")
+		}, "hermetic"},
+		{"family invalid name", func(d map[string]any) {
+			d["families"].(map[string]any)["Bad Name"] = baseFamily()
+		}, "Bad Name"},
+		{"family invalid unitSections unit name", func(d map[string]any) {
+			fam(d)["unitSections"] = map[string]any{"Bad Unit": map[string]any{"forge": map[string]any{}}}
+		}, "Bad Unit"},
+		{"family invalid unitSections section name", func(d map[string]any) {
+			fam(d)["unitSections"] = map[string]any{"api": map[string]any{"Bad Section": map[string]any{}}}
+		}, "Bad Section"},
+		{"family unknown field", func(d map[string]any) {
+			fam(d)["extra"] = 1
+		}, `unknown field "extra"`},
+
+		// Version 1 refusals
+		{"v1 with families", func(d map[string]any) {
+			d["version"] = 1
+		}, "version 1"},
+		{"v1 with empty families object", func(d map[string]any) {
+			d["version"] = 1
+			d["families"] = map[string]any{}
+		}, "version 1"},
+		{"v1 task with family use", func(d map[string]any) {
+			d["version"] = 1
+			delete(d, "families")
+			task(d)["uses"] = []any{map[string]any{"family": "go-build", "output": "bin"}}
+		}, "version 1"},
+		{"v1 task with use by", func(d map[string]any) {
+			d["version"] = 1
+			delete(d, "families")
+			task(d)["uses"] = []any{map[string]any{"task": "build", "output": "bin", "by": "unit"}}
+		}, "version 1"},
+		{"v1 task with use optional", func(d map[string]any) {
+			d["version"] = 1
+			delete(d, "families")
+			task(d)["uses"] = []any{map[string]any{"task": "build", "output": "bin", "optional": true}}
+		}, "version 1"},
+	} {
+		_, err := Decode(makeDoc(tc.edit))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+func TestPlanExpandedFamilyMembers(t *testing.T) {
+	key := strings.Repeat("ab", 32)
+	preKey := strings.Repeat("cd", 32)
+
+	plan := &Plan{
+		Version:    PlanVersion,
+		KeyVersion: "3:sha1",
+		Commit:     strings.Repeat("1", 40),
+		Order:      []string{"regular", "go-build-api", "go-test-api", "go-smoke-api"},
+		Tasks: map[string]PlanTask{
+			"regular": {
+				WorkHash: key,
+				Key:      &key,
+			},
+			"go-build-api": {
+				WorkHash: key,
+				Key:      &key,
+				Family:   "go-build",
+				Unit:     "api",
+				UnitDir:  "services/api",
+				UnitFile: "services/api/go.mod",
+				Run:      []string{"go", "build", "./..."},
+				Env:      map[string]string{"Z": "1", "CGO_ENABLED": "0"},
+				Outputs: []Output{
+					{Name: "bin", Kind: OutputPaths, Paths: []string{"services/api/bin"}, KeyBy: OutputKeyByContent},
+				},
+			},
+			"go-test-api": {
+				WorkHash: key,
+				PreKey:   &preKey,
+				Awaits:   []Await{{Task: "go-build-api", Output: "bin", By: AwaitByContent}},
+				Uses:     []Use{{Task: "go-build-api", Output: "bin"}},
+				Family:   "go-test",
+				Unit:     "api",
+				UnitDir:  "services/api",
+				Run:      []string{"go", "test", "./..."},
+			},
+			"go-smoke-api": {
+				WorkHash: key,
+				After:    []string{"go-test-api"},
+				Family:   "go-smoke",
+				Unit:     "api",
+				UnitDir:  ".",
+				Run:      []string{"./smoke.sh"},
+			},
+		},
+	}
+
+	data, err := plan.Encode()
+	if err != nil {
+		t.Fatalf("Plan.Encode: %v", err)
+	}
+
+	var rawDoc map[string]any
+	if err := json.Unmarshal(data, &rawDoc); err != nil {
+		t.Fatal(err)
+	}
+	rawTasks := rawDoc["tasks"].(map[string]any)
+
+	// Regular task must omit all expanded-member fields.
+	regularRaw := rawTasks["regular"].(map[string]any)
+	for _, field := range []string{"family", "unit", "unitDir", "unitFile", "run", "env", "outputs"} {
+		if _, has := regularRaw[field]; has {
+			t.Errorf("regular task unexpectedly emitted %q", field)
+		}
+	}
+
+	// Non-hermetic expanded family task emits key: null plus family fields.
+	smokeRaw := rawTasks["go-smoke-api"].(map[string]any)
+	if v, has := smokeRaw["key"]; !has || v != nil {
+		t.Errorf("non-hermetic family task should emit key: null, got has=%v val=%v", has, v)
+	}
+	if smokeRaw["family"] != "go-smoke" || smokeRaw["unit"] != "api" || smokeRaw["unitDir"] != "." {
+		t.Errorf("unexpected smoke family metadata: %v", smokeRaw)
+	}
+
+	// Pending expanded family task omits key and includes preKey, awaits, family fields.
+	testRaw := rawTasks["go-test-api"].(map[string]any)
+	if _, has := testRaw["key"]; has {
+		t.Errorf("pending family task should omit key")
+	}
+	if testRaw["preKey"] != preKey || testRaw["family"] != "go-test" {
+		t.Errorf("unexpected pending family task: %v", testRaw)
+	}
+
+	// Round-trip DecodePlan preserves everything.
+	decoded, err := DecodePlan(data)
+	if err != nil {
+		t.Fatalf("DecodePlan: %v", err)
+	}
+	again, err := decoded.Encode()
+	if err != nil {
+		t.Fatalf("re-Encode: %v", err)
+	}
+	if string(again) != string(data) {
+		t.Errorf("plan round-trip mismatch:\n%s\nvs\n%s", data, again)
+	}
+	gotBuild := decoded.Tasks["go-build-api"]
+	if gotBuild.Family != "go-build" || gotBuild.Unit != "api" || gotBuild.UnitDir != "services/api" ||
+		gotBuild.UnitFile != "services/api/go.mod" || len(gotBuild.Run) != 3 ||
+		gotBuild.Env["CGO_ENABLED"] != "0" || len(gotBuild.Outputs) != 1 || gotBuild.Outputs[0].KeyBy != OutputKeyByContent {
+		t.Errorf("decoded go-build-api mismatch: %+v", gotBuild)
+	}
+
+	// MarshalJSON refuses family without unit and unit without family.
+	for _, tc := range []struct {
+		name string
+		task PlanTask
+	}{
+		{"family without unit", PlanTask{WorkHash: key, Key: &key, Family: "go-test", UnitDir: "a", Run: []string{"go"}}},
+		{"unit without family", PlanTask{WorkHash: key, Key: &key, Unit: "api", UnitDir: "a", Run: []string{"go"}}},
+	} {
+		if _, err := json.Marshal(tc.task); err == nil {
+			t.Errorf("%s: MarshalJSON unexpectedly succeeded", tc.name)
+		}
+	}
+
+	// Schema validation and v1 refusals in DecodePlan.
+	baseDoc := func(version int, task map[string]any) []byte {
+		doc := map[string]any{
+			"version":    version,
+			"keyVersion": "3:sha1",
+			"commit":     strings.Repeat("1", 40),
+			"order":      []string{"t"},
+			"tasks":      map[string]any{"t": task},
+		}
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	for _, tc := range []struct {
+		name    string
+		version int
+		task    map[string]any
+		want    string
+	}{
+		{"family missing unit", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unitDir": "a", "run": []any{"go"}}, "unit"},
+		{"family missing unitDir", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "run": []any{"go"}}, "unitDir"},
+		{"family missing run", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a"}, "run"},
+		{"unit without family", 2, map[string]any{"workHash": key, "key": key, "unit": "u"}, "family"},
+		{"unitDir without family", 2, map[string]any{"workHash": key, "key": key, "unitDir": "a"}, "family"},
+		{"unitFile without family", 2, map[string]any{"workHash": key, "key": key, "unitFile": "a/go.mod"}, "family"},
+		{"empty unitDir", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "", "run": []any{"go"}}, "unitDir"},
+		{"empty unitFile", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a", "unitFile": "", "run": []any{"go"}}, "unitFile"},
+		{"empty run", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a", "run": []any{}}, "run"},
+		{"invalid env key", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a", "run": []any{"go"}, "env": map[string]any{"1BAD": "x"}}, "1BAD"},
+		{"invalid output keyBy", 2, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a", "run": []any{"go"}, "outputs": []any{map[string]any{"name": "bin", "kind": "value", "keyBy": "digest"}}}, "keyBy"},
+		{"concrete plan refuses family use", 2, map[string]any{"workHash": key, "key": key, "uses": []any{map[string]any{"family": "f", "output": "bin"}}}, "uses"},
+		{"concrete plan refuses use by", 2, map[string]any{"workHash": key, "key": key, "uses": []any{map[string]any{"task": "b", "output": "bin", "by": "unit"}}}, "uses"},
+		{"concrete plan refuses use optional", 2, map[string]any{"workHash": key, "key": key, "uses": []any{map[string]any{"task": "b", "output": "bin", "optional": true}}}, "uses"},
+
+		// Version 1 plan refusals for every expanded-member field.
+		{"v1 plan with family member", 1, map[string]any{"workHash": key, "key": key, "family": "f", "unit": "u", "unitDir": "a", "run": []any{"go"}}, "version 1"},
+		{"v1 plan with unit", 1, map[string]any{"workHash": key, "key": key, "unit": "u"}, "version 1"},
+		{"v1 plan with unitDir", 1, map[string]any{"workHash": key, "key": key, "unitDir": "a"}, "version 1"},
+		{"v1 plan with unitFile", 1, map[string]any{"workHash": key, "key": key, "unitFile": "a/go.mod"}, "version 1"},
+		{"v1 plan with run", 1, map[string]any{"workHash": key, "key": key, "run": []any{"go"}}, "version 1"},
+		{"v1 plan with env", 1, map[string]any{"workHash": key, "key": key, "env": map[string]any{"A": "1"}}, "version 1"},
+		{"v1 plan with outputs", 1, map[string]any{"workHash": key, "key": key, "outputs": []any{map[string]any{"name": "bin", "kind": "value"}}}, "version 1"},
+	} {
+		_, err := DecodePlan(baseDoc(tc.version, tc.task))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", tc.name, tc.want, err)
+		}
+		if tc.version == 1 && err != nil && !strings.Contains(err.Error(), `"t"`) {
+			t.Errorf("%s: v1 error %q does not name task", tc.name, err.Error())
+		}
 	}
 }

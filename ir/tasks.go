@@ -6,13 +6,14 @@ import (
 	"unicode"
 )
 
-// The Tasks kind (D203): a schema of kind Tasks declares the work a commit
-// of its repository needs. Its classes are declarations, as a Stack
+// The Tasks kind (D203, amended): a schema of kind Tasks declares the work a
+// commit of its repository needs. Its classes are declarations, as a Stack
 // schema's are: `@task` from `@superschematic/tasks` writes a [TaskDecl] on
-// its class's TypeDef, and `@tasks` a [TasksDecl]. [TasksOf] assembles them
-// into the schema's [Tasks], with each edge's class read as its task's
-// name. The task file the build writes, the input key and the plan are made
-// from that value (the public `tasks` package and internal/tasks).
+// its class's TypeDef, `@taskFamily` a [TaskFamilyDecl], and `@tasks` a
+// [TasksDecl]. [TasksOf] assembles them into the schema's [Tasks], with each
+// edge's class read as its task's or family's name. The task file the build
+// writes, the input key and the plan are made from that value (the public
+// `tasks` package and internal/tasks).
 
 // TaskOutputKind is what a task's output is.
 type TaskOutputKind string
@@ -107,6 +108,50 @@ type TaskDecl struct {
 	Sections map[string]map[string]any `json:"sections,omitempty" yaml:"sections,omitempty"`
 }
 
+// TaskFamilyOver declares the units a task family expands over: a unit
+// resolver's kind and spec, optional path filters, unit naming mode, and
+// whether an empty expansion is permitted.
+type TaskFamilyOver struct {
+	Kind       string         `json:"kind" yaml:"kind"`
+	Spec       map[string]any `json:"spec,omitempty" yaml:"spec,omitempty"`
+	Include    []string       `json:"include,omitempty" yaml:"include,omitempty"`
+	Exclude    []string       `json:"exclude,omitempty" yaml:"exclude,omitempty"`
+	Holds      []string       `json:"holds,omitempty" yaml:"holds,omitempty"`
+	Name       string         `json:"name,omitempty" yaml:"name,omitempty"`
+	AllowEmpty bool           `json:"allowEmpty,omitempty" yaml:"allowEmpty,omitempty"`
+}
+
+// TaskFamilyAfter is one ordering edge of a task family: a task or another
+// task family that must pass before each unit starts. Task and Family hold
+// class names in a declaration and resolved task/family names in a
+// [TaskFamily].
+type TaskFamilyAfter struct {
+	Task     string `json:"task,omitempty" yaml:"task,omitempty"`
+	Family   string `json:"family,omitempty" yaml:"family,omitempty"`
+	By       string `json:"by,omitempty" yaml:"by,omitempty"`
+	Optional bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
+}
+
+// TaskFamilyDecl is the `@taskFamily` declaration of a Tasks schema's class:
+// one template expanded over discovered units. Run, Env values, and Output
+// paths may carry `{unit}`, `{unit.dir}`, and `{unit.file}` placeholders.
+type TaskFamilyDecl struct {
+	Name         string                               `json:"name,omitempty" yaml:"name,omitempty"`
+	Over         TaskFamilyOver                       `json:"over" yaml:"over"`
+	Run          []string                             `json:"run" yaml:"run"`
+	Inputs       []TaskInput                          `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	Uses         []TaskUse                            `json:"uses,omitempty" yaml:"uses,omitempty"`
+	After        []TaskFamilyAfter                    `json:"after,omitempty" yaml:"after,omitempty"`
+	Outputs      []TaskOutput                         `json:"outputs,omitempty" yaml:"outputs,omitempty"`
+	Services     []TaskService                        `json:"services,omitempty" yaml:"services,omitempty"`
+	Env          map[string]string                    `json:"env,omitempty" yaml:"env,omitempty"`
+	Image        string                               `json:"image,omitempty" yaml:"image,omitempty"`
+	Platform     string                               `json:"platform,omitempty" yaml:"platform,omitempty"`
+	Hermetic     *bool                                `json:"hermetic,omitempty" yaml:"hermetic,omitempty"`
+	Sections     map[string]map[string]any            `json:"sections,omitempty" yaml:"sections,omitempty"`
+	UnitSections map[string]map[string]map[string]any `json:"unitSections,omitempty" yaml:"unitSections,omitempty"`
+}
+
 // TaskInput is one input of a task: a resolver's kind and the spec the
 // resolver reads, an object as the data forms decode it. A kind that takes
 // no spec has none.
@@ -115,11 +160,15 @@ type TaskInput struct {
 	Spec map[string]any `json:"spec,omitempty" yaml:"spec,omitempty"`
 }
 
-// TaskUse is one output of another task that a task reads. Task is the
-// other task's class in a declaration and its name in a [Task].
+// TaskUse is one output of another task or task family that a task or family
+// reads. Task and Family hold class names in a declaration and resolved
+// task/family names in a [Task] or [TaskFamily].
 type TaskUse struct {
-	Task   string `json:"task" yaml:"task"`
-	Output string `json:"output" yaml:"output"`
+	Task     string `json:"task,omitempty" yaml:"task,omitempty"`
+	Family   string `json:"family,omitempty" yaml:"family,omitempty"`
+	Output   string `json:"output" yaml:"output"`
+	By       string `json:"by,omitempty" yaml:"by,omitempty"`
+	Optional bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
 
 // TaskOutput is one named result of a task. Paths are the files an output
@@ -172,10 +221,13 @@ type Tasks struct {
 
 	// Tasks are the declared tasks, sorted by name.
 	Tasks []*Task
+
+	// Families are the declared task families, sorted by name.
+	Families []*TaskFamily
 }
 
 // Task is one declared task with its edges read: Uses and After hold task
-// names, and Image, Platform and Hermetic the values in effect.
+// or family names, and Image, Platform and Hermetic the values in effect.
 type Task struct {
 	Name string
 
@@ -202,6 +254,37 @@ type Task struct {
 	OwnPlatform bool
 }
 
+// TaskFamily is one declared task family with its edges read: Uses and After
+// hold resolved task or family names, and Image, Platform and Hermetic the
+// values in effect.
+type TaskFamily struct {
+	Name string
+
+	// Class is the declaring class, and File the schema file that holds
+	// it.
+	Class string
+	File  string
+
+	Over         TaskFamilyOver
+	Run          []string
+	Inputs       []TaskInput
+	Uses         []TaskUse
+	After        []TaskFamilyAfter
+	Outputs      []TaskOutput
+	Services     []TaskService
+	Env          map[string]string
+	Image        string
+	Platform     string
+	Hermetic     bool
+	Sections     map[string]map[string]any
+	UnitSections map[string]map[string]map[string]any
+
+	// OwnImage and OwnPlatform report that the family names its own image
+	// or platform, not the file's default.
+	OwnImage    bool
+	OwnPlatform bool
+}
+
 // Task returns the task named name, or nil.
 func (t *Tasks) Task(name string) *Task {
 	if t == nil {
@@ -215,9 +298,32 @@ func (t *Tasks) Task(name string) *Task {
 	return nil
 }
 
+// Family returns the task family named name, or nil.
+func (t *Tasks) Family(name string) *TaskFamily {
+	if t == nil {
+		return nil
+	}
+	for _, family := range t.Families {
+		if family.Name == name {
+			return family
+		}
+	}
+	return nil
+}
+
 // Output returns the task's output named name.
 func (t *Task) Output(name string) (TaskOutput, bool) {
 	for _, out := range t.Outputs {
+		if out.Name == name {
+			return out, true
+		}
+	}
+	return TaskOutput{}, false
+}
+
+// Output returns the task family's output named name.
+func (f *TaskFamily) Output(name string) (TaskOutput, bool) {
+	for _, out := range f.Outputs {
 		if out.Name == name {
 			return out, true
 		}
@@ -254,11 +360,12 @@ func TaskName(class string, decl *TaskDecl) string {
 	return b.String()
 }
 
-// TasksOf assembles the tasks a Tasks schema declares. It reads the first
-// `@tasks` class by name for the defaults, and every `@task` class. An
-// edge that names a class with no `@task` keeps the class's name, so the
-// Tasks kind's verification can name it. It checks nothing itself, and
-// returns nil when the schema declares neither.
+// TasksOf assembles the tasks and task families a Tasks schema declares. It
+// reads the first `@tasks` class by name for the defaults, every `@task`
+// class, and every `@taskFamily` class. An edge that names a class with no
+// `@task` or `@taskFamily` keeps the class's name, so the Tasks kind's
+// verification can name it. It checks nothing itself, and returns nil when
+// the schema declares none.
 func TasksOf(schema *Schema) *Tasks {
 	if schema == nil {
 		return nil
@@ -270,7 +377,8 @@ func TasksOf(schema *Schema) *Tasks {
 	sort.Strings(classes)
 	out := &Tasks{Service: schema.Name}
 	found, defaults := false, false
-	names := map[string]string{}
+	taskNames := map[string]string{}
+	familyNames := map[string]string{}
 	for _, class := range classes {
 		td := schema.Types[class]
 		if td == nil {
@@ -282,54 +390,137 @@ func TasksOf(schema *Schema) *Tasks {
 		}
 		if td.Task != nil {
 			found = true
-			names[class] = TaskName(class, td.Task)
+			taskNames[class] = TaskName(class, td.Task)
+		}
+		if td.TaskFamily != nil {
+			found = true
+			if td.TaskFamily.Name != "" {
+				familyNames[class] = td.TaskFamily.Name
+			} else {
+				familyNames[class] = TaskName(class, nil)
+			}
 		}
 	}
 	if !found {
 		return nil
 	}
-	taskOf := func(class string) string {
-		if name, ok := names[class]; ok {
+	nameOf := func(class string) string {
+		if name, ok := taskNames[class]; ok {
+			return name
+		}
+		if name, ok := familyNames[class]; ok {
 			return name
 		}
 		return class
 	}
+	resolveUse := func(use TaskUse) TaskUse {
+		resolved := TaskUse{
+			Output:   use.Output,
+			By:       use.By,
+			Optional: use.Optional,
+		}
+		if use.Task != "" {
+			resolved.Task = nameOf(use.Task)
+		}
+		if use.Family != "" {
+			resolved.Family = nameOf(use.Family)
+		}
+		return resolved
+	}
+	resolveFamilyAfter := func(after TaskFamilyAfter) TaskFamilyAfter {
+		resolved := TaskFamilyAfter{
+			By:       after.By,
+			Optional: after.Optional,
+		}
+		if after.Task != "" && after.Family == "" {
+			if name, ok := taskNames[after.Task]; ok {
+				resolved.Task = name
+			} else if name, ok := familyNames[after.Task]; ok {
+				resolved.Family = name
+			} else {
+				resolved.Task = after.Task
+			}
+			return resolved
+		}
+		if after.Task != "" {
+			resolved.Task = nameOf(after.Task)
+		}
+		if after.Family != "" {
+			resolved.Family = nameOf(after.Family)
+		}
+		return resolved
+	}
 	for _, class := range classes {
 		td := schema.Types[class]
-		if td == nil || td.Task == nil {
+		if td == nil {
 			continue
 		}
-		decl := td.Task
-		task := &Task{
-			Name:        names[class],
-			Class:       class,
-			File:        td.Owner,
-			Run:         decl.Run,
-			Inputs:      decl.Inputs,
-			Outputs:     decl.Outputs,
-			Services:    decl.Services,
-			Env:         decl.Env,
-			Image:       decl.Image,
-			Platform:    decl.Platform,
-			Hermetic:    decl.Hermetic == nil || *decl.Hermetic,
-			Sections:    decl.Sections,
-			OwnImage:    decl.Image != "",
-			OwnPlatform: decl.Platform != "",
+		if decl := td.Task; decl != nil {
+			task := &Task{
+				Name:        taskNames[class],
+				Class:       class,
+				File:        td.Owner,
+				Run:         decl.Run,
+				Inputs:      decl.Inputs,
+				Outputs:     decl.Outputs,
+				Services:    decl.Services,
+				Env:         decl.Env,
+				Image:       decl.Image,
+				Platform:    decl.Platform,
+				Hermetic:    decl.Hermetic == nil || *decl.Hermetic,
+				Sections:    decl.Sections,
+				OwnImage:    decl.Image != "",
+				OwnPlatform: decl.Platform != "",
+			}
+			if task.Image == "" {
+				task.Image = out.Image
+			}
+			if task.Platform == "" {
+				task.Platform = out.Platform
+			}
+			for _, use := range decl.Uses {
+				task.Uses = append(task.Uses, resolveUse(use))
+			}
+			for _, after := range decl.After {
+				task.After = append(task.After, nameOf(after))
+			}
+			out.Tasks = append(out.Tasks, task)
 		}
-		if task.Image == "" {
-			task.Image = out.Image
+		if decl := td.TaskFamily; decl != nil {
+			family := &TaskFamily{
+				Name:         familyNames[class],
+				Class:        class,
+				File:         td.Owner,
+				Over:         decl.Over,
+				Run:          decl.Run,
+				Inputs:       decl.Inputs,
+				Outputs:      decl.Outputs,
+				Services:     decl.Services,
+				Env:          decl.Env,
+				Image:        decl.Image,
+				Platform:     decl.Platform,
+				Hermetic:     decl.Hermetic == nil || *decl.Hermetic,
+				Sections:     decl.Sections,
+				UnitSections: decl.UnitSections,
+				OwnImage:     decl.Image != "",
+				OwnPlatform:  decl.Platform != "",
+			}
+			if family.Image == "" {
+				family.Image = out.Image
+			}
+			if family.Platform == "" {
+				family.Platform = out.Platform
+			}
+			for _, use := range decl.Uses {
+				family.Uses = append(family.Uses, resolveUse(use))
+			}
+			for _, after := range decl.After {
+				family.After = append(family.After, resolveFamilyAfter(after))
+			}
+			out.Families = append(out.Families, family)
 		}
-		if task.Platform == "" {
-			task.Platform = out.Platform
-		}
-		for _, use := range decl.Uses {
-			task.Uses = append(task.Uses, TaskUse{Task: taskOf(use.Task), Output: use.Output})
-		}
-		for _, after := range decl.After {
-			task.After = append(task.After, taskOf(after))
-		}
-		out.Tasks = append(out.Tasks, task)
 	}
 	sort.SliceStable(out.Tasks, func(i, j int) bool { return out.Tasks[i].Name < out.Tasks[j].Name })
+	sort.SliceStable(out.Families, func(i, j int) bool { return out.Families[i].Name < out.Families[j].Name })
 	return out
 }
