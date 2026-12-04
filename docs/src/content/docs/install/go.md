@@ -422,6 +422,16 @@ single value that is absent reaches the implementation as its type's zero
 value. Query validation names its rules as the body does: `minLength`,
 `maxLength`, `pattern`, `min`, `max`, `listMin` and `listMax`.
 
+A single number in the path or the query string, a path parameter, a
+query parameter or an argument of a `GET` operation, that is `NaN`, an
+infinity or past the range of a `float64` (`1e400`) is a 400 before the
+implementation runs, with the field error `finite`, "must be a finite
+number", at its name. An enum or a string-backed scalar in the path or a
+query parameter is checked by its type's `Validate`, as an argument of a
+`GET` operation is: a string the enum lacks is a 400 with `enum`,
+"invalid enum value", at its name, not a value the implementation looks
+up.
+
 `openapi.json` describes a body argument, and a query parameter, as it
 describes a field of an input type: the scalar's own constraints and the
 argument's (`minLength`, `maxLength`, `pattern`, `minimum`, `maximum`)

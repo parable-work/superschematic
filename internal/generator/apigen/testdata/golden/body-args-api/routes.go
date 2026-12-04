@@ -8,6 +8,7 @@ package bodyargsapi
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	gohttp "net/http"
 	"strconv"
 
@@ -522,6 +523,9 @@ func createTagSearchPostsHandler(impl TagImplementation) gohttp.HandlerFunc {
 		}
 		// Absent, the implementation receives the zero value.
 		var Limit float64
+		if !checkFiniteQueryParam(w, r, "limit") {
+			return
+		}
 		LimitPtr := parseFloat64QueryParamPtr(r, "limit")
 		if LimitPtr != nil {
 			Limit = *LimitPtr
@@ -1182,6 +1186,33 @@ func parseFloat64QueryParamPtr(r *gohttp.Request, name string) *float64 {
 		return nil
 	}
 	return &parsed
+}
+
+// checkFiniteParam refuses a float path or query value that is NaN or an
+// infinity. strconv.ParseFloat reads NaN, Inf and Infinity in any case,
+// and a value past the float64 range, such as 1e400, as an infinity with
+// an error; a NaN passes every min and max check. When value is not
+// finite, checkFiniteParam answers 400 with a field error at name and
+// returns false.
+func checkFiniteParam(w gohttp.ResponseWriter, r *gohttp.Request, name string, value float64) bool {
+	if !math.IsNaN(value) && !math.IsInf(value, 0) {
+		return true
+	}
+	validationErrors := types.NewValidationErrors()
+	validationErrors.SetFieldErrors(name, []types.ValidationError{{Validator: "finite", Message: "must be a finite number"}})
+	RespondValidationErrors(w, r, validationErrors)
+	return false
+}
+
+// checkFiniteQueryParam runs checkFiniteParam on the float query parameter
+// name when it is set.
+func checkFiniteQueryParam(w gohttp.ResponseWriter, r *gohttp.Request, name string) bool {
+	val := r.URL.Query().Get(name)
+	if val == "" {
+		return true
+	}
+	parsed, _ := strconv.ParseFloat(val, 64)
+	return checkFiniteParam(w, r, name, parsed)
 }
 
 // =============================================================================

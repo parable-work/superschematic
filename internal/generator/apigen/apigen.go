@@ -836,6 +836,37 @@ func (o *APIOutput) RoutesNeedFilters() bool {
 	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool { return ep.Filter != nil })
 }
 
+// RoutesCheckFiniteParams gates checkFiniteParam, checkFiniteQueryParam
+// and the math import in routes.go: a route parses a float path
+// parameter, @query parameter or argument of a GET operation itself.
+func (o *APIOutput) RoutesCheckFiniteParams() bool {
+	return slices.ContainsFunc(o.HandlerEndpoints(), EndpointInfo.parsesFloatParam)
+}
+
+// RoutesCheckParams gates checkParam in routes.go: a route casts a path or
+// @query parameter to a string-backed scalar or an enum.
+func (o *APIOutput) RoutesCheckParams() bool {
+	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool {
+		return slices.ContainsFunc(ep.PathParams, Param.castFromText) || slices.ContainsFunc(ep.ArgQueryParams(), Param.castFromText)
+	})
+}
+
+// parsesFloatParam reports whether the endpoint's route parses a single
+// float from the path or the query string, which checkFiniteParam checks.
+func (e EndpointInfo) parsesFloatParam() bool {
+	single := func(p Param) bool { return p.IsFloat && !p.IsArray }
+	return slices.ContainsFunc(e.PathParams, single) || slices.ContainsFunc(e.ArgQueryParams(), single) ||
+		(!e.ArgumentsInBody() && slices.ContainsFunc(e.ScalarArgs, single))
+}
+
+// castFromText reports whether routes.go reads the single path or @query
+// parameter by casting its text to its type, a string-backed scalar or an
+// enum, which checkParam then checks.
+func (p Param) castFromText() bool {
+	return !p.IsArray && !p.IsInt && !p.IsFloat && !p.IsBool && !p.IsUUID && !p.IsDateTime && !p.IsString &&
+		p.GoType != "types.TemporalDateTime"
+}
+
 // handlerUsesTypes reports whether the endpoint's handler factory in
 // routes.go references the generated types module. It follows the branches
 // of routes.tmpl.
@@ -855,6 +886,11 @@ func (e EndpointInfo) handlerUsesTypes() bool {
 	}
 	// A behavior operation's result is decoded into its output type.
 	if e.BehaviorOperation() != nil && strings.Contains(e.BehaviorResultGoType(), "types.") {
+		return true
+	}
+	// A float that is not finite reports a types.ValidationError
+	// (checkFiniteParam).
+	if e.parsesFloatParam() {
 		return true
 	}
 	// A path parameter of a generated type is parsed (a UUID or a

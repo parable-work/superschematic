@@ -35,6 +35,9 @@ import (
 {{- end }}
 	"encoding/json"
 	"fmt"
+{{- if .RoutesCheckFiniteParams }}
+	"math"
+{{- end }}
 	gohttp "net/http"
 {{- if $hasPatternValidation }}
 	"regexp"
@@ -1017,6 +1020,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		}
 		{{- else if .IsFloat }}
 		{{ .GoName }}, err := strconv.ParseFloat({{ .GoName }}Str, 64)
+		if !checkFiniteParam(w, r, "{{ .Name }}", {{ .GoName }}) {
+			return
+		}
 		if err != nil {
 			RespondError(w, r, gohttp.StatusBadRequest, "{{ .Name }} must be a valid number")
 			return
@@ -1075,6 +1081,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{ .GoName }} := {{ .GoName }}Str
 		{{- else }}
 		{{ .GoName }} := {{ .GoType }}({{ .GoName }}Str)
+		if !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
+			return
+		}
 		{{- end }}
 		{{- if .ValidatePrecision }}
 		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
@@ -1102,6 +1111,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- if .IsInt }}
 		{{ .GoName }} := parseIntQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsFloat }}
+		if !checkFiniteQueryParam(w, r, "{{ .Name }}") {
+			return
+		}
 		{{ .GoName }} := parseFloat64QueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}0{{ end }})
 		{{- else if .IsBool }}
 		{{ .GoName }} := parseBoolQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}{{ .DefaultValue }}{{ else }}false{{ end }})
@@ -1131,11 +1143,17 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{ .GoName }} := parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }})
 		{{- else }}
 		{{ .GoName }} := {{ .GoType }}(parseStringQueryParam(r, "{{ .Name }}", {{ if .DefaultValue }}"{{ .DefaultValue }}"{{ else }}""{{ end }}))
+		if {{ .GoName }} != "" && !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
+			return
+		}
 		{{- end }}
 		{{- else }}
 		{{- if .IsInt }}
 		{{ .GoName }} := parseIntQueryParamPtr(r, "{{ .Name }}")
 		{{- else if .IsFloat }}
+		if !checkFiniteQueryParam(w, r, "{{ .Name }}") {
+			return
+		}
 		{{ .GoName }} := parseFloat64QueryParamPtr(r, "{{ .Name }}")
 		{{- else if .IsBool }}
 		{{ .GoName }} := parseBoolQueryParamPtr(r, "{{ .Name }}")
@@ -1165,6 +1183,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		var {{ .GoName }} *{{ .GoType }}
 		if {{ .GoName }}Str := parseStringQueryParamPtr(r, "{{ .Name }}"); {{ .GoName }}Str != nil {
 			cast := {{ .GoType }}(*{{ .GoName }}Str)
+			if !checkParam(w, r, "{{ .Name }}", cast) {
+				return
+			}
 			{{ .GoName }} = &cast
 		}
 		{{- end }}
@@ -1638,6 +1659,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 				return
 			}
 			parsed, err := strconv.ParseFloat(rawStr, 64)
+			if !checkFiniteParam(w, r, "{{ .Name }}", parsed) {
+				return
+			}
 			if err != nil {
 				RespondError(w, r, gohttp.StatusBadRequest, "{{ .Name }} must be a valid number")
 				return
@@ -1647,6 +1671,9 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- else }}
 		// Absent, the implementation receives the zero value.
 		var {{ .GoName }} float64
+		if !checkFiniteQueryParam(w, r, "{{ .Name }}") {
+			return
+		}
 		{{ .GoName }}Ptr := parseFloat64QueryParamPtr(r, "{{ .Name }}")
 		if {{ .GoName }}Ptr != nil {
 			{{ .GoName }} = *{{ .GoName }}Ptr
@@ -2282,6 +2309,59 @@ func parseFloat64QueryParamPtr(r *gohttp.Request, name string) *float64 {
 	}
 	return &parsed
 }
+
+{{- if .RoutesCheckFiniteParams }}
+
+// checkFiniteParam refuses a float path or query value that is NaN or an
+// infinity. strconv.ParseFloat reads NaN, Inf and Infinity in any case,
+// and a value past the float64 range, such as 1e400, as an infinity with
+// an error; a NaN passes every min and max check. When value is not
+// finite, checkFiniteParam answers 400 with a field error at name and
+// returns false.
+func checkFiniteParam(w gohttp.ResponseWriter, r *gohttp.Request, name string, value float64) bool {
+	if !math.IsNaN(value) && !math.IsInf(value, 0) {
+		return true
+	}
+	validationErrors := types.NewValidationErrors()
+	validationErrors.SetFieldErrors(name, []types.ValidationError{ {Validator: "{{ validatorName "finite" }}", Message: "must be a finite number"}})
+	RespondValidationErrors(w, r, validationErrors)
+	return false
+}
+
+// checkFiniteQueryParam runs checkFiniteParam on the float query parameter
+// name when it is set.
+func checkFiniteQueryParam(w gohttp.ResponseWriter, r *gohttp.Request, name string) bool {
+	val := r.URL.Query().Get(name)
+	if val == "" {
+		return true
+	}
+	parsed, _ := strconv.ParseFloat(val, 64)
+	return checkFiniteParam(w, r, name, parsed)
+}
+{{- end }}
+{{- if .RoutesCheckParams }}
+
+// checkParam runs the Validate method of a path or @query value whose type
+// has one, a string-backed scalar or an enum, as the route checks such an
+// argument of a GET operation. When Validate refuses the value, checkParam
+// answers 400 with its field errors at name, such as "enum" for a string
+// the enum lacks, and returns false.
+func checkParam(w gohttp.ResponseWriter, r *gohttp.Request, name string, value any) bool {
+	validator, ok := value.(interface {
+		Validate() (bool, []types.ValidationError)
+	})
+	if !ok {
+		return true
+	}
+	if valid, fieldErrs := validator.Validate(); !valid {
+		validationErrors := types.NewValidationErrors()
+		validationErrors.SetFieldErrors(name, fieldErrs)
+		RespondValidationErrors(w, r, validationErrors)
+		return false
+	}
+	return true
+}
+{{- end }}
 
 // =============================================================================
 // Utility handler factories
