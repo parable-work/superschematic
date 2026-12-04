@@ -181,6 +181,18 @@ type Naming struct {
 	// no fallback, so leaving it out is the way to turn the line off.
 	ScalarJSDocTag string `toml:"scalar_jsdoc_tag"`
 
+	// ModelInputSchemaBudget turns on the schema a model is shown for each
+	// visible MCP tool in tools/schema.json (modelInputSchema, and
+	// modelInputSchemaFull when it abbreviates a shape): the parameters
+	// with a shape used twice or more written once under $defs, the
+	// descriptions that only restate a name left out, and no vendor keys.
+	// When a tool's definition (its handle, description and guidance, and
+	// that schema, as compact JSON) is longer than this many characters,
+	// the named shapes that carry the most are cut to a stub until it fits.
+	// The parameters stay the contract a server validates. 0, the default,
+	// writes neither key.
+	ModelInputSchemaBudget int `toml:"model_input_schema_budget"`
+
 	// AuthoringPackages lists the npm packages whose exports the TypeScript
 	// frontend treats as toolchain: decorators and type wrappers must
 	// resolve from one of them, and the per-kind import rules apply to
@@ -1607,6 +1619,9 @@ func Parse(data []byte, name string) (Naming, error) {
 	}
 	if n.ScalarJSDocTag != "" && !jsdocTagRE.MatchString(n.ScalarJSDocTag) {
 		return Naming{}, fmt.Errorf("naming: %s: scalar_jsdoc_tag %q is not a JSDoc tag name: use letters, digits and _, not starting with a digit, without the @", name, n.ScalarJSDocTag)
+	}
+	if n.ModelInputSchemaBudget < 0 {
+		return Naming{}, fmt.Errorf("naming: %s: model_input_schema_budget is %d: use a number of characters, or 0 to leave the model schema out", name, n.ModelInputSchemaBudget)
 	}
 	if err := n.Paths.checkRelative(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)

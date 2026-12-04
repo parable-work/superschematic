@@ -95,6 +95,18 @@ type JSONSchemaProperty struct {
 	// ScalarType is generator-only semantic provenance and is never serialized.
 	ScalarType string `json:"-"`
 	Nullable   bool   `json:"-"`
+	// TypeName names the object type or union this property expands, and
+	// GeneratedDescription marks a description the generator wrote from a
+	// name ("Address object", "id parameter", "Array of string values").
+	// DescribedUse marks a property of a named type whose Description is
+	// its field's, not its type's, and TypeDescription is then its type's
+	// own description, empty when that was generated. All four are
+	// provenance for the model-facing schema (model_schema.go) and are
+	// never serialized.
+	TypeName             string `json:"-"`
+	GeneratedDescription bool   `json:"-"`
+	DescribedUse         bool   `json:"-"`
+	TypeDescription      string `json:"-"`
 	// internalAny encodes the internal `any` type as "any", the digest
 	// form DigestJSON asks for.
 	internalAny bool
@@ -472,8 +484,10 @@ func BuildParametersSchema(
 		prop := typeToJSONSchemaProperty(param.Type, scalars, inputTypeEnums)
 		if param.Description != "" {
 			prop.Description = param.Description
+			prop.GeneratedDescription = false
 		} else {
 			prop.Description = fmt.Sprintf("%s parameter", param.Name)
+			prop.GeneratedDescription = true
 		}
 		prop.Reference = ToolReference(param.Reference)
 		key := paramKeyFn(param.Name, param.TSName)
@@ -584,24 +598,37 @@ func BuildParametersSchema(
 func ScalarToJSONSchemaProperty(typeName string, scalars map[string]apigen.ScalarJSONSchemaInfo) JSONSchemaProperty {
 	if info, ok := scalars[typeName]; ok {
 		return JSONSchemaProperty{
-			ScalarType:      typeName,
-			CanonicalScalar: info.CanonicalName,
-			Type:            info.Type,
-			Format:          info.Format,
-			Description:     info.Description,
-			Pattern:         info.Pattern,
-			MinLength:       info.MinLength,
-			MaxLength:       info.MaxLength,
-			Minimum:         info.Minimum,
-			Maximum:         info.Maximum,
+			ScalarType:           typeName,
+			CanonicalScalar:      info.CanonicalName,
+			Type:                 info.Type,
+			Format:               info.Format,
+			Description:          info.Description,
+			GeneratedDescription: generatedScalarDescription(typeName, info.Description),
+			Pattern:              info.Pattern,
+			MinLength:            info.MinLength,
+			MaxLength:            info.MaxLength,
+			Minimum:              info.Minimum,
+			Maximum:              info.Maximum,
 		}
 	}
 
 	return JSONSchemaProperty{
-		ScalarType:  typeName,
-		Type:        "string",
-		Description: fmt.Sprintf("A %s value", typeName),
+		ScalarType:           typeName,
+		Type:                 "string",
+		Description:          fmt.Sprintf("A %s value", typeName),
+		GeneratedDescription: true,
 	}
+}
+
+// generatedScalarDescription reports a scalar description that only
+// restates its type: the "A <type> value" the api generator writes for an
+// undocumented scalar, and the three primitives' descriptions.
+func generatedScalarDescription(typeName, description string) bool {
+	switch description {
+	case fmt.Sprintf("A %s value", typeName), "A string value", "A numeric value", "A boolean value (true or false)":
+		return true
+	}
+	return false
 }
 
 // typeToJSONSchemaProperty is ScalarToJSONSchemaProperty for a type name
@@ -667,7 +694,10 @@ func FieldToJSONSchemaProperty(
 				if description == "" {
 					description = fmt.Sprintf("%s object union", field.Type)
 				}
-				value = JSONSchemaProperty{Type: "object", Description: description, OneOf: oneOf}
+				value = JSONSchemaProperty{
+					Type: "object", Description: description, OneOf: oneOf,
+					TypeName: field.Type, GeneratedDescription: union.Description == "",
+				}
 			} else if fields, ok := typeFields[field.Type]; ok {
 				properties := make(map[string]JSONSchemaProperty, len(fields))
 				required := make([]string, 0, len(fields))
@@ -682,6 +712,7 @@ func FieldToJSONSchemaProperty(
 					Type: "object", Description: fmt.Sprintf("%s object", field.Type),
 					AdditionalProperties: closedObject(),
 					Properties:           properties, Required: required,
+					TypeName: field.Type, GeneratedDescription: true,
 				}
 			}
 		}
@@ -702,6 +733,7 @@ func FieldToJSONSchemaProperty(
 		value = JSONSchemaProperty{
 			Type:                 "object",
 			Description:          fmt.Sprintf("Map of %s values", field.Type),
+			GeneratedDescription: true,
 			AdditionalProperties: mapValues(value),
 		}
 	}
@@ -709,7 +741,14 @@ func FieldToJSONSchemaProperty(
 	value.Reference = ToolReference(field.Reference)
 	value.Search = field.Search
 	if field.Description != "" {
+		if value.TypeName != "" {
+			value.DescribedUse = true
+			if !value.GeneratedDescription {
+				value.TypeDescription = value.Description
+			}
+		}
 		value.Description = field.Description
+		value.GeneratedDescription = false
 	}
 	if field.Sort != nil {
 		value = SortProperty(value, field.Sort)
@@ -729,6 +768,7 @@ func SortProperty(property JSONSchemaProperty, sort *apigen.SortParam) JSONSchem
 		property.Pattern = sort.Pattern()
 	}
 	property.Description = SortDescription(sort)
+	property.GeneratedDescription = false
 	property.Sort = true
 	return property
 }
@@ -765,9 +805,10 @@ func wrapArrayProperty(item JSONSchemaProperty, depth int, typeName string) JSON
 	return codegen.WrapArray(item, depth, func(items JSONSchemaProperty) JSONSchemaProperty {
 		level++
 		return JSONSchemaProperty{
-			Type:        "array",
-			Description: arrayDescription(level, typeName, " values"),
-			Items:       &items,
+			Type:                 "array",
+			Description:          arrayDescription(level, typeName, " values"),
+			GeneratedDescription: true,
+			Items:                &items,
 		}
 	})
 }

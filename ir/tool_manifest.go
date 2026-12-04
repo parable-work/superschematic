@@ -64,7 +64,13 @@ type ToolManifestTool struct {
 	BindingStatus       string                `json:"bindingStatus"`
 	InputSchemaDigest   string                `json:"inputSchemaDigest"`
 	Parameters          ToolParameterSchema   `json:"parameters"`
-	Returns             ToolReturnSchema      `json:"returns"`
+	// ModelInputSchema is the schema a model is shown for a visible tool
+	// in place of Parameters, and ModelInputSchemaFull spells out every
+	// shape it abbreviates. Both are absent unless the compiler's
+	// model_input_schema_budget is set; a reader falls back to Parameters.
+	ModelInputSchema     json.RawMessage  `json:"modelInputSchema,omitempty"`
+	ModelInputSchemaFull json.RawMessage  `json:"modelInputSchemaFull,omitempty"`
+	Returns              ToolReturnSchema `json:"returns"`
 }
 
 // ToolReplayContract is an operation's replay contract, from its @docs

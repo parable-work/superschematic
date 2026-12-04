@@ -366,6 +366,26 @@ starting with a digit. Any other value fails the load. Unset, the types
 carry no tag line; unlike most keys, an empty value has no default to fall
 back to.
 
+### `model_input_schema_budget`
+
+Default: unset (no model-facing schema)
+
+The size, in characters of compact JSON, a visible MCP tool's definition
+may reach in the schema a model is shown for it. Set, every SDK's
+`tools/schema.json` (the Rust SDK's only with its tool dispatch) gives
+each visible tool a `modelInputSchema` beside `parameters`: shapes used
+twice or more written once under `$defs`, descriptions that only restate
+a name left out, no vendor keys, and, past the budget, the largest named
+shapes cut to a stub that `modelInputSchemaFull` spells out
+([The model-facing schema](/superschematic/reference/mcp-tools/#the-model-facing-schema)).
+
+```toml
+model_input_schema_budget = 7000
+```
+
+The value is a whole number of characters. A negative value fails the
+load; unset or `0` writes neither key.
+
 ### `type_comments`
 
 Default: `attached`

@@ -57,8 +57,8 @@ func readToolDocument(t *testing.T, dir, name string) string {
 	return string(data)
 }
 
-// vendorEntryHook adds a token scope and a model-facing copy of the
-// argument schema to each tool's entry, a profile and a control flag to
+// vendorEntryHook adds a token scope and a copy of the argument schema
+// to each tool's entry, a profile and a control flag to
 // each visible tool's mcp record, and the token scope to each audit entry.
 var vendorEntryHook = apigen.ToolHook{
 	Name:      "vendorEntries",
@@ -75,7 +75,7 @@ var vendorEntryHook = apigen.ToolHook{
 		keys := apigen.ToolEntryKeys{
 			Tool: []apigen.ToolKeyValue{
 				scope,
-				{Key: "modelInputSchema", Value: parameters},
+				{Key: "vendorParameters", Value: parameters},
 			},
 			Audit: []apigen.ToolKeyValue{scope},
 		}
@@ -109,8 +109,8 @@ func TestToolHookEntryKeysReachTheGoDocuments(t *testing.T) {
 		if got, ok := tool["tokenScope"].(string); !ok || !strings.HasPrefix(got, tool["namespace"].(string)+":") {
 			t.Errorf("%s tokenScope = %v", name, tool["tokenScope"])
 		}
-		if !reflect.DeepEqual(tool["modelInputSchema"], tool["parameters"]) {
-			t.Errorf("%s modelInputSchema = %v, want the parameters %v", name, tool["modelInputSchema"], tool["parameters"])
+		if !reflect.DeepEqual(tool["vendorParameters"], tool["parameters"]) {
+			t.Errorf("%s vendorParameters = %v, want the parameters %v", name, tool["vendorParameters"], tool["parameters"])
 		}
 		record, ok := tool["mcp"].(map[string]any)
 		if !ok {

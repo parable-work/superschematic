@@ -79,6 +79,15 @@ history_actor_setting = "superschematic.history_actor_id"
 #
 #   scalar_jsdoc_tag = "scalar"    # /** @scalar Contact.Email */
 
+# The size, in characters of compact JSON, a visible MCP tool's definition
+# may reach in the schema a model is shown for it (modelInputSchema in
+# tools/schema.json): a shape used twice or more is written once under
+# $defs, and past the budget the largest named shapes are cut to a stub
+# that modelInputSchemaFull spells out. Unset by default, which writes
+# neither key:
+#
+#   model_input_schema_budget = 7000
+
 # The auth provider the api generator renders with. The core registers
 # "session"; an extension that registers another provider names it here.
 auth_provider = "session"

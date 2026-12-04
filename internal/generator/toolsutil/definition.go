@@ -30,6 +30,13 @@ type ToolOperation struct {
 	BindingStatus            string                   // ready, or unsupported_multipart for a file upload
 	InputSchemaDigest        string                   // sha256 of the encoded parameters
 	EntryKeys                apigen.ToolEntryKeys     // the tool hooks' keys of the tool's entries (SetEntryKeys)
+	// ModelInputSchema is the input schema a model is shown for a visible
+	// tool, and ModelInputSchemaFull spells out every shape it abbreviates
+	// (empty when it abbreviates none). Both are compact JSON, and both
+	// are empty unless ToolKeys.ModelInputSchemaBudget is above 0
+	// (BuildModelInputSchema).
+	ModelInputSchema     string
+	ModelInputSchemaFull string
 }
 
 // SetEntryKeys sets the operation's EntryKeys: the keys the API's tool
@@ -85,6 +92,9 @@ func NewToolOperation(
 		BindingStatus:            bindingStatus,
 		InputSchemaDigest:        fmt.Sprintf("sha256:%x", sha256.Sum256(parametersJSON)),
 	}
+	model := modelInputSchemaFor(mcp, guidance, parameters, keys.ModelInputSchemaBudget)
+	operation.ModelInputSchema = string(model.Short)
+	operation.ModelInputSchemaFull = string(model.Full)
 	if docs != nil {
 		operation.Capability = docs.Capability
 		operation.Lifecycle = string(docs.Lifecycle)

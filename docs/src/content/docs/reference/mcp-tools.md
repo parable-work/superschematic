@@ -304,7 +304,9 @@ reference's `options` names its tool so), `operationId`, `title`, `mcp`
 `audience`, `guidance`, `replay`, `description`, `namespace`,
 `methodName`, `httpMethod`, `httpPath`, `requiresAuth`,
 `requiredPermissions`, `isScoped`, `bindingStatus`, `inputSchemaDigest`,
-`parameters`, `returns`.
+`parameters`, `modelInputSchema` and `modelInputSchemaFull` (absent
+unless [`model_input_schema_budget`](#the-model-facing-schema) is set),
+`returns`.
 
 ```json
 "mcp": {
@@ -362,6 +364,44 @@ reference's `options` names its tool so), `operationId`, `title`, `mcp`
   the arguments changes the digest. A tool hook can make the digest
   hash a `Generic.JSON` property's internal type instead of its type
   list (`ToolKeys.DigestInternalTypes`, below).
+
+#### The model-facing schema
+
+With [`model_input_schema_budget`](/superschematic/reference/naming/#model_input_schema_budget)
+set, each visible tool's entry also carries `modelInputSchema`: the
+schema a model is shown for the tool in place of `parameters`, which stays
+the contract a server validates. It is `parameters` written for a reader
+that pays for every character:
+
+- A named object type or union used twice or more is written once under
+  `$defs` and referred to with `$ref`; a nullable use is `anyOf` the
+  reference and `{"type": "null"}`. A scalar is, when that is shorter
+  than repeating it. A use whose shape differs (a union member with its
+  discriminator pinned, a scalar with its own bounds) stays inline.
+- A description that only restates a name is left out: `<Type> object`,
+  `<Type> object union`, `<name> parameter`, `Array of <Type> values`,
+  `Map of <Type> values`, `A <Scalar> value` and the primitives'. A
+  field's own description of a named type sits beside its reference.
+- The vendor keys (the scalar, reference, search and sort keys, and
+  `ToolKeys.Parameters`) are left out.
+
+When the tool's definition is longer than the budget, the named shapes
+that carry the most of their own content are cut, largest first, to a
+stub until it fits or none is left: `{"type": "object", "description":
+"Abbreviated. Request the full schema of \"<Type>\" to see its fields."}`.
+A shape inside a cut one is no longer listed. `modelInputSchemaFull` is
+then the same schema with every cut shape spelled out under its name, so
+a server can hand a model the shapes it asks for; it is absent when
+nothing is cut. The definition is measured as compact JSON: the tool's
+`handle` as its name, its `@mcp` description followed by
+`\nUse when: <useWhen>` and `\nDo not use when: <doNotUseWhen>` when
+`@docs` gives them, and the schema.
+
+The TypeScript and Go SDKs write the keys under the budget; the Rust SDK
+writes them only with its tool dispatch (`outputs.sdk.rust.mcpDispatch`),
+for an MCP server written in Rust. The core's own MCP endpoint serves
+`parameters`. A hidden tool, or an operation without `@mcp`, has neither
+key.
 
 A path or query argument, a body argument or a field of the input type,
 at any depth, that holds a reference (D61), as `RefersTo` writes it or as
@@ -996,8 +1036,9 @@ core writes there (`apigen.CoreToolEntryKeys`): in a tool's entry, `name`,
 `operationId`, `title`, `mcp`, `capability`, `lifecycle`, `visibility`,
 `audience`, `guidance`, `replay`, `description`, `namespace`, `methodName`,
 `httpMethod`, `httpPath`, `requiresAuth`, `requiredPermissions`,
-`isScoped`, `bindingStatus`, `inputSchemaDigest`, `parameters` and
-`returns`; in an `mcp` record, the keys of `@mcp` (`handle`, `hidden`,
+`isScoped`, `bindingStatus`, `inputSchemaDigest`, `parameters`,
+`modelInputSchema`, `modelInputSchemaFull` and `returns`; in an `mcp`
+record, the keys of `@mcp` (`handle`, `hidden`,
 `hiddenReason`, `additive`, `_meta`, `name`, `description`, `icon`,
 `annotations`) and the invocation policy's key; in an audit entry, `apiId`,
 `namespace`, `operationId`, `method`, `path`, `handle`, `title`,

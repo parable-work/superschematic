@@ -149,6 +149,12 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 		for _, endpoint := range endpoints {
 			tool := endpointToTool(endpoint, toolsNS, inputTypeFields, apiOutput.TypeUnions, apiOutput.TypeEnums, scalars, apiOutput.ToolKeys)
 			tool.APIID = output.APIID
+			if !sdkOutput.MCPDispatch {
+				// The model-facing schema is the input of an MCP server
+				// that serves the SDK's tools, which a Rust SDK has with
+				// its tool dispatch alone.
+				tool.ModelInputSchema, tool.ModelInputSchemaFull = "", ""
+			}
 			if err := toolsutil.ValidateReplayContract(tool.Parameters, tool.ReplayMode, tool.IdempotencyKeyPointers, tool.ExpectedRevisionPointers); err != nil {
 				return nil, fmt.Errorf("operation %s replay contract: %w", tool.OperationID, err)
 			}

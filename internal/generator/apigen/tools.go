@@ -72,6 +72,12 @@ type ToolKeys struct {
 	// it when it stores digests a compiler wrote by that rule, so the
 	// digests of its unchanged tools stay the same. The core leaves it off.
 	DigestInternalTypes bool
+	// ModelInputSchemaBudget, above 0, writes the schema a model is shown
+	// for each visible tool in tools/schema.json (modelInputSchema and
+	// modelInputSchemaFull), abbreviated until the tool's definition fits
+	// in that many characters (naming's model_input_schema_budget). 0, the
+	// core's default, writes neither.
+	ModelInputSchemaBudget int
 }
 
 // ToolKeyValue is one key of ToolKeys.Parameters. Value must encode as
@@ -100,6 +106,8 @@ func ToolKeysForNaming(n naming.Naming) ToolKeys {
 		Search:    n.VendorKey("search"),
 		Sort:      n.VendorKey("sort"),
 		Guidance:  DefaultToolGuidanceKey,
+
+		ModelInputSchemaBudget: n.ModelInputSchemaBudget,
 	}
 }
 
@@ -178,7 +186,7 @@ var coreToolEntryKeys = []string{
 	"name", "operationId", "title", "mcp", "capability", "lifecycle", "visibility", "audience",
 	"guidance", "replay", "description", "namespace", "methodName", "httpMethod", "httpPath",
 	"requiresAuth", "requiredPermissions", "isScoped", "bindingStatus", "inputSchemaDigest",
-	"parameters", "returns",
+	"parameters", "modelInputSchema", "modelInputSchemaFull", "returns",
 }
 
 // coreToolMCPKeys are the keys of an @mcp record (ir.OperationMCP's JSON

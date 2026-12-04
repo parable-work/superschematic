@@ -82,6 +82,12 @@
         "required": [{{range $j, $r := $tool.Parameters.Required}}{{if $j}}, {{end}}"{{$r}}"{{end}}]
 {{- end}}
       },
+{{- if $tool.ModelInputSchema}}
+      "modelInputSchema": {{$tool.ModelInputSchema}},
+{{- end}}
+{{- if $tool.ModelInputSchemaFull}}
+      "modelInputSchemaFull": {{$tool.ModelInputSchemaFull}},
+{{- end}}
 {{- range $tool.EntryKeys.Tool}}
       "{{escapeJSON .Key}}": {{jsonValue .Value}},
 {{- end}}

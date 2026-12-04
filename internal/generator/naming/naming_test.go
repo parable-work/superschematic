@@ -683,6 +683,22 @@ func TestScalarJSDocTagIsUnsetByDefaultAndMustBeATagName(t *testing.T) {
 	}
 }
 
+func TestModelInputSchemaBudgetIsOffByDefaultAndNotNegative(t *testing.T) {
+	if Default().ModelInputSchemaBudget != 0 || (Naming{}).OrDefault().ModelInputSchemaBudget != 0 {
+		t.Error("the default must write no model schema")
+	}
+	got, err := Parse([]byte("model_input_schema_budget = 7000\n"), "superschematic.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ModelInputSchemaBudget != 7000 {
+		t.Errorf("ModelInputSchemaBudget = %d, want the file's value", got.ModelInputSchemaBudget)
+	}
+	if _, err := Parse([]byte("model_input_schema_budget = -1\n"), "superschematic.toml"); err == nil || !strings.Contains(err.Error(), "model_input_schema_budget") {
+		t.Errorf("model_input_schema_budget = -1: err = %v, want a model_input_schema_budget error", err)
+	}
+}
+
 func TestHistoryActorSettingDefaultsAndOverrides(t *testing.T) {
 	if got := Default().HistoryActorSetting; got != "superschematic.history_actor_id" {
 		t.Errorf("default HistoryActorSetting = %q", got)
