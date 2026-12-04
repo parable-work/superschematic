@@ -10,6 +10,9 @@ import (
 // UnionReads is the structural predicate the module's unions pick their
 // members by (codegen.ReadModel, D31 amended), as unions.go writes it:
 // unionReadTypes, unionReadUnions and a check per scalar a field holds.
+// Under go.tagged_union_decode = "tag" a discriminated union's
+// UnmarshalJSON decodes the member its discriminator names instead; the
+// predicate still reads it where another union's member holds it.
 type UnionReads struct {
 	TypesSource  string
 	UnionsSource string

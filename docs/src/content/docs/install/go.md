@@ -213,6 +213,15 @@ checks the member a union field holds, so a member without its required
 fields fails, and so does an absent required union or a nil union element
 of a list or map.
 
+The naming file's
+[`go.tagged_union_decode`](/superschematic/reference/naming/#gotagged_union_decode)
+`= "tag"` changes this for a discriminated union: its wrapper decodes the
+member the discriminator names with `json.Unmarshal` into the member's
+type, as the member decodes on its own, so a scalar field is held to its
+Go type alone (any string for a `Network.Url`, any integer its Go type
+holds for a `Generic.Int64`). `Validate` checks the member it holds and reports its
+errors.
+
 Encoding keeps an empty list apart from an absent one. An optional list is
 left out when it is nil and written when it is `[]`, so a decoded payload
 re-encodes with the same keys. A required list encodes nil as `[]`.

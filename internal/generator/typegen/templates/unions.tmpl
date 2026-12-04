@@ -53,7 +53,36 @@ func (w {{.Name}}Wrapper) Validate() ValidationErrors {
 	return NewValidationErrors()
 }
 
-// UnmarshalJSON unmarshals the union type. It picks the member the
+{{if and $dispatchByDiscriminator $.Naming.Go.DecodesTaggedUnionsByTag}}// UnmarshalJSON unmarshals the union type. It decodes the payload as the
+// member its discriminator, {{printf "%q" $discriminator}}, names, with json.Unmarshal into the
+// member's type, as the member decodes on its own
+// (go.tagged_union_decode = "tag"); the member's decode error is the
+// error. The scalars' and fields' rules are Validate's, as they are for
+// the member decoded on its own. A payload whose discriminator is absent,
+// not a string or names no member is an error, and so is one that is no
+// object.
+// Each error names the union itself: encoding/json gives an error an
+// UnmarshalJSON returns as it is, with no field of the value around it.
+func (w *{{.Name}}Wrapper) UnmarshalJSON(data []byte) error {
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return fmt.Errorf("decode {{.Name}} union: %w", err)
+	}
+	if payload == nil {
+		return fmt.Errorf("decode {{.Name}} union: expected object payload")
+	}
+	switch payload[{{printf "%q" $discriminator}}] {
+	{{range .Members}}case {{printf "%q" .DiscriminatorValue}}:
+		var member {{.Name}}
+		if err := json.Unmarshal(data, &member); err != nil {
+			return fmt.Errorf("decode {{$unionName}} union as {{.Name}}: %w", err)
+		}
+		w.Value = member
+		return nil
+	{{end}}}
+	return fmt.Errorf("decode {{$unionName}} union: no member reads the payload, whose %s is %v", {{printf "%q" $discriminator}}, payload[{{printf "%q" $discriminator}}])
+}
+{{- else}}// UnmarshalJSON unmarshals the union type. It picks the member the
 // structural predicate picks (unionPickMember, D31 amended), as the
 // TypeScript, Rust and Python unions pick it, and decodes the payload as
 // that member:
@@ -89,6 +118,7 @@ func (w *{{.Name}}Wrapper) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("decode {{$unionName}} union: no member reads the payload")
 	{{- end}}
 }
+{{- end}}
 {{- if .By}}
 {{$union := .}}
 // {{.StrayType}} holds a {{.Name}} payload decoded while the field's sibling

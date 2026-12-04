@@ -147,6 +147,15 @@ type GoConfig struct {
 	// decodes again; it still refuses any other string that is not a
 	// member, and Validate reports "" in a required field as required.
 	RequiredEnumOmitZero string `toml:"required_enum_omitzero"`
+	// TaggedUnionDecode is "structural" (default) or "tag": how a
+	// generated discriminated union's wrapper UnmarshalJSON picks its
+	// member. "structural" takes the member the discriminator names when
+	// the payload reads under it, its scalars checked by their validators
+	// (D31, amended), as the TypeScript, Rust and Python unions pick it.
+	// "tag" takes the member the discriminator names and decodes it with
+	// json.Unmarshal into the member's type, as the member decodes on its
+	// own; the wrapper's Validate then reports the member's errors.
+	TaggedUnionDecode string `toml:"tagged_union_decode"`
 
 	// ProjectionCapture is the [go.projection_capture] table (D168). Unset,
 	// the Go types write no capture functions.
@@ -229,6 +238,8 @@ const (
 	GoJSONListNullKeep       = "keep"
 	GoOptionalJSONNullValue  = "value"
 	GoOptionalJSONNullAbsent = "absent"
+	GoTaggedUnionStructural  = "structural"
+	GoTaggedUnionTag         = "tag"
 )
 
 func defaultGoConfig() GoConfig {
@@ -248,6 +259,7 @@ func defaultGoConfig() GoConfig {
 		EnumsPackage:         GoOff,
 		EnumJSON:             GoEnumJSONStrict,
 		RequiredEnumOmitZero: GoOn,
+		TaggedUnionDecode:    GoTaggedUnionStructural,
 	}
 }
 
@@ -266,6 +278,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.EnumsPackage, d.EnumsPackage)
 	fill(&c.EnumJSON, d.EnumJSON)
 	fill(&c.RequiredEnumOmitZero, d.RequiredEnumOmitZero)
+	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 }
 
 // check refuses a value the [go] table does not take.
@@ -303,6 +316,9 @@ func (c GoConfig) check() error {
 	}
 	if c.ORMRelationFilterSuffix != "" && !goSuffixRE.MatchString(c.ORMRelationFilterSuffix) {
 		return fmt.Errorf("go.orm_relation_filter_suffix is %q: use ASCII letters and digits, starting with an upper-case letter, or leave it out", c.ORMRelationFilterSuffix)
+	}
+	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != GoTaggedUnionStructural && c.TaggedUnionDecode != GoTaggedUnionTag {
+		return fmt.Errorf("go.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, GoTaggedUnionStructural, GoTaggedUnionTag)
 	}
 	return c.ProjectionCapture.check()
 }
@@ -353,6 +369,9 @@ func (c GoConfig) DecodesEnumsLeniently() bool { return c.EnumJSON == GoEnumJSON
 // OmitsUnsetRequiredEnums reports whether required_enum_omitzero is "on",
 // its default, which an unfilled table also holds.
 func (c GoConfig) OmitsUnsetRequiredEnums() bool { return c.RequiredEnumOmitZero != GoOff }
+
+// DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
+func (c GoConfig) DecodesTaggedUnionsByTag() bool { return c.TaggedUnionDecode == GoTaggedUnionTag }
 
 // ScalarGoValidationPackage is the import path of the scalar library's
 // validation package, which the enums package of go.enums_package takes

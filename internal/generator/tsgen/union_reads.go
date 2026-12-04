@@ -10,7 +10,10 @@ import (
 // UnionReads is the structural predicate every union of the package picks
 // its member by (codegen.ReadModel, D31 amended), as validators/unions.ts
 // writes it: READ_TYPES and READ_UNIONS, the scalar validators a scalar
-// field's check imports, and the source of the two tables.
+// field's check imports, and the source of the two tables. Under
+// typescript.tagged_union_decode = "tag" a discriminated union's own
+// functions read the member its discriminator names instead; the predicate
+// still reads it where another union's member holds it.
 type UnionReads struct {
 	ScalarImports []ModuleImport
 	TypesSource   string

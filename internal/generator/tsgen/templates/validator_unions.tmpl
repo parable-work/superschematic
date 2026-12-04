@@ -256,23 +256,72 @@ function checkUnionMember(member: UnionMember, payload: Record<string, unknown>)
     throw error;
   }
 }
+{{- if $.Naming.TypeScript.PassesUnknownUnionMembersThrough}}
+
+/**
+ * The errors validate<Union> gives a value no member of the union reads,
+ * which parse<Union>FromJSON returns as it is
+ * (typescript.unknown_union_member = "pass_through"): one error at `$`, the
+ * value itself, which a type that holds the union reports under the
+ * field's path.
+ */
+function noMemberReads(union: string): ValidationResult {
+  return { $: [{ validator: 'union', message: `matches no member of ${union}` }] };
+}
+{{- end}}
 {{range .Unions}}
+{{- $byTag := and .DispatchByDiscriminator $.Naming.TypeScript.DecodesTaggedUnionsByTag}}
+{{- $passThrough := $.Naming.TypeScript.PassesUnknownUnionMembersThrough}}
 /** {{.Name}}'s members, in the order READ_UNIONS lists them. */
 const {{.Name}}Members: readonly UnionMember[] = [
 {{- range .Members}}
   [parse{{.Name}}FromJSON, parse{{.Name}}JsonNonStrict, apply{{.Name}}Defaults],
 {{- end}}
 ];
+{{- if $byTag}}
 
 /**
+ * The member each value of {{.Name}}'s discriminator, {{.Discriminator}},
+ * names, by its index in {{.Name}}Members: {{.Name}}'s functions read a
+ * payload as the member its tag names (typescript.tagged_union_decode =
+ * "tag").
+ */
+const {{.Name}}Tags: ReadonlyMap<unknown, number> = new Map<unknown, number>([
+{{- range $index, $member := .Members}}
+  [{{jsonString $member.DiscriminatorValue}}, {{$index}}],
+{{- end}}
+]);
+{{- end}}
+
+/**
+{{- if $byTag}}
+ * Parses a {{.Name}} from JSON wire format into runtime types: the member
+ * its discriminator, {{.Discriminator}}, names ({{.Name}}Tags), read by the
+ * member's parse<Member>FromJSON, as the member reads on its own
+ * (typescript.tagged_union_decode = "tag"). The scalars' and fields' rules
+ * are validate{{.Name}}'s, as they are for the member read on its own.
+{{- else}}
  * Parses a {{.Name}} from JSON wire format into runtime types: the member
  * {{if .DispatchByDiscriminator}}its discriminator, {{.Discriminator}}, names{{else}}the payload's keys and tags pick{{end}}, when the payload decodes
  * under the member's types (pickUnionMember), read by the member's
- * parse<Member>FromJSON. A value that is not an object, or that no member
+ * parse<Member>FromJSON.
+{{- end}}
+{{- if $passThrough}}
+ * A value that is not an object, or that no member reads, is returned as
+ * it is (typescript.unknown_union_member = "pass_through"), for
+ * validate{{.Name}} to refuse. null and undefined are returned as they
+ * are, as a type's parser returns them.
+{{- else if $byTag}}
+ * A value that is not an object, or that no member reads, throws
+ * ParseError with the reason `does not match the declared type`, which the
+ * Go and Rust decoders refuse it with; its message says why. null and
+ * undefined are returned as they are, as a type's parser returns them.
+{{- else}} A value that is not an object, or that no member
  * reads, throws ParseError with the reason `does not match the declared
  * type`, which the Go and Rust decoders refuse it with; its message says
  * why. null and undefined are returned as they are, as a type's parser
  * returns them.
+{{- end}}
  */
 export function parse{{.Name}}FromJSON(input: unknown): {{.Name}} {
   if (input === null || input === undefined) {
@@ -280,11 +329,21 @@ export function parse{{.Name}}FromJSON(input: unknown): {{.Name}} {
   }
   const payload = unionPayload(input);
   if (payload === undefined) {
+{{- if $passThrough}}
+    return input as {{.Name}};
+{{- else}}
     throw new ParseError('parse{{.Name}} expects an object input', UNION_MISMATCH);
+{{- end}}
   }
+{{- if $byTag}}
+  const index = {{.Name}}Tags.get(payload[{{jsonString .Discriminator}}]) ?? -1;
+{{- else}}
   const index = withPicks(() => pickUnionMember({{jsonString .Name}}, payload));
+{{- end}}
   if (index < 0) {
-{{- if .DispatchByDiscriminator}}
+{{- if $passThrough}}
+    return input as {{.Name}};
+{{- else if .DispatchByDiscriminator}}
     const discriminator = payload[{{jsonString .Discriminator}}];
     const stated = discriminator === undefined ? 'absent' : JSON.stringify(discriminator);
     throw new ParseError(
@@ -299,27 +358,52 @@ export function parse{{.Name}}FromJSON(input: unknown): {{.Name}} {
 }
 
 /**
+{{- if $byTag}}
+ * Validates a {{.Name}} as the member it is: the member its discriminator
+ * names ({{.Name}}Tags), with its defaults filled in, by its own validator,
+ * so its errors are at the member's paths, as the Go wrapper's Validate
+ * reports them.
+{{- else}}
  * Validates a {{.Name}} as the member it is: the member pickUnionMember
  * picks, with its defaults filled in, by its own validator, so its errors
- * are at the member's paths, as the Go wrapper's Validate reports them. A
+ * are at the member's paths, as the Go wrapper's Validate reports them.
+{{- end}}
+{{- if $passThrough}}
+ * A value that is not an object, or that no member reads, which
+ * parse{{.Name}}FromJSON returns as it is, fails with one error at `$`
+ * (noMemberReads). null and undefined validate.
+{{- else if $byTag}}
+ * A value that is not an object, or that no member reads, is the parser's
+ * to refuse, as the Go and Rust decoders refuse it before any validator
+ * runs: it validates, as null and undefined do.
+{{- else}} A
  * value that is not an object, or that no member reads, is the parser's to
  * refuse, as the Go and Rust decoders refuse it before any validator runs:
  * it validates, as null and undefined do.
+{{- end}}
  */
 export function validate{{.Name}}(value: {{.Name}} | null | undefined): ValidationResult {
   const payload = unionPayload(value);
   if (payload === undefined) {
+{{- if $passThrough}}
+    return value === null || value === undefined ? true : noMemberReads({{jsonString .Name}});
+{{- else}}
     return true;
+{{- end}}
   }
   return withPicks(() => {
+{{- if $byTag}}
+    const index = {{.Name}}Tags.get(payload[{{jsonString .Discriminator}}]) ?? -1;
+{{- else}}
     const index = pickUnionMember({{jsonString .Name}}, payload);
-    return index < 0 ? true : (checkUnionMember({{.Name}}Members[index], payload) ?? true);
+{{- end}}
+    return index < 0 ? {{if $passThrough}}noMemberReads({{jsonString .Name}}){{else}}true{{end}} : (checkUnionMember({{.Name}}Members[index], payload) ?? true);
   });
 }
 
 /**
  * Returns a copy of a {{.Name}} with the @default values of the member it is
- * filled in: the member pickUnionMember picks, by the member's
+ * filled in: the member {{if $byTag}}its discriminator names{{else}}pickUnionMember picks{{end}}, by the member's
  * apply<Member>Defaults. A type's parse<Type>Json fills its union fields
  * with it, so the value it returns holds the defaults validate{{.Name}}
  * checked the member with. A value that is not an object, or that no member
@@ -330,7 +414,11 @@ export function apply{{.Name}}Defaults(input: unknown): unknown {
   if (payload === undefined) {
     return input;
   }
+{{- if $byTag}}
+  const index = {{.Name}}Tags.get(payload[{{jsonString .Discriminator}}]) ?? -1;
+{{- else}}
   const index = withPicks(() => pickUnionMember({{jsonString .Name}}, payload));
+{{- end}}
   return index < 0 ? input : {{.Name}}Members[index][2](payload);
 }
 

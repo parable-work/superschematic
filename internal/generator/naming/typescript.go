@@ -69,6 +69,24 @@ type TypeScriptConfig struct {
 	// place of js-yaml and its types. A project whose programs already
 	// carry yaml names it, so they install and bundle one YAML library.
 	YAMLPackage string `toml:"yaml_package"`
+
+	// TaggedUnionDecode is "structural" (default) or "tag": how a
+	// generated discriminated union's parse<Union>FromJSON, validate<Union>
+	// and apply<Union>Defaults pick its member. "structural" takes the
+	// member the discriminator names when the payload reads under it, its
+	// scalars checked by their validators (D31, amended), as the Go, Rust
+	// and Python unions pick it. "tag" takes the member the discriminator
+	// names and reads it with the member's parse<Member>FromJSON;
+	// validate<Union> then reports the member's errors.
+	TaggedUnionDecode string `toml:"tagged_union_decode"`
+
+	// UnknownUnionMember is "throw" (default) or "pass_through": what a
+	// generated parse<Union>FromJSON does with a value no member reads.
+	// "throw" throws ParseError, as the Go and Rust decoders refuse it.
+	// "pass_through" returns the value as it is, typed as the union, so a
+	// payload holding a member a newer writer added reads; validate<Union>,
+	// and the parse<Type>Json that runs it, then refuse the value.
+	UnknownUnionMember string `toml:"unknown_union_member"`
 }
 
 // The values of the [typescript] keys.
@@ -78,6 +96,12 @@ const (
 
 	TypeScriptYAMLPackageJSYAML = "js-yaml"
 	TypeScriptYAMLPackageYAML   = "yaml"
+
+	TypeScriptTaggedUnionStructural = "structural"
+	TypeScriptTaggedUnionTag        = "tag"
+
+	TypeScriptUnknownUnionMemberThrow       = "throw"
+	TypeScriptUnknownUnionMemberPassThrough = "pass_through"
 )
 
 func defaultTypeScriptConfig() TypeScriptConfig {
@@ -87,6 +111,8 @@ func defaultTypeScriptConfig() TypeScriptConfig {
 		EnumTextConstants:       TypeScriptOff,
 		SDKOperationPermissions: TypeScriptOff,
 		YAMLPackage:             TypeScriptYAMLPackageJSYAML,
+		TaggedUnionDecode:       TypeScriptTaggedUnionStructural,
+		UnknownUnionMember:      TypeScriptUnknownUnionMemberThrow,
 	}
 }
 
@@ -97,6 +123,8 @@ func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def s
 	fill(&c.EnumTextConstants, d.EnumTextConstants)
 	fill(&c.SDKOperationPermissions, d.SDKOperationPermissions)
 	fill(&c.YAMLPackage, d.YAMLPackage)
+	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
+	fill(&c.UnknownUnionMember, d.UnknownUnionMember)
 }
 
 // check refuses a value the [typescript] table does not take.
@@ -116,6 +144,12 @@ func (c TypeScriptConfig) check() error {
 	}
 	if c.YAMLPackage != "" && c.YAMLPackage != TypeScriptYAMLPackageJSYAML && c.YAMLPackage != TypeScriptYAMLPackageYAML {
 		return fmt.Errorf("typescript.yaml_package is %q: use %q or %q", c.YAMLPackage, TypeScriptYAMLPackageJSYAML, TypeScriptYAMLPackageYAML)
+	}
+	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != TypeScriptTaggedUnionStructural && c.TaggedUnionDecode != TypeScriptTaggedUnionTag {
+		return fmt.Errorf("typescript.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, TypeScriptTaggedUnionStructural, TypeScriptTaggedUnionTag)
+	}
+	if c.UnknownUnionMember != "" && c.UnknownUnionMember != TypeScriptUnknownUnionMemberThrow && c.UnknownUnionMember != TypeScriptUnknownUnionMemberPassThrough {
+		return fmt.Errorf("typescript.unknown_union_member is %q: use %q or %q", c.UnknownUnionMember, TypeScriptUnknownUnionMemberThrow, TypeScriptUnknownUnionMemberPassThrough)
 	}
 	return nil
 }
@@ -151,4 +185,15 @@ func (c TypeScriptConfig) HonoVersionOr(pinned string) string {
 // package then writes validators/yaml.ts and reads YAML through it.
 func (c TypeScriptConfig) WritesYAMLModule() bool {
 	return c.YAMLPackage == TypeScriptYAMLPackageYAML
+}
+
+// DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
+func (c TypeScriptConfig) DecodesTaggedUnionsByTag() bool {
+	return c.TaggedUnionDecode == TypeScriptTaggedUnionTag
+}
+
+// PassesUnknownUnionMembersThrough reports whether unknown_union_member is
+// "pass_through".
+func (c TypeScriptConfig) PassesUnknownUnionMembersThrough() bool {
+	return c.UnknownUnionMember == TypeScriptUnknownUnionMemberPassThrough
 }

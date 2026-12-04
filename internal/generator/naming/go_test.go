@@ -261,6 +261,8 @@ func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
 		{"[go]\nrequired_enum_omitzero = false\n", "required_enum_omitzero"},
 		{"[go]\norm_relation_filter_suffix = \"where\"\n", `go.orm_relation_filter_suffix is "where": use ASCII letters and digits`},
 		{"[go]\norm_relation_filter_suffix = \"_Where\"\n", `go.orm_relation_filter_suffix is "_Where"`},
+		{"[go]\ntagged_union_decode = \"discriminator\"\n", `go.tagged_union_decode is "discriminator": use "structural" or "tag"`},
+		{"[go]\ntagged_union_decode = \"Tag\"\n", `go.tagged_union_decode is "Tag": use "structural" or "tag"`},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -338,5 +340,49 @@ func TestParseRefusesAProjectionCaptureTableItCannotUse(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%q: err = %v, want it to hold %q", tc.file, err, tc.want)
 		}
+	}
+}
+
+// TestTheGoTaggedUnionDecodeKey: go.tagged_union_decode is "structural",
+// the core's wrapper decode, unless the file sets "tag"; a file that writes
+// the default out reads as one that leaves the key out; and the key is apart
+// from typescript.tagged_union_decode.
+func TestTheGoTaggedUnionDecodeKey(t *testing.T) {
+	for file, want := range map[string]string{
+		"npm_scope = \"@x\"\n":                          GoTaggedUnionStructural,
+		"[go]\nenums_package = \"on\"\n":                GoTaggedUnionStructural,
+		"[go]\ntagged_union_decode = \"structural\"\n":  GoTaggedUnionStructural,
+		"[go]\ntagged_union_decode = \"tag\"\n":         GoTaggedUnionTag,
+		"[typescript]\ntagged_union_decode = \"tag\"\n": GoTaggedUnionStructural,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.TaggedUnionDecode != want {
+			t.Errorf("%q: tagged_union_decode = %q, want %q", file, n.Go.TaggedUnionDecode, want)
+		}
+		if got := n.Go.DecodesTaggedUnionsByTag(); got != (want == GoTaggedUnionTag) {
+			t.Errorf("%q: DecodesTaggedUnionsByTag() = %t, want %t", file, got, want == GoTaggedUnionTag)
+		}
+	}
+	n, err := Parse([]byte("[go]\ntagged_union_decode = \"structural\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Go != defaultGoConfig() {
+		t.Errorf("[go] with tagged_union_decode written at its default = %+v, want %+v", n.Go, defaultGoConfig())
+	}
+	if (Naming{}).OrDefault().Go.DecodesTaggedUnionsByTag() {
+		t.Error("a zero Naming filled by OrDefault decodes discriminated unions by their tag")
+	}
+	n, err = Parse([]byte("[go]\ntagged_union_decode = \"tag\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultGoConfig()
+	want.TaggedUnionDecode = GoTaggedUnionTag
+	if n.Go != want || n.TypeScript.DecodesTaggedUnionsByTag() {
+		t.Errorf("[go] = %+v, typescript.tagged_union_decode = %q; want go.tagged_union_decode alone \"tag\"", n.Go, n.TypeScript.TaggedUnionDecode)
 	}
 }

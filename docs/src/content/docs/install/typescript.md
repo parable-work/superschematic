@@ -283,6 +283,17 @@ it, the member's errors nested under the field's path at each list level
 and key (`payment.number`, `shapes[1].radius`, `byName.a.radius`), as the
 Go types' `Validate` reports them.
 
+Two keys of the naming file change this.
+[`typescript.tagged_union_decode`](/superschematic/reference/naming/#typescripttagged_union_decode)
+`= "tag"` makes a discriminated union's functions read the member the
+discriminator names with the member's `parse<Member>FromJSON`, as the
+member reads on its own, and `validate<Union>` reports that member's
+errors.
+[`typescript.unknown_union_member`](/superschematic/reference/naming/#typescriptunknown_union_member)
+`= "pass_through"` makes `parse<Union>FromJSON` return a value no member
+reads as it is, where `validate<Union>` and the validating parsers refuse
+it.
+
 The naming file's
 [`[typescript]`](/superschematic/reference/naming/#typescript) table
 changes some of these shapes, for TypeScript code that another compiler's

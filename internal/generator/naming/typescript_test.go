@@ -16,7 +16,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML}
+	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
 	for name, got := range map[string]Naming{"a parsed file": n, "a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
 		if got.TypeScript != off {
 			t.Errorf("%s: [typescript] = %+v, want %+v", name, got.TypeScript, off)
@@ -39,7 +39,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML}); n.TypeScript != want {
+	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
 		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, want)
 	}
 	if ts := n.TypeScript; !ts.WritesLimitConstants() || !ts.WritesUnionValidatorModules() || !ts.WritesEnumTextConstants() || !ts.WritesSDKOperationPermissions() {
@@ -101,7 +101,7 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\n") {
+	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
 		t.Errorf("%s does not write the [typescript] table's keys at their defaults", FileName)
 	}
 	n, err := Parse(data, FileName)
@@ -110,5 +110,58 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 	}
 	if n.TypeScript != defaultTypeScriptConfig() {
 		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, defaultTypeScriptConfig())
+	}
+}
+
+// TestTheTypeScriptUnionKeys: typescript.tagged_union_decode is
+// "structural" and typescript.unknown_union_member "throw", the core's
+// union parsers, in a file without them, a zero Naming and a file that
+// writes the defaults out; a file sets "tag" and "pass_through", each
+// apart from the other and from go.tagged_union_decode; and any other value
+// fails the load, naming the key and its values.
+func TestTheTypeScriptUnionKeys(t *testing.T) {
+	for _, file := range []string{
+		"npm_scope = \"@x\"\n",
+		"[typescript]\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n",
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.TypeScript != defaultTypeScriptConfig() || n.TypeScript.DecodesTaggedUnionsByTag() || n.TypeScript.PassesUnknownUnionMembersThrough() {
+			t.Errorf("%q: [typescript] = %+v, want the defaults", file, n.TypeScript)
+		}
+	}
+	if ts := (Naming{}).OrDefault().TypeScript; ts.TaggedUnionDecode != TypeScriptTaggedUnionStructural || ts.UnknownUnionMember != TypeScriptUnknownUnionMemberThrow {
+		t.Errorf("a zero Naming filled by OrDefault has tagged_union_decode %q, unknown_union_member %q", ts.TaggedUnionDecode, ts.UnknownUnionMember)
+	}
+	n, err := Parse([]byte("[typescript]\ntagged_union_decode = \"tag\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultTypeScriptConfig()
+	want.TaggedUnionDecode = TypeScriptTaggedUnionTag
+	if n.TypeScript != want || !n.TypeScript.DecodesTaggedUnionsByTag() || n.TypeScript.PassesUnknownUnionMembersThrough() || n.Go.DecodesTaggedUnionsByTag() {
+		t.Errorf("[typescript] = %+v, go.tagged_union_decode = %q; want tagged_union_decode alone \"tag\"", n.TypeScript, n.Go.TaggedUnionDecode)
+	}
+	n, err = Parse([]byte("[typescript]\nunknown_union_member = \"pass_through\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = defaultTypeScriptConfig()
+	want.UnknownUnionMember = TypeScriptUnknownUnionMemberPassThrough
+	if n.TypeScript != want || !n.TypeScript.PassesUnknownUnionMembersThrough() || n.TypeScript.DecodesTaggedUnionsByTag() {
+		t.Errorf("[typescript] = %+v, want unknown_union_member alone \"pass_through\"", n.TypeScript)
+	}
+	for _, tc := range []struct{ file, want string }{
+		{"[typescript]\ntagged_union_decode = \"on\"\n", `typescript.tagged_union_decode is "on": use "structural" or "tag"`},
+		{"[typescript]\ntagged_union_decode = \"Tag\"\n", `typescript.tagged_union_decode is "Tag": use "structural" or "tag"`},
+		{"[typescript]\nunknown_union_member = \"pass-through\"\n", `typescript.unknown_union_member is "pass-through": use "throw" or "pass_through"`},
+		{"[typescript]\nunknown_union_member = \"keep\"\n", `typescript.unknown_union_member is "keep": use "throw" or "pass_through"`},
+	} {
+		_, err := Parse([]byte(tc.file), "superschematic.toml")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want it to hold %q", tc.file, err, tc.want)
+		}
 	}
 }

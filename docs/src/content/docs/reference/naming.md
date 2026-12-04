@@ -1435,6 +1435,44 @@ column out; one with a `@default` binds the default under either value.
 The optional enum, a list of enums and every other field keep their
 tags. Any other value fails the load.
 
+### `go.tagged_union_decode`
+
+Default: `structural`
+
+How a generated discriminated union's `<Union>Wrapper` picks its member
+in `UnmarshalJSON`: a union whose members all mark the same field
+`@internalMetadata`, with a default that names the member.
+
+`structural` takes the member the discriminator names when the payload
+reads under that member's types, each scalar field checked by its
+scalar's validator, as the TypeScript, Rust and Python unions pick it. A
+payload whose member holds a value its scalar's rules refuse, such as a
+relative URL in a `Network.Url` field, a number past 2^53 in a
+`Generic.Int64` field or a code an `Identity.Slug`'s pattern refuses,
+reads as no member.
+
+`tag` takes the member the discriminator names and decodes it with
+`json.Unmarshal` into the member's type, as the member decodes on its
+own: a scalar field is held to its Go type alone. The member's decode
+error is the error, and a payload whose discriminator is absent, not a
+string or names no member is refused as before, with `decode <Union>
+union: no member reads the payload, whose <discriminator> is <value>`. A
+type that holds the union, its strict decoder (`FromMapStrict`) among
+them, decodes it the same way. `Validate` on the wrapper, and on a type
+that holds the union, checks the member it holds, so it refuses such a
+value with the member's errors at its fields' paths. A project whose Go
+code another compiler's output shaped, and which decodes such values
+through a union, sets it.
+
+```toml
+[go]
+tagged_union_decode = "tag"
+```
+
+A union with no discriminator, and the structural predicate where it
+reads a discriminated union another union's member holds, pick by the
+predicate under either value. Any other value fails the load.
+
 ### `[go.projection_capture]`
 
 Default: unset
@@ -2051,6 +2089,79 @@ the file still type-checks. Any other value of the key fails the load.
 
 The schema runtime's TypeScript package (`runtime/schema/typescript`)
 reads YAML with `js-yaml` under either value.
+
+### `typescript.tagged_union_decode`
+
+Default: `structural`
+
+How a generated discriminated union's `parse<Union>FromJSON`,
+`validate<Union>` and `apply<Union>Defaults` pick its member: a union
+whose members all mark the same field `@internalMetadata`, with a default
+that names the member.
+
+`structural` takes the member the discriminator names when the payload
+reads under that member's types, each scalar field checked by its
+scalar's validator, as the Go, Rust and Python unions pick it. A payload
+whose member holds a value its scalar's rules refuse, such as a relative
+URL in a `Network.Url` field, a number past 2^53 in a `Generic.Int64`
+field or a code an `Identity.Slug`'s pattern refuses, reads as no member.
+
+`tag` takes the member the discriminator names, by `<Union>Tags` in
+`validators/unions.ts`, and reads it with the member's
+`parse<Member>FromJSON`, as the member reads on its own. A payload whose
+discriminator is absent, not a string or names no member reads as no
+member, as before. `validate<Union>`, and a type's `validate<Type>` and
+`parse<Type>Json` that run it on a union field, validate the same member
+by its own validator, so they refuse such a value with the member's
+errors at its fields' paths. A project whose TypeScript code another
+compiler's output shaped, and which reads such values through a union,
+sets it.
+
+```toml
+[typescript]
+tagged_union_decode = "tag"
+```
+
+A union with no discriminator, and the structural predicate where it
+reads a discriminated union another union's member holds, pick by the
+predicate under either value. Any other value fails the load.
+
+### `typescript.unknown_union_member`
+
+Default: `throw`
+
+What a generated `parse<Union>FromJSON` does with a value no member of
+the union reads: an object no member reads (a discriminated union's
+unknown discriminator among them), or a value that is not an object.
+`null` and `undefined` are returned as they are under either value.
+
+`throw` throws `ParseError` with the reason `does not match the declared
+type`, as the Go and Rust decoders refuse the value. `validate<Union>`
+leaves such a value to the parser: it validates.
+
+`pass_through` returns the value as it is, typed as the union, so a
+client reads a payload that holds a member a newer server added. A type's
+`parse<Type>FromJSON` keeps such a value as it is in a union field, a list
+and a map. `validate<Union>` refuses it with one error at `$`, the value
+itself:
+
+```json
+{ "$": [{ "validator": "union", "message": "matches no member of Feed" }] }
+```
+
+A type's `validate<Type>` nests that under the field's path (`feed.$`,
+`feeds[1].$`), so `parse<Union>Json` and a type's `parse<Type>Json`, and a
+`@strictJSON` type's `parse<Type>FromJSON`, which runs it, refuse the
+value with `validation failed`.
+
+```toml
+[typescript]
+unknown_union_member = "pass_through"
+```
+
+With [`typescript.tagged_union_decode`](#typescripttagged_union_decode)
+`= "tag"`, a payload whose discriminator names no member passes through
+too. Any other value fails the load.
 
 ## `[tasks.sections.<name>]`
 
