@@ -11,9 +11,12 @@ import (
 // rustDefaultFnName builds the snake_case free-function name used by serde
 // via #[serde(default = "...")]. The shape is `default_<type>_<field>` and
 // matches the generated `fn default_settings_port() -> i64` pattern used by
-// the types.rs template.
+// the types.rs template. A field whose Rust name starts with an underscore,
+// as one whose schema name starts with a digit does (`_1st_place`), gives
+// its name without it, so the function is `default_<type>_1st_place`, not a
+// name with two underscores in a row that rustc's non_snake_case refuses.
 func rustDefaultFnName(typeName string, field FieldInfo) string {
-	fieldName := strings.TrimPrefix(field.RustName, "r#")
+	fieldName := strings.TrimLeft(strings.TrimPrefix(field.RustName, "r#"), "_")
 	if fieldName == "" {
 		fieldName = codegen.ToSnakeCase(field.Name)
 	}
