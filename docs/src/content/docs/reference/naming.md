@@ -2341,6 +2341,36 @@ A union with no discriminator, and the structural predicate where it reads
 a discriminated union another union's member holds, pick by the predicate
 under either value. Any other value fails the load.
 
+### `python.version_field`
+
+Default: `on`
+
+Whether the model of a `@versioned` or `@optimistic` table holds the row
+version: `version_: int`, by the wire name `_version`, `0` when a payload
+leaves it out, as the Go, TypeScript and Rust types hold it.
+
+`off` leaves the field out of the model, so `model_fields`, `to_dict`,
+`to_json` and `validate_all` know no `_version`. A payload's `_version` is
+then a key the model does not declare: the model's `extra='ignore'` drops
+it, so a row the store wrote, a `HistoryRecord[<Table>]`'s value among
+them, still reads, and writes back without it. The model of a
+`@strictJSON` table, whose `extra='forbid'` refuses an undeclared key,
+drops `_version` before it validates and refuses any other. The typed
+facade of a version graph (`versiongraph_<name>.py`) maps no field to the
+version column, so the values it reads hold no version; its writes take
+the ref's version as before. A table that declares a `_version` field of
+its own keeps it. `HistoryRecord.version`, the version a history record
+captured, stays under either value. A project whose Python code another
+compiler's output shaped, and which lists every field a model holds, sets
+it.
+
+```toml
+[python]
+version_field = "off"
+```
+
+Any other value fails the load.
+
 ## `[tasks.sections.<name>]`
 
 Registers a task section as data (D203). A section is a part of a Tasks

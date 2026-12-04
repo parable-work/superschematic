@@ -22,7 +22,7 @@ import re
 from collections.abc import Mapping
 from types import MappingProxyType
 {{- end}}
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError as PydanticValidationError{{if .HasUnionFieldReads}}, field_validator{{end}}{{if .HasVariants}}, model_validator{{end}}{{if .HasVersionedTypes}}, BeforeValidator{{end}}{{if anyKeptNullJSONFields .Types}}, SerializationInfo, SerializerFunctionWrapHandler, model_serializer{{end}}
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError as PydanticValidationError{{if .HasUnionFieldReads}}, field_validator{{end}}{{if or .HasVariants .HasVersionKeyDrops}}, model_validator{{end}}{{if .HasVersionedTypes}}, BeforeValidator{{end}}{{if anyKeptNullJSONFields .Types}}, SerializationInfo, SerializerFunctionWrapHandler, model_serializer{{end}}
 
 {{if gt (len .Scalars) 0 -}}
 from .scalars import (
@@ -418,6 +418,19 @@ class {{.Name}}(BaseModel):
         if current in cls.{{.Const}}_TERMINAL:
             return False
         return target in cls.{{.Const}}_TRANSITIONS.get(current, frozenset())
+{{- end}}
+{{- if $.DropsVersionKey .}}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_version_key(cls, data: Any) -> Any:
+        """Drop _version, the row version the store writes into every row of
+        the table, which this model does not hold (python.version_field is
+        "off"), so a stored row reads although the model refuses any other
+        key it does not declare."""
+        if isinstance(data, dict) and "_version" in data:
+            return {key: value for key, value in data.items() if key != "_version"}
+        return data
 {{- end}}
 {{- range $.VariantsOf .}}
 

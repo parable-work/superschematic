@@ -93,6 +93,10 @@ type ModuleOutput struct {
 	// settings.
 	DecodesTaggedUnionsByTag bool
 
+	// omitsVersionField is python.version_field = "off": the model of a
+	// @versioned or @optimistic table holds no row version, version_.
+	omitsVersionField bool
+
 	// variants are the types' variant fields (D149), by type and field
 	// name.
 	variants map[string]map[string]*PyVariant
@@ -281,6 +285,34 @@ func (o *ModuleOutput) ReadsUnion(field codegen.FieldInfo) bool {
 	return field.IsUnion && o.readUnions[field.Type] && !o.tagUnions[field.Type]
 }
 
+// DropsVersionKey reports whether t's model drops a payload's _version
+// before it validates: the model of a @versioned or @optimistic table
+// under python.version_field = "off", which holds no row version, when
+// @strictJSON makes its extra='forbid' refuse the key the store writes
+// into every row. A table that declares a _version field holds it.
+func (o *ModuleOutput) DropsVersionKey(t codegen.TypeInfo) bool {
+	if !o.omitsVersionField || t.Role != ir.RoleDBTable || (!t.Versioned && !t.Optimistic) || !t.StrictJSON {
+		return false
+	}
+	for _, f := range t.Fields {
+		if f.Name == "_version" {
+			return false
+		}
+	}
+	return true
+}
+
+// HasVersionKeyDrops reports whether a model drops _version
+// (DropsVersionKey), which types.py then imports model_validator for.
+func (o *ModuleOutput) HasVersionKeyDrops() bool {
+	for _, t := range o.Types {
+		if o.DropsVersionKey(t) {
+			return true
+		}
+	}
+	return false
+}
+
 // HasUnionFieldReads reports whether a model reads a union field with
 // read_union_field, which types.py then imports field_validator for.
 func (o *ModuleOutput) HasUnionFieldReads() bool {
@@ -451,7 +483,10 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	}
 
 	objectTypes := codegen.ExtractTypes(schema, output.Scalars, extraction, localObjectRoles...)
-	objectTypes = codegen.AddVersionFields(objectTypes, extraction)
+	output.omitsVersionField = !opts.Naming.Python.WritesVersionField()
+	if !output.omitsVersionField {
+		objectTypes = codegen.AddVersionFields(objectTypes, extraction)
+	}
 	inputTypes := codegen.ExtractTypes(schema, output.Scalars, extraction, ir.RoleAPIInput)
 	output.Types = append(objectTypes, inputTypes...)
 	output.HasVersionedTypes = codegen.HasHistoryTypes(objectTypes)
@@ -491,7 +526,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		return nil, err
 	}
 
-	if output.VersionGraphs, err = versionGraphs(schema); err != nil {
+	if output.VersionGraphs, err = versionGraphs(schema, !output.omitsVersionField); err != nil {
 		return nil, err
 	}
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {

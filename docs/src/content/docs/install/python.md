@@ -126,6 +126,12 @@ set to `"tag"`, a field of a discriminated union is left to pydantic,
 which takes the member the discriminator names and validates it under the
 caller's `strict`, `extra` and `context`.
 
+The model of a `@versioned` or `@optimistic` table holds the row version,
+`version_` by the wire name `_version`. With
+[`python.version_field`](/superschematic/reference/naming/#pythonversion_field)
+set to `"off"`, it holds none, and a payload's `_version` is dropped as an
+undeclared key.
+
 ## Load environment variables
 
 A schema with an `@envVars` class gets its loader in the types package,
