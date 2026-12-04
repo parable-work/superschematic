@@ -86,7 +86,8 @@ var (
 				"properties": {
 					"name": {"type": "string", "minLength": 1},
 					"kind": {"enum": ["paths", "image", "value"]},
-					"paths": {"type": "array", "items": {"type": "string", "minLength": 1}}
+					"paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+					"keyBy": {"enum": ["key", "content"]}
 				}
 			}},
 			"services": {"type": "array", "items": {
@@ -429,6 +430,15 @@ func verifyTaskWork(reg *Registry, task *ir.Task, errorf func(string, ...any)) {
 			}
 		default:
 			errorf("output %s is of kind %q; an output is paths, image or value", out.Name, out.Kind)
+		}
+		switch out.OutputKeyBy() {
+		case ir.TaskOutputKeyByKey:
+		case ir.TaskOutputKeyByContent:
+			if !task.Hermetic {
+				errorf("output %s sets keyBy %q on a task that is not hermetic; its bytes are that run's and stored under no key, so no digest is trusted", out.Name, out.KeyBy)
+			}
+		default:
+			errorf("output %s has keyBy %q; keyBy is key or content", out.Name, out.KeyBy)
 		}
 	}
 	services := map[string]bool{}

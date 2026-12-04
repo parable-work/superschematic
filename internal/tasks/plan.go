@@ -77,21 +77,31 @@ func KeyVersion(format string) string {
 }
 
 // Plan computes the plan of a commit: every task's work hash and input
-// key, and an order that runs each task after the tasks it uses and the
-// tasks it follows.
+// key (or pre-key and awaits when pending), and an order that runs each
+// task after the tasks it uses and the tasks it follows.
 //
-// A task's key covers, in order: the key version; the task's work hash;
-// the digest of each of its inputs; and the key of each task it uses, by
-// task and output. Every key is known before any task runs, since an
-// input is tracked files and an output enters by its task's key. A task
-// that is not hermetic has no key.
+// A ready hermetic task's key covers, in order: the key version; the
+// task's work hash; the digest of each of its inputs; and the key of each
+// upstream task whose output it uses by key. A task that is not hermetic
+// has no key.
+//
+// When a hermetic task uses an upstream output whose keyBy is "content",
+// or uses by key an output of an upstream task that is itself pending, its
+// final key cannot be known until those upstream tasks finish (#920). Plan
+// then emits a pre-key covering everything already known (version, work
+// hash, inputs, base fields when edited, and any ready key-based uses)
+// under a distinct domain tag, together with the sorted awaits entries
+// ("content" for content-keyed outputs, "key" for key-based outputs of
+// pending upstream tasks). The runner completes the pre-key with
+// tasks.CompleteKey once each awaited digest or completed key is known,
+// propagating through multi-hop chains.
 //
 // With a base, a task whose work hash differs from the base's is keyed on
 // both hashes and on the inputs of both definitions, so a change that
 // edits a task cannot reuse a pass of the task it replaced, and cannot
-// pass by narrowing what the task reads. Those keys differ from the keys
-// the same tree has with no base: after the change lands, that task and
-// each task that uses it runs once more.
+// pass by narrowing what the task reads. Those keys (or pre-keys) differ
+// from those of the same tree with no base: after the change lands, that
+// task and each task that uses it by key runs once more.
 func Plan(in PlanInput) (*tasks.Plan, error) {
 	if in.Format != FormatSHA1 && in.Format != FormatSHA256 {
 		return nil, fmt.Errorf("object format %q is neither sha1 nor sha256", in.Format)
@@ -103,6 +113,22 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 	order, err := Order(in.File)
 	if err != nil {
 		return nil, err
+	}
+	// Validate outputs on every task before computing keys, catching
+	// hand-edited task files that bypass schema checking.
+	for _, name := range order {
+		task := in.File.Tasks[name]
+		for _, out := range task.Outputs {
+			switch out.KeyBy {
+			case "", tasks.OutputKeyByKey:
+			case tasks.OutputKeyByContent:
+				if !task.Hermetic {
+					return nil, fmt.Errorf("task %s: output %s sets keyBy %q on a task that is not hermetic; its bytes are that run's and stored under no key, so no digest is trusted", name, out.Name, out.KeyBy)
+				}
+			default:
+				return nil, fmt.Errorf("task %s: output %s has keyBy %q; keyBy is key or content", name, out.Name, out.KeyBy)
+			}
+		}
 	}
 	plan := &tasks.Plan{
 		Version:    tasks.PlanVersion,
@@ -152,16 +178,45 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 			}
 		}
 		if task.Hermetic {
+			var awaits []tasks.Await
 			for _, use := range task.Uses {
-				upstream := plan.Tasks[use.Task].Key
-				if upstream == nil {
+				upstreamPlan := plan.Tasks[use.Task]
+				if upstreamPlan.Key == nil && upstreamPlan.PreKey == nil {
 					return nil, fmt.Errorf("task %s is hermetic and uses output %s of task %s, which has no key; its own key would not decide what it read", name, use.Output, use.Task)
 				}
-				lines = append(lines, "use "+use.Task+" "+use.Output+" "+*upstream)
+				upstreamOut, ok := findOutput(in.File.Tasks[use.Task], use.Output)
+				if !ok {
+					return nil, fmt.Errorf("task %s uses output %s of task %s, which declares no such output", name, use.Output, use.Task)
+				}
+				switch {
+				case upstreamOut.OutputKeyBy() == tasks.OutputKeyByContent:
+					awaits = append(awaits, tasks.Await{Task: use.Task, Output: use.Output, By: tasks.AwaitByContent})
+				case upstreamPlan.PreKey != nil:
+					awaits = append(awaits, tasks.Await{Task: use.Task, Output: use.Output, By: tasks.AwaitByKey})
+				default:
+					lines = append(lines, "use "+use.Task+" "+use.Output+" "+*upstreamPlan.Key)
+				}
 			}
-			sum := sha256.Sum256([]byte("superschematic-task-key\n" + strings.Join(lines, "\n") + "\n"))
-			key := hex.EncodeToString(sum[:])
-			planned.Key = &key
+			if len(awaits) > 0 {
+				sort.Slice(awaits, func(i, j int) bool {
+					a, b := awaits[i], awaits[j]
+					if a.Task != b.Task {
+						return a.Task < b.Task
+					}
+					if a.Output != b.Output {
+						return a.Output < b.Output
+					}
+					return a.By < b.By
+				})
+				sum := sha256.Sum256([]byte("superschematic-task-pre-key\n" + strings.Join(lines, "\n") + "\n"))
+				preKey := hex.EncodeToString(sum[:])
+				planned.PreKey = &preKey
+				planned.Awaits = awaits
+			} else {
+				sum := sha256.Sum256([]byte("superschematic-task-key\n" + strings.Join(lines, "\n") + "\n"))
+				key := hex.EncodeToString(sum[:])
+				planned.Key = &key
+			}
 		}
 		plan.Tasks[name] = planned
 	}
@@ -434,11 +489,16 @@ func (h *nameHeap) Pop() any {
 	return name
 }
 
-func hasOutput(task tasks.Task, name string) bool {
+func findOutput(task tasks.Task, name string) (tasks.Output, bool) {
 	for _, out := range task.Outputs {
 		if out.Name == name {
-			return true
+			return out, true
 		}
 	}
-	return false
+	return tasks.Output{}, false
+}
+
+func hasOutput(task tasks.Task, name string) bool {
+	_, ok := findOutput(task, name)
+	return ok
 }

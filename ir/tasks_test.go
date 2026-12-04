@@ -34,8 +34,12 @@ func TestTasksOf(t *testing.T) {
 		Sections: map[string]map[string]any{"forge": {"tiers": []any{"pr"}}},
 	}}
 	s.Types["SchemaBuild"] = &TypeDef{Name: "SchemaBuild", Owner: "src/tasks.schema.ts", Task: &TaskDecl{
-		Run:     []string{"build"},
-		Outputs: []TaskOutput{{Name: "generated", Paths: []string{"dist"}}, {Name: "image", Kind: TaskOutputImage}},
+		Run: []string{"build"},
+		Outputs: []TaskOutput{
+			{Name: "generated", Paths: []string{"dist"}, KeyBy: TaskOutputKeyByContent},
+			{Name: "image", Kind: TaskOutputImage},
+			{Name: "version", Kind: TaskOutputValue, KeyBy: TaskOutputKeyByKey},
+		},
 	}}
 	s.Types["GoTest"] = &TypeDef{Name: "GoTest", Task: &TaskDecl{
 		Name: "test", Run: []string{"go", "test"},
@@ -73,11 +77,14 @@ func TestTasksOf(t *testing.T) {
 	if !reflect.DeepEqual(test.Uses, []TaskUse{{Task: "schema-build", Output: "generated"}}) || !reflect.DeepEqual(test.After, []string{"lint", "Missing"}) {
 		t.Errorf("edges: uses %v, after %v", test.Uses, test.After)
 	}
-	if out, ok := build.Output("generated"); !ok || out.OutputKind() != TaskOutputPaths {
-		t.Errorf("an output with paths is of kind paths: %+v, %v", out, ok)
+	if out, ok := build.Output("generated"); !ok || out.OutputKind() != TaskOutputPaths || out.KeyBy != TaskOutputKeyByContent || out.OutputKeyBy() != TaskOutputKeyByContent {
+		t.Errorf("an output with paths and keyBy content: %+v, %v", out, ok)
 	}
-	if out, ok := build.Output("image"); !ok || out.OutputKind() != TaskOutputImage {
-		t.Errorf("an image output: %+v, %v", out, ok)
+	if out, ok := build.Output("image"); !ok || out.OutputKind() != TaskOutputImage || out.KeyBy != "" || out.OutputKeyBy() != TaskOutputKeyByKey {
+		t.Errorf("an image output with default keyBy: %+v, %v", out, ok)
+	}
+	if out, ok := build.Output("version"); !ok || out.OutputKind() != TaskOutputValue || out.KeyBy != TaskOutputKeyByKey || out.OutputKeyBy() != TaskOutputKeyByKey {
+		t.Errorf("a value output with keyBy key: %+v, %v", out, ok)
 	}
 	if _, ok := build.Output("sdk"); ok || got.Task("deploy") != nil {
 		t.Error("an output and a task the schema does not declare")
@@ -85,5 +92,22 @@ func TestTasksOf(t *testing.T) {
 
 	if TasksOf(NewSchema("empty", SchemaKindTasks)) != nil || TasksOf(nil) != nil {
 		t.Error("a schema that declares no task has none")
+	}
+}
+
+func TestTaskOutputKeyBy(t *testing.T) {
+	for _, tc := range []struct {
+		keyBy TaskOutputKeyBy
+		want  TaskOutputKeyBy
+	}{
+		{"", TaskOutputKeyByKey},
+		{TaskOutputKeyByKey, TaskOutputKeyByKey},
+		{TaskOutputKeyByContent, TaskOutputKeyByContent},
+		{"hash", "hash"},
+	} {
+		out := TaskOutput{Name: "out", KeyBy: tc.keyBy}
+		if got := out.OutputKeyBy(); got != tc.want {
+			t.Errorf("TaskOutput{KeyBy: %q}.OutputKeyBy() = %q, want %q", tc.keyBy, got, tc.want)
+		}
 	}
 }

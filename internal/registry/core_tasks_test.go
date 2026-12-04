@@ -83,9 +83,14 @@ func TestVerifyTasks(t *testing.T) {
 			Sections: map[string]map[string]any{"forge": {"tiers": []any{"pr", "nightly"}}},
 		}}
 		s.Types["SchemaBuild"] = &ir.TypeDef{Name: "SchemaBuild", Task: &ir.TaskDecl{
-			Run:      []string{"superschematic", "build-all"},
-			Inputs:   []ir.TaskInput{path("schemas"), {Kind: "all"}},
-			Outputs:  []ir.TaskOutput{{Name: "generated", Paths: []string{"schemas/dist"}}, {Name: "image", Kind: ir.TaskOutputImage}},
+			Run:    []string{"superschematic", "build-all"},
+			Inputs: []ir.TaskInput{path("schemas"), {Kind: "all"}},
+			Outputs: []ir.TaskOutput{
+				{Name: "generated", Paths: []string{"schemas/dist"}, KeyBy: ir.TaskOutputKeyByContent},
+				{Name: "image", Kind: ir.TaskOutputImage, KeyBy: ir.TaskOutputKeyByContent},
+				{Name: "digest", Kind: ir.TaskOutputValue, KeyBy: ir.TaskOutputKeyByContent},
+				{Name: "report", Paths: []string{"schemas/report.txt"}, KeyBy: ir.TaskOutputKeyByKey},
+			},
 			Sections: tier("pr"),
 		}}
 		s.Types["Lint"] = &ir.TypeDef{Name: "Lint", Task: &ir.TaskDecl{Run: []string{"golangci-lint", "run"}, Inputs: []ir.TaskInput{path("go")}, Sections: tier("pr")}}
@@ -100,7 +105,7 @@ func TestVerifyTasks(t *testing.T) {
 		}}
 		// A task that is not hermetic needs no image, and may use one
 		// that is not hermetic either.
-		s.Types["Deploy"] = &ir.TypeDef{Name: "Deploy", Task: &ir.TaskDecl{Run: []string{"deploy.sh"}, Hermetic: &no, Outputs: []ir.TaskOutput{{Name: "url", Kind: ir.TaskOutputValue}}, Sections: tier("nightly")}}
+		s.Types["Deploy"] = &ir.TypeDef{Name: "Deploy", Task: &ir.TaskDecl{Run: []string{"deploy.sh"}, Hermetic: &no, Outputs: []ir.TaskOutput{{Name: "url", Kind: ir.TaskOutputValue, KeyBy: ir.TaskOutputKeyByKey}}, Sections: tier("nightly")}}
 		s.Types["Smoke"] = &ir.TypeDef{Name: "Smoke", Task: &ir.TaskDecl{
 			Run: []string{"smoke.sh"}, Hermetic: &no,
 			Uses: []ir.TaskUse{{Task: "Deploy", Output: "url"}, {Task: "SchemaBuild", Output: "image"}}, After: []string{"GoTest"}, Sections: tier("nightly"),
@@ -151,6 +156,8 @@ func TestVerifyTasks(t *testing.T) {
 		{"an output whose path leaves the repository", func(s *ir.Schema) { task(s, "SchemaBuild").Outputs[0].Paths = []string{"../dist"} }, `output generated: path "../dist" leaves the repository`},
 		{"an image output with paths", func(s *ir.Schema) { task(s, "SchemaBuild").Outputs[1].Paths = []string{"out"} }, "output image is of kind image and names paths"},
 		{"an output of no kind", func(s *ir.Schema) { task(s, "SchemaBuild").Outputs[1].Kind = "tarball" }, `output image is of kind "tarball"; an output is paths, image or value`},
+		{"an output with unknown keyBy", func(s *ir.Schema) { task(s, "SchemaBuild").Outputs[0].KeyBy = "hash" }, `output generated has keyBy "hash"; keyBy is key or content`},
+		{"a content-keyed output on a task that is not hermetic", func(s *ir.Schema) { task(s, "Deploy").Outputs[0].KeyBy = ir.TaskOutputKeyByContent }, `output url sets keyBy "content" on a task that is not hermetic`},
 		{"a service container by tag", func(s *ir.Schema) { task(s, "GoTest").Services[0].Image = "postgres:16" }, `service container postgres runs image "postgres:16"; an image is named by its digest`},
 		{"a service container named twice", func(s *ir.Schema) {
 			task(s, "GoTest").Services = append(task(s, "GoTest").Services, ir.TaskService{Name: "postgres", Image: taskTestService})
@@ -160,7 +167,7 @@ func TestVerifyTasks(t *testing.T) {
 		{"a hermetic task with no image", func(s *ir.Schema) { s.Types["Repo"].Tasks.Image = "" }, "task lint (class Lint): is hermetic and has no image"},
 		{"a hermetic task with no platform", func(s *ir.Schema) { s.Types["Repo"].Tasks.Platform = "" }, "task lint (class Lint): is hermetic and has no platform"},
 		{"a use of no task", func(s *ir.Schema) { task(s, "GoTest").Uses[0].Task = "Repo" }, "uses output generated of Repo, which is no task of this schema"},
-		{"a use of an output its task does not declare", func(s *ir.Schema) { task(s, "GoTest").Uses[0].Output = "sdk" }, "uses output sdk of task schema-build, which declares no such output (declared: generated, image)"},
+		{"a use of an output its task does not declare", func(s *ir.Schema) { task(s, "GoTest").Uses[0].Output = "sdk" }, "uses output sdk of task schema-build, which declares no such output (declared: generated, image, digest, report)"},
 		{"a use of its own output", func(s *ir.Schema) {
 			task(s, "SchemaBuild").Uses = []ir.TaskUse{{Task: "SchemaBuild", Output: "generated"}}
 		}, "task schema-build (class SchemaBuild): uses its own output generated"},
@@ -217,6 +224,55 @@ func TestRegisterTaskSeams(t *testing.T) {
 	}
 	if got := reg.TaskSections(); strings.Join(got, ",") != "forge,labels" {
 		t.Errorf("sections: %v", got)
+	}
+}
+
+func TestTaskDecoratorArgsKeyBy(t *testing.T) {
+	reg := New(naming.Naming{})
+	spec, ok := reg.Decorator("task", TargetType)
+	if !ok {
+		t.Fatal("core @task decorator not registered")
+	}
+
+	validArg := map[string]any{
+		"run": []any{"build"},
+		"outputs": []any{
+			map[string]any{"name": "generated", "paths": []any{"dist"}, "keyBy": "content"},
+			map[string]any{"name": "image", "kind": "image", "keyBy": "content"},
+			map[string]any{"name": "version", "kind": "value", "keyBy": "key"},
+			map[string]any{"name": "logs", "paths": []any{"logs"}},
+		},
+	}
+	if err := spec.ValidateArgs([]any{validArg}); err != nil {
+		t.Fatalf("ValidateArgs(valid keyBy): %v", err)
+	}
+	td := &ir.TypeDef{Name: "Build"}
+	if err := spec.Apply(Node{Type: td}, []any{validArg}, Site{}); err != nil {
+		t.Fatalf("Apply(valid keyBy): %v", err)
+	}
+	if td.Task == nil || len(td.Task.Outputs) != 4 {
+		t.Fatalf("unexpected task outputs: %+v", td.Task)
+	}
+	wantKeyBy := []ir.TaskOutputKeyBy{
+		ir.TaskOutputKeyByContent,
+		ir.TaskOutputKeyByContent,
+		ir.TaskOutputKeyByKey,
+		"",
+	}
+	for i, want := range wantKeyBy {
+		if got := td.Task.Outputs[i].KeyBy; got != want {
+			t.Errorf("outputs[%d].KeyBy = %q, want %q", i, got, want)
+		}
+	}
+
+	invalidArg := map[string]any{
+		"run": []any{"build"},
+		"outputs": []any{
+			map[string]any{"name": "generated", "paths": []any{"dist"}, "keyBy": "hash"},
+		},
+	}
+	if err := spec.ValidateArgs([]any{invalidArg}); err == nil {
+		t.Fatal("ValidateArgs accepted unknown keyBy value \"hash\"")
 	}
 }
 

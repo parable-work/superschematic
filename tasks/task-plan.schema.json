@@ -10,10 +10,10 @@
     "version": {
       "description": "The plan's version.",
       "type": "integer",
-      "const": 1
+      "enum": [1, 2]
     },
     "keyVersion": {
-      "description": "The key definition's version and the repository's object format, as 2:sha1. Keys of two key versions never compare equal.",
+      "description": "The key definition's version and the repository's object format, as 3:sha1. Keys of two key versions never compare equal.",
       "type": "string",
       "pattern": "^[0-9]+:(sha1|sha256)$"
     },
@@ -56,9 +56,20 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "await": {
+      "description": "An upstream output whose content digest or completed key enters a pending task's key when the runner completes preKey.",
+      "type": "object",
+      "required": ["task", "output", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "task": { "$ref": "#/$defs/name" },
+        "output": { "$ref": "#/$defs/name" },
+        "by": { "enum": ["content", "key"] }
+      }
+    },
     "task": {
       "type": "object",
-      "required": ["workHash", "key"],
+      "required": ["workHash"],
       "additionalProperties": false,
       "properties": {
         "workHash": {
@@ -70,8 +81,18 @@
           "$ref": "#/$defs/digest"
         },
         "key": {
-          "description": "The input key, or null for a task that is not hermetic.",
+          "description": "The input key when ready, or null for a task that is not hermetic. Omitted when preKey is set.",
           "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }]
+        },
+        "preKey": {
+          "description": "The partial input key for a pending hermetic task awaiting upstream outputs. The runner completes it once every entry of awaits is known.",
+          "$ref": "#/$defs/digest"
+        },
+        "awaits": {
+          "description": "The upstream outputs whose content digests or completed keys are needed to complete preKey.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/await" }
         },
         "inputs": {
           "description": "The digest of each input, in the task's order.",
@@ -109,7 +130,23 @@
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": true
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": ["key"],
+          "properties": { "key": { "$ref": "#/$defs/digest" } },
+          "not": { "anyOf": [{ "required": ["preKey"] }, { "required": ["awaits"] }] }
+        },
+        {
+          "required": ["preKey", "awaits"],
+          "not": { "required": ["key"] }
+        },
+        {
+          "required": ["key"],
+          "properties": { "key": { "type": "null" } },
+          "not": { "anyOf": [{ "required": ["preKey"] }, { "required": ["awaits"] }] }
+        }
+      ]
     }
   }
 }

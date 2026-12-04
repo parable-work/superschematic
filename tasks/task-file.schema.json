@@ -10,7 +10,7 @@
     "version": {
       "description": "The file's version.",
       "type": "integer",
-      "const": 1
+      "enum": [1, 2]
     },
     "image": {
       "description": "The digest of the image a task runs from unless it names its own. The plan command ships in it.",
@@ -64,7 +64,7 @@
           "items": { "$ref": "#/$defs/input" }
         },
         "uses": {
-          "description": "The outputs of other tasks this one reads. Each enters the key by the other task's key.",
+          "description": "The outputs of other tasks this one reads. Each enters the key by the other task's key or, when the output sets keyBy to content, by the output's content digest.",
           "type": "array",
           "items": { "$ref": "#/$defs/use" }
         },
@@ -140,6 +140,10 @@
           "type": "array",
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
+        },
+        "keyBy": {
+          "description": "How a downstream task's key reads this output: by the producer's input key (the default) or by the output's content digest.",
+          "enum": ["key", "content"]
         }
       }
     },

@@ -7796,6 +7796,10 @@
     "TaskOutput": {
       "additionalProperties": false,
       "properties": {
+        "keyBy": {
+          "default": "",
+          "type": "string"
+        },
         "kind": {
           "default": "",
           "type": "string"

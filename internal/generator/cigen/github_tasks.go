@@ -27,12 +27,16 @@ import (
 // the `github` task section, which this file registers and reads.
 //
 // The workflow runs every task on every run, unless the section asks for
-// reuse. With `reuse`, a first job plans the commit (tasks plan --keys),
-// and each task that has a key looks for a pass under it before it runs:
-// the workflow keeps a pass, with the task's outputs, in GitHub's cache
-// under the task's name and its input key. A job that finds one runs
-// nothing and hands on the outputs it found, so the jobs that use them
-// read what they would have read had it run.
+// reuse. With `reuse`, a first job plans the commit (`tasks plan --keys`,
+// or `--keys --pre-keys` when any task awaits a content-keyed output), and
+// each hermetic task looks for a pass under its input key before it runs:
+// the workflow keeps a pass, with the task's outputs and content digests,
+// in GitHub's cache under the task's name and its input key. A task that
+// uses a content-keyed output (or a task that does, transitively) gets a
+// pre-key from the plan job and completes its input key from the upstream
+// digests and keys before looking up its pass. A job that finds a pass
+// runs nothing and hands on the outputs and digests it found, so the jobs
+// that use them read what they would have read had it run.
 //
 // What may read a pass is GitHub's rule and not this file's: a cache
 // entry a pull request's run saved is read by that pull request's runs
@@ -115,8 +119,9 @@ type githubTaskSection struct {
 // $TASK_USES/<task>/<output>. $TASK_ARTIFACTS holds the archives of paths
 // outputs on their way in and out. In a workflow that reuses, a task with
 // a key keeps what a pass leaves under $TASK_PASS, which is what the
-// cache holds: its value outputs, the archives of its paths outputs, and
-// the key it passed under. $TASK_KEY is that key.
+// cache holds: its value outputs, the archives of its paths outputs, the
+// digests of its content-keyed outputs under $TASK_PASS/digests, and the
+// key it passed under. $TASK_KEY is that key.
 const (
 	taskOutputsEnv   = "TASK_OUTPUTS"
 	taskUsesEnv      = "TASK_USES"
@@ -131,8 +136,9 @@ const passMissed = "steps.pass.outputs.cache-hit != 'true'"
 
 // passVersion is the version of what a pass holds in the cache. A change
 // to the layout under $TASK_PASS raises it, so no job reads a pass laid
-// out another way.
-const passVersion = "v1"
+// out another way. v2 adds $TASK_PASS/digests/<output> for content-keyed
+// outputs.
+const passVersion = "v2"
 
 // runnerOf is the GitHub-hosted runner of each platform a task may name.
 // A task on another platform names its runner in the section.
@@ -178,7 +184,11 @@ func renderGitHubTasks(req registry.CITasksRequest) ([]registry.CIFile, error) {
 		if plan, err = planJobOf(req, section, names); err != nil {
 			return nil, err
 		}
-		w.comment(0, fmt.Sprintf("The job %s plans the commit, and each task that has an input key looks for a pass under it before it runs. A job that finds one runs nothing and hands on the outputs the pass left. A pass is kept in GitHub's cache, which says what may read it: a pull request's runs read their own and the default branch's, and the default branch reads its own. A task that is not hermetic has no key and runs every time.", plan.id))
+		header := fmt.Sprintf("The job %s plans the commit, and each task that has an input key looks for a pass under it before it runs. A job that finds one runs nothing and hands on the outputs the pass left. A pass is kept in GitHub's cache, which says what may read it: a pull request's runs read their own and the default branch's, and the default branch reads its own. A task that is not hermetic has no key and runs every time.", plan.id)
+		if len(plan.pending) > 0 {
+			header += " A task that uses a content-keyed output completes its key from upstream digests and keys before looking for a pass."
+		}
+		w.comment(0, header)
 	} else {
 		w.comment(0, "Every run runs every task. With sections.github.reuse the workflow plans the commit and keeps each task's pass under its input key.")
 	}
@@ -221,14 +231,106 @@ func renderGitHubTasks(req registry.CITasksRequest) ([]registry.CIFile, error) {
 	return []registry.CIFile{{Path: req.Service + ".yml", Data: w.bytes()}}, nil
 }
 
+// taskGraph holds the static two-phase reuse analysis over a task file:
+// which hermetic tasks are pending (awaiting upstream content digests or
+// upstream completed keys), which tasks declare any content-keyed output,
+// and which pending tasks must publish their completed _key for downstream
+// hermetic consumers.
+type taskGraph struct {
+	awaits           map[string][]tasks.Await
+	hasContentOutput map[string]bool
+	needsKeyOutput   map[string]bool
+}
+
+// analyzeTaskGraph computes two-phase reuse metadata over file. Using a
+// bounded fixpoint handles any hand-edited task file safely even if its
+// edges are out of topological order or cyclic.
+func analyzeTaskGraph(file *tasks.File, names []string) *taskGraph {
+	g := &taskGraph{
+		awaits:           make(map[string][]tasks.Await),
+		hasContentOutput: make(map[string]bool),
+		needsKeyOutput:   make(map[string]bool),
+	}
+	for _, name := range names {
+		for _, out := range file.Tasks[name].Outputs {
+			if out.OutputKeyBy() == tasks.OutputKeyByContent {
+				g.hasContentOutput[name] = true
+				break
+			}
+		}
+	}
+	pending := make(map[string]bool)
+	for range len(names) {
+		changed := false
+		for _, name := range names {
+			task := file.Tasks[name]
+			if !task.Hermetic || pending[name] {
+				continue
+			}
+			for _, use := range task.Uses {
+				upstreamOut, ok := outputOf(file, use)
+				if !ok {
+					continue
+				}
+				if upstreamOut.OutputKeyBy() == tasks.OutputKeyByContent || pending[use.Task] {
+					pending[name] = true
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	for _, name := range names {
+		if !pending[name] {
+			continue
+		}
+		uses := append([]tasks.Use(nil), file.Tasks[name].Uses...)
+		slices.SortFunc(uses, func(a, b tasks.Use) int {
+			if c := strings.Compare(a.Task, b.Task); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Output, b.Output)
+		})
+		seen := make(map[tasks.Use]bool, len(uses))
+		var awaited []tasks.Await
+		for _, use := range uses {
+			if seen[use] {
+				continue
+			}
+			seen[use] = true
+			upstreamOut, ok := outputOf(file, use)
+			if !ok {
+				continue
+			}
+			switch {
+			case upstreamOut.OutputKeyBy() == tasks.OutputKeyByContent:
+				awaited = append(awaited, tasks.Await{Task: use.Task, Output: use.Output, By: tasks.AwaitByContent})
+			case pending[use.Task]:
+				awaited = append(awaited, tasks.Await{Task: use.Task, Output: use.Output, By: tasks.AwaitByKey})
+				g.needsKeyOutput[use.Task] = true
+			}
+		}
+		if len(awaited) > 0 {
+			g.awaits[name] = awaited
+		}
+	}
+	return g
+}
+
 // planJob is the job that plans the commit in a workflow that reuses: it
-// runs the plan command in the task file's image and gives each keyed
-// task's key as an output of its own, named as the task.
+// runs the plan command in the task file's image and gives each ready
+// hermetic task's key as `<task>` and each pending hermetic task's pre-key
+// as `pre_<task>`.
 type planJob struct {
 	id        string
 	runsOn    string
 	container string
 	keyed     []string
+	pending   []string
+	graph     *taskGraph
 	script    string
 }
 
@@ -263,15 +365,41 @@ func planJobOf(req registry.CITasksRequest, section githubTasksSection, names []
 			return nil, fmt.Errorf("%s.command holds %q, and GitHub would read the ${{ }} as an expression before the command runs", option, word)
 		}
 	}
-	plan := &planJob{id: "plan", runsOn: runsOn, container: section.ImageRepository + "@" + file.Image}
+	for _, name := range names {
+		task := file.Tasks[name]
+		if !task.Hermetic {
+			for _, out := range task.Outputs {
+				if out.OutputKeyBy() == tasks.OutputKeyByContent {
+					return nil, fmt.Errorf("task %s: output %s sets keyBy %q on a task that is not hermetic", name, out.Name, out.KeyBy)
+				}
+			}
+			continue
+		}
+		for _, use := range task.Uses {
+			if upstream, ok := file.Tasks[use.Task]; ok && !upstream.Hermetic {
+				return nil, fmt.Errorf("task %s: is hermetic and uses output %s of task %s, which is not hermetic", name, use.Output, use.Task)
+			}
+		}
+	}
+	graph := analyzeTaskGraph(file, names)
+	plan := &planJob{id: "plan", runsOn: runsOn, container: section.ImageRepository + "@" + file.Image, graph: graph}
 	// The job's id is no task's: a task may be named plan.
 	for n := 2; slices.Contains(names, plan.id); n++ {
 		plan.id = fmt.Sprintf("plan-%d", n)
 	}
 	for _, name := range names {
-		if file.Tasks[name].Hermetic {
+		if !file.Tasks[name].Hermetic {
+			continue
+		}
+		if len(graph.awaits[name]) > 0 {
+			plan.pending = append(plan.pending, name)
+		} else {
 			plan.keyed = append(plan.keyed, name)
 		}
+	}
+	flags := "--keys"
+	if len(plan.pending) > 0 {
+		flags = "--keys --pre-keys"
 	}
 	planCommand := shellCommand(append(append([]string{}, command...), "tasks", "plan", "HEAD", "--file", req.TaskFile))
 	plan.script = strings.Join([]string{
@@ -282,17 +410,23 @@ func planJobOf(req registry.CITasksRequest, section githubTasksSection, names []
 		// parent the commit the change lands on. A base that holds no
 		// task file gives no definition to hold a task to.
 		`if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e ` + shellWord("HEAD^1:"+req.TaskFile) + ` 2>/dev/null; then`,
-		`  ` + planCommand + ` --base 'HEAD^1' --keys >> "$GITHUB_OUTPUT"`,
+		`  ` + planCommand + ` --base 'HEAD^1' ` + flags + ` >> "$GITHUB_OUTPUT"`,
 		`else`,
-		`  ` + planCommand + ` --keys >> "$GITHUB_OUTPUT"`,
+		`  ` + planCommand + ` ` + flags + ` >> "$GITHUB_OUTPUT"`,
 		`fi`,
 	}, "\n")
 	return plan, nil
 }
 
-// has reports whether the task has a key the plan job gives.
+// has reports whether the task is reused (has a key or pre-key from the plan job).
 func (p *planJob) has(name string) bool {
-	return p != nil && slices.Contains(p.keyed, name)
+	return p != nil && (slices.Contains(p.keyed, name) || slices.Contains(p.pending, name))
+}
+
+// isPending reports whether the task is a pending hermetic task that completes
+// its key from awaited upstream digests or keys.
+func (p *planJob) isPending(name string) bool {
+	return p != nil && len(p.graph.awaits[name]) > 0
 }
 
 func (p *planJob) write(w *yamlWriter) {
@@ -300,10 +434,16 @@ func (p *planJob) write(w *yamlWriter) {
 	w.line(2, "name: "+scalar(p.id))
 	w.line(2, "runs-on: "+scalar(p.runsOn))
 	w.line(2, "container: "+scalar(p.container))
-	if len(p.keyed) > 0 {
+	outNames := make([]string, 0, len(p.keyed)+len(p.pending))
+	outNames = append(outNames, p.keyed...)
+	for _, name := range p.pending {
+		outNames = append(outNames, "pre_"+name)
+	}
+	sort.Strings(outNames)
+	if len(outNames) > 0 {
 		w.line(2, "outputs:")
-		for _, name := range p.keyed {
-			w.line(3, name+": ${{ steps.keys.outputs."+name+" }}")
+		for _, out := range outNames {
+			w.line(3, out+": ${{ steps.keys.outputs."+out+" }}")
 		}
 	}
 	w.line(2, "steps:")
@@ -318,8 +458,11 @@ func (p *planJob) write(w *yamlWriter) {
 func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githubTasksSection, plan *planJob, name string) error {
 	task := file.Tasks[name]
 	// reuse is set for a task whose pass the workflow keeps: one with a
-	// key, in a workflow that plans.
+	// key (or pre-key), in a workflow that plans.
 	reuse := plan.has(name)
+	pending := plan.isPending(name)
+	hasContent := reuse && plan.graph.hasContentOutput[name]
+	needsKey := reuse && plan.graph.needsKeyOutput[name]
 	var own githubTaskSection
 	if raw, ok := task.Sections[GitHubRenderer]; ok {
 		if err := strictJSON(raw, &own); err != nil {
@@ -398,18 +541,32 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			w.line(4, "image: "+scalar(svc.Image))
 		}
 	}
-	var packed, values []tasks.Output
+	var packed, values, contentOutputs []tasks.Output
 	for _, out := range task.Outputs {
 		if out.Kind == tasks.OutputPaths || out.Kind == "" {
 			packed = append(packed, out)
 		} else {
 			values = append(values, out)
 		}
+		if reuse && out.OutputKeyBy() == tasks.OutputKeyByContent {
+			contentOutputs = append(contentOutputs, out)
+		}
 	}
-	if len(values) > 0 {
+	var jobOutputs []string
+	for _, out := range values {
+		jobOutputs = append(jobOutputs, out.Name)
+	}
+	for _, out := range contentOutputs {
+		jobOutputs = append(jobOutputs, "_digest_"+out.Name)
+	}
+	if needsKey {
+		jobOutputs = append(jobOutputs, "_key")
+	}
+	sort.Strings(jobOutputs)
+	if len(jobOutputs) > 0 {
 		w.line(2, "outputs:")
-		for _, out := range values {
-			w.line(3, out.Name+": ${{ steps.outputs.outputs."+out.Name+" }}")
+		for _, out := range jobOutputs {
+			w.line(3, out+": ${{ steps.outputs.outputs."+out+" }}")
 		}
 	}
 
@@ -427,15 +584,22 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 	switch {
 	case reuse:
 		archives = taskPassEnv
-		steps = append(steps,
-			step{
+		var initStep step
+		if pending {
+			initStep = completeKeyStep(plan.id, name, plan.graph.awaits[name], hasContent)
+		} else {
+			mkdirDirs := `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+			if hasContent {
+				mkdirDirs = `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/pass/digests" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+			}
+			initStep = step{
 				// A key the plan did not give would be every commit's:
 				// the job stops before it looks a pass up under none.
 				name: "Name the task's directories",
 				env:  [][2]string{{taskKeyEnv, "${{ needs." + plan.id + ".outputs." + name + " }}"}},
 				run: strings.Join([]string{
 					`test -n "$` + taskKeyEnv + `"`,
-					`mkdir -p "$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`,
+					`mkdir -p ` + mkdirDirs,
 					`{`,
 					`  echo "` + taskKeyEnv + `=$` + taskKeyEnv + `"`,
 					`  echo "` + taskPassEnv + `=$RUNNER_TEMP/task/pass"`,
@@ -444,7 +608,10 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 					`  echo "` + taskArtifactsEnv + `=$RUNNER_TEMP/task/artifacts"`,
 					`} >> "$GITHUB_ENV"`,
 				}, "\n"),
-			},
+			}
+		}
+		steps = append(steps,
+			initStep,
 			step{
 				name: "Look for a pass under the task's key",
 				id:   "pass",
@@ -517,14 +684,39 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			shell: "bash",
 			run:   "shopt -s globstar nullglob dotglob\ntar -cf " + archive + " -- " + strings.Join(patterns, " "),
 		}))
+		if reuse && out.OutputKeyBy() == tasks.OutputKeyByContent {
+			steps = append(steps, ran(digestPathsStep(out, patterns)))
+		}
 	}
 	if reuse {
 		// What the cache keeps is whole before it is kept: every archive
-		// is packed, a value output the command did not write stops the
-		// job, and the key the task passed under is beside them.
+		// is packed, a value or image output the command did not write
+		// stops the job, every content-keyed output has its digest under
+		// $TASK_PASS/digests, and the key the task passed under is beside
+		// them.
 		var keep []string
 		for _, out := range values {
 			keep = append(keep, fmt.Sprintf(`test -f "$%s/%s"`, taskOutputsEnv, out.Name))
+			if out.OutputKeyBy() == tasks.OutputKeyByContent {
+				switch out.Kind {
+				case tasks.OutputValue:
+					keep = append(keep,
+						fmt.Sprintf(`value=$(cat "$%s/%s")`, taskOutputsEnv, out.Name),
+						fmt.Sprintf(`printf '%%s' "$value" | sha256sum | awk '{print $1}' > "$%s/digests/%s"`, taskPassEnv, out.Name),
+					)
+				case tasks.OutputImage:
+					keep = append(keep,
+						fmt.Sprintf(`value=$(cat "$%s/%s")`, taskOutputsEnv, out.Name),
+						`value=$(printf '%s\n' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')`,
+						`test "$(printf '%s\n' "$value" | wc -l)" -eq 1`,
+						`printf '%s\n' "$value" | grep -Eq '^sha256:[0-9a-f]{64}$'`,
+						fmt.Sprintf(`printf '%%s\n' "$value" > "$%s/digests/%s"`, taskPassEnv, out.Name),
+					)
+				}
+			}
+		}
+		for _, out := range contentOutputs {
+			keep = append(keep, fmt.Sprintf(`test -s "$%s/digests/%s"`, taskPassEnv, out.Name))
 		}
 		keep = append(keep, fmt.Sprintf(`printf '%%s\n' "$%s" > "$%s/key"`, taskKeyEnv, taskPassEnv))
 		steps = append(steps,
@@ -548,12 +740,24 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			},
 		})
 	}
-	if len(values) > 0 {
+	if len(jobOutputs) > 0 {
 		var read []string
 		for _, out := range values {
 			read = append(read,
 				fmt.Sprintf(`value=$(cat "$%s/%s")`, taskOutputsEnv, out.Name),
 				fmt.Sprintf(`echo "%s=$value" >> "$GITHUB_OUTPUT"`, out.Name))
+		}
+		for _, out := range contentOutputs {
+			read = append(read,
+				fmt.Sprintf(`test -s "$%s/digests/%s"`, taskPassEnv, out.Name),
+				fmt.Sprintf(`digest=$(cat "$%s/digests/%s")`, taskPassEnv, out.Name),
+				`test -n "$digest"`,
+				fmt.Sprintf(`echo "_digest_%s=$digest" >> "$GITHUB_OUTPUT"`, out.Name))
+		}
+		if needsKey {
+			read = append(read,
+				fmt.Sprintf(`test -n "$%s"`, taskKeyEnv),
+				fmt.Sprintf(`echo "_key=$%s" >> "$GITHUB_OUTPUT"`, taskKeyEnv))
 		}
 		steps = append(steps, step{name: "Read the task's outputs", id: "outputs", run: strings.Join(read, "\n")})
 	}
@@ -568,6 +772,123 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 // service, the task and its input key, which the plan job gives.
 func passKey(service, name string) string {
 	return "tasks-" + passVersion + "-" + service + "-" + name + "-${{ env." + taskKeyEnv + " }}"
+}
+
+// completeKeyStep builds Step 1 for a pending hermetic task: it asserts
+// the plan's pre-key and every awaited upstream digest/key are present,
+// computes TASK_KEY matching tasks.CompleteKey byte-for-byte, prepares the
+// task directories, and exports the TASK_* environment variables before
+// actions/cache/restore runs.
+func completeKeyStep(planID, name string, awaits []tasks.Await, hasContent bool) step {
+	env := [][2]string{{"PRE_KEY", "${{ needs." + planID + ".outputs.pre_" + name + " }}"}}
+	lines := []string{`test -n "$PRE_KEY"`}
+	var awaitLines []string
+	for i, a := range awaits {
+		varName := fmt.Sprintf("AWAIT_%d", i+1)
+		var expr, prefix string
+		if a.By == tasks.AwaitByContent {
+			expr = "${{ needs." + a.Task + ".outputs._digest_" + a.Output + " }}"
+			prefix = "content"
+		} else {
+			expr = "${{ needs." + a.Task + ".outputs._key }}"
+			prefix = "use"
+		}
+		env = append(env, [2]string{varName, expr})
+		lines = append(lines, fmt.Sprintf(`test -n "$%s"`, varName))
+		awaitLines = append(awaitLines, fmt.Sprintf(`    printf '%s %%s %%s %%s\n' %s %s "$%s"`, prefix, shellWord(a.Task), shellWord(a.Output), varName))
+	}
+	mkdirDirs := `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+	if hasContent {
+		mkdirDirs = `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/pass/digests" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+	}
+	lines = append(lines,
+		taskKeyEnv+`=$({`,
+		`  printf 'superschematic-task-key\n'`,
+		`  printf 'pre %s\n' "$PRE_KEY"`,
+		`  {`,
+	)
+	lines = append(lines, awaitLines...)
+	lines = append(lines,
+		`  } | LC_ALL=C sort`,
+		`} | sha256sum | awk '{print $1}')`,
+		`test -n "$`+taskKeyEnv+`"`,
+		`mkdir -p `+mkdirDirs,
+		`{`,
+		`  echo "`+taskKeyEnv+`=$`+taskKeyEnv+`"`,
+		`  echo "`+taskPassEnv+`=$RUNNER_TEMP/task/pass"`,
+		`  echo "`+taskOutputsEnv+`=$RUNNER_TEMP/task/pass/outputs"`,
+		`  echo "`+taskUsesEnv+`=$RUNNER_TEMP/task/uses"`,
+		`  echo "`+taskArtifactsEnv+`=$RUNNER_TEMP/task/artifacts"`,
+		`} >> "$GITHUB_ENV"`,
+	)
+	return step{
+		name: "Complete the task's key",
+		env:  env,
+		run:  strings.Join(lines, "\n"),
+	}
+}
+
+// digestPathsStep builds the bash step that computes the canonical content
+// digest of a content-keyed paths output, matching tasks.DigestPaths
+// byte-for-byte without requiring git.
+func digestPathsStep(out tasks.Output, patterns []string) step {
+	shopt := "shopt -s nullglob dotglob"
+	if hasGlobstar(out.Paths) {
+		shopt = "shopt -s globstar nullglob dotglob"
+	}
+	script := strings.Join([]string{
+		`set -euo pipefail`,
+		`tmp=$(mktemp)`,
+		`found=$(mktemp)`,
+		`trap 'rm -f "$tmp" "$found"' EXIT`,
+		shopt,
+		`for p in ` + strings.Join(patterns, " ") + `; do`,
+		`  p="${p%/}"`,
+		`  if [[ -z "$p" || ( ! -e "$p" && ! -L "$p" ) ]]; then`,
+		`    continue`,
+		`  fi`,
+		`  find -P "./$p" ! -type d -print0 >> "$found"`,
+		`done`,
+		`while IFS= read -r -d '' f; do`,
+		`  rel="${f#./}"`,
+		`  while [[ "$rel" == ./* ]]; do rel="${rel#./}"; done`,
+		`  while [[ "$rel" == *//* ]]; do rel="${rel//\/\///}"; done`,
+		`  if [ -L "$f" ]; then`,
+		`    mode=120000`,
+		`    target=$(readlink "$f"; printf x)`,
+		`    target="${target%x}"`,
+		`    target="${target%$'\n'}"`,
+		`    hash=$(printf '%s' "$target" | sha256sum | awk '{print $1}')`,
+		`  elif [ -f "$f" ]; then`,
+		`    case "$(LC_ALL=C ls -ld -- "$f")" in`,
+		`      -??[xs]*) mode=100755 ;;`,
+		`      *) mode=100644 ;;`,
+		`    esac`,
+		`    hash=$(sha256sum < "$f" | awk '{print $1}')`,
+		`  else`,
+		`    echo "unsupported file type: $rel" >&2`,
+		`    exit 1`,
+		`  fi`,
+		`  printf '%s %s %s\n' "$mode" "$rel" "$hash" >> "$tmp"`,
+		`done < "$found"`,
+		`test -s "$tmp"`,
+		fmt.Sprintf(`LC_ALL=C sort -u "$tmp" | sha256sum | awk '{print $1}' > "$%s/digests/%s"`, taskPassEnv, out.Name),
+	}, "\n")
+	return step{
+		name:  "Digest " + out.Name,
+		shell: "bash",
+		run:   script,
+	}
+}
+
+// hasGlobstar reports whether any pattern uses a ** segment.
+func hasGlobstar(patterns []string) bool {
+	for _, p := range patterns {
+		if slices.Contains(strings.Split(p, "/"), "**") {
+			return true
+		}
+	}
+	return false
 }
 
 // outputOf finds the output a use names.

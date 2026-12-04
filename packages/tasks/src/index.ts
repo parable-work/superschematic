@@ -134,10 +134,29 @@ export type Use = { readonly task: TaskClass; readonly output: string };
  * One named result of a task. An output of kind `paths`, which is what an
  * output with `paths` is, holds the files the task writes there; `image`
  * holds an image's digest and `value` a string.
+ *
+ * `keyBy` controls how this output enters a downstream task's key:
+ * - `"key"` (default): by the producing task's input key, known before it
+ *   runs.
+ * - `"content"`: by the digest of the output's bytes, resolved after the
+ *   producing task runs or hits cache. When a task reruns and produces
+ *   identical bytes, downstream tasks that use this output keep their key
+ *   and hit cache instead of re-running. Requires a hermetic task.
  */
 export type Output =
-  | { readonly name: string; readonly kind?: "paths"; readonly paths: readonly string[] }
-  | { readonly name: string; readonly kind: "image" | "value" };
+  | {
+      readonly name: string;
+      readonly kind?: "paths";
+      readonly paths: readonly string[];
+      /** How this output enters a downstream task's key: `"key"` (default) or `"content"` (output bytes digest; hermetic tasks only). */
+      readonly keyBy?: "key" | "content";
+    }
+  | {
+      readonly name: string;
+      readonly kind: "image" | "value";
+      /** How this output enters a downstream task's key: `"key"` (default) or `"content"` (output bytes digest; hermetic tasks only). */
+      readonly keyBy?: "key" | "content";
+    };
 
 /** One service container: its name and its image, `<repository>@sha256:<digest>`. */
 export type Service = { readonly name: string; readonly image: `${string}@sha256:${string}` };
@@ -163,7 +182,7 @@ export type TaskOptions = {
   readonly run: readonly [string, ...string[]];
   /** What the task reads of the commit. A string is a path or a glob. */
   readonly inputs?: readonly Input[];
-  /** The outputs of other tasks this one reads. Each enters this task's key by the other task's key. */
+  /** The outputs of other tasks this one reads. Each enters this task's key by the other task's key, or by the output's content digest when the output declares `keyBy: "content"`. */
   readonly uses?: readonly Use[];
   /** The tasks that must pass before this one starts, and from which it reads nothing. It enters no key. */
   readonly after?: readonly TaskClass[];

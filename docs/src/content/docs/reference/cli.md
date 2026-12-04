@@ -1872,30 +1872,35 @@ when the install path's directory does not exist.
 ### `tasks plan <commit> --file <path>`
 
 Print the plan of a commit as JSON: each task with its work hash, its
-input key and its edges, and an order that runs every task after the
-tasks it uses and follows
+input key (or `preKey` and `awaits` when pending) and its edges, and an
+order that runs every task after the tasks it uses and follows
 ([The plan and the input key](/superschematic/guides/tasks/#the-plan-and-the-input-key)).
 
 ```
 superschematic tasks plan HEAD --file ci/tasks.json
 superschematic tasks plan "$MERGE_COMMIT" --base origin/main --file ci/tasks.json
 superschematic tasks plan HEAD --file ci/tasks.json --keys >> "$GITHUB_OUTPUT"
+superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys >> "$GITHUB_OUTPUT"
 ```
 
 It reads the task file the commit holds at `--file` and the commit's
 tree, through git and nothing else: no working tree, no index and no
-generated file. It runs no build tool. A task that is not hermetic has
-the key `null`.
+generated file. It runs no build tool. A hermetic task that uses a
+`keyBy: "content"` output, or uses by key an output of a pending
+upstream task, emits `preKey` and `awaits` and omits `key`; a runner
+completes its key once those upstream tasks finish. A task that is not
+hermetic has the key `null`.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--file` | required | the task file's path from the repository root, as the service's `outputs.tasks.install` names it |
-| `--base` | none | the commit the plan's commit lands on; a task whose work fields differ from the base's is keyed on both definitions and on the inputs of both |
+| `--base` | none | the commit the plan's commit lands on; a task whose work fields differ from the base's is keyed (in `key` or `preKey`) on both definitions and on the inputs of both |
 | `--repo` | `.` | a directory of the repository |
 | `--naming` | built-in names | naming config file |
 | `--sandbox` | false | hold the process to a resolver's rules while it resolves: no program, no socket, and no file opened, created, renamed or removed. A seccomp filter, on Linux on amd64 and arm64; the flag fails anywhere else ([The sandbox](/superschematic/guides/tasks/#the-sandbox)) |
 | `--profile` | false | write what the plan cost to standard error: the time to read the commit, and for each resolver kind the inputs the tasks name, how many differ, the files they hold and the time |
-| `--keys` | false | print the keys alone and not the plan: a line for each task that has a key, as `<task>=<key>`, by task name. It is what the `github` renderer's plan job appends to its outputs ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
+| `--keys` | false | print the ready keys alone and not the plan: a line for each ready hermetic task, as `<task>=<key>`, sorted by task name; pending and non-hermetic tasks are omitted. It is what the `github` renderer's plan job appends to its outputs ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
+| `--pre-keys` | false | print the pending pre-keys alone and not the plan: a line for each pending hermetic task, as `pre_<task>=<preKey>`, sorted by task name; ready and non-hermetic tasks are omitted. Combine with `--keys` in one call to emit all ready `<task>=<key>` lines followed by all pending `pre_<task>=<preKey>` lines ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
 
 It fails when a task names an input kind no resolver of the binary
 resolves, when a path with no wildcard covers no tracked file, and when

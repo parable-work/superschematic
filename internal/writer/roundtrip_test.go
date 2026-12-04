@@ -692,7 +692,7 @@ func writeTSProject(t *testing.T, dir string, schema *ir.Schema) {
 	}
 
 	paths := make(map[string][]string)
-	for _, name := range []string{"api", "db", "memory-store", "schema", "schema-config"} {
+	for _, name := range []string{"api", "db", "memory-store", "schema", "schema-config", "tasks"} {
 		paths["@superschematic/"+name] = []string{filepath.ToSlash(filepath.Join(packagesDir, name, "src", "index.ts"))}
 	}
 	// superscalar is a dependency, not a packages/ member: it resolves to the

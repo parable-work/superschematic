@@ -289,7 +289,7 @@ func TestTasksPlanKeysACommit(t *testing.T) {
 	}
 	before := plan("HEAD")
 	require.Equal(t, first, before.Commit)
-	require.Equal(t, "2:sha1", before.KeyVersion)
+	require.Equal(t, "3:sha1", before.KeyVersion)
 	require.Equal(t, []string{"lint", "schema-build", "test"}, before.Order)
 	for name, task := range before.Tasks {
 		require.NotNil(t, task.Key, name)
@@ -303,6 +303,11 @@ func TestTasksPlanKeysACommit(t *testing.T) {
 	keys, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--keys")
 	require.NoError(t, err, keys)
 	require.Equal(t, "lint="+*before.Tasks["lint"].Key+"\nschema-build="+*before.Tasks["schema-build"].Key+"\ntest="+*before.Tasks["test"].Key+"\n", keys)
+
+	// With no pending tasks, --pre-keys prints nothing (and not the plan).
+	preKeys, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--pre-keys")
+	require.NoError(t, err, preKeys)
+	require.Empty(t, preKeys)
 
 	// An edit that is not committed is not the commit's.
 	require.NoError(t, os.WriteFile(filepath.Join(root, "go", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
@@ -427,4 +432,173 @@ func TestJSONSchemaPrintsTheTaskFileAndThePlan(t *testing.T) {
 	}
 	_, err := runTasks(t, "json-schema", "--task-file", "--task-plan")
 	require.Error(t, err)
+}
+
+// TestTasksContentKeyedPlanAndPreKeys verifies end-to-end CLI behavior for
+// content-keyed outputs (#920): v2 tasks.json rendering, multi-hop pending
+// preKeys and awaits, --keys / --pre-keys / --keys --pre-keys output, and
+// preserving keyBy: "content" when formatting to TypeScript.
+func TestTasksContentKeyedPlanAndPreKeys(t *testing.T) {
+	root := prepareTasksRepo(t)
+	service := filepath.Join(root, "schemas", "services", "repo-tasks")
+	schemaPath := filepath.Join(service, "src", "tasks.schema.yaml")
+
+	contentSchema := `name: repo-tasks
+kind: Tasks
+types:
+  Repo:
+    name: Repo
+    role: EmbeddedStruct
+    tasks:
+      image: ` + tasksTestImage + `
+      platform: linux/amd64
+      sections:
+        forge:
+          tiers: [pr, nightly]
+  SchemaBuild:
+    name: SchemaBuild
+    role: EmbeddedStruct
+    task:
+      run: [superschematic, build-all, schemas/services]
+      inputs:
+        - kind: schema
+          spec: { service: shop-media }
+      outputs:
+        - name: generated
+          paths: [schemas/dist]
+          keyBy: content
+      sections:
+        forge: { tier: pr }
+  Lint:
+    name: Lint
+    role: EmbeddedStruct
+    task:
+      run: [golangci-lint, run]
+      inputs:
+        - kind: path
+          spec: { paths: [go] }
+      sections:
+        forge: { tier: pr }
+  GoBuild:
+    name: GoBuild
+    role: EmbeddedStruct
+    task:
+      run: [go, build, ./...]
+      inputs:
+        - kind: path
+          spec: { paths: [go] }
+      uses:
+        - task: SchemaBuild
+          output: generated
+      outputs:
+        - name: bin
+          paths: [out/bin]
+          keyBy: key
+      sections:
+        forge: { tier: pr }
+  GoTest:
+    name: GoTest
+    role: EmbeddedStruct
+    task:
+      name: test
+      run: [go, test, ./...]
+      inputs:
+        - kind: path
+          spec: { paths: [go] }
+      uses:
+        - task: GoBuild
+          output: bin
+      after: [Lint]
+      sections:
+        forge: { tier: nightly }
+  Smoke:
+    name: Smoke
+    role: EmbeddedStruct
+    task:
+      run: ["true"]
+      after: [GoTest]
+      hermetic: false
+      sections:
+        forge: { tier: nightly }
+`
+	require.NoError(t, os.WriteFile(schemaPath, []byte(contentSchema), 0o644))
+
+	// `tasks` writes v2 tasks.json with keyBy: "content" emitted and default keyBy omitted.
+	out, err := runTasks(t, "tasks", service)
+	require.NoError(t, err, out)
+	taskFileBytes, err := os.ReadFile(filepath.Join(root, "ci", "tasks.json"))
+	require.NoError(t, err)
+	taskFile, err := tasks.Decode(taskFileBytes)
+	require.NoError(t, err)
+	require.Equal(t, 2, taskFile.Version)
+	require.Equal(t, tasks.OutputKeyByContent, taskFile.Tasks["schema-build"].Outputs[0].KeyBy)
+	require.Equal(t, "", taskFile.Tasks["go-build"].Outputs[0].KeyBy, "default keyBy is omitted in canonical tasks.json")
+
+	commitAll(t, root, "content-keyed tasks")
+
+	// `tasks plan` outputs ready keys, pending preKeys + awaits, and non-hermetic key: null.
+	planOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json")
+	require.NoError(t, err, planOut)
+	plan, err := tasks.DecodePlan([]byte(planOut))
+	require.NoError(t, err, planOut)
+	require.Equal(t, 2, plan.Version)
+	require.Equal(t, "3:sha1", plan.KeyVersion)
+	require.Equal(t, []string{"lint", "schema-build", "go-build", "test", "smoke"}, plan.Order)
+
+	require.NotNil(t, plan.Tasks["lint"].Key)
+	require.Nil(t, plan.Tasks["lint"].PreKey)
+	require.NotNil(t, plan.Tasks["schema-build"].Key)
+	require.Nil(t, plan.Tasks["schema-build"].PreKey)
+
+	require.Nil(t, plan.Tasks["go-build"].Key)
+	require.NotNil(t, plan.Tasks["go-build"].PreKey)
+	require.Equal(t, []tasks.Await{{Task: "schema-build", Output: "generated", By: tasks.AwaitByContent}}, plan.Tasks["go-build"].Awaits)
+
+	require.Nil(t, plan.Tasks["test"].Key)
+	require.NotNil(t, plan.Tasks["test"].PreKey)
+	require.Equal(t, []tasks.Await{{Task: "go-build", Output: "bin", By: tasks.AwaitByKey}}, plan.Tasks["test"].Awaits)
+
+	require.Nil(t, plan.Tasks["smoke"].Key)
+	require.Nil(t, plan.Tasks["smoke"].PreKey)
+	require.Empty(t, plan.Tasks["smoke"].Awaits)
+
+	var rawPlan struct {
+		Tasks map[string]map[string]any `json:"tasks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(planOut), &rawPlan))
+	_, goBuildHasKey := rawPlan.Tasks["go-build"]["key"]
+	require.False(t, goBuildHasKey)
+	_, testHasKey := rawPlan.Tasks["test"]["key"]
+	require.False(t, testHasKey)
+	smokeKey, smokeHasKey := rawPlan.Tasks["smoke"]["key"]
+	require.True(t, smokeHasKey)
+	require.Nil(t, smokeKey)
+
+	// `--keys` prints ONLY ready tasks (never pending or non-hermetic).
+	keysOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--keys")
+	require.NoError(t, err, keysOut)
+	wantKeys := "lint=" + *plan.Tasks["lint"].Key + "\n" +
+		"schema-build=" + *plan.Tasks["schema-build"].Key + "\n"
+	require.Equal(t, wantKeys, keysOut)
+	require.NotContains(t, keysOut, "pending")
+	require.NotContains(t, keysOut, "go-build")
+	require.NotContains(t, keysOut, "test")
+	require.NotContains(t, keysOut, "smoke")
+
+	// `--pre-keys` prints ONLY pending tasks as pre_<task>=<preKey>, sorted by name.
+	preKeysOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--pre-keys")
+	require.NoError(t, err, preKeysOut)
+	wantPreKeys := "pre_go-build=" + *plan.Tasks["go-build"].PreKey + "\n" +
+		"pre_test=" + *plan.Tasks["test"].PreKey + "\n"
+	require.Equal(t, wantPreKeys, preKeysOut)
+
+	// `--keys --pre-keys` prints ready lines followed by pending lines in one invocation.
+	bothOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--keys", "--pre-keys")
+	require.NoError(t, err, bothOut)
+	require.Equal(t, wantKeys+wantPreKeys, bothOut)
+
+	// `format --to=ts` preserves keyBy: "content".
+	tsOut, err := runTasks(t, "format", "--to=ts", "--stdout", schemaPath)
+	require.NoError(t, err, tsOut)
+	require.Contains(t, tsOut, `{ name: "generated", paths: ["schemas/dist"], keyBy: "content" }`)
 }

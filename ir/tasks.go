@@ -27,6 +27,15 @@ const (
 	TaskOutputValue TaskOutputKind = "value"
 )
 
+// TaskOutputKeyBy controls how a task's output enters a downstream
+// task's key (#920).
+type TaskOutputKeyBy string
+
+const (
+	TaskOutputKeyByKey     TaskOutputKeyBy = "key"
+	TaskOutputKeyByContent TaskOutputKeyBy = "content"
+)
+
 // TaskPathInput is the kind of the core's path input: tracked files by
 // path or glob. TaskSchemaInput is the kind of the core's schema-service
 // input: a service's sources with all it reaches.
@@ -115,11 +124,14 @@ type TaskUse struct {
 
 // TaskOutput is one named result of a task. Paths are the files an output
 // of kind paths holds, slash-separated and relative to the repository
-// root, each a path or a glob; the other kinds have none.
+// root, each a path or a glob; the other kinds have none. KeyBy controls
+// how the output enters a downstream task's key: by this task's key
+// (default) or by the output's content digest (#920).
 type TaskOutput struct {
-	Name  string         `json:"name" yaml:"name"`
-	Kind  TaskOutputKind `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Paths []string       `json:"paths,omitempty" yaml:"paths,omitempty"`
+	Name  string          `json:"name" yaml:"name"`
+	Kind  TaskOutputKind  `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Paths []string        `json:"paths,omitempty" yaml:"paths,omitempty"`
+	KeyBy TaskOutputKeyBy `json:"keyBy,omitempty" yaml:"keyBy,omitempty"`
 }
 
 // OutputKind is the output's kind, paths when it is unset.
@@ -128,6 +140,15 @@ func (o TaskOutput) OutputKind() TaskOutputKind {
 		return TaskOutputPaths
 	}
 	return o.Kind
+}
+
+// OutputKeyBy controls how this output enters a downstream task's key,
+// key when it is unset.
+func (o TaskOutput) OutputKeyBy() TaskOutputKeyBy {
+	if o.KeyBy == "" {
+		return TaskOutputKeyByKey
+	}
+	return o.KeyBy
 }
 
 // TaskService is one service container: the name the task reaches it by

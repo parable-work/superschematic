@@ -1074,6 +1074,7 @@ export interface TaskInput {
 }
 
 export interface TaskOutput {
+  keyBy?: string;
   kind?: string;
   name: string;
   paths?: string[];

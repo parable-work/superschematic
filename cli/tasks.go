@@ -209,6 +209,7 @@ type tasksPlanFlags struct {
 	sandbox    bool
 	profile    bool
 	keys       bool
+	preKeys    bool
 }
 
 func newTasksPlanCmd(a *app) *cobra.Command {
@@ -218,14 +219,22 @@ func newTasksPlanCmd(a *app) *cobra.Command {
 		Short: "Print the plan of a commit: each task with its input key",
 		Long: `plan reads the task file a commit holds at --file and the commit's tree,
 and prints the plan as JSON: each task with its work hash, its input key
-and its edges, in an order that runs every task after the tasks it uses
-and the tasks it follows. Two runs with one key did the same work, so a
-forge that finds a trusted pass under a task's key need not run it.
+(or pre-key and awaits when pending) and its edges, in an order that runs
+every task after the tasks it uses and the tasks it follows. Two runs with
+one key did the same work, so a forge that finds a trusted pass under a
+task's key need not run it.
 
-A key covers the key version, the task's work fields, the tracked files
-each input resolves to, by mode, path and git object id, and the key of
-each task whose output the task uses. A task that is not hermetic has no
-key.
+A ready hermetic task's key covers the key version, the task's work
+fields, the tracked files each input resolves to, by mode, path and git
+object id, and the key of each task whose output the task uses by key. A
+task that is not hermetic has no key.
+
+When a hermetic task uses an output declared with keyBy "content", or uses
+an output of an upstream task that is itself pending, its final key depends
+on what the upstream task produces. The plan then emits a preKey (covering
+everything known statically) and an awaits list naming each upstream output
+needed by content digest or by completed key, and omits key. The runner
+completes the preKey once those upstream tasks finish.
 
 plan reads the commit through git and nothing else: no working tree, no
 index and no generated file, so a dirty checkout changes nothing, and it
@@ -235,9 +244,9 @@ ships in the image the task file names.
 --base names the commit the plan's commit lands on. A task whose work
 fields differ from the base's is then keyed on both definitions and on
 the inputs of both, so a change that edits a task cannot reuse a pass of
-the task it replaced. Those keys differ from the keys of the same tree
-planned with no base: after the change lands, that task and each task
-that uses it runs once more.
+the task it replaced. Those keys (or pre-keys) differ from those of the
+same tree planned with no base: after the change lands, that task and each
+task that uses it by key runs once more.
 
 --sandbox holds the process to a resolver's rules while it resolves: it
 starts no program, opens no socket, and opens, makes or removes no file.
@@ -248,11 +257,16 @@ be taken off, so the flag is for a process whose whole job is the plan,
 as a forge's plan step is. It holds a resolver that slips to its rules;
 it is no defence against a binary built to break them.
 
---keys prints the keys alone and not the plan: a line for each task that
-has a key, as <task>=<key>, by task name. A task that is not hermetic
-has no key and no line. It is what a CI's step appends to the file its
-job's outputs are read from, so each task's job can look a pass up by
-its key.
+--keys prints the ready keys alone and not the plan: a line for each ready
+hermetic task, as <task>=<key>, sorted by task name. Pending tasks (which
+have a preKey instead of a key) and tasks that are not hermetic are
+omitted. It is what a CI's step appends to the file its job's outputs are
+read from, so each task's job can look a pass up by its key.
+
+--pre-keys prints each pending task as pre_<task>=<preKey>, sorted by task
+name, and not the plan. Ready tasks and tasks that are not hermetic are
+omitted. Combine --keys and --pre-keys in one invocation to emit all ready
+<task>=<key> lines followed by all pending pre_<task>=<preKey> lines.
 
 --profile writes what the plan cost to standard error: the time to read
 the commit, and for each resolver kind the inputs the tasks name, how
@@ -263,7 +277,8 @@ Examples:
   superschematic tasks plan HEAD --file ci/tasks.json
   superschematic tasks plan "$MERGE_COMMIT" --base origin/main --file ci/tasks.json
   superschematic tasks plan HEAD --file ci/tasks.json --sandbox --profile
-  superschematic tasks plan HEAD --file ci/tasks.json --keys >> "$GITHUB_OUTPUT"`,
+  superschematic tasks plan HEAD --file ci/tasks.json --keys >> "$GITHUB_OUTPUT"
+  superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys >> "$GITHUB_OUTPUT"`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTasksPlan(cmd, a, flags, args[0])
@@ -275,7 +290,8 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default: the defaults)")
 	cmd.Flags().BoolVar(&flags.sandbox, "sandbox", false, "hold the process to a resolver's rules while it resolves: no program, no socket, no file (Linux on amd64 or arm64)")
 	cmd.Flags().BoolVar(&flags.profile, "profile", false, "write what the plan cost, by resolver kind, to standard error")
-	cmd.Flags().BoolVar(&flags.keys, "keys", false, "print each keyed task as <task>=<key>, a line each, and not the plan")
+	cmd.Flags().BoolVar(&flags.keys, "keys", false, "print each ready keyed task as <task>=<key>, a line each, and not the plan")
+	cmd.Flags().BoolVar(&flags.preKeys, "pre-keys", false, "print each pending task as pre_<task>=<preKey>, a line each, and not the plan")
 	return cmd
 }
 
@@ -353,8 +369,8 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 	if flags.profile {
 		writePlanProfile(cmd.ErrOrStderr(), plan, in, read, time.Since(resolving), flags.sandbox)
 	}
-	if flags.keys {
-		return writePlanKeys(cmd.OutOrStdout(), plan)
+	if flags.keys || flags.preKeys {
+		return writePlanKeys(cmd.OutOrStdout(), plan, flags.keys, flags.preKeys)
 	}
 	data, err := plan.Encode()
 	if err != nil {
@@ -364,20 +380,38 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 	return err
 }
 
-// writePlanKeys writes each keyed task of a plan as <task>=<key>, by
-// name. A task's name holds no `=` and no white space, and a key is hex,
-// so a line reads one way.
-func writePlanKeys(w io.Writer, plan *tasks.Plan) error {
-	names := make([]string, 0, len(plan.Tasks))
-	for name, task := range plan.Tasks {
-		if task.Key != nil {
-			names = append(names, name)
+// writePlanKeys writes ready keyed tasks as <task>=<key> (when keys is set)
+// and pending tasks as pre_<task>=<preKey> (when preKeys is set), each group
+// sorted by task name. Pending tasks have no key and are omitted by --keys;
+// tasks that are not hermetic have neither. A task's name holds no `=` and no
+// white space, and a key or pre-key is hex, so a line reads one way.
+func writePlanKeys(w io.Writer, plan *tasks.Plan, keys, preKeys bool) error {
+	if keys {
+		names := make([]string, 0, len(plan.Tasks))
+		for name, task := range plan.Tasks {
+			if task.Key != nil {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if _, err := fmt.Fprintf(w, "%s=%s\n", name, *plan.Tasks[name].Key); err != nil {
+				return err
+			}
 		}
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		if _, err := fmt.Fprintf(w, "%s=%s\n", name, *plan.Tasks[name].Key); err != nil {
-			return err
+	if preKeys {
+		names := make([]string, 0, len(plan.Tasks))
+		for name, task := range plan.Tasks {
+			if task.PreKey != nil {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if _, err := fmt.Fprintf(w, "pre_%s=%s\n", name, *plan.Tasks[name].PreKey); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -1,6 +1,6 @@
 {
   "commit": "1111111111111111111111111111111111111111",
-  "keyVersion": "2:sha256",
+  "keyVersion": "3:sha256",
   "order": [
     "lint",
     "schema-build",
@@ -28,7 +28,7 @@
           "kind": "path"
         }
       ],
-      "key": "3e944edaa56b39ef295fd4064ea2fad3f0fb66325b43cb1feb2cdefd4ce13a8e",
+      "key": "eb19d113f330f9c7e2d8bc9e5a3588d1e461307009f753b84ae3dc4276a44f47",
       "workHash": "de01c0115184212e135b3746b2fc91f5180bc28b65af3228b72c42e0dfddd487"
     },
     "schema-build": {
@@ -39,7 +39,7 @@
           "kind": "schema"
         }
       ],
-      "key": "eac5df9187dd8ed4bc2d3bb3383e2321b6e316bd84bc3026eeeac65a76b15387",
+      "key": "0bd57bdb8f7c679643846cd256d7ef3a27f646a6d620fe36cc2e05140c0eb085",
       "workHash": "407b20a24c624f4c5493caf054526c57144f65f906cc105c76455ad1f8b443e9"
     },
     "smoke": {
@@ -65,7 +65,7 @@
           "kind": "path"
         }
       ],
-      "key": "3c63b535135e203f7ca1a0cfb70c177e69b5383eb41784997ec5bc1defca97c3",
+      "key": "cdb87c70e5288f62e9ce08846ef9795eecbd021417c8c418bab1c5999accb695",
       "sections": {
         "forge": {
           "tier": "pr"
@@ -80,5 +80,5 @@
       "workHash": "bb43832e75d0175e3c4266177a8476a343458c49d67219b019dfb4d29d0e8ead"
     }
   },
-  "version": 1
+  "version": 2
 }

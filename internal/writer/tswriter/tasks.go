@@ -69,6 +69,9 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 			if len(out.Paths) > 0 {
 				members = append(members, "paths: "+stringListLiteral(out.Paths))
 			}
+			if out.KeyBy != "" {
+				members = append(members, "keyBy: "+quote(string(out.KeyBy)))
+			}
 			outputs[i] = objectLiteral(members)
 		}
 		parts = append(parts, "outputs: ["+strings.Join(outputs, ", ")+"]")

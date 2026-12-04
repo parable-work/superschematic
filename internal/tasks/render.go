@@ -73,7 +73,11 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		for _, out := range t.Outputs {
 			paths := append([]string(nil), out.Paths...)
 			sort.Strings(paths)
-			task.Outputs = append(task.Outputs, tasks.Output{Name: out.Name, Kind: string(out.OutputKind()), Paths: paths})
+			rendered := tasks.Output{Name: out.Name, Kind: string(out.OutputKind()), Paths: paths}
+			if out.OutputKeyBy() == ir.TaskOutputKeyByContent {
+				rendered.KeyBy = tasks.OutputKeyByContent
+			}
+			task.Outputs = append(task.Outputs, rendered)
 		}
 		sort.Slice(task.Outputs, func(i, j int) bool { return task.Outputs[i].Name < task.Outputs[j].Name })
 		for _, svc := range t.Services {

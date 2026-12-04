@@ -46,7 +46,12 @@ export abstract class Repo {}
     { kind: "image", spec: { dockerfile: "docker/api.Dockerfile", context: "." } },
     { kind: "bazel-target", spec: { label: "//shop:api" } }
   ],
-  outputs: [{ name: "generated", paths: ["schemas/dist"] }]
+  outputs: [
+    { name: "generated", paths: ["schemas/dist"], keyBy: "content" },
+    { name: "bundle", paths: ["schemas/bundle"], keyBy: "key" },
+    { name: "built-image", kind: "image", keyBy: "content" },
+    { name: "schema-hash", kind: "value", keyBy: "content" }
+  ]
 })
 export abstract class SchemaBuild {}
 
@@ -118,3 +123,11 @@ export abstract class ImageWithPaths {}
 // @ts-expect-error a registered section's part is its type
 @task({ run: ["true"], sections: { forge: { tier: "weekly" } } })
 export abstract class WrongTier {}
+
+// @ts-expect-error an output's keyBy is "key" or "content"
+@task({ run: ["true"], outputs: [{ name: "generated", paths: ["out"], keyBy: "hash" }] })
+export abstract class BadKeyBy {}
+
+// @ts-expect-error an image or value output's keyBy is "key" or "content"
+@task({ run: ["true"], outputs: [{ name: "version", kind: "value", keyBy: "hash" }] })
+export abstract class BadValueKeyBy {}

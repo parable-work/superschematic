@@ -129,12 +129,20 @@ func planAt(t *testing.T, repo, commit string, more ...string) *tasks.Plan {
 	return plan
 }
 
+// forgePass is one cached pass of a hermetic task: the outputs it declared
+// and the content digest of each output keyed by content.
+type forgePass struct {
+	outputs []string
+	digests map[string]string
+}
+
 // forge is a forge in miniature. It keeps each pass it saw under the
-// task's name and key, with the outputs the task declared, and it reads
-// one section of the plan, acme's, to choose the tasks of a tier.
+// task's name and key, with the outputs the task declared and any content
+// digests, and it reads one section of the plan, acme's, to choose the
+// tasks of a tier.
 type forge struct {
 	t     *testing.T
-	store map[string]map[string][]string
+	store map[string]map[string]forgePass
 }
 
 // run runs the plan's tasks of a tier in the plan's order, and returns
@@ -143,9 +151,20 @@ type forge struct {
 // first, from what the store holds under the upstream task's key.
 func (f *forge) run(file *tasks.File, plan *tasks.Plan, tier string) (ran, reused []string) {
 	f.t.Helper()
+	return f.runWith(file, plan, tier, "", nil)
+}
+
+// runWith runs the plan's tasks of a tier in the plan's order, completing
+// pre-keys from upstream content digests and completed keys as tasks
+// finish. For each task that runs, produce writes its outputs under
+// workDir before content-keyed outputs are digested with tasks.DigestPaths.
+func (f *forge) runWith(file *tasks.File, plan *tasks.Plan, tier, workDir string, produce func(task string)) (ran, reused []string) {
+	f.t.Helper()
 	if f.store == nil {
-		f.store = map[string]map[string][]string{}
+		f.store = map[string]map[string]forgePass{}
 	}
+	resolvedKey := map[string]string{}
+	resolvedDigest := map[tasks.Use]string{}
 	for _, name := range plan.Order {
 		planned := plan.Tasks[name]
 		var placement ext.TaskPlacement
@@ -155,35 +174,90 @@ func (f *forge) run(file *tasks.File, plan *tasks.Plan, tier string) (ran, reuse
 		if placement.Tier != tier {
 			continue
 		}
-		if planned.Key != nil {
-			if _, seen := f.store[name][*planned.Key]; seen {
+		var key string
+		switch {
+		case planned.Key != nil:
+			key = *planned.Key
+		case planned.PreKey != nil:
+			awaited := make([]tasks.AwaitedValue, 0, len(planned.Awaits))
+			for _, a := range planned.Awaits {
+				var value string
+				switch a.By {
+				case tasks.AwaitByContent:
+					d, ok := resolvedDigest[tasks.Use{Task: a.Task, Output: a.Output}]
+					if !ok {
+						f.t.Fatalf("task %s awaits content digest of %s.%s, which has none", name, a.Task, a.Output)
+					}
+					value = d
+				case tasks.AwaitByKey:
+					upKey, ok := resolvedKey[a.Task]
+					if !ok {
+						f.t.Fatalf("task %s awaits completed key of %s, which has none", name, a.Task)
+					}
+					value = upKey
+				default:
+					f.t.Fatalf("task %s awaits %s.%s by unknown kind %q", name, a.Task, a.Output, a.By)
+				}
+				awaited = append(awaited, tasks.AwaitedValue{Task: a.Task, Output: a.Output, By: a.By, Value: value})
+			}
+			completed, err := tasks.CompleteKey(*planned.PreKey, awaited)
+			if err != nil {
+				f.t.Fatalf("task %s: complete key: %v", name, err)
+			}
+			key = completed
+		}
+		if key != "" {
+			if saved, seen := f.store[name][key]; seen {
+				resolvedKey[name] = key
+				for outName, d := range saved.digests {
+					resolvedDigest[tasks.Use{Task: name, Output: outName}] = d
+				}
 				reused = append(reused, name)
 				continue
 			}
 		}
 		for _, use := range planned.Uses {
-			upstream := plan.Tasks[use.Task]
-			if upstream.Key == nil {
+			upKey, ok := resolvedKey[use.Task]
+			if !ok {
 				f.t.Fatalf("task %s uses %s, which has no key to find its output under", name, use.Task)
 			}
-			if !contains(f.store[use.Task][*upstream.Key], use.Output) {
-				f.t.Fatalf("task %s uses output %s of %s, and the store holds none under key %s", name, use.Output, use.Task, *upstream.Key)
+			if !contains(f.store[use.Task][upKey].outputs, use.Output) {
+				f.t.Fatalf("task %s uses output %s of %s, and the store holds none under key %s", name, use.Output, use.Task, upKey)
 			}
 		}
+		if produce != nil {
+			produce(name)
+		}
 		ran = append(ran, name)
-		if planned.Key == nil {
+		if key == "" {
 			// A task that is not hermetic has no key: its pass is this
 			// run's and no other's.
 			continue
 		}
 		var outputs []string
+		var digests map[string]string
 		for _, out := range file.Tasks[name].Outputs {
 			outputs = append(outputs, out.Name)
+			if out.OutputKeyBy() == tasks.OutputKeyByContent {
+				if out.Kind != tasks.OutputPaths {
+					f.t.Fatalf("task %s output %s: test forge only digests paths outputs, got %s", name, out.Name, out.Kind)
+				}
+				d, err := tasks.DigestPaths(workDir, out.Paths)
+				if err != nil {
+					f.t.Fatalf("digest %s.%s: %v", name, out.Name, err)
+				}
+				if digests == nil {
+					digests = map[string]string{}
+				}
+				digests[out.Name] = d
+				resolvedDigest[tasks.Use{Task: name, Output: out.Name}] = d
+			}
 		}
 		if f.store[name] == nil {
-			f.store[name] = map[string][]string{}
+			f.store[name] = map[string]forgePass{}
 		}
-		f.store[name][*planned.Key] = outputs
+		f.store[name][key] = forgePass{outputs: outputs, digests: digests}
+		resolvedKey[name] = key
 	}
 	sort.Strings(ran)
 	sort.Strings(reused)
@@ -252,7 +326,7 @@ func TestAForgeReusesWorkByKeyAcrossCommits(t *testing.T) {
 
 	f := &forge{t: t}
 	first := planAt(t, repo, "HEAD")
-	if first.KeyVersion != "2:sha1" {
+	if first.KeyVersion != "3:sha1" {
 		t.Fatalf("key version %s", first.KeyVersion)
 	}
 	hermetic := []string{"api-build", "schema-build", "task-file", "vet"}
@@ -339,6 +413,134 @@ func TestAForgeReusesWorkByKeyAcrossCommits(t *testing.T) {
 	}
 	ran, _ = f.run(&edited, landed, "pr")
 	expect(t, "the landed change ran", ran, []string{"vet"})
+}
+
+// TestAForgeCutsOffEarlyByContentDigest demonstrates two-phase reuse (#920)
+// in the miniature forge: schema-build keys its generated output by content,
+// api-build uses schema-build.generated, and api-test uses api-build.binary
+// by key. When a schema edit changes schema-build's key without changing its
+// generated output bytes, schema-build reruns while api-build and api-test
+// are reused; when the generated output bytes change, both downstream tasks
+// rerun.
+func TestAForgeCutsOffEarlyByContentDigest(t *testing.T) {
+	repo := exampleRepo(t)
+	example := filepath.Join(repo, "examples", "acme-schematic")
+	committed, err := os.ReadFile(filepath.Join(example, "ci", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := tasks.Decode(committed)
+	if err != nil {
+		t.Fatalf("the committed task file does not decode: %v", err)
+	}
+
+	// Mark schema-build's generated output as content-keyed, give api-build a
+	// default key-based output, and add a third task (api-test) that uses
+	// api-build's output by key to exercise multi-hop pending key completion.
+	schemaBuild := file.Tasks["schema-build"]
+	schemaBuild.Outputs = append([]tasks.Output(nil), schemaBuild.Outputs...)
+	if len(schemaBuild.Outputs) != 1 || schemaBuild.Outputs[0].Name != "generated" {
+		t.Fatalf("unexpected schema-build outputs: %+v", schemaBuild.Outputs)
+	}
+	schemaBuild.Outputs[0].KeyBy = tasks.OutputKeyByContent
+	file.Tasks["schema-build"] = schemaBuild
+
+	apiBuild := file.Tasks["api-build"]
+	apiBuild.Outputs = []tasks.Output{{Name: "binary", Kind: tasks.OutputValue}}
+	file.Tasks["api-build"] = apiBuild
+
+	file.Tasks["api-test"] = tasks.Task{
+		Run:      []string{"go", "test", "./..."},
+		Inputs:   []tasks.Input{{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["examples/acme-schematic/go.mod"]}`)}},
+		Uses:     []tasks.Use{{Task: "api-build", Output: "binary"}},
+		Hermetic: true,
+		Sections: map[string]json.RawMessage{
+			ext.TaskSection: json.RawMessage(`{"tier":"pr"}`),
+		},
+	}
+
+	encoded, err := file.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(example, "ci", "tasks.json"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	firstCommit := commit(t, repo, "enable content-keyed schema-build output")
+
+	first := planAt(t, repo, firstCommit)
+	if first.Version != tasks.PlanVersion || first.KeyVersion != "3:sha1" {
+		t.Fatalf("plan version %d, keyVersion %s", first.Version, first.KeyVersion)
+	}
+	if first.Tasks["schema-build"].Key == nil || first.Tasks["schema-build"].PreKey != nil {
+		t.Fatalf("schema-build should have a ready key, got %+v", first.Tasks["schema-build"])
+	}
+	wantAPIBuildAwaits := []tasks.Await{{Task: "schema-build", Output: "generated", By: tasks.AwaitByContent}}
+	if first.Tasks["api-build"].Key != nil || first.Tasks["api-build"].PreKey == nil || !reflect.DeepEqual(first.Tasks["api-build"].Awaits, wantAPIBuildAwaits) {
+		t.Fatalf("api-build should be pending on schema-build.generated by content, got %+v", first.Tasks["api-build"])
+	}
+	wantAPITestAwaits := []tasks.Await{{Task: "api-build", Output: "binary", By: tasks.AwaitByKey}}
+	if first.Tasks["api-test"].Key != nil || first.Tasks["api-test"].PreKey == nil || !reflect.DeepEqual(first.Tasks["api-test"].Awaits, wantAPITestAwaits) {
+		t.Fatalf("api-test should be pending on api-build.binary by key, got %+v", first.Tasks["api-test"])
+	}
+
+	writeGenerated := func(workDir, content string) func(string) {
+		return func(taskName string) {
+			if taskName != "schema-build" {
+				return
+			}
+			outFile := filepath.Join(workDir, "examples", "acme-schematic", "schemas", "dist", "api.go")
+			if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(outFile, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	f := &forge{t: t}
+	allPR := []string{"api-build", "api-test", "schema-build", "task-file", "vet"}
+
+	// First run: every hermetic PR task runs and caches its pass and digests.
+	work1 := t.TempDir()
+	ran, reused := f.runWith(file, first, "pr", work1, writeGenerated(work1, "package dist\nconst Version = 1\n"))
+	expect(t, "initial content-keyed run ran", ran, allPR)
+	expect(t, "initial content-keyed run reused", reused, nil)
+
+	// Same commit again: schema-build hits cache and restores its stored
+	// content digest, so api-build and api-test complete the same keys and
+	// hit cache too.
+	work1b := t.TempDir()
+	ran, reused = f.runWith(file, planAt(t, repo, firstCommit), "pr", work1b, writeGenerated(work1b, "package dist\nconst Version = 1\n"))
+	expect(t, "repeat commit ran", ran, nil)
+	expect(t, "repeat commit reused", reused, allPR)
+
+	// Edit a schema file in shop-db, changing schema-build's key, while
+	// schema-build writes identical generated output bytes: early cutoff
+	// reuses api-build and its transitive consumer api-test.
+	appendTo(t, filepath.Join(example, "schemas", "services", "shop-db", "src", "shop.schema.ts"), "\n// Comment that changes no generated bytes.\n")
+	second := planAt(t, repo, commit(t, repo, "comment edit in shop-db"))
+	if *second.Tasks["schema-build"].Key == *first.Tasks["schema-build"].Key {
+		t.Fatal("schema-build key did not change after editing shop-db")
+	}
+	if *second.Tasks["api-build"].PreKey != *first.Tasks["api-build"].PreKey {
+		t.Fatal("api-build preKey changed unexpectedly on a schema-only edit")
+	}
+	work2 := t.TempDir()
+	ran, reused = f.runWith(file, second, "pr", work2, writeGenerated(work2, "package dist\nconst Version = 1\n"))
+	expect(t, "identical generated bytes ran", ran, []string{"schema-build", "task-file"})
+	expect(t, "identical generated bytes reused", reused, []string{"api-build", "api-test", "vet"})
+
+	// Edit shop-db again and produce different generated output bytes:
+	// schema-build's content digest changes, invalidating api-build and
+	// transitively api-test.
+	appendTo(t, filepath.Join(example, "schemas", "services", "shop-db", "src", "shop.schema.ts"), "\n// Semantic edit that changes generated bytes.\n")
+	third := planAt(t, repo, commit(t, repo, "semantic edit in shop-db"))
+	work3 := t.TempDir()
+	ran, reused = f.runWith(file, third, "pr", work3, writeGenerated(work3, "package dist\nconst Version = 2\n"))
+	expect(t, "changed generated bytes ran", ran, []string{"api-build", "api-test", "schema-build", "task-file"})
+	expect(t, "changed generated bytes reused", reused, []string{"vet"})
 }
 
 // TestTheExampleTaskFileIsCurrent: the file committed here is what

@@ -22,14 +22,14 @@ import (
 // newest it reads. PlanVersion is the plan's. A reader refuses a newer
 // version and an unknown field, and names it (Decode, DecodePlan).
 const (
-	FileVersion = 1
-	PlanVersion = 1
+	FileVersion = 2
+	PlanVersion = 2
 )
 
 // KeyVersion is the version of the input key's definition. A change to
 // what a key covers, or to how it is encoded, raises it, and no key of one
 // version equals a key of another.
-const KeyVersion = 2
+const KeyVersion = 3
 
 // FileName is the task file's name in its install directory.
 const FileName = "tasks.json"
@@ -45,6 +45,20 @@ const (
 	OutputPaths = "paths"
 	OutputImage = "image"
 	OutputValue = "value"
+)
+
+// OutputKeyBy values control how a downstream task's key reads an output:
+// by the producer's input key (the default) or by the output's content digest.
+const (
+	OutputKeyByKey     = "key"
+	OutputKeyByContent = "content"
+)
+
+// Await kinds describe what value a runner supplies for an awaited upstream
+// output when completing a pending task's preKey.
+const (
+	AwaitByContent = "content"
+	AwaitByKey     = "key"
 )
 
 // File is the task file: a repository's tasks at a commit.
@@ -127,6 +141,16 @@ type Output struct {
 	Name  string   `json:"name"`
 	Kind  string   `json:"kind"`
 	Paths []string `json:"paths,omitempty"`
+	KeyBy string   `json:"keyBy,omitempty"`
+}
+
+// OutputKeyBy returns the effective keying mode for the output:
+// OutputKeyByKey when KeyBy is empty, otherwise KeyBy.
+func (o Output) OutputKeyBy() string {
+	if o.KeyBy == "" {
+		return OutputKeyByKey
+	}
+	return o.KeyBy
 }
 
 // Service is one service container, by its image's digest.
@@ -226,6 +250,15 @@ func Decode(data []byte) (*File, error) {
 	if err := strict(data, &f); err != nil {
 		return nil, fmt.Errorf("task file: %w", err)
 	}
+	if f.Version == 1 {
+		for _, name := range f.Names() {
+			for _, out := range f.Tasks[name].Outputs {
+				if out.KeyBy != "" {
+					return nil, fmt.Errorf("task file: version 1 does not support keyBy on task %q output %q; use version %d", name, out.Name, FileVersion)
+				}
+			}
+		}
+	}
 	if err := validate(fileSchema, data); err != nil {
 		return nil, fmt.Errorf("task file: %w", err)
 	}
@@ -240,7 +273,7 @@ type Plan struct {
 	Version int `json:"version"`
 
 	// KeyVersion names the key definition and the repository's object
-	// format, as `2:sha1`. Keys of two key versions never compare equal.
+	// format, as `3:sha1`. Keys of two key versions never compare equal.
 	KeyVersion string `json:"keyVersion"`
 
 	// Commit is the commit the plan is for. Base is the commit it lands
@@ -259,6 +292,14 @@ type Plan struct {
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
 }
 
+// Await names an upstream output whose content digest or completed key
+// enters a pending task's key when the runner calls CompleteKey.
+type Await struct {
+	Task   string `json:"task"`
+	Output string `json:"output"`
+	By     string `json:"by"`
+}
+
 // PlanTask is one task of a plan.
 type PlanTask struct {
 	// WorkHash is the hash of the task's work fields at the commit.
@@ -267,8 +308,17 @@ type PlanTask struct {
 	WorkHash     string `json:"workHash"`
 	BaseWorkHash string `json:"baseWorkHash,omitempty"`
 
-	// Key is the input key, or nil for a task that is not hermetic.
-	Key *string `json:"key"`
+	// Key is the input key for a ready hermetic task, or nil for a task
+	// that is not hermetic or is pending (when PreKey is set).
+	Key *string `json:"key,omitempty"`
+
+	// PreKey is the partial input key for a pending hermetic task awaiting
+	// upstream outputs. When non-nil, Key must be nil and Awaits must be
+	// non-empty.
+	PreKey *string `json:"preKey,omitempty"`
+
+	// Awaits lists the upstream outputs needed to complete PreKey.
+	Awaits []Await `json:"awaits,omitempty"`
 
 	// Inputs are the digests of the task's inputs, in the task's order.
 	Inputs []PlanInput `json:"inputs,omitempty"`
@@ -279,6 +329,33 @@ type PlanTask struct {
 
 	// Sections is the task's part of each section.
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
+}
+
+// MarshalJSON encodes a planned task in one of three mutually exclusive
+// shapes: ready hermetic (key set), pending hermetic (preKey and awaits
+// set, key omitted), or non-hermetic (key is null).
+func (t PlanTask) MarshalJSON() ([]byte, error) {
+	type alias PlanTask
+	switch {
+	case t.Key != nil && t.PreKey != nil:
+		return nil, fmt.Errorf("plan task cannot set both key and preKey")
+	case t.PreKey != nil:
+		if len(t.Awaits) == 0 {
+			return nil, fmt.Errorf("plan task with preKey must have non-empty awaits")
+		}
+		return json.Marshal(alias(t))
+	default:
+		if len(t.Awaits) > 0 {
+			return nil, fmt.Errorf("plan task without preKey cannot have awaits")
+		}
+		return json.Marshal(struct {
+			alias
+			Key *string `json:"key"`
+		}{
+			alias: alias(t),
+			Key:   t.Key,
+		})
+	}
 }
 
 // PlanInput is one resolved input: the digest of the tracked files it
@@ -303,6 +380,19 @@ func DecodePlan(data []byte) (*Plan, error) {
 	var p Plan
 	if err := strict(data, &p); err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
+	}
+	if p.Version == 1 {
+		names := make([]string, 0, len(p.Tasks))
+		for name := range p.Tasks {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			task := p.Tasks[name]
+			if task.PreKey != nil || len(task.Awaits) > 0 {
+				return nil, fmt.Errorf("plan: version 1 does not support preKey or awaits on task %q; use version %d", name, PlanVersion)
+			}
+		}
 	}
 	if err := validate(planSchema, data); err != nil {
 		return nil, fmt.Errorf("plan: %w", err)

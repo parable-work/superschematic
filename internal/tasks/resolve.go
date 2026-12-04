@@ -188,7 +188,12 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 //     the other's directory name or package name, in its config, its
 //     schema files or a sidecar document: that is how a config lists a
 //     dependency, how a schema references a service, and how a document
-//     imports a file of another service;
+//     imports a file of another service. Comments in TypeScript,
+//     JavaScript, JSONC (including tsconfig*.json), YAML, and TOML files
+//     are stripped before matching (preserving strings, template
+//     literals, YAML block scalars, and TypeScript triple-slash
+//     directives), and Markdown files (.md, .mdx) name no service while
+//     remaining in their own service's set;
 //   - every tracked file of the schemas root that belongs to no service:
 //     the workspace's manifests and lockfile, and the shared files the
 //     services import;
@@ -439,8 +444,10 @@ func serviceIdentifiers(tree registry.TaskTree, root SchemaRoot) (map[string][]s
 // namedServices returns the services whose identifiers the tracked files
 // of a service hold, sorted. A file over the tree's limit is not read,
 // and the service is then taken to name every service: what the scan
-// cannot see it cannot rule out. A symbolic link, a submodule and a file
-// with a NUL byte name nothing.
+// cannot see it cannot rule out. A symbolic link, a submodule, a Markdown
+// file (.md, .mdx), and a file with a NUL byte name nothing. Comments in
+// TypeScript, JavaScript, JSONC (including tsconfig*.json), YAML, and
+// TOML files are stripped before scanning for identifiers.
 func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self string, idents map[string][]string) ([]string, error) {
 	named := map[string]bool{}
 	all := func() []string {
@@ -457,6 +464,9 @@ func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self 
 		if entry.Mode != ModeFile && entry.Mode != ModeExecutable {
 			continue
 		}
+		if isMarkdown(entry.Path) {
+			continue
+		}
 		data, err := tree.Read(entry.Path)
 		var tooLarge *TooLargeError
 		if errors.As(err, &tooLarge) {
@@ -468,6 +478,7 @@ func namedServices(tree registry.TaskTree, files []registry.TaskTreeEntry, self 
 		if bytes.IndexByte(data, 0) >= 0 {
 			continue
 		}
+		data = stripComments(entry.Path, data)
 		for service, names := range idents {
 			if service == self || named[service] {
 				continue
