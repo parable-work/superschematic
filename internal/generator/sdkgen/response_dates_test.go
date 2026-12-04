@@ -217,7 +217,10 @@ func TestImportedTypesAreParseable(t *testing.T) {
 // list, a list of lists, a page, a map, a map of lists, a read that may be
 // null, a union, an imported type's read, list, page, map and null, an
 // imported union and an imported type's POST, PUT, PATCH and DELETE each
-// reach the caller with their date-time fields as Date values.
+// reach the caller with their date-time fields as Date values. It runs
+// twice: as the core writes the SDK, whose methods answer with the objects
+// parse<Type>FromJSON builds, and with typescript.sdk_decode_in_place =
+// "on", whose methods answer with the objects the response interceptor saw.
 func TestResponseDatesSDKRuns(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -266,19 +269,78 @@ func TestResponseDatesSDKRuns(t *testing.T) {
 		apiTypesDir = typesDir
 	}
 
-	sdkDir := filepath.Join(tempRoot, "sdk", "typescript", sdktest.ResponseDatesService)
-	writePagedSDK(t, apiOutput, parseable, sdkDir)
-	if err := CompileSDK(sdkDir, apiTypesDir); err != nil {
-		t.Fatalf("generated SDK does not type-check: %v", err)
-	}
-
 	_, currentFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("resolve current test file path")
 	}
-	run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), "test_response_dates.js"))
-	run.Env = append(os.Environ(), "SDK_DIR="+sdkDir)
-	if out, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("test_response_dates.js failed: %v\n%s", err, out)
+	for _, inPlace := range []bool{false, true} {
+		name, decodeInPlace := "copy", "0"
+		n := naming.Default()
+		if inPlace {
+			name, decodeInPlace = "in_place", "1"
+			n.TypeScript.SDKDecodeInPlace = naming.TypeScriptOn
+		}
+		t.Run(name, func(t *testing.T) {
+			apiOutput.Naming = n
+			sdkDir := filepath.Join(tempRoot, "sdk", "typescript", name, sdktest.ResponseDatesService)
+			writePagedSDK(t, apiOutput, parseable, sdkDir)
+			if err := CompileSDK(sdkDir, apiTypesDir); err != nil {
+				t.Fatalf("generated SDK does not type-check: %v", err)
+			}
+			run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), "test_response_dates.js"))
+			run.Env = append(os.Environ(), "SDK_DIR="+sdkDir, "DECODE_IN_PLACE="+decodeInPlace)
+			if out, err := run.CombinedOutput(); err != nil {
+				t.Fatalf("test_response_dates.js failed: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// TestSDKDecodeInPlace: with typescript.sdk_decode_in_place = "on" every
+// method whose response type has a parse<Type>FromJSON answers through
+// client.ts's in-place decoders, whatever the response's shape, and imports
+// only the ones it uses; without the key client.ts has none of them.
+func TestSDKDecodeInPlace(t *testing.T) {
+	_, _, apiOutput, parseable := loadResponseDatesAPI(t)
+	core := t.TempDir()
+	writePagedSDK(t, apiOutput, parseable, core)
+	client, err := os.ReadFile(filepath.Join(core, "client.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(client), "decodePayload") {
+		t.Errorf("client.ts without the key holds decodePayload:\n%s", client)
+	}
+
+	n := naming.Default()
+	n.TypeScript.SDKDecodeInPlace = naming.TypeScriptOn
+	apiOutput.Naming = n
+	keyed := t.TempDir()
+	writePagedSDK(t, apiOutput, parseable, keyed)
+	client, err = os.ReadFile(filepath.Join(keyed, "client.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, helper := range []string{"decodePayload", "decodePayloads", "decodePayloadRows", "decodePayloadMap"} {
+		if !strings.Contains(string(client), "export function "+helper+"<P>(") {
+			t.Errorf("client.ts does not export %s", helper)
+		}
+	}
+	checkDecodes(t, apiOutput, parseable, []decodeCase{
+		{"event.ts", "getEvent", "return decodePayload(result, parseEventFromJSON);"},
+		{"event.ts", "listEvents", "return decodePayloads(result, parseEventFromJSON);"},
+		{"event.ts", "eventRows", "return decodePayloadRows(result, parseEventFromJSON);"},
+		{"event.ts", "pageEvents", "return { items: decodePayloads(result.items, parseEventFromJSON), next: result.next };"},
+		{"event.ts", "eventsByName", "return decodePayloadMap(result, parseEventFromJSON, false);"},
+		{"event.ts", "eventGroups", "return decodePayloadMap(result, parseEventFromJSON, true);"},
+		{"event.ts", "findEvent", "return result === null ? null : decodePayload(result, parseEventFromJSON);"},
+		{"event.ts", "countEvents", "return result;"},
+		{"stamp.ts", "getStamp", "return decodePayload(result, parseStampFromJSON);"},
+		{"stamp.ts", "removeStamp", "return decodePayload(result, parseStampFromJSON);"},
+	})
+	stamp := generatedNamespace(t, apiOutput, parseable, "stamp.ts")
+	const stampImport = "import { decodePayload, decodePayloadMap, decodePayloads, HttpClient, "
+	if !strings.Contains(stamp, stampImport) {
+		t.Errorf("stamp.ts does not import %q:\n%s", stampImport, stamp)
 	}
 }

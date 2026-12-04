@@ -2223,6 +2223,43 @@ nothing, so reading it does not load the SDK. `off` writes no file, and a
 build removes the one a build with `on` left. Any other value fails the
 load.
 
+### `typescript.sdk_decode_in_place`
+
+Default: `off`
+
+What a TypeScript SDK method answers with when its types package parses
+the response's type. `off` answers with the object
+`parse<Type>FromJSON` builds, a new one. `on` copies that object's fields
+onto the payload the client's `responseInterceptor` saw, the envelope's
+`data`, and answers with the payload itself:
+
+```toml
+[typescript]
+sdk_decode_in_place = "on"
+```
+
+```ts
+const timings = new WeakMap<object, ServerTiming[]>();
+const sdk = new ShopOrdersSDK({
+  baseUrl,
+  responseInterceptor: (response) => {
+    timings.set(response.data.data, parseServerTiming(response.headers));
+    return response;
+  },
+});
+
+const order = await sdk.orders.getOrder(id);
+timings.get(order); // the Server-Timing of the response that answered it
+```
+
+A list, a list of lists, a map and a map of lists keep their arrays and
+objects, each element decoded in place the same way; a page keeps its
+items, in a page object of its own. A response that is not an object,
+such as a union member that parses to a string, is answered as parsed.
+`client.ts` exports the decoders, `decodePayload`, `decodePayloads`,
+`decodePayloadRows` and `decodePayloadMap`. Any other value fails the
+load.
+
 ### `typescript.hono_version`
 
 Default: empty

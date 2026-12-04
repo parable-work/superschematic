@@ -332,7 +332,9 @@ undeclared_input_keys = "refuse"
 # enum_text_constants writes <Enum>Text, the `title:` and `action:` lines
 # of an enum's members' comments, and sdk_operation_permissions writes a
 # TypeScript SDK's permissions.ts, the permissions each operation's route
-# requires. hono_version is the Hono release the generated API package and
+# requires. sdk_decode_in_place = "on" has a TypeScript SDK method decode its
+# response in place and answer with the payload object its response
+# interceptor saw. hono_version is the Hono release the generated API package and
 # server name in package.json, for a workspace that pins another than the
 # core's; empty names the core's. yaml_package is the npm package the
 # parse<Type>Yaml functions read YAML with: "js-yaml", or "yaml", which
@@ -346,6 +348,7 @@ limit_constants = "off"
 union_validator_modules = "off"
 enum_text_constants = "off"
 sdk_operation_permissions = "off"
+sdk_decode_in_place = "off"
 hono_version = ""
 yaml_package = "js-yaml"
 tagged_union_decode = "structural"

@@ -99,6 +99,27 @@ func (d NamespaceTemplateData) MemberData(member BehaviorMemberInfo) NamespaceTe
 	return NamespaceTemplateData{SDK: d.SDK, Namespace: ns}
 }
 
+// DecodeImports returns the client.ts functions namespace's methods decode
+// their responses with under typescript.sdk_decode_in_place = "on", sorted;
+// none without the key.
+func (o *SDKOutput) DecodeImports(namespace NamespaceInfo) []string {
+	if o == nil || !o.DecodesInPlace {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, endpoint := range namespace.AllEndpoints() {
+		if helper := endpoint.DecodeInPlaceHelper(); helper != "" {
+			seen[helper] = true
+		}
+	}
+	helpers := make([]string, 0, len(seen))
+	for helper := range seen {
+		helpers = append(helpers, helper)
+	}
+	sort.Strings(helpers)
+	return helpers
+}
+
 // NamespaceTemplateData is the data namespace.tmpl renders a namespace's
 // file from.
 type NamespaceTemplateData struct {
@@ -337,6 +358,13 @@ type SDKOutput struct {
 	// operation's route requires, which package.json exports as
 	// ./permissions (typescript.sdk_operation_permissions = "on").
 	OperationPermissions bool
+
+	// DecodesInPlace decodes each response payload in place
+	// (typescript.sdk_decode_in_place = "on"): a method copies what its
+	// parse<Type>FromJSON returns onto the payload object the response
+	// interceptor saw, and returns that object, so data a consumer files
+	// under it (a WeakMap keyed by the payload) is found on the result.
+	DecodesInPlace bool
 }
 
 // Generate generates TypeScript SDK from API output.
@@ -365,6 +393,7 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 		Version:      "1.0.0",
 
 		OperationPermissions: apiOutput.Naming.OrDefault().TypeScript.WritesSDKOperationPermissions(),
+		DecodesInPlace:       apiOutput.Naming.OrDefault().TypeScript.DecodesSDKResponsesInPlace(),
 	}
 
 	// Group endpoints by namespace
@@ -693,6 +722,26 @@ func (e EndpointInfo) InputValidator() string {
 		return ""
 	}
 	return "validate" + normalizeTSTypeIdentifier(e.InputType)
+}
+
+// DecodeInPlaceHelper is the client.ts function the method decodes its
+// response in place with under typescript.sdk_decode_in_place = "on", or ""
+// when the output type has no parser (HasOutputParser).
+func (e EndpointInfo) DecodeInPlaceHelper() string {
+	switch {
+	case !e.HasOutputParser:
+		return ""
+	case e.Page != nil:
+		return "decodePayloads"
+	case e.OutputIsMap:
+		return "decodePayloadMap"
+	case e.OutputIsArrayOfArrays:
+		return "decodePayloadRows"
+	case e.OutputIsArray:
+		return "decodePayloads"
+	default:
+		return "decodePayload"
+	}
 }
 
 // OutputParser is the types package's parse<T>FromJSON the method reads its

@@ -50,6 +50,17 @@ type TypeScriptConfig struct {
 	// control only when the route would admit the call.
 	SDKOperationPermissions string `toml:"sdk_operation_permissions"`
 
+	// SDKDecodeInPlace is "off" (default) or "on": what a TypeScript SDK
+	// method returns for a response its types package parses. "off"
+	// returns the object parse<Type>FromJSON builds. "on" copies that
+	// object's fields onto the payload the client's response interceptor
+	// saw (the envelope's data) and returns the payload itself; a list,
+	// a map, a list of lists or a page has each element decoded in place
+	// in the same way. A consumer that files data under the payload
+	// object, such as a WeakMap of each response's Server-Timing, then
+	// finds it under the object the method returns.
+	SDKDecodeInPlace string `toml:"sdk_decode_in_place"`
+
 	// HonoVersion is the version of Hono the generated TypeScript API
 	// package and server name in their package.json, and the API
 	// package's README states. Empty (default) is the version the core is
@@ -110,6 +121,7 @@ func defaultTypeScriptConfig() TypeScriptConfig {
 		UnionValidatorModules:   TypeScriptOff,
 		EnumTextConstants:       TypeScriptOff,
 		SDKOperationPermissions: TypeScriptOff,
+		SDKDecodeInPlace:        TypeScriptOff,
 		YAMLPackage:             TypeScriptYAMLPackageJSYAML,
 		TaggedUnionDecode:       TypeScriptTaggedUnionStructural,
 		UnknownUnionMember:      TypeScriptUnknownUnionMemberThrow,
@@ -122,6 +134,7 @@ func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def s
 	fill(&c.UnionValidatorModules, d.UnionValidatorModules)
 	fill(&c.EnumTextConstants, d.EnumTextConstants)
 	fill(&c.SDKOperationPermissions, d.SDKOperationPermissions)
+	fill(&c.SDKDecodeInPlace, d.SDKDecodeInPlace)
 	fill(&c.YAMLPackage, d.YAMLPackage)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
 	fill(&c.UnknownUnionMember, d.UnknownUnionMember)
@@ -134,6 +147,7 @@ func (c TypeScriptConfig) check() error {
 		{"union_validator_modules", c.UnionValidatorModules},
 		{"enum_text_constants", c.EnumTextConstants},
 		{"sdk_operation_permissions", c.SDKOperationPermissions},
+		{"sdk_decode_in_place", c.SDKDecodeInPlace},
 	} {
 		if kv[1] != "" && kv[1] != TypeScriptOn && kv[1] != TypeScriptOff {
 			return fmt.Errorf("typescript.%s is %q: use %q or %q", kv[0], kv[1], TypeScriptOn, TypeScriptOff)
@@ -170,6 +184,11 @@ func (c TypeScriptConfig) WritesEnumTextConstants() bool { return c.EnumTextCons
 // is "on".
 func (c TypeScriptConfig) WritesSDKOperationPermissions() bool {
 	return c.SDKOperationPermissions == TypeScriptOn
+}
+
+// DecodesSDKResponsesInPlace reports whether sdk_decode_in_place is "on".
+func (c TypeScriptConfig) DecodesSDKResponsesInPlace() bool {
+	return c.SDKDecodeInPlace == TypeScriptOn
 }
 
 // HonoVersionOr returns hono_version, or pinned, the version the core is

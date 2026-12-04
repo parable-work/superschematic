@@ -6,8 +6,12 @@ import path from "node:path";
 // and checks that each response's date-time fields reach the caller as Date
 // values, whether the API or response-dates-lib declares the response's
 // type, and whatever the response's shape. SDK_DIR is the SDK package, with
-// its types package linked into node_modules.
+// its types package linked into node_modules. DECODE_IN_PLACE=1 marks an SDK
+// built with typescript.sdk_decode_in_place = "on": each method answers with
+// the objects its response interceptor saw, decoded in place; without it
+// each answers with the objects parse<Type>FromJSON builds.
 const sdkDir = process.env.SDK_DIR;
+const inPlace = process.env.DECODE_IN_PLACE === "1";
 if (!sdkDir) {
   throw new Error("SDK_DIR env var required");
 }
@@ -50,8 +54,23 @@ const answers = {
   "DELETE /api/stamps/s-1": stamp,
 };
 
+// received holds every object and array of the last response's data, as
+// the response interceptor saw it, before the SDK decodes it.
+let received = new Set();
+
+function objectsOf(value) {
+  if (typeof value !== "object" || value === null) {
+    return [];
+  }
+  return [value, ...Object.values(value).flatMap(objectsOf)];
+}
+
 const sdk = new ResponseDatesApiSDK({
   baseUrl: "https://api.example.com",
+  responseInterceptor: (response) => {
+    received = new Set(objectsOf(response.data.data));
+    return response;
+  },
   fetch: async (input, init) => {
     const key = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
     if (!(key in answers)) {
@@ -158,5 +177,58 @@ describe("a type a dependency schema declares", () => {
     expectStamp(await sdk.stamp.relabelStamp("s-1", "seen"));
     expectStamp(await sdk.stamp.restamp("s-1"));
     expectStamp(await sdk.stamp.removeStamp("s-1"));
+  });
+});
+
+// expectReceived checks that each value is an object the response
+// interceptor saw under sdk_decode_in_place = "on", and that none is
+// without it.
+function expectReceived(...values) {
+  for (const value of values) {
+    expect(received.has(value)).toBe(inPlace);
+  }
+}
+
+describe("the objects the response interceptor saw", () => {
+  test("a single read and a nullable read", async () => {
+    const event = await sdk.event.getEvent("e-1");
+    expectEvent(event);
+    expectReceived(event);
+    const found = await sdk.event.findEvent("launch");
+    expectEvent(found);
+    expectReceived(found);
+  });
+
+  test("a list and a list of lists", async () => {
+    const events = await sdk.event.listEvents();
+    events.forEach(expectEvent);
+    expectReceived(events, ...events);
+    const rows = await sdk.event.eventRows();
+    rows.flat().forEach(expectEvent);
+    expectReceived(rows, ...rows, ...rows.flat());
+  });
+
+  test("a page's items", async () => {
+    const page = await sdk.event.pageEvents();
+    page.items.forEach(expectEvent);
+    expectReceived(page.items, ...page.items);
+  });
+
+  test("a map and a map of lists", async () => {
+    const byName = await sdk.event.eventsByName();
+    expectEvent(byName.a);
+    expectReceived(byName, byName.a);
+    const groups = await sdk.event.eventGroups();
+    groups.first.forEach(expectEvent);
+    expectReceived(groups, groups.first, ...groups.first);
+  });
+
+  test("a union and a dependency's type", async () => {
+    const entry = await sdk.event.getEntry("n-2");
+    expectDate(entry.dueAt);
+    expectReceived(entry);
+    const stamp = await sdk.stamp.getStamp("s-1");
+    expectStamp(stamp);
+    expectReceived(stamp);
   });
 });

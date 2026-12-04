@@ -303,7 +303,9 @@ each union's parser and validators, `validators/types/<union>.ts`
 (`union_validator_modules`), a constant of the `title:` and `action:`
 lines of an enum's members' comments (`enum_text_constants`), and an
 SDK's `./permissions` entry, the permissions each operation's route
-requires (`sdk_operation_permissions`). Its `hono_version` names the Hono release
+requires (`sdk_operation_permissions`), and SDK methods that answer with the
+payload object their response interceptor saw, decoded in place
+(`sdk_decode_in_place`). Its `hono_version` names the Hono release
 the generated API package and server depend on, for a workspace that pins
 another than the core's, and its `yaml_package` names the package
 `parse<Type>Yaml` reads YAML with, `js-yaml` or `yaml`. Every key defaults

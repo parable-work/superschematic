@@ -310,6 +310,65 @@ export function withSort(
 }
 
 {{ end -}}
+{{ if .DecodesInPlace -}}
+function isPayloadObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Decodes a response payload with its parse<Type>FromJSON in place
+ * (typescript.sdk_decode_in_place = "on"): the parsed fields are copied onto
+ * the payload the response interceptor saw, which is returned. A consumer
+ * that files data under that object, such as its Server-Timing, finds it
+ * under the method's result. A payload or a parse result that is not an
+ * object is returned as parsed.
+ */
+export function decodePayload<P>(payload: P, parse: (value: unknown) => unknown): P {
+  const decoded = parse(payload);
+  if (decoded === payload || !isPayloadObject(payload) || !isPayloadObject(decoded)) {
+    return decoded as P;
+  }
+  return Object.assign(payload, decoded) as P;
+}
+
+/** Decodes each element of a list payload in place; see decodePayload. */
+export function decodePayloads<P>(payload: P, parse: (value: unknown) => unknown): P {
+  if (!Array.isArray(payload)) {
+    return payload;
+  }
+  for (let index = 0; index < payload.length; index++) {
+    payload[index] = decodePayload(payload[index], parse);
+  }
+  return payload;
+}
+
+/** Decodes each element of each row of a list of lists in place; see decodePayload. */
+export function decodePayloadRows<P>(payload: P, parse: (value: unknown) => unknown): P {
+  if (!Array.isArray(payload)) {
+    return payload;
+  }
+  for (let index = 0; index < payload.length; index++) {
+    payload[index] = decodePayloads(payload[index], parse);
+  }
+  return payload;
+}
+
+/**
+ * Decodes each value of a map payload in place, or each element of each
+ * value with ofLists; see decodePayload.
+ */
+export function decodePayloadMap<P>(payload: P, parse: (value: unknown) => unknown, ofLists: boolean): P {
+  if (!isPayloadObject(payload)) {
+    return payload;
+  }
+  const map: Record<string, unknown> = payload;
+  for (const key of Object.keys(map)) {
+    map[key] = ofLists ? decodePayloads(map[key], parse) : decodePayload(map[key], parse);
+  }
+  return payload;
+}
+
+{{ end -}}
 /**
  * The filename a Content-Disposition offers (D81): filename*, the name in
  * UTF-8 (RFC 8187), before filename, quoted or not; null for none.

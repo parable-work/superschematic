@@ -16,7 +16,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
+	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff, SDKDecodeInPlace: TypeScriptOff, YAMLPackage: TypeScriptYAMLPackageJSYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}
 	for name, got := range map[string]Naming{"a parsed file": n, "a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
 		if got.TypeScript != off {
 			t.Errorf("%s: [typescript] = %+v, want %+v", name, got.TypeScript, off)
@@ -24,6 +24,9 @@ func TestTheTypeScriptTable(t *testing.T) {
 		if ts := got.TypeScript; ts.WritesLimitConstants() || ts.WritesUnionValidatorModules() || ts.WritesEnumTextConstants() || ts.WritesSDKOperationPermissions() {
 			t.Errorf("%s: WritesLimitConstants() %t, WritesUnionValidatorModules() %t, WritesEnumTextConstants() %t, WritesSDKOperationPermissions() %t; want all false",
 				name, ts.WritesLimitConstants(), ts.WritesUnionValidatorModules(), ts.WritesEnumTextConstants(), ts.WritesSDKOperationPermissions())
+		}
+		if got.TypeScript.DecodesSDKResponsesInPlace() {
+			t.Errorf("%s: DecodesSDKResponsesInPlace() is true without the key", name)
 		}
 		// No yaml_package is js-yaml, which writes no validators/yaml.ts.
 		if got.TypeScript.WritesYAMLModule() {
@@ -35,16 +38,19 @@ func TestTheTypeScriptTable(t *testing.T) {
 		}
 	}
 
-	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\nunion_validator_modules = \"on\"\nenum_text_constants = \"on\"\nsdk_operation_permissions = \"on\"\nhono_version = \"4.13.22\"\nyaml_package = \"yaml\"\n"), "test")
+	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\nunion_validator_modules = \"on\"\nenum_text_constants = \"on\"\nsdk_operation_permissions = \"on\"\nsdk_decode_in_place = \"on\"\nhono_version = \"4.13.22\"\nyaml_package = \"yaml\"\n"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
+	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, SDKDecodeInPlace: TypeScriptOn, HonoVersion: "4.13.22", YAMLPackage: TypeScriptYAMLPackageYAML, TaggedUnionDecode: TypeScriptTaggedUnionStructural, UnknownUnionMember: TypeScriptUnknownUnionMemberThrow}); n.TypeScript != want {
 		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, want)
 	}
 	if ts := n.TypeScript; !ts.WritesLimitConstants() || !ts.WritesUnionValidatorModules() || !ts.WritesEnumTextConstants() || !ts.WritesSDKOperationPermissions() {
 		t.Errorf("WritesLimitConstants() %t, WritesUnionValidatorModules() %t, WritesEnumTextConstants() %t, WritesSDKOperationPermissions() %t; want all true",
 			ts.WritesLimitConstants(), ts.WritesUnionValidatorModules(), ts.WritesEnumTextConstants(), ts.WritesSDKOperationPermissions())
+	}
+	if !n.TypeScript.DecodesSDKResponsesInPlace() {
+		t.Error(`DecodesSDKResponsesInPlace() is false with sdk_decode_in_place = "on"`)
 	}
 	if version := n.TypeScript.HonoVersionOr("4.13.8"); version != "4.13.22" {
 		t.Errorf("HonoVersionOr(4.13.8) = %q, want the file's 4.13.22", version)
@@ -75,6 +81,7 @@ func TestTheTypeScriptTable(t *testing.T) {
 		{"[typescript]\nunion_validator_modules = \"true\"\n", `typescript.union_validator_modules is "true": use "on" or "off"`},
 		{"[typescript]\nenum_text_constants = \"always\"\n", `typescript.enum_text_constants is "always": use "on" or "off"`},
 		{"[typescript]\nsdk_operation_permissions = \"1\"\n", `typescript.sdk_operation_permissions is "1": use "on" or "off"`},
+		{"[typescript]\nsdk_decode_in_place = \"copy\"\n", `typescript.sdk_decode_in_place is "copy": use "on" or "off"`},
 		{"[typescript]\nunion_modules = \"on\"\n", "union_modules"},
 		{"[typescript]\nyaml_package = \"on\"\n", `typescript.yaml_package is "on": use "js-yaml" or "yaml"`},
 		{"[typescript]\nyaml_package = \"yaml@2\"\n", `typescript.yaml_package is "yaml@2": use "js-yaml" or "yaml"`},
@@ -101,7 +108,7 @@ func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
+	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nsdk_decode_in_place = \"off\"\nhono_version = \"\"\nyaml_package = \"js-yaml\"\ntagged_union_decode = \"structural\"\nunknown_union_member = \"throw\"\n") {
 		t.Errorf("%s does not write the [typescript] table's keys at their defaults", FileName)
 	}
 	n, err := Parse(data, FileName)
