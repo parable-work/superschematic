@@ -150,6 +150,30 @@ const UNBOUND_PROVIDERS = [
 {{- end }}
 ];
 
+/** Escapes a string for literal inclusion in a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Targeted specifier filter for unboundProviders: Bun's bundler drops
+ * re-exports from sideEffects:false ESM packages (such as
+ * @opentelemetry/sdk-trace) when a catch-all onResolve hook defers bare
+ * package specifiers back to default resolution. Matching only the unbound
+ * providers' own specifiers or directory basenames avoids touching unrelated
+ * imports.
+ */
+const UNBOUND_PROVIDER_FILTER = new RegExp(
+  UNBOUND_PROVIDERS.flatMap(entry => {
+    const patterns = [`^${escapeRegExp(entry.specifier)}$`];
+    if (entry.dir !== '') {
+      const dirName = basename(entry.dir);
+      if (dirName !== '') patterns.push(`(?:^|/)${escapeRegExp(dirName)}(?:/|$)`);
+    }
+    return patterns;
+  }).join('|')
+);
+
 /**
  * Replaces listed runtime providers that no Workers environment binds with
  * an empty default export, so Node-only provider dependencies (such as
@@ -159,7 +183,7 @@ const UNBOUND_PROVIDERS = [
 const unboundProviders: BunPlugin = {
   name: 'unbound-providers',
   setup(build) {
-    build.onResolve({ filter: /.*/ }, args => {
+    build.onResolve({ filter: UNBOUND_PROVIDER_FILTER }, args => {
       if (!args.importer) return undefined;
       const importer = canonicalPath(args.importer);
       for (const entry of UNBOUND_PROVIDERS) {

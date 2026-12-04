@@ -105,6 +105,8 @@ func TestTypeScriptWorkersUnboundProvidersPlanAndDocker(t *testing.T) {
 	}
 	for _, want := range []string{
 		"const UNBOUND_PROVIDER = 'superschematic-unbound-provider';",
+		"const UNBOUND_PROVIDER_FILTER = new RegExp(",
+		"build.onResolve({ filter: UNBOUND_PROVIDER_FILTER }",
 		"name: 'local-sandbox'",
 		"name: 'node-npm'",
 		"plugins: [unboundProviders],",
@@ -112,6 +114,9 @@ func TestTypeScriptWorkersUnboundProvidersPlanAndDocker(t *testing.T) {
 		if !strings.Contains(string(bundleSrc), want) {
 			t.Errorf("bundle.ts missing %q:\n%s", want, bundleSrc)
 		}
+	}
+	if strings.Contains(string(bundleSrc), "build.onResolve({ filter: /.*/ }") {
+		t.Errorf("bundle.ts must not use a catch-all onResolve filter (triggers Bun sideEffects:false re-export drop):\n%s", bundleSrc)
 	}
 	if strings.Contains(string(bundleSrc), "name: 'cloud-sandbox'") {
 		t.Errorf("bundle.ts must not prune bound provider cloud-sandbox:\n%s", bundleSrc)
