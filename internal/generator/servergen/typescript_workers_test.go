@@ -313,7 +313,8 @@ func TestTypeScriptWorkersEntrypointWiring(t *testing.T) {
 		"const shopApiAuthenticate = await construct('shop-api', 'authenticator', () => shopApiImpl.authenticate(shopApiDeps));",
 		"const shopApiManualRoutes = await construct('shop-api', 'manual routes', () => shopApiImpl.createManualRoutes(shopApiDeps));",
 		"authenticate: shopApiAuthenticate, authenticateService: serviceAuthenticator(shopApiConfig.SHOP_API_CALLERS), manualRoutes: shopApiManualRoutes",
-		"(request: Request) => app.fetch(request, { requestIP })",
+		"const dispatch: Handle = (request, ctx) =>",
+		"waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise)",
 		"return corsHandler(",
 		"const server = perIsolate(build);",
 	} {
@@ -474,7 +475,8 @@ func TestTypeScriptWorkersEntrypointCallsInProcess(t *testing.T) {
 	for _, want := range []string{
 		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf } from '@superschematic/http-runtime/workers';",
 		"let self: Handle | undefined;",
-		"  app.onError(errorHandler());\n  self = request => app.fetch(request, { requestIP });\n",
+		"  app.onError(errorHandler());\n  const dispatch: Handle = (request, ctx) =>",
+		"  self = request => dispatch(request);\n",
 		"const inProcess = (async (input: RequestInfo | URL, init?: RequestInit) => {",
 		"    baseUrl: endpoint.url,\n    fetch: telemetry.traced(inProcess),\n",
 		"    fetch: telemetry.traced(serviceFetch(binding(env, bindingName('SHOP_QUOTES_SERVICE', endpoint.binding?.name), 'service'))),",

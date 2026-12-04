@@ -38,6 +38,12 @@ import { {{ if $db.SQLite }}claimsOver, {{ end }}openSqlite, sqliteFile, type Sq
 {{- end }}
 import { runWorker, workerConcurrency, workerDrain } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
+{{- if .Identity }}
+import { parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
+{{- end }}
+{{- if .AccessImports }}
+import { {{ join .AccessImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}{{ .AccessEntry }}';
+{{- end }}
 {{- if .PostgresDatabases }}
 import type { Pool } from 'pg';
 {{- end }}
@@ -53,6 +59,11 @@ import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
 {{- template "ts-orm-imports" . }}
 {{- range .Clients }}
 import * as {{ .Module }} from '{{ .Package }}';
+{{- end }}
+{{- range .Databases }}
+{{- if .Store }}
+import { identityDescriptor as {{ .Descriptor }} } from '{{ .DescriptorModule }}';
+{{- end }}
 {{- end }}
 
 /** How long a stopping worker lets its running handlers finish. */
@@ -70,7 +81,32 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{- template "ts-background-connections" . }}
 
   // {{ $api.Service }}: its workers, built from its Deps.
+{{- range .Databases }}
+{{- if .Store }}
+  const {{ .Store }} = {{ if .SQLite }}sqliteIdentityStore{{ else }}postgresIdentityStore{{ end }}({{ .Var }}, {{ .Descriptor }});
+{{- end }}
+{{- end }}
   {{ template "ts-deps" $api }}
+{{- if $api.Router }}
+  // @worker({ mcp: true }): build the in-process API router and attach its MCP bridge onto Deps.agents (#793).
+  const {{ $api.Implementations }} = await construct({{ tsQuote $api.Service }}, 'implementation', () => {{ $api.Impl }}.create({{ $api.Deps }}));
+{{- if $api.Authenticate }}
+  const {{ $api.Authenticate }} = await construct({{ tsQuote $api.Service }}, 'authenticator', {{ $api.AuthenticatorFactory }});
+{{- end }}
+{{- if $api.Identity }}
+  const {{ $api.Identity }} = await construct({{ tsQuote $api.Service }}, 'identity', () =>
+    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }} })
+  );
+{{- if $api.WrapAuthenticate }}
+  const {{ $api.WrapAuthenticate }} = (inner: Authenticator): Authenticator => {{ $api.WrapIdentityExpr }};
+{{- end }}
+{{- end }}
+{{- if $api.ManualRoutes }}
+  const {{ $api.ManualRoutes }} = await construct({{ tsQuote $api.Service }}, 'manual routes', () => {{ $api.Impl }}.createManualRoutes({{ $api.Deps }}));
+{{- end }}
+  const {{ $api.Router }} = {{ $api.Module }}.buildRouter({{ $api.Implementations }}{{ if $api.RouterOptions }}, { {{ join $api.RouterOptions ", " }} }{{ end }});
+  {{ $api.Deps }}.agents.attachMcp({{ $api.Module }}.mcpBridge({{ $api.Router }}{{ if $api.RuntimeMCP }}, { served: {{ $api.Module }}.runtimeMcpTools({{ $api.Deps }}, {{ $api.RuntimeOptions }}{{ if $api.EnvironmentSearch }}, {{ $api.EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
+{{- end }}
 {{- if .Worker.Handler }}
   // A queue of {{ .Worker.HandlerPiece }}: its handler takes each
   // message as it is, and the implementation has no method for it.
@@ -121,6 +157,18 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{ template "ts-background-main" . }}
 
 {{ template "ts-configure" . }}
+{{- if .Identity }}
+
+function identityConfig(field: string): IdentityConfig | undefined {
+  const value = process.env[field];
+  if (value === undefined || value.trim() === '') return undefined;
+  try {
+    return parseIdentityConfigJSON(value);
+  } catch (error) {
+    throw new Error(`${field}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+{{- end }}
 
 {{ template "ts-construct" . }}
 {{- if .MemoryStores }}

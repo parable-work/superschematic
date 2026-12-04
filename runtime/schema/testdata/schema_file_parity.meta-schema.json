@@ -8741,6 +8741,10 @@
           "default": "",
           "type": "string"
         },
+        "mcp": {
+          "default": false,
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },

@@ -1281,6 +1281,7 @@ export interface Worker {
   comment?: string;
   concurrency?: number;
   grace?: string;
+  mcp?: boolean;
   name: string;
   queue?: string;
 }

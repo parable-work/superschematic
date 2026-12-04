@@ -456,6 +456,11 @@ type TypeScriptWorker struct {
 	// @stack({ search }) (#740): worker.ts / drain.ts pass it to
 	// indexSearchMessage so rows copy into the stack's search database.
 	EnvironmentCopy *TypeScriptEnvironmentCopy
+
+	// MCP is true when @worker({ mcp: true }) opted in to wiring
+	// Deps.agents.attachMcp(mcpBridge(router, ...)) inside worker.ts and
+	// drain.ts (#793).
+	MCP bool
 }
 
 // Messages names what a behavior worker's messages carry, for its main's
@@ -1028,6 +1033,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if grace <= 0 {
 			grace = ir.DefaultWorkerGraceSeconds
 		}
+		if w.MCP && (!o.HasAgents() || o.MCP == nil) {
+			return nil, fmt.Errorf("stack %s: worker %s of %s sets mcp: true, which requires @agents and outputs.api.mcp on %s (#793)", in.Stack, in.Server, o.SchemaName, o.SchemaName)
+		}
 		s.Kind = "worker"
 		s.Worker = &TypeScriptWorker{
 			Name:         w.Name,
@@ -1038,6 +1046,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			Definition:   tsgen.QueueConst(w.Queue),
 			Module:       o.Deps.DatabaseTypesPackage + tsgen.QueuesEntry,
 			Package:      o.Deps.DatabaseTypesPackage,
+			MCP:          w.MCP,
 		}
 		// A runtime piece's queue: its handler takes each message.
 		s.Worker.planRuntimeHandler(o, w)
@@ -1093,7 +1102,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 	}
 	background := s.Background()
+	workerMCP := s.Worker != nil && s.Worker.MCP
 	mountRoutes := !background && s.App == nil
+	needsRouter := mountRoutes || workerMCP
 	if in.Workers {
 		// A server's Workers entrypoint is fetch.ts, a job's scheduled.ts
 		// and a worker's drain.ts, which claims for a window at each firing
@@ -1165,13 +1176,13 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			api.CORS = taken.take(stem + "Origins")
 			api.CORSField = ir.CORSField(o.SchemaName)
 		}
-		if o.ChecksEndUsers() && !background {
+		if o.ChecksEndUsers() && (!background || workerMCP) {
 			api.Authenticate = taken.take(stem + "Authenticate")
 		}
-		if o.HasManualRoutes() && mountRoutes {
+		if o.HasManualRoutes() && needsRouter {
 			api.ManualRoutes = taken.take(stem + "ManualRoutes")
 		}
-		if o.Identity != nil && !background {
+		if o.Identity != nil && (!background || workerMCP) {
 			api.Identity = taken.take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
@@ -1181,11 +1192,15 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// away (D143).
 			api.MinClientVersions = api.Config + "." + ir.MinClientVersionsSetting
 		}
-		api.MCP = o.MCP != nil && mountRoutes
+		api.MCP = o.MCP != nil && needsRouter
 		// The runtime pieces its database declares (D159, D153, D157,
 		// D152, D155, D156, D158).
-		api.planRuntime(o, stem, taken, !mountRoutes)
-		if o.MCP != nil && len(o.MCP.Confirming) > 0 && mountRoutes {
+		api.planRuntime(o, stem, taken, !needsRouter)
+		if !mountRoutes {
+			// A worker with mcp: true attaches mcpBridge(router) without mounting HTTP runtime routes (#793).
+			api.RuntimeRoutes = ""
+		}
+		if o.MCP != nil && len(o.MCP.Confirming) > 0 && needsRouter {
 			// The MCP endpoint signs the confirmations of its tools that
 			// ask with the secret the API's config holds (D93).
 			if o.Deps.MCPConfirmationKey == "" || api.Config == "" {
@@ -1223,8 +1238,8 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 			api.Database = d
-			if o.IdempotencyTable != nil && mountRoutes {
-				// A job or a worker serves no request, so it keeps no key.
+			if o.IdempotencyTable != nil && needsRouter {
+				// A job or a worker without mcp: true serves no request, so it keeps no key.
 				store := "postgresIdempotencyStore"
 				if d.SQLite {
 					store = "sqliteIdempotencyStore"
@@ -1263,7 +1278,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 		}
-		if o.HasGraphs() && mountRoutes && api.Database != nil {
+		if o.HasGraphs() && needsRouter && api.Database != nil {
 			// The router runs a version graph's operations (D138) through
 			// the graph's facade, which the entrypoint builds over the
 			// database's pool.
@@ -1275,7 +1290,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.Graphs = append(api.Graphs, TypeScriptGraphUse{Member: set.Member, Graph: graph, Pool: s.VersionGraphPool})
 			}
 		}
-		if o.RouterNeedsORM() && mountRoutes {
+		if o.RouterNeedsORM() && needsRouter {
 			// The router runs the behavior operations (D103) and the
 			// table operations (D106) through the repositories.
 			if !api.ORM {
@@ -1294,7 +1309,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// (#723).
 			api.AttachmentsBucket = o.RowFeatureBucketField()
 		}
-		if o.HasTriage() && mountRoutes {
+		if o.HasTriage() && needsRouter {
 			// The triage operations run through the inbound path the
 			// runtime builds into Deps (#746, #702).
 			if !o.HasInbound() {
@@ -1319,7 +1334,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 			s.Deriver.Database = api.Database
 		}
-		if o.Identity != nil && !background {
+		if o.Identity != nil && (!background || workerMCP) {
 			d := api.Database
 			if d == nil || d.Service != o.Identity.AuthDB {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime over %s, its authDb, and opens no pool on it to build its identity store over", in.Stack, in.Server, o.SchemaName, o.Identity.AuthDB)
@@ -1394,11 +1409,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				s.MemoryStores = append(s.MemoryStores, h)
 			}
 			api.MemoryStores = append(api.MemoryStores, TypeScriptMemoryStoreUse{Field: m.Field, Store: h})
-			if m.Service == o.Deps.RateLimitStore && mountRoutes {
+			if m.Service == o.Deps.RateLimitStore && needsRouter {
 				api.RateLimitStore = h
 			}
 		}
-		if api.MCPConfirmationKey != "" && mountRoutes {
+		if api.MCPConfirmationKey != "" && needsRouter {
 			if api.RateLimitStore != nil {
 				api.MCPConfirmationStore = api.RateLimitStore
 			} else if len(api.MemoryStores) > 0 {

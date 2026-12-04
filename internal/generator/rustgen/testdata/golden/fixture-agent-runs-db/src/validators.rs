@@ -733,7 +733,7 @@ pub fn parse_account_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> R
 }
 
 /// The fields `Agent` declares, by their wire names.
-pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "inbound", "createdAt", "_version"];
+pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound", "createdAt", "_version"];
 
 /// Validates a JSON value as `Agent`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -815,6 +815,20 @@ pub fn validate_agent(value: &Value) -> ValidationErrors {
         }
     }
     {
+        let field = value.get("canDelegateTo");
+        if !rt::is_absent(field) {
+            errors.set_result("canDelegateTo", scalars::validate_generic_json(field));
+        }
+    }
+    {
+        let field = value.get("maxSubagentDepth");
+        errors.set_result("maxSubagentDepth", scalars::validate_generic_int64_required(field));
+    }
+    {
+        let field = value.get("maxSubagentsPerRun");
+        errors.set_result("maxSubagentsPerRun", scalars::validate_generic_int64_required(field));
+    }
+    {
         let field = value.get("inbound");
         if rt::is_absent(field) {
             errors.push("inbound", ValidationError::required());
@@ -845,6 +859,8 @@ pub fn prepare_agent(value: Value, unknown_fields: rt::UnknownFields) -> Result<
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
+    rt::fill_default(&mut object, "maxSubagentDepth", "0", true);
+    rt::fill_default(&mut object, "maxSubagentsPerRun", "0", true);
     rt::fill_default(&mut object, "inbound", "false", true);
     rt::check_unknown_fields(&object, AGENT_FIELDS, unknown_fields)?;
     let value = Value::Object(object);
@@ -1775,7 +1791,7 @@ pub fn parse_agent_control_budget_meters_bytes(bytes: &[u8], unknown_fields: rt:
 }
 
 /// The fields `AgentRun` declares, by their wire names.
-pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "createdAt", "startedAt", "endedAt", "_version"];
+pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
 /// Validates a JSON value as `AgentRun`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -2054,6 +2070,22 @@ pub fn validate_agent_run(value: &Value) -> ValidationErrors {
         }
     }
     {
+        let field = value.get("parentRunId");
+        if !rt::is_absent(field) {
+            errors.set_result("parentRunId", scalars::validate_identity_uuid(field));
+        }
+    }
+    {
+        let field = value.get("rootRunId");
+        if !rt::is_absent(field) {
+            errors.set_result("rootRunId", scalars::validate_identity_uuid(field));
+        }
+    }
+    {
+        let field = value.get("depth");
+        errors.set_result("depth", scalars::validate_generic_int64_required(field));
+    }
+    {
         let field = value.get("createdAt");
         errors.set_result("createdAt", scalars::validate_temporal_date_time_required(field));
     }
@@ -2099,6 +2131,7 @@ pub fn prepare_agent_run(value: Value, unknown_fields: rt::UnknownFields) -> Res
     rt::fill_default(&mut object, "inputTokens", "0", true);
     rt::fill_default(&mut object, "outputTokens", "0", true);
     rt::fill_default(&mut object, "cost", "0", true);
+    rt::fill_default(&mut object, "depth", "0", true);
     rt::check_unknown_fields(&object, AGENT_RUN_FIELDS, unknown_fields)?;
     let value = Value::Object(object);
     let errors = validate_agent_run(&value);

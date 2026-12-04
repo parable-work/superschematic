@@ -581,4 +581,10 @@ export interface RequestContext {
   readonly permissionMatcher?: PermissionMatcher;
   /** Catalog of permissions named by the API's operations and behaviors, when any. */
   readonly behaviorPermissions?: readonly string[];
+  /**
+   * Registers background work that should outlive the HTTP response (for example,
+   * Cloudflare Workers `ExecutionContext.waitUntil` for detached durable streams
+   * on `@manualRouteRegistration` routes, #793). Absent when the host provides none.
+   */
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
 }

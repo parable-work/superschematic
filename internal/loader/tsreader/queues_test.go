@@ -194,6 +194,9 @@ export abstract class NoConcurrency {}
 @worker({ queue: Local, grace: "1500ms" })
 export abstract class NotWholeSeconds {}
 
+@worker({ queue: Local, mcp: "yes" as any })
+export abstract class BadMCP {}
+
 @worker({ queue: Local })
 export abstract class WithFields {
   limit: number;
@@ -202,6 +205,7 @@ export abstract class WithFields {
 			want: []string{
 				`@worker concurrency is 0; it is a whole number, one or more`,
 				`@worker NotWholeSeconds: grace: "1500ms" is not a whole number of seconds`,
+				`@worker mcp is yes; it is a boolean`,
 				`@worker class WithFields has fields`,
 			},
 		},

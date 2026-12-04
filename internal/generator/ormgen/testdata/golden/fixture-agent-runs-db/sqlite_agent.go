@@ -543,6 +543,153 @@ func (f *AgentFilter) sqliteConditions(args *[]any) []string {
 			}
 		}
 	}
+	if f.CanDelegateTo != nil {
+		if f.CanDelegateTo.Eq != nil {
+			*args = append(*args, *f.CanDelegateTo.Eq)
+			conditions = append(conditions, fmt.Sprintf(`(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(agent.can_delegate_to)) = (SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))`, len(*args)))
+		}
+		if f.CanDelegateTo.Ne != nil {
+			*args = append(*args, *f.CanDelegateTo.Ne)
+			conditions = append(conditions, fmt.Sprintf(`(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(agent.can_delegate_to)) IS NOT (SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))`, len(*args)))
+		}
+		if len(f.CanDelegateTo.In) > 0 {
+			placeholders := make([]string, len(f.CanDelegateTo.In))
+			for i, value := range f.CanDelegateTo.In {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(agent.can_delegate_to)) IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.CanDelegateTo.NotIn) > 0 {
+			placeholders := make([]string, len(f.CanDelegateTo.NotIn))
+			for i, value := range f.CanDelegateTo.NotIn {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`(SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(?%d))`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`((SELECT group_concat(json_array(fullkey, CASE WHEN type IN ('integer', 'real') THEN 'number' ELSE type END, CASE WHEN type = 'real' AND atom = CAST(atom AS INTEGER) THEN CAST(atom AS INTEGER) ELSE atom END), ',' ORDER BY fullkey) FROM json_tree(agent.can_delegate_to)) IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.CanDelegateTo.ILike != nil {
+			*args = append(*args, "%"+*f.CanDelegateTo.ILike+"%")
+			conditions = append(conditions, fmt.Sprintf(`agent.can_delegate_to LIKE ?%d ESCAPE '\'`, len(*args)))
+		}
+		if f.CanDelegateTo.IsNull != nil {
+			if *f.CanDelegateTo.IsNull {
+				conditions = append(conditions, `agent.can_delegate_to IS NULL`)
+			} else {
+				conditions = append(conditions, `agent.can_delegate_to IS NOT NULL`)
+			}
+		}
+	}
+	if f.MaxSubagentDepth != nil {
+		if f.MaxSubagentDepth.Eq != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Eq)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth = ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Ne != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Ne)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth IS DISTINCT FROM ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Gt != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Gt)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth > ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Gte != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Gte)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth >= ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Lt != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Lt)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth < ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Lte != nil {
+			*args = append(*args, *f.MaxSubagentDepth.Lte)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth <= ?%d`, len(*args)))
+		}
+		if f.MaxSubagentDepth.Between != nil {
+			*args = append(*args, f.MaxSubagentDepth.Between.Min)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth >= ?%d`, len(*args)))
+			*args = append(*args, f.MaxSubagentDepth.Between.Max)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth <= ?%d`, len(*args)))
+		}
+		if len(f.MaxSubagentDepth.In) > 0 {
+			placeholders := make([]string, len(f.MaxSubagentDepth.In))
+			for i, value := range f.MaxSubagentDepth.In {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagent_depth IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.MaxSubagentDepth.NotIn) > 0 {
+			placeholders := make([]string, len(f.MaxSubagentDepth.NotIn))
+			for i, value := range f.MaxSubagentDepth.NotIn {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`(agent.max_subagent_depth IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.MaxSubagentDepth.IsNull != nil {
+			if *f.MaxSubagentDepth.IsNull {
+				conditions = append(conditions, `agent.max_subagent_depth IS NULL`)
+			} else {
+				conditions = append(conditions, `agent.max_subagent_depth IS NOT NULL`)
+			}
+		}
+	}
+	if f.MaxSubagentsPerRun != nil {
+		if f.MaxSubagentsPerRun.Eq != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Eq)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run = ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Ne != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Ne)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run IS DISTINCT FROM ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Gt != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Gt)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run > ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Gte != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Gte)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run >= ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Lt != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Lt)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run < ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Lte != nil {
+			*args = append(*args, *f.MaxSubagentsPerRun.Lte)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run <= ?%d`, len(*args)))
+		}
+		if f.MaxSubagentsPerRun.Between != nil {
+			*args = append(*args, f.MaxSubagentsPerRun.Between.Min)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run >= ?%d`, len(*args)))
+			*args = append(*args, f.MaxSubagentsPerRun.Between.Max)
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run <= ?%d`, len(*args)))
+		}
+		if len(f.MaxSubagentsPerRun.In) > 0 {
+			placeholders := make([]string, len(f.MaxSubagentsPerRun.In))
+			for i, value := range f.MaxSubagentsPerRun.In {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`agent.max_subagents_per_run IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.MaxSubagentsPerRun.NotIn) > 0 {
+			placeholders := make([]string, len(f.MaxSubagentsPerRun.NotIn))
+			for i, value := range f.MaxSubagentsPerRun.NotIn {
+				*args = append(*args, value)
+				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
+			}
+			conditions = append(conditions, fmt.Sprintf(`(agent.max_subagents_per_run IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.MaxSubagentsPerRun.IsNull != nil {
+			if *f.MaxSubagentsPerRun.IsNull {
+				conditions = append(conditions, `agent.max_subagents_per_run IS NULL`)
+			} else {
+				conditions = append(conditions, `agent.max_subagents_per_run IS NOT NULL`)
+			}
+		}
+	}
 	if f.Inbound != nil {
 		if f.Inbound.Eq != nil {
 			*args = append(*args, sqliteBoolValue(*f.Inbound.Eq))
@@ -751,15 +898,18 @@ var agentSQLite = &sqliteTable{
 		{name: "image", quoted: `"image"`, member: "image"},
 		{name: "command", quoted: `"command"`, member: "command", json: true},
 		{name: "limits", quoted: `"limits"`, member: "limits", json: true},
+		{name: "can_delegate_to", quoted: `"can_delegate_to"`, member: "canDelegateTo", json: true},
+		{name: "max_subagent_depth", quoted: `"max_subagent_depth"`, member: "maxSubagentDepth"},
+		{name: "max_subagents_per_run", quoted: `"max_subagents_per_run"`, member: "maxSubagentsPerRun"},
 		{name: "inbound", quoted: `"inbound"`, member: "inbound", boolean: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true, zeroUnset: true},
 		{name: "_version", quoted: `"_version"`, member: "_version", auto: true},
 	},
 	st: sqliteStatements{
-		columns:             `"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version"`,
-		qualifiedColumns:    `"agent"."id", "agent"."name", "agent"."purpose", "agent"."instructions", "agent"."task", "agent"."role", "agent"."tools", "agent"."credentials", "agent"."model", "agent"."model_slot", "agent"."sandbox_slot", "agent"."image", "agent"."command", "agent"."limits", "agent"."inbound", "agent"."created_at", "agent"."_version"`,
-		getOne:              `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version" FROM agent WHERE id = ?1`,
-		getMany:             `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version" FROM agent WHERE id IN (%s)`,
+		columns:             `"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version"`,
+		qualifiedColumns:    `"agent"."id", "agent"."name", "agent"."purpose", "agent"."instructions", "agent"."task", "agent"."role", "agent"."tools", "agent"."credentials", "agent"."model", "agent"."model_slot", "agent"."sandbox_slot", "agent"."image", "agent"."command", "agent"."limits", "agent"."can_delegate_to", "agent"."max_subagent_depth", "agent"."max_subagents_per_run", "agent"."inbound", "agent"."created_at", "agent"."_version"`,
+		getOne:              `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version" FROM agent WHERE id = ?1`,
+		getMany:             `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version" FROM agent WHERE id IN (%s)`,
 		live:                ``,
 		liveWhere:           ``,
 		liveCondition:       ``,
@@ -778,9 +928,9 @@ var agentSQLite = &sqliteTable{
 		insertMany:          `INSERT INTO agent (%s) VALUES %s RETURNING %s`,
 		update:              `UPDATE agent SET %s, _version = _version + 1 WHERE id = ?%d`,
 		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version"`,
+		returning:           ` RETURNING "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version"`,
 		updateMany:          `UPDATE agent SET %s%s`,
-		upsert:              `INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version"`,
+		upsert:              `INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version"`,
 		softDelete:          ``,
 		softDeleteIfVersion: ``,
 		softDeleteMany:      ``,
@@ -794,8 +944,8 @@ var agentSQLite = &sqliteTable{
 // agentSQLiteUniqueKeys are the keys an upsert of Agent is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
 var agentSQLiteUniqueKeys = map[AgentUniqueKey]sqliteUniqueKey{
-	AgentUniqueById:   {conflict: `(id)`, keep: `id = agent.id`, rows: `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version" FROM agent WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	AgentUniqueByName: {conflict: `("name")`, keep: `"name" = agent."name"`, rows: `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "inbound", "created_at", "_version" FROM agent WHERE ("name") IN (VALUES %s)`, held: ``, columns: []string{`"name"`}},
+	AgentUniqueById:   {conflict: `(id)`, keep: `id = agent.id`, rows: `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version" FROM agent WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
+	AgentUniqueByName: {conflict: `("name")`, keep: `"name" = agent."name"`, rows: `SELECT "id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "model_slot", "sandbox_slot", "image", "command", "limits", "can_delegate_to", "max_subagent_depth", "max_subagents_per_run", "inbound", "created_at", "_version" FROM agent WHERE ("name") IN (VALUES %s)`, held: ``, columns: []string{`"name"`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -859,6 +1009,15 @@ func agentSQLiteMembers(fields AgentFields) map[string]bool {
 	}
 	if fields.Limits {
 		keep["limits"] = true
+	}
+	if fields.CanDelegateTo {
+		keep["canDelegateTo"] = true
+	}
+	if fields.MaxSubagentDepth {
+		keep["maxSubagentDepth"] = true
+	}
+	if fields.MaxSubagentsPerRun {
+		keep["maxSubagentsPerRun"] = true
 	}
 	if fields.Inbound {
 		keep["inbound"] = true
@@ -1109,7 +1268,7 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 		}
 		column, ok := agentSortColumns[field]
 		if !ok {
-			return nil, fmt.Errorf("orm: Agent sorts by id, name, purpose, instructions, task, role, model, modelSlot, sandboxSlot, image and createdAt, not %q", string(field))
+			return nil, fmt.Errorf("orm: Agent sorts by id, name, purpose, instructions, task, role, model, modelSlot, sandboxSlot, image, maxSubagentDepth, maxSubagentsPerRun and createdAt, not %q", string(field))
 		}
 		if seen[field] {
 			return nil, fmt.Errorf("orm: Agent sort repeats field %q", string(field))
@@ -1359,7 +1518,7 @@ func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agen
 
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
-// columns, since a VALUES list on SQLite takes no DEFAULT, of at most 2184
+// columns, since a VALUES list on SQLite takes no DEFAULT, of at most 1820
 // rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
 func (r *AgentSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Agent) ([]*types.Agent, error) {
 	out := make([]*types.Agent, 0, len(inputs))
@@ -1378,7 +1537,7 @@ func (r *AgentSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := agentSQLite.insertMany(ctx, q, records, 2184)
+		written, err := agentSQLite.insertMany(ctx, q, records, 1820)
 		if err != nil {
 			return err
 		}
@@ -1590,8 +1749,41 @@ func (r *AgentSQLiteRepository) sets(update *AgentUpdate, args *[]any) (sets, co
 		sets = append(sets, fmt.Sprintf(`limits = ?%d`, len(*args)))
 		compare, next = append(compare, `agent.limits`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
+	if update.CanDelegateTo != nil && update.CanDelegateToSetNull {
+		return nil, nil, nil, fmt.Errorf("can_delegate_to cannot be updated with both value and null assignment")
+	}
+	if update.CanDelegateToSetNull {
+		sets = append(sets, `can_delegate_to = NULL`)
+		compare, next = append(compare, `agent.can_delegate_to`), append(next, `NULL`)
+	} else if update.CanDelegateTo != nil {
+		value, err := agentSQLite.arg(*update.CanDelegateTo, 14)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		*args = append(*args, value)
+		sets = append(sets, fmt.Sprintf(`can_delegate_to = ?%d`, len(*args)))
+		compare, next = append(compare, `agent.can_delegate_to`), append(next, fmt.Sprintf("?%d", len(*args)))
+	}
+	if update.MaxSubagentDepth != nil {
+		value, err := agentSQLite.arg(*update.MaxSubagentDepth, 15)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		*args = append(*args, value)
+		sets = append(sets, fmt.Sprintf(`max_subagent_depth = ?%d`, len(*args)))
+		compare, next = append(compare, `agent.max_subagent_depth`), append(next, fmt.Sprintf("?%d", len(*args)))
+	}
+	if update.MaxSubagentsPerRun != nil {
+		value, err := agentSQLite.arg(*update.MaxSubagentsPerRun, 16)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		*args = append(*args, value)
+		sets = append(sets, fmt.Sprintf(`max_subagents_per_run = ?%d`, len(*args)))
+		compare, next = append(compare, `agent.max_subagents_per_run`), append(next, fmt.Sprintf("?%d", len(*args)))
+	}
 	if update.Inbound != nil {
-		value, err := agentSQLite.arg(*update.Inbound, 14)
+		value, err := agentSQLite.arg(*update.Inbound, 17)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1806,7 +1998,7 @@ func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if update.Version {
 		return nil, fmt.Errorf("orm: UpsertMany of Agent sets the fields an update sets, not _version")
 	}
-	batch, err := upsertBatch("Agent", opts.Batch, 2184)
+	batch, err := upsertBatch("Agent", opts.Batch, 1820)
 	if err != nil {
 		return nil, err
 	}

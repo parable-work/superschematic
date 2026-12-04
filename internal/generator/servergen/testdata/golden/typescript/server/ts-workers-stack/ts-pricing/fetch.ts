@@ -40,7 +40,7 @@ import * as tsPricingApi from '@schemas/ts-pricing-api';
 import * as tsPricingImpl from '@schemas/ts-pricing-implementation';
 
 /** What answers a request, once the isolate has built it. */
-type Handle = (request: Request) => Response | Promise<Response>;
+type Handle = (request: Request, ctx?: ExecutionContext) => Response | Promise<Response>;
 
 const logger = createLogger({ stack: 'ts-workers-stack', server: 'ts-pricing' });
 
@@ -82,10 +82,15 @@ async function build(): Promise<Handle> {
   app.route('/', tsPricingApi.buildRouter(tsPricingImplementations, { authenticateService: serviceAuthenticator(tsPricingConfig.TS_PRICING_CALLERS) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
+  const dispatch: Handle = (request, ctx) =>
+    app.fetch(request, {
+      requestIP,
+      ...(ctx ? { waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise) } : {}),
+    });
 
-  // Hono hands requestIP to the routes, from which the runtime reads the
-  // client's address.
-  return request => app.fetch(request, { requestIP });
+  // Hono hands requestIP and waitUntil to the routes, from which the runtime
+  // reads the client's address and registers background work (#793).
+  return dispatch;
 }
 
 /** The server, built on an isolate's first request, and again after a failure. */
@@ -101,7 +106,7 @@ export default {
       return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
     }
     try {
-      return await handle(request);
+      return await handle(request, ctx);
     } finally {
       // The spans the request ended go out after its response.
       ctx.waitUntil(telemetry.flush());

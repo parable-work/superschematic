@@ -134,6 +134,7 @@ func PartFields(part string) ([]*ir.FieldDef, []ir.IndexDef) {
 // runs. The table is @versioned, so a run records the version it ran.
 func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	off := "false"
+	zero := "0"
 	return []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("name", "string", "The agent's name, which a route, an assignment and a request name it by."),
@@ -149,6 +150,9 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("image", "string", "What the sandbox runs: an image for a container platform."),
 		fielddef.Optional("command", jsonScalar, "What the sandbox runs: a program and its arguments for a local process."),
 		fielddef.Optional("limits", jsonScalar, "Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }."),
+		fielddef.Optional("canDelegateTo", jsonScalar, "Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158)."),
+		fielddef.WithDefault(fielddef.Required("maxSubagentDepth", int64Scalar, "Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158)."), &zero),
+		fielddef.WithDefault(fielddef.Required("maxSubagentsPerRun", int64Scalar, "Maximum total child runs a single run may spawn; 0 disables delegation (D158)."), &zero),
 		fielddef.WithDefault(fielddef.Required("inbound", "boolean", "Whether the agent answers inbound messages from parties (D157) that name no agent."), &off),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
@@ -200,6 +204,9 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("transcript", jsonScalar, "The redacted transcript while the run runs; a bucket holds it once the run ends."),
 		fielddef.Optional("transcriptObject", "string", "The bucket object the redacted transcript is in."),
 		fielddef.Optional("transcriptPrunedAt", dateTimeScalar, "When the transcript was deleted, its retention passed."),
+		fielddef.Optional("parentRunId", uuidScalar, "Parent agent run that spawned this bounded sub-agent run; null for root runs (D158)."),
+		fielddef.Optional("rootRunId", uuidScalar, "Root agent run of a sub-agent delegation tree; null for root runs (D158)."),
+		fielddef.WithDefault(fielddef.Required("depth", int64Scalar, "Sub-agent delegation nesting depth; 0 for root runs (D158)."), &zero),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 		fielddef.Optional("startedAt", dateTimeScalar, "When its sandbox instance started."),
 		fielddef.Optional("endedAt", dateTimeScalar, "When it ended."),
@@ -207,6 +214,8 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		{Keys: []string{"status"}, Name: "status"},
 		{Keys: []string{"agent", "createdAt"}, Name: "agent"},
 		{Keys: []string{"triggerTable", "triggerKey"}, Name: "trigger"},
+		{Keys: []string{"parentRunId"}, Name: "parent_run"},
+		{Keys: []string{"rootRunId"}, Name: "root_run"},
 	}
 }
 

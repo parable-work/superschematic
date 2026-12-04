@@ -359,6 +359,12 @@ type Worker struct {
 	// seconds. Empty is DefaultWorkerGraceSeconds.
 	Grace string `json:"grace,omitempty" yaml:"grace,omitempty"`
 
+	// MCP attaches the API's generated in-process MCP bridge onto
+	// Deps.agents inside the worker's generated entrypoints (main.ts and
+	// Cloudflare drain.ts), so worker handlers can invoke
+	// deps.agents.userMcpTools(...) without building a second router (#793).
+	MCP bool `json:"mcp,omitempty" yaml:"mcp,omitempty"`
+
 	// BehaviorWorker is @behaviorWorker(Type, options) (D103): the worker
 	// runs the table's behavior queues through the behaviors' core, by a
 	// handler the API's generator writes; the API's Workers has no method

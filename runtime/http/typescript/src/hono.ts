@@ -246,6 +246,23 @@ export function jsonBodyLimit(limitBytes: number): MiddlewareHandler {
 interface SocketBindingsLike {
   incoming?: { socket?: { remoteAddress?: string } };
   requestIP?: (request: Request) => { address?: string } | null;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+function waitUntilOf<E extends Env>(c: Context<E>, bindings: SocketBindingsLike): ((promise: Promise<unknown>) => void) | undefined {
+  if (typeof bindings.waitUntil === 'function') {
+    const fn = bindings.waitUntil;
+    return promise => fn(promise);
+  }
+  try {
+    const ec = c.executionCtx;
+    if (ec && typeof ec.waitUntil === 'function') {
+      return promise => ec.waitUntil(promise);
+    }
+  } catch {
+    // Hono throws when accessed outside a host that supplied an ExecutionContext.
+  }
+  return undefined;
 }
 
 function remoteAddressOf(bindings: SocketBindingsLike, raw: Request): string | undefined {
@@ -276,8 +293,10 @@ export function requestContextOf<E extends Env>(
   for (const [name, value] of Object.entries(c.req.param() as Record<string, string | undefined>)) {
     if (value !== undefined) pathParams[name] = value;
   }
-  const remoteAddress = remoteAddressOf((c.env ?? {}) as SocketBindingsLike, raw);
+  const bindings = (c.env ?? {}) as SocketBindingsLike;
+  const remoteAddress = remoteAddressOf(bindings, raw);
   const clientIp = clientIpOf(raw.headers, remoteAddress);
+  const waitUntil = waitUntilOf(c, bindings);
   return {
     requestId: requestIdOf(raw),
     operation,
@@ -296,6 +315,7 @@ export function requestContextOf<E extends Env>(
     serviceCaller: null,
     ...(runtime?.permissionMatcher ? { permissionMatcher: runtime.permissionMatcher } : {}),
     ...(runtime?.behaviorPermissions?.length ? { behaviorPermissions: runtime.behaviorPermissions } : {}),
+    ...(waitUntil ? { waitUntil } : {}),
   };
 }
 

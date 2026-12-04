@@ -141,9 +141,11 @@ interface CompactionReport {
 interface SuspendTrigger {
   readonly approvalId: string;
   readonly actionId?: string;
-  readonly waitingFor?: 'approval' | 'action' | 'reply';
+  readonly waitingFor?: 'approval' | 'action' | 'reply' | 'subagents';
   readonly replyThreadId?: string;
   readonly replyMessageId?: string;
+  readonly subagentRunIds?: readonly string[];
+  readonly timeoutSeconds?: number;
   readonly followUpAfterSeconds?: number;
   readonly toolCallId: string;
   readonly toolName: string;
@@ -890,6 +892,29 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               untrusted: Boolean(item.untrusted),
             });
           }
+        }
+        if (name === 'await_subagents' && parsed?.waiting === true && parsed?.waitingFor === 'subagents' && Array.isArray(parsed?.runIds)) {
+          // Leave await_subagents deferred in pendingToolCalls so resume (warm or cold) re-executes it
+          // and feeds the final bounded child outcome summaries back to the parent model as the tool result.
+          completedToolCallIds.delete(toolCallId);
+          const subagentRunIds = (parsed.runIds as unknown[]).map(v => String(v ?? '').trim()).filter(Boolean);
+          const timeoutSeconds =
+            typeof parsed.timeoutSeconds === 'number' && parsed.timeoutSeconds >= 5 ? Math.floor(parsed.timeoutSeconds) : undefined;
+          suspendTrigger = {
+            approvalId: '',
+            waitingFor: 'subagents',
+            subagentRunIds,
+            ...(timeoutSeconds ? { timeoutSeconds } : {}),
+            toolCallId,
+            toolName: name,
+            input: asJsonObject(params),
+            source: 'mcp',
+          };
+          sessionRef?.agent.abort();
+          return {
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted, suspended: true, waitingFor: 'subagents', subagentRunIds },
+          };
         }
         if (name === 'propose_approval' && parsed?.waiting === true && typeof parsed?.approvalId === 'string') {
           const completedResult: ToolResultMessage = {
@@ -1700,6 +1725,8 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         ...(currentTrigger.waitingFor ? { waitingFor: currentTrigger.waitingFor } : {}),
         ...(currentTrigger.replyThreadId ? { replyThreadId: currentTrigger.replyThreadId } : {}),
         ...(currentTrigger.replyMessageId ? { replyMessageId: currentTrigger.replyMessageId } : {}),
+        ...(currentTrigger.subagentRunIds ? { subagentRunIds: currentTrigger.subagentRunIds } : {}),
+        ...(currentTrigger.timeoutSeconds ? { timeoutSeconds: currentTrigger.timeoutSeconds } : {}),
         ...(currentTrigger.followUpAfterSeconds ? { followUpAfterSeconds: currentTrigger.followUpAfterSeconds } : {}),
       };
 

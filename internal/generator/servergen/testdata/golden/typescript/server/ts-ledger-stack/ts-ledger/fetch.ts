@@ -48,7 +48,7 @@ import { createLogger, type DatabaseConnection, type StackEnv } from '@supersche
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { binding, perIsolate, requestIP, stackEnvOf, installQueueWakes, queueWakesSettled } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
-import { hyperdrivePool, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
+import { hyperdrivePool, keepHyperdriveAlive, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
 import { ping as pingPool } from '@superschematic/http-runtime/postgres';
 import type { Pool } from 'pg';
 import { parseIdentityConfigJSON, postgresIdentityStore, type IdentityConfig } from '@superschematic/http-runtime/identity';
@@ -58,7 +58,7 @@ import * as tsLedgerImpl from '@schemas/ts-ledger-implementation';
 import { identityDescriptor as tsLedgerDbIdentityDescriptor } from '@schemas/ts-ledger-db-types/identity';
 
 /** What answers a request, once the isolate has built it. */
-type Handle = (request: Request) => Response | Promise<Response>;
+type Handle = (request: Request, ctx?: ExecutionContext) => Response | Promise<Response>;
 
 const logger = createLogger({ stack: 'ts-ledger-stack', server: 'ts-ledger' });
 
@@ -128,10 +128,15 @@ async function build(): Promise<Handle> {
   app.route('/', tsLedgerApi.buildRouter(tsLedgerImplementations, { identity: tsLedgerIdentity }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
+  const dispatch: Handle = (request, ctx) =>
+    app.fetch(request, {
+      requestIP,
+      ...(ctx ? { waitUntil: (promise: Promise<unknown>) => { keepHyperdriveAlive(promise); ctx.waitUntil(promise); } } : {}),
+    });
 
-  // Hono hands requestIP to the routes, from which the runtime reads the
-  // client's address.
-  return request => app.fetch(request, { requestIP });
+  // Hono hands requestIP and waitUntil to the routes, from which the runtime
+  // reads the client's address and registers background work (#793).
+  return dispatch;
 }
 
 /** The server, built on an isolate's first request, and again after a failure. */
@@ -156,7 +161,7 @@ async function respond(request: Request, ctx: ExecutionContext): Promise<Respons
     return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
   }
   try {
-    return await handle(request);
+    return await handle(request, ctx);
   } finally {
     // The wakes the request sent and the spans it ended go out after its
     // response.

@@ -64,8 +64,25 @@ export class HyperdriveScopeError extends Error {
   }
 }
 
-/** The pools of the scope that runs, one per Hyperdrive pool it has queried. */
-const scopes = new AsyncLocalStorage<Map<HyperdrivePool, Pool>>();
+interface HyperdriveScope {
+  readonly pools: Map<HyperdrivePool, Pool>;
+  readonly deferred: Promise<unknown>[];
+}
+
+/** The pools and deferred waitUntil work of the scope that runs. */
+const scopes = new AsyncLocalStorage<HyperdriveScope>();
+
+/**
+ * Registers background work started inside an active `withHyperdrive` scope
+ * (for example, a detached streaming turn handed to Cloudflare `ctx.waitUntil`)
+ * so the scope keeps its Hyperdrive pools open until the background promise
+ * settles before ending them (#793). Safe no-op outside a `withHyperdrive` scope.
+ */
+export function keepHyperdriveAlive(promise: Promise<unknown>): void {
+  const scope = scopes.getStore();
+  if (!scope) return;
+  scope.deferred.push(Promise.resolve(promise).catch(() => undefined));
+}
 
 /**
  * The pools whose scope has ended them: the runtime's socket reports its
@@ -90,11 +107,22 @@ export const END_WAIT_MS = 5_000;
  * scope within a scope has pools of its own.
  */
 export async function withHyperdrive<T>(run: () => T | Promise<T>, waitUntil?: (promise: Promise<unknown>) => void): Promise<T> {
-  const pools = new Map<HyperdrivePool, Pool>();
+  const scope: HyperdriveScope = { pools: new Map<HyperdrivePool, Pool>(), deferred: [] };
   try {
-    return await scopes.run(pools, run);
+    return await scopes.run(scope, run);
   } finally {
-    const ended = endPools([...pools.values()]);
+    const drainAndEnd = async (): Promise<void> => {
+      // Wait for any background work registered via keepHyperdriveAlive (including chained work)
+      // before closing the scope's Hyperdrive pools.
+      let idx = 0;
+      while (idx < scope.deferred.length) {
+        const batch = scope.deferred.slice(idx);
+        idx = scope.deferred.length;
+        await Promise.allSettled(batch);
+      }
+      await endPools([...scope.pools.values()]);
+    };
+    const ended = drainAndEnd();
     if (waitUntil) waitUntil(ended);
     else await ended;
   }
@@ -131,12 +159,13 @@ class HyperdrivePool extends pg.Pool {
 
   /** The running scope's pool of this one, opened on the scope's first use. */
   #scoped(what: string): Pool {
-    const pools = scopes.getStore();
-    if (pools === undefined) {
+    const scope = scopes.getStore();
+    if (scope === undefined) {
       throw new HyperdriveScopeError(
         `a Hyperdrive pool's ${what} ran outside a request or a firing: a Worker opens its database connections within one (withHyperdrive), and may not use them in another (D92)`
       );
     }
+    const { pools } = scope;
     let pool = pools.get(this);
     if (pool === undefined) {
       const opened = new pg.Pool(this.#config);

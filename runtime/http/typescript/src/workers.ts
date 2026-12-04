@@ -1,3 +1,9 @@
+import {
+  createDurableObjectStreamBroker,
+  type DurableObjectNamespaceLike,
+  type DurableObjectStreamBrokerOptions,
+  type DurableStreamBroker,
+} from './durable-stream.js';
 import { isSqlDatabase, type SqlDatabase } from './d1.js';
 import type { Logger } from './logger.js';
 import { isR2BucketBinding, type R2BucketBinding } from './r2.js';
@@ -315,3 +321,54 @@ export async function scheduleSelfWake(
     warn('self-wake failed: the fallback cron finds the message', { binding: bindingName, id, reason, error: message });
   }
 }
+
+/**
+ * Opens a `DurableStreamBroker` over a Worker's Durable Object namespace
+ * binding (`DurableStreamObject`, #793). Refuses a missing or invalid binding
+ * with `WorkersBindingError`.
+ */
+export function durableStreamBrokerFrom(
+  env: WorkersEnv,
+  name: string,
+  options?: DurableObjectStreamBrokerOptions
+): DurableStreamBroker {
+  const held = env[name];
+  const valid =
+    typeof held === 'object' &&
+    held !== null &&
+    (typeof (held as DurableObjectNamespaceLike).getByName === 'function' ||
+      (typeof (held as DurableObjectNamespaceLike).idFromName === 'function' &&
+        typeof (held as DurableObjectNamespaceLike).get === 'function'));
+  if (!valid) {
+    throw new WorkersBindingError(`binding ${name} is not a Durable Object namespace`);
+  }
+  return createDurableObjectStreamBroker(held as DurableObjectNamespaceLike, options);
+}
+
+export {
+  DEFAULT_DURABLE_STREAM_HEARTBEAT_MS,
+  DEFAULT_DURABLE_STREAM_MAX_EVENTS,
+  DEFAULT_DURABLE_STREAM_MAX_LIFETIME_SECONDS,
+  DEFAULT_DURABLE_STREAM_TTL_SECONDS,
+  DurableStreamObject,
+  createDurableObjectStreamBroker,
+  createMemoryDurableStreamBroker,
+  createMemoryStoreDurableStreamBroker,
+  formatDurableSseEvent,
+  parseDurableStreamCursor,
+  type DurableObjectNamespaceLike,
+  type DurableObjectSqlCursor,
+  type DurableObjectStateLike,
+  type DurableObjectStorageLike,
+  type DurableObjectStubLike,
+  type DurableObjectStreamBrokerOptions,
+  type DurableStreamBroker,
+  type DurableStreamCreateOptions,
+  type DurableStreamDetachedOptions,
+  type DurableStreamEvent,
+  type DurableStreamSnapshot,
+  type DurableStreamStateStore,
+  type DurableStreamStatus,
+  type DurableStreamSubscribeOptions,
+  type DurableStreamWriter,
+} from './durable-stream.js';

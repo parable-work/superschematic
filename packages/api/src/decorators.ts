@@ -966,6 +966,12 @@ export type WorkerOptions = {
   readonly concurrency?: number;
   /** How long a stopping worker lets its running handlers finish before it gives their messages back, a duration of whole seconds; eight seconds unless set. */
   readonly grace?: string;
+  /**
+   * When true, the generated worker entrypoints (`main.ts` and Cloudflare `drain.ts`)
+   * build the API's in-process router and wire `deps.agents.attachMcp(mcpBridge(router, ...))`,
+   * matching `fetch.ts` and server `main.ts` so worker handlers can call `deps.agents.userMcpTools(...)`.
+   */
+  readonly mcp?: boolean;
 };
 
 /**

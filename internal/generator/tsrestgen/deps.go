@@ -424,6 +424,10 @@ type WorkerInfo struct {
 	// method for it. Empty for a worker the implementation handles.
 	// SetDeps sets it.
 	Runtime string
+
+	// MCP is true when @worker({ mcp: true }) opted in to attaching the
+	// API's generated mcpBridge onto Deps.agents inside worker entrypoints (#793).
+	MCP bool
 }
 
 // Dispatcher reports whether the worker's handler is the agent
@@ -455,7 +459,7 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		if concurrency <= 0 {
 			concurrency = ir.DefaultWorkerConcurrency
 		}
-		info := WorkerInfo{Name: w.Name, Method: tsutil.ToCamelCase(w.Name), Queue: w.Queue, Concurrency: concurrency}
+		info := WorkerInfo{Name: w.Name, Method: tsutil.ToCamelCase(w.Name), Queue: w.Queue, Concurrency: concurrency, MCP: w.MCP}
 		if w.BehaviorWorker != nil {
 			info.Method = ""
 			info.Behavior = apigen.BehaviorWorkerOf(schema, deps, w)

@@ -337,8 +337,14 @@ func workerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 				return nil, ArgErrorf(0, "@worker grace is %v; it is a duration such as \"8s\"", value)
 			}
 			worker.Grace = grace
+		case "mcp":
+			mcp, ok := value.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@worker mcp is %v; it is a boolean", value)
+			}
+			worker.MCP = mcp
 		default:
-			return nil, ArgErrorf(0, "@worker has no option %q; it takes queue, concurrency and grace", key)
+			return nil, ArgErrorf(0, "@worker has no option %q; it takes queue, concurrency, grace and mcp", key)
 		}
 	}
 	if worker.Queue == "" {

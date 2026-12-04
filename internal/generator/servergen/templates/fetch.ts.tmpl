@@ -75,7 +75,7 @@ import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 import { ping, type SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1';
 {{- end }}
 {{- if .PostgresDatabases }}
-import { hyperdrivePool, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
+import { hyperdrivePool, keepHyperdriveAlive, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hyperdrive';
 import { ping as pingPool } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 import type { Pool } from 'pg';
 {{- end }}
@@ -100,7 +100,7 @@ import { identityDescriptor as {{ .Descriptor }} } from '{{ .DescriptorModule }}
 {{- end }}
 
 /** What answers a request, once the isolate has built it. */
-type Handle = (request: Request) => Response | Promise<Response>;
+type Handle = (request: Request, ctx?: ExecutionContext) => Response | Promise<Response>;
 
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, server: {{ tsQuote .Name }} });
 
@@ -303,8 +303,17 @@ async function build(): Promise<Handle> {
 {{- end }}
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
+  const dispatch: Handle = (request, ctx) =>
+    app.fetch(request, {
+      requestIP,
+{{- if .PostgresDatabases }}
+      ...(ctx ? { waitUntil: (promise: Promise<unknown>) => { keepHyperdriveAlive(promise); ctx.waitUntil(promise); } } : {}),
+{{- else }}
+      ...(ctx ? { waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise) } : {}),
+{{- end }}
+    });
 {{- if .CallsInProcess }}
-  self = request => app.fetch(request, { requestIP });
+  self = request => dispatch(request);
 {{- end }}
 {{- if .AnyCORS }}
 
@@ -312,8 +321,9 @@ async function build(): Promise<Handle> {
   // site calls answers CORS for the origins its CORS field lists, the API a
   // request is by the operations that take it, and hands a preflight from
   // another origin on to the app, so an identity API's CORS still answers
-  // its trusted origins (section 8.10). Hono hands requestIP to the routes,
-  // from which the runtime reads the client's address.
+  // its trusted origins (section 8.10). Hono hands requestIP and waitUntil to
+  // the routes, from which the runtime reads the client's address and registers
+  // background work (#793).
   return corsHandler(
     [
 {{- range .APIs }}
@@ -325,13 +335,13 @@ async function build(): Promise<Handle> {
 {{- end }}
 {{- end }}
     ],
-    (request: Request) => app.fetch(request, { requestIP })
+    dispatch
   );
 {{- else }}
 
-  // Hono hands requestIP to the routes, from which the runtime reads the
-  // client's address.
-  return request => app.fetch(request, { requestIP });
+  // Hono hands requestIP and waitUntil to the routes, from which the runtime
+  // reads the client's address and registers background work (#793).
+  return dispatch;
 {{- end }}
 }
 
@@ -358,7 +368,7 @@ async function respond(request: Request, ctx: ExecutionContext): Promise<Respons
     return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
   }
   try {
-    return await handle(request);
+    return await handle(request, ctx);
   } finally {
     // The wakes the request sent and the spans it ended go out after its
     // response.
@@ -377,7 +387,7 @@ export default {
       return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
     }
     try {
-      return await handle(request);
+      return await handle(request, ctx);
     } finally {
 {{- if .WakesQueues }}
       // The wakes the request sent and the spans it ended go out after its

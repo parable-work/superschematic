@@ -236,7 +236,7 @@ export interface NotifierOptions {
    * transaction (createAgents's notifierAgents). A route that names an
    * agent with none is logged and reaches no one.
    */
-  readonly agents?: { request(tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }): Promise<void> };
+  readonly agents?: { request(tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }): Promise<unknown> };
   /**
    * A reply interpreter other than keywords (#602, D158): a reply from a
    * user's verified identity whose words name no verb a reply takes goes to

@@ -42,7 +42,7 @@ export interface InterpreterDeps {
   /** The agent whose runs interpret, or none. */
   readonly agent?: string;
   /** The agent dispatcher's request (createNotifier's agents). */
-  readonly request?: (tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }) => Promise<void>;
+  readonly request?: (tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }) => Promise<unknown>;
   readonly orm: any;
   readonly inbox: (db: any) => RepositoryShape;
   readonly replies?: (db: any) => RepositoryShape;

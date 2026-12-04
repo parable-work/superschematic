@@ -66,12 +66,23 @@ import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 {{- if .PostgresDatabases }}
 import type { Pool } from 'pg';
 {{- end }}
+{{- if .AccessImports }}
+import { {{ join .AccessImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}{{ .AccessEntry }}';
+{{- end }}
+{{- if .Identity }}
+import { parseIdentityConfigJSON, {{ join .WorkersIdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
+{{- end }}
 import { {{ .Worker.Definition }} } from '{{ .Worker.Module }}';
 {{- template "ts-orm-imports" . }}
 import * as {{ $api.Module }} from '{{ $api.Package }}';
 import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
 {{- range .Clients }}
 import * as {{ .Module }} from '{{ .Package }}';
+{{- end }}
+{{- range .Databases }}
+{{- if .Store }}
+import { identityDescriptor as {{ .Descriptor }} } from '{{ .DescriptorModule }}';
+{{- end }}
 {{- end }}
 
 /** What Cloudflare hands the scheduled handler at a firing of the Cron Trigger. */
@@ -170,7 +181,7 @@ export class {{ .QueueWakeClass }} extends WorkflowEntrypoint<unknown, WakeParam
  * idle a while.
  */
 async function drain(on: { readonly cron?: string; readonly wake?: string }, dueAt?: number): Promise<void> {
-{{- if or $api.Config .LoadsDatabaseFromEnv }}
+{{- if or $api.Config .LoadsDatabaseFromEnv .Identity }}
 {{- if .SecretBindings }}
   // The string bindings, and the value of each Secrets Store secret the
   // config names, awaited once per isolate.
@@ -219,7 +230,32 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
 {{- template "ts-workers-memory-stores" . }}
 
   // {{ $api.Service }}: its workers, built from its Deps.
+{{- range .Databases }}
+{{- if .Store }}
+  const {{ .Store }} = {{ if .SQLite }}d1IdentityStore{{ else }}postgresIdentityStore{{ end }}({{ .Var }}, {{ .Descriptor }});
+{{- end }}
+{{- end }}
   {{ template "ts-deps" $api }}
+{{- if $api.Router }}
+  // @worker({ mcp: true }): build the in-process API router and attach its MCP bridge onto Deps.agents (#793).
+  const {{ $api.Implementations }} = await construct({{ tsQuote $api.Service }}, 'implementation', () => {{ $api.Impl }}.create({{ $api.Deps }}));
+{{- if $api.Authenticate }}
+  const {{ $api.Authenticate }} = await construct({{ tsQuote $api.Service }}, 'authenticator', {{ $api.AuthenticatorFactory }});
+{{- end }}
+{{- if $api.Identity }}
+  const {{ $api.Identity }} = await construct({{ tsQuote $api.Service }}, 'identity', () =>
+    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}, values){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }} })
+  );
+{{- if $api.WrapAuthenticate }}
+  const {{ $api.WrapAuthenticate }} = (inner: Authenticator): Authenticator => {{ $api.WrapIdentityExpr }};
+{{- end }}
+{{- end }}
+{{- if $api.ManualRoutes }}
+  const {{ $api.ManualRoutes }} = await construct({{ tsQuote $api.Service }}, 'manual routes', () => {{ $api.Impl }}.createManualRoutes({{ $api.Deps }}));
+{{- end }}
+  const {{ $api.Router }} = {{ $api.Module }}.buildRouter({{ $api.Implementations }}{{ if $api.WorkersRouterOptions }}, { {{ join $api.WorkersRouterOptions ", " }} }{{ end }});
+  {{ $api.Deps }}.agents.attachMcp({{ $api.Module }}.mcpBridge({{ $api.Router }}{{ if $api.RuntimeMCP }}, { served: {{ $api.Module }}.runtimeMcpTools({{ $api.Deps }}, {{ $api.RuntimeOptions }}{{ if $api.EnvironmentSearch }}, {{ $api.EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
+{{- end }}
 {{- if .Worker.Handler }}
   // A queue of {{ .Worker.HandlerPiece }}: its handler takes each
   // message as it is, and the implementation has no method for it.
@@ -283,6 +319,18 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
 }
 
 {{ template "ts-configure" . }}
+{{- if .Identity }}
+
+function identityConfig(field: string, values: StackEnv): IdentityConfig | undefined {
+  const value = values[field];
+  if (value === undefined || value.trim() === '') return undefined;
+  try {
+    return parseIdentityConfigJSON(value);
+  } catch (error) {
+    throw new Error(`${field}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+{{- end }}
 
 {{ template "ts-construct" . }}
 

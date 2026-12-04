@@ -93,6 +93,20 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "max_subagent_depth",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_max_subagent_depth"
+        },
+        {
+          "column": "max_subagents_per_run",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_max_subagents_per_run"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -179,6 +193,25 @@
           "nullable": true,
           "origin": "Agent.limits",
           "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "can_delegate_to",
+          "nullable": true,
+          "origin": "Agent.canDelegateTo",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "max_subagent_depth",
+          "origin": "Agent.maxSubagentDepth",
+          "type": "INTEGER"
+        },
+        {
+          "default": "0",
+          "name": "max_subagents_per_run",
+          "origin": "Agent.maxSubagentsPerRun",
+          "type": "INTEGER"
         },
         {
           "default": "0",
@@ -1275,6 +1308,12 @@
           "name": "ck_agent_run_definition_version"
         },
         {
+          "column": "depth",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_depth"
+        },
+        {
           "column": "input_tokens",
           "max": 9007199254740991,
           "min": -9007199254740991,
@@ -1676,6 +1715,24 @@
           "type": "TEXT"
         },
         {
+          "name": "parent_run_id",
+          "nullable": true,
+          "origin": "AgentRun.parentRunId",
+          "type": "TEXT"
+        },
+        {
+          "name": "root_run_id",
+          "nullable": true,
+          "origin": "AgentRun.rootRunId",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "depth",
+          "origin": "AgentRun.depth",
+          "type": "INTEGER"
+        },
+        {
           "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
           "name": "created_at",
           "origin": "AgentRun.createdAt",
@@ -1707,6 +1764,20 @@
           ],
           "method": "BTREE",
           "name": "idx_agent_run_agent"
+        },
+        {
+          "columns": [
+            "parent_run_id"
+          ],
+          "method": "BTREE",
+          "name": "idx_agent_run_parent_run"
+        },
+        {
+          "columns": [
+            "root_run_id"
+          ],
+          "method": "BTREE",
+          "name": "idx_agent_run_root_run"
         },
         {
           "columns": [
@@ -6654,19 +6725,19 @@
       "table": "agent"
     },
     {
-      "definition": "CREATE TRIGGER \"trg_agent_capture_history_delete\" AFTER DELETE ON \"agent\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) VALUES (OLD.\"id\", OLD._version + 1, 'DELETE', json_object('id', OLD.\"id\", 'name', OLD.\"name\", 'purpose', OLD.\"purpose\", 'instructions', OLD.\"instructions\", 'task', OLD.\"task\", 'role', OLD.\"role\", 'tools', json(OLD.\"tools\"), 'credentials', json(OLD.\"credentials\"), 'model', OLD.\"model\", 'model_slot', OLD.\"model_slot\", 'sandbox_slot', OLD.\"sandbox_slot\", 'image', OLD.\"image\", 'command', json(OLD.\"command\"), 'limits', json(OLD.\"limits\"), 'inbound', OLD.\"inbound\", 'created_at', OLD.\"created_at\", '_version', OLD._version + 1));\nEND",
+      "definition": "CREATE TRIGGER \"trg_agent_capture_history_delete\" AFTER DELETE ON \"agent\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) VALUES (OLD.\"id\", OLD._version + 1, 'DELETE', json_object('id', OLD.\"id\", 'name', OLD.\"name\", 'purpose', OLD.\"purpose\", 'instructions', OLD.\"instructions\", 'task', OLD.\"task\", 'role', OLD.\"role\", 'tools', json(OLD.\"tools\"), 'credentials', json(OLD.\"credentials\"), 'model', OLD.\"model\", 'model_slot', OLD.\"model_slot\", 'sandbox_slot', OLD.\"sandbox_slot\", 'image', OLD.\"image\", 'command', json(OLD.\"command\"), 'limits', json(OLD.\"limits\"), 'can_delegate_to', json(OLD.\"can_delegate_to\"), 'max_subagent_depth', OLD.\"max_subagent_depth\", 'max_subagents_per_run', OLD.\"max_subagents_per_run\", 'inbound', OLD.\"inbound\", 'created_at', OLD.\"created_at\", '_version', OLD._version + 1));\nEND",
       "name": "trg_agent_capture_history_delete",
       "origin": "Agent",
       "table": "agent"
     },
     {
-      "definition": "CREATE TRIGGER \"trg_agent_capture_history_write_insert\" AFTER INSERT ON \"agent\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'name', \"name\", 'purpose', \"purpose\", 'instructions', \"instructions\", 'task', \"task\", 'role', \"role\", 'tools', json(\"tools\"), 'credentials', json(\"credentials\"), 'model', \"model\", 'model_slot', \"model_slot\", 'sandbox_slot', \"sandbox_slot\", 'image', \"image\", 'command', json(\"command\"), 'limits', json(\"limits\"), 'inbound', \"inbound\", 'created_at', \"created_at\", '_version', \"_version\") FROM \"agent\" WHERE rowid = NEW.rowid;\nEND",
+      "definition": "CREATE TRIGGER \"trg_agent_capture_history_write_insert\" AFTER INSERT ON \"agent\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'name', \"name\", 'purpose', \"purpose\", 'instructions', \"instructions\", 'task', \"task\", 'role', \"role\", 'tools', json(\"tools\"), 'credentials', json(\"credentials\"), 'model', \"model\", 'model_slot', \"model_slot\", 'sandbox_slot', \"sandbox_slot\", 'image', \"image\", 'command', json(\"command\"), 'limits', json(\"limits\"), 'can_delegate_to', json(\"can_delegate_to\"), 'max_subagent_depth', \"max_subagent_depth\", 'max_subagents_per_run', \"max_subagents_per_run\", 'inbound', \"inbound\", 'created_at', \"created_at\", '_version', \"_version\") FROM \"agent\" WHERE rowid = NEW.rowid;\nEND",
       "name": "trg_agent_capture_history_write_insert",
       "origin": "Agent",
       "table": "agent"
     },
     {
-      "definition": "CREATE TRIGGER \"trg_agent_capture_history_write_update\" AFTER UPDATE ON \"agent\" FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'UPDATE', json_object('id', \"id\", 'name', \"name\", 'purpose', \"purpose\", 'instructions', \"instructions\", 'task', \"task\", 'role', \"role\", 'tools', json(\"tools\"), 'credentials', json(\"credentials\"), 'model', \"model\", 'model_slot', \"model_slot\", 'sandbox_slot', \"sandbox_slot\", 'image', \"image\", 'command', json(\"command\"), 'limits', json(\"limits\"), 'inbound', \"inbound\", 'created_at', \"created_at\", '_version', \"_version\") FROM \"agent\" WHERE rowid = NEW.rowid;\nEND",
+      "definition": "CREATE TRIGGER \"trg_agent_capture_history_write_update\" AFTER UPDATE ON \"agent\" FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  INSERT INTO \"agent_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'UPDATE', json_object('id', \"id\", 'name', \"name\", 'purpose', \"purpose\", 'instructions', \"instructions\", 'task', \"task\", 'role', \"role\", 'tools', json(\"tools\"), 'credentials', json(\"credentials\"), 'model', \"model\", 'model_slot', \"model_slot\", 'sandbox_slot', \"sandbox_slot\", 'image', \"image\", 'command', json(\"command\"), 'limits', json(\"limits\"), 'can_delegate_to', json(\"can_delegate_to\"), 'max_subagent_depth', \"max_subagent_depth\", 'max_subagents_per_run', \"max_subagents_per_run\", 'inbound', \"inbound\", 'created_at', \"created_at\", '_version', \"_version\") FROM \"agent\" WHERE rowid = NEW.rowid;\nEND",
       "name": "trg_agent_capture_history_write_update",
       "origin": "Agent",
       "table": "agent"

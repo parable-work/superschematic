@@ -1057,6 +1057,24 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       return { id, token, row, principal };
     };
 
+    const issueGrantForRun = async (runId: string, roleName: string, target: { table: string; key: string }) => {
+      const token = `grant_${runId.replace(/[^A-Za-z0-9]/gu, '')}_${++seq}_abcdefghijklmnopqrstuvwxyz`;
+      const hash = new Bun.CryptoHasher('sha256').update(token).digest('hex');
+      const grant = await grants.createOne({
+        id: `g-${runId}-${seq}`,
+        holder: runId,
+        holderKind: 'agent',
+        role: roleName,
+        targetType: target.table,
+        targetId: target.key,
+        startsAt: new Date('2026-12-01T00:00:00Z'),
+        endsAt: null,
+        revokedAt: null,
+        tokenHash: hash,
+      });
+      return { token, grant };
+    };
+
     const handler = agents.routes();
     const postRoute = (path: string, token: string, body: unknown) =>
       handler(
@@ -1080,6 +1098,8 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       runs,
       approvals,
       policies,
+      controls,
+      roles,
       grants,
       enqueued,
       deliveries,
@@ -1090,6 +1110,7 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
       seenModelTurns,
       nowRef,
       seedRun,
+      issueGrantForRun,
       postRoute,
       getRoute,
     };
@@ -2746,5 +2767,252 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     // 7. Finishing a run hard-wipes its encrypted browserState so GET /browser-state can never read it again.
     await h.agents.cancel(runCrash.id, 'done', 'All finished');
     expect((runCrash.row.input as any)._checkpoint).toBeUndefined();
+  });
+
+  test('#792: bounded sub-agent delegation enforces policy/depth/count/target caps, monotonic permission/reach/trust attenuation, budget rollup, cascade cancel, deterministic request() receipt, and await_subagents wake', async () => {
+    const budgetUsage: Array<{ controlId: string; amount: number }> = [];
+    const h = makeHarness({
+      definitionOverrides: {
+        tools: ['spawn_subagent', 'await_subagents', 'create_record'],
+        canDelegateTo: ['researcher', 'privileged-child'],
+        maxSubagentDepth: 2,
+        maxSubagentsPerRun: 2,
+      },
+      extraDefinitions: [
+        {
+          id: 'agent-researcher',
+          name: 'researcher',
+          role: 'agent-researcher',
+          _version: 1,
+          tools: ['spawn_subagent', 'await_subagents', 'create_record'],
+          canDelegateTo: ['researcher'],
+          maxSubagentDepth: 5, // broader than parent's inheritedMaxDepth=2 — must be clamped!
+          maxSubagentsPerRun: 2,
+        },
+        {
+          id: 'agent-priv-child',
+          name: 'privileged-child',
+          role: 'agent-priv-child',
+          _version: 1,
+          tools: ['create_record', 'delete_record'],
+        },
+      ],
+      modelTurns: [
+        () => ({
+          content: 'Research finished cleanly.',
+          toolCalls: [],
+          stop: 'end',
+          usage: { inputTokens: 20, outputTokens: 10, amount: { value: '15' } },
+        }),
+      ],
+    });
+    // Add child roles (privileged-child has broader permissions & reaches than parent!) and mock budget meter.
+    h.roles.rows.push(
+      { id: 'role-researcher', name: 'agent-researcher', permissions: ['records.read', 'records.write'], reaches: ['Record:read:*'] },
+      { id: 'role-priv', name: 'agent-priv-child', permissions: ['records.read', 'records.write', 'records.delete', 'billing.admin'], reaches: ['Record:read:*', 'Record:delete:*'] }
+    );
+    // Restrict parent role to ONLY records.read (and narrow reaches) to verify monotonic attenuation.
+    h.roles.rows[0]!.permissions = ['records.read'];
+    h.roles.rows[0]!.reaches = ['Record:read:*'];
+
+    const usageTotals = new Map<string, number>();
+    (h.controls as any).budget = {
+      async checkReserve() {
+        return { fits: true };
+      },
+      async recordUsage(controlId: string, args: { meter: string; amount: number }) {
+        const next = (usageTotals.get(controlId) ?? 0) + args.amount;
+        usageTotals.set(controlId, next);
+        budgetUsage.push({ controlId, amount: args.amount });
+        return { used: next, overruns: [] };
+      },
+    };
+    const ctrlResearcher = await h.controls.createOne({ id: 'ctrl-researcher', agent: 'agent-researcher', paused: false, budgetLimit: 100 });
+    const ctrlPriv = await h.controls.createOne({ id: 'ctrl-priv', agent: 'agent-priv-child', paused: false, budgetLimit: 100 });
+    expect(ctrlResearcher.id).toBe('ctrl-researcher');
+    expect(ctrlPriv.id).toBe('ctrl-priv');
+
+    // 1. Deterministic request() receipt pre-allocates queued AgentRun row and still blocks kind === 'agent'.
+    const receipt = await h.agents.request(h.orm, {
+      agent: 'assistant',
+      trigger: 'principal',
+      subjectTable: 'Record',
+      subjectKey: 'rec-1',
+      requestedBy: { kind: 'user', subject: 'user-alice' },
+      input: { task: 'Root task' },
+    });
+    expect(receipt.requestId).toBeTruthy();
+    expect(receipt.runId).toBeTruthy();
+    const preAllocated = await h.runs.findOne({ id: { eq: receipt.runId } });
+    expect(preAllocated).toMatchObject({ id: receipt.runId, status: 'queued', agentName: 'assistant' });
+
+    await expect(
+      h.agents.request(h.orm, {
+        agent: 'researcher',
+        trigger: 'principal',
+        subjectTable: 'Record',
+        subjectKey: 'rec-1',
+        requestedBy: { kind: 'agent', subject: 'some-run' },
+      })
+    ).rejects.toMatchObject({ status: 403, code: 'agents_cannot_request' });
+
+    // 2. Seed parent run at depth 0 with untrusted=1 to verify trust ceiling inheritance + monotonic attenuation.
+    const parent = await h.seedRun({
+      id: 'run-parent-792',
+      actingForKind: null,
+      actingFor: null,
+      targets: [{ table: 'Record', key: 'rec-1' }],
+      untrusted: 1,
+      input: { task: 'Coordinate research' },
+    });
+    const parentGrant = await h.issueGrantForRun(parent.id, 'agent-assistant', { table: 'Record', key: 'rec-1' });
+    const parentPrincipal = (await h.agents.principalOf(
+      new Request('http://app.test/api/agents/task', { headers: { authorization: `Bearer ${parentGrant.token}` } })
+    ))!;
+    expect(parentPrincipal.permissions).toEqual(['records.read']);
+    const parentTools = await h.agents.mcpTools(parentPrincipal);
+    const parentToolNames = (await parentTools.list()).map(t => t.name);
+    expect(parentToolNames).toContain('spawn_subagent');
+    expect(parentToolNames).toContain('await_subagents');
+
+    // Refuses agent not in canDelegateTo allowlist.
+    const badAgentRes = (await parentTools.call('spawn_subagent', { agent: 'specialist', task: 'Nope' })) as { problem: any };
+    expect(badAgentRes.problem.status).toBe(403);
+    expect(badAgentRes.problem.code).toBe('subagent_not_allowed');
+
+    // Refuses target outside parent reach.
+    const badTargetRes = (await parentTools.call('spawn_subagent', {
+      agent: 'researcher',
+      task: 'Sneak out of scope',
+      targets: [{ table: 'Record', key: 'rec-999' }],
+    })) as { problem: any };
+    expect(badTargetRes.problem.status).toBe(403);
+    expect(badTargetRes.problem.code).toBe('subagent_target_out_of_scope');
+
+    // Spawn child 1 (privileged-child) with valid subset target -> verify lineage, monotonic permission/reach attenuation, and trust ceiling!
+    const spawn1 = (await parentTools.call('spawn_subagent', {
+      agent: 'privileged-child',
+      task: 'Inspect rec-1',
+      targets: [{ table: 'Record', key: 'rec-1' }],
+    })) as { result: any };
+    expect(spawn1.result).toMatchObject({ agent: 'privileged-child', status: 'queued', depth: 1 });
+    const child1Id = spawn1.result.runId as string;
+    const child1Row = (await h.runs.findOne({ id: { eq: child1Id } }))!;
+    expect(child1Row.parentRunId).toBe(parent.id);
+    expect(child1Row.rootRunId).toBe(parent.id);
+    expect(child1Row.depth).toBe(1);
+    expect(child1Row.trust).toBe('entered'); // inherited because parent had untrusted > 0!
+
+    // Issue a live grant for child 1 and resolve principalOf -> permissions MUST be narrowed to parent's ['records.read'] (NO billing.admin, NO records.delete) and reaches MUST omit delete:*!
+    await h.runs.updateOne(child1Id, { status: 'running' });
+    const child1Grant = await h.issueGrantForRun(child1Id, 'agent-priv-child', { table: 'Record', key: 'rec-1' });
+    const child1Principal = await h.agents.principalOf(
+      new Request('http://app.test/api/agents/task', { headers: { authorization: `Bearer ${child1Grant.token}` } })
+    );
+    expect(child1Principal).not.toBeNull();
+    expect(child1Principal!.permissions).toEqual(['records.read']);
+    expect(child1Principal!.grants![0]!.reaches).toEqual({ Record: ['read:*'] });
+    expect(child1Principal!.claims).toMatchObject({
+      parentRunId: parent.id,
+      rootRunId: parent.id,
+      depth: 1,
+      trust: 'entered',
+    });
+
+    // Approval raised by child carries _lineage back to root run.
+    const child1Gate = await h.agents.gate(child1Principal!, 'create_record', { name: 'Attempt under entered trust' }, { class: 'internalWrite' });
+    expect(child1Gate.run).toBe(false);
+    expect(child1Gate.status).toBe(428);
+    const child1Approval = (await h.approvals.findOne({ id: { eq: child1Gate.approval } }))!;
+    expect((child1Approval.params as any)._lineage).toEqual({
+      parentRunId: parent.id,
+      rootRunId: parent.id,
+      depth: 1,
+    });
+
+    // Spawn child 2 (researcher) -> reaches maxSubagentsPerRun = 2; 3rd spawn MUST fail with 403 subagent_limit_exceeded!
+    const spawn2 = (await parentTools.call('spawn_subagent', {
+      agent: 'researcher',
+      task: 'Gather facts on rec-1',
+    })) as { result: any };
+    const child2Id = spawn2.result.runId as string;
+    const spawn3 = (await parentTools.call('spawn_subagent', {
+      agent: 'researcher',
+      task: 'Third child exceeds cap',
+    })) as { problem: any };
+    expect(spawn3.problem.status).toBe(403);
+    expect(spawn3.problem.code).toBe('subagent_limit_exceeded');
+
+    // Child 2 spawns grandchild at depth 2 -> grandchild at depth 2 (= inheritedMaxDepth) MUST NOT be offered spawn_subagent!
+    await h.runs.updateOne(child2Id, { status: 'running' });
+    const child2Grant = await h.issueGrantForRun(child2Id, 'agent-researcher', { table: 'Record', key: 'rec-1' });
+    const child2Principal = (await h.agents.principalOf(
+      new Request('http://app.test/api/agents/task', { headers: { authorization: `Bearer ${child2Grant.token}` } })
+    ))!;
+    const child2Tools = await h.agents.mcpTools(child2Principal);
+    const grandSpawn = (await child2Tools.call('spawn_subagent', { agent: 'researcher', task: 'Depth 2 leaf' })) as { result: any };
+    expect(grandSpawn.result.depth).toBe(2);
+    const grandchildId = grandSpawn.result.runId as string;
+    await h.runs.updateOne(grandchildId, { status: 'running' });
+    const grandGrant = await h.issueGrantForRun(grandchildId, 'agent-researcher', { table: 'Record', key: 'rec-1' });
+    const grandPrincipal = (await h.agents.principalOf(
+      new Request('http://app.test/api/agents/task', { headers: { authorization: `Bearer ${grandGrant.token}` } })
+    ))!;
+    const grandTools = await h.agents.mcpTools(grandPrincipal);
+    expect((await grandTools.list()).some(t => t.name === 'spawn_subagent')).toBe(false);
+
+    // 3. Budget rollup: child 2 spends 30 tokens on POST /turn -> charges researcher control AND rolls up to parent run cost & assistant control!
+    const turnRes = await h.postRoute('turn', child2Grant.token, { messages: [] });
+    expect(turnRes?.status).toBe(200);
+    expect(Number((await h.runs.findOne({ id: { eq: child2Id } }))!.cost)).toBe(30);
+    expect(Number((await h.runs.findOne({ id: { eq: parent.id } }))!.cost)).toBe(30);
+    expect(budgetUsage).toContainEqual({ controlId: 'ctrl-researcher', amount: 30 });
+    expect(budgetUsage).toContainEqual({ controlId: 'ctrl-assistant', amount: 30 });
+
+    // 4. await_subagents: child1 is already waiting for human approval (settled!), child2 is still running -> parent suspends waitingFor: 'subagents'.
+    const awaitRes1 = (await parentTools.call('await_subagents', { runIds: [child1Id, child2Id] })) as { result: any };
+    expect(awaitRes1.result.waiting).toBe(true);
+    expect(awaitRes1.result.waitingFor).toBe('subagents');
+    expect(awaitRes1.result.pendingRunIds).toEqual([child2Id]);
+
+    const suspRes = await h.postRoute('suspend', parent.token, {
+      mode: 'cold',
+      waitingFor: 'subagents',
+      subagentRunIds: [child1Id, child2Id],
+      sessionEntries: [],
+      pendingToolCalls: [{ id: 'tc-await', name: 'await_subagents', arguments: { runIds: [child1Id, child2Id] }, source: 'mcp' }],
+    });
+    expect(suspRes?.status).toBe(200);
+    expect((await suspRes!.json()) as any).toMatchObject({ ok: true, mode: 'cold', suspended: true, waitingFor: 'subagents', resumedImmediately: false });
+
+    // Finish child2 -> automatically wakes parent (enqueues { step: 'start', run: parent.id })!
+    const enqBeforeChildDone = h.enqueued.length;
+    await h.agents.cancel(child2Id, 'done', 'Found all facts for rec-1');
+    expect(h.enqueued.length).toBeGreaterThan(enqBeforeChildDone);
+    expect(h.enqueued.at(-1)!.values).toContain('start');
+    expect(h.enqueued.at(-1)!.values).toContain(parent.id);
+
+    // Re-running await_subagents now returns completed: true with bounded summaries for both children!
+    await h.runs.updateOne(parent.id, { status: 'running' });
+    const awaitRes2 = (await parentTools.call('await_subagents', { runIds: [child1Id, child2Id] })) as { result: any };
+    expect(awaitRes2.result.waiting).toBe(false);
+    expect(awaitRes2.result.completed).toBe(true);
+    expect(awaitRes2.result.results).toHaveLength(2);
+    expect(awaitRes2.result.results.find((r: any) => r.runId === child1Id)).toMatchObject({ status: 'waiting', waitingFor: 'approval' });
+    expect(awaitRes2.result.results.find((r: any) => r.runId === child2Id)).toMatchObject({ status: 'done', outcome: 'done', summary: 'Found all facts for rec-1' });
+
+    // 5. Cascade cancellation: cancelling parent cascades to active child1 and active grandchild!
+    const liveChild = await h.seedRun({
+      id: 'run-live-child-792',
+      targets: [{ table: 'Record', key: 'rec-1' }],
+      parentRunId: parent.id,
+      rootRunId: parent.id,
+      depth: 1,
+      input: { task: 'Still running', _lineage: { parentRunId: parent.id, rootRunId: parent.id, depth: 1, parentPermissions: ['records.read'], parentReaches: [], inheritedMaxDepth: 2 } },
+    });
+    await h.agents.cancel(parent.id, 'cancelled', 'user cancelled parent');
+    expect((await h.runs.findOne({ id: { eq: child1Id } }))!.status).toBe('cancelled');
+    expect((await h.runs.findOne({ id: { eq: liveChild.id } }))!.status).toBe('cancelled');
+    expect((await h.runs.findOne({ id: { eq: grandchildId } }))!.status).toBe('cancelled');
   });
 });

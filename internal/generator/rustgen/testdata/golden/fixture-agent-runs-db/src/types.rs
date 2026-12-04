@@ -255,6 +255,14 @@ impl<'de> Deserialize<'de> for Account {
     }
 }
 
+fn default_agent_max_subagent_depth() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_max_subagents_per_run() -> GenericInt64 {
+    0_i64
+}
+
 fn default_agent_inbound() -> bool {
     false
 }
@@ -290,6 +298,12 @@ pub struct Agent {
     pub command: Option<GenericJSON>,
     /// Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }.
     pub limits: Option<GenericJSON>,
+    /// Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158).
+    pub can_delegate_to: Option<GenericJSON>,
+    /// Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158).
+    pub max_subagent_depth: GenericInt64,
+    /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
+    pub max_subagents_per_run: GenericInt64,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: bool,
     pub created_at: TemporalDateTime,
@@ -302,7 +316,7 @@ impl Serialize for Agent {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut len = 5_usize;
+        let mut len = 7_usize;
         if self.id.is_some() {
             len += 1;
         }
@@ -337,6 +351,9 @@ impl Serialize for Agent {
             len += 1;
         }
         if self.limits.is_some() {
+            len += 1;
+        }
+        if self.can_delegate_to.is_some() {
             len += 1;
         }
         let mut state = serializer.serialize_struct("Agent", len)?;
@@ -378,6 +395,11 @@ impl Serialize for Agent {
         if let Some(ref value) = self.limits {
             state.serialize_field("limits", value)?;
         }
+        if let Some(ref value) = self.can_delegate_to {
+            state.serialize_field("canDelegateTo", value)?;
+        }
+        state.serialize_field("maxSubagentDepth", &self.max_subagent_depth)?;
+        state.serialize_field("maxSubagentsPerRun", &self.max_subagents_per_run)?;
         state.serialize_field("inbound", &self.inbound)?;
         state.serialize_field("createdAt", &self.created_at)?;
         state.serialize_field("_version", &self.version)?;
@@ -390,7 +412,7 @@ impl<'de> Deserialize<'de> for Agent {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -411,6 +433,9 @@ impl<'de> Deserialize<'de> for Agent {
             F14,
             F15,
             F16,
+            F17,
+            F18,
+            F19,
             Ignore,
         }
 
@@ -441,9 +466,12 @@ impl<'de> Deserialize<'de> for Agent {
                     "image" => Ok(Field::F11),
                     "command" => Ok(Field::F12),
                     "limits" => Ok(Field::F13),
-                    "inbound" => Ok(Field::F14),
-                    "createdAt" => Ok(Field::F15),
-                    "_version" => Ok(Field::F16),
+                    "canDelegateTo" => Ok(Field::F14),
+                    "maxSubagentDepth" => Ok(Field::F15),
+                    "maxSubagentsPerRun" => Ok(Field::F16),
+                    "inbound" => Ok(Field::F17),
+                    "createdAt" => Ok(Field::F18),
+                    "_version" => Ok(Field::F19),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -485,9 +513,12 @@ impl<'de> Deserialize<'de> for Agent {
                 let mut f_11: Option<Option<String>> = None;
                 let mut f_12: Option<Option<GenericJSON>> = None;
                 let mut f_13: Option<Option<GenericJSON>> = None;
-                let mut f_14: Option<bool> = None;
-                let mut f_15: Option<TemporalDateTime> = None;
-                let mut f_16: Option<i64> = None;
+                let mut f_14: Option<Option<GenericJSON>> = None;
+                let mut f_15: Option<GenericInt64> = None;
+                let mut f_16: Option<GenericInt64> = None;
+                let mut f_17: Option<bool> = None;
+                let mut f_18: Option<TemporalDateTime> = None;
+                let mut f_19: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -616,21 +647,49 @@ impl<'de> Deserialize<'de> for Agent {
                         }
                         Field::F14 => {
                             if f_14.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
                             }
-                            f_14 = Some(map.next_value()?);
+                            struct Seed14;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed14 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_14 = Some(map.next_value_seed(Seed14)?);
                         }
                         Field::F15 => {
                             if f_15.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
                             }
                             f_15 = Some(map.next_value()?);
                         }
                         Field::F16 => {
                             if f_16.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
                             }
                             f_16 = Some(map.next_value()?);
+                        }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inbound"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::F19 => {
+                            if f_19.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_19 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -651,9 +710,12 @@ impl<'de> Deserialize<'de> for Agent {
                 let f_11 = f_11.unwrap_or_default();
                 let f_12 = f_12.unwrap_or_default();
                 let f_13 = f_13.unwrap_or_default();
-                let f_14 = f_14.unwrap_or_else(default_agent_inbound);
-                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
-                let f_16 = f_16.unwrap_or_default();
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_else(default_agent_max_subagent_depth);
+                let f_16 = f_16.unwrap_or_else(default_agent_max_subagents_per_run);
+                let f_17 = f_17.unwrap_or_else(default_agent_inbound);
+                let f_18 = f_18.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_19 = f_19.unwrap_or_default();
                 Ok(Agent {
                     id: f_0,
                     name: f_1,
@@ -669,9 +731,12 @@ impl<'de> Deserialize<'de> for Agent {
                     image: f_11,
                     command: f_12,
                     limits: f_13,
-                    inbound: f_14,
-                    created_at: f_15,
-                    version: f_16,
+                    can_delegate_to: f_14,
+                    max_subagent_depth: f_15,
+                    max_subagents_per_run: f_16,
+                    inbound: f_17,
+                    created_at: f_18,
+                    version: f_19,
                 })
             }
         }
@@ -2993,6 +3058,10 @@ fn default_agent_run_cost() -> GenericInt64 {
     0_i64
 }
 
+fn default_agent_run_depth() -> GenericInt64 {
+    0_i64
+}
+
 /// The runs. The dispatcher holds a run's lease while its sandbox instance
 /// runs, and Retries starts an instance again after a failure, a second
 /// later, twice at most. A run points at the row that started it, which
@@ -3108,6 +3177,12 @@ pub struct AgentRun {
     pub transcript_object: Option<String>,
     /// When the transcript was deleted, its retention passed.
     pub transcript_pruned_at: Option<TemporalDateTime>,
+    /// Parent agent run that spawned this bounded sub-agent run; null for root runs (D158).
+    pub parent_run_id: Option<IdentityUUID>,
+    /// Root agent run of a sub-agent delegation tree; null for root runs (D158).
+    pub root_run_id: Option<IdentityUUID>,
+    /// Sub-agent delegation nesting depth; 0 for root runs (D158).
+    pub depth: GenericInt64,
     pub created_at: TemporalDateTime,
     /// When its sandbox instance started.
     pub started_at: Option<TemporalDateTime>,
@@ -3122,7 +3197,7 @@ impl Serialize for AgentRun {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut len = 18_usize;
+        let mut len = 19_usize;
         if self.id.is_some() {
             len += 1;
         }
@@ -3238,6 +3313,12 @@ impl Serialize for AgentRun {
             len += 1;
         }
         if self.transcript_pruned_at.is_some() {
+            len += 1;
+        }
+        if self.parent_run_id.is_some() {
+            len += 1;
+        }
+        if self.root_run_id.is_some() {
             len += 1;
         }
         if self.started_at.is_some() {
@@ -3380,6 +3461,13 @@ impl Serialize for AgentRun {
         if let Some(ref value) = self.transcript_pruned_at {
             state.serialize_field("transcriptPrunedAt", value)?;
         }
+        if let Some(ref value) = self.parent_run_id {
+            state.serialize_field("parentRunId", value)?;
+        }
+        if let Some(ref value) = self.root_run_id {
+            state.serialize_field("rootRunId", value)?;
+        }
+        state.serialize_field("depth", &self.depth)?;
         state.serialize_field("createdAt", &self.created_at)?;
         if let Some(ref value) = self.started_at {
             state.serialize_field("startedAt", value)?;
@@ -3397,7 +3485,7 @@ impl<'de> Deserialize<'de> for AgentRun {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -3460,6 +3548,9 @@ impl<'de> Deserialize<'de> for AgentRun {
             F56,
             F57,
             F58,
+            F59,
+            F60,
+            F61,
             Ignore,
         }
 
@@ -3531,10 +3622,13 @@ impl<'de> Deserialize<'de> for AgentRun {
                     "transcript" => Ok(Field::F52),
                     "transcriptObject" => Ok(Field::F53),
                     "transcriptPrunedAt" => Ok(Field::F54),
-                    "createdAt" => Ok(Field::F55),
-                    "startedAt" => Ok(Field::F56),
-                    "endedAt" => Ok(Field::F57),
-                    "_version" => Ok(Field::F58),
+                    "parentRunId" => Ok(Field::F55),
+                    "rootRunId" => Ok(Field::F56),
+                    "depth" => Ok(Field::F57),
+                    "createdAt" => Ok(Field::F58),
+                    "startedAt" => Ok(Field::F59),
+                    "endedAt" => Ok(Field::F60),
+                    "_version" => Ok(Field::F61),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3617,10 +3711,13 @@ impl<'de> Deserialize<'de> for AgentRun {
                 let mut f_52: Option<Option<GenericJSON>> = None;
                 let mut f_53: Option<Option<String>> = None;
                 let mut f_54: Option<Option<TemporalDateTime>> = None;
-                let mut f_55: Option<TemporalDateTime> = None;
-                let mut f_56: Option<Option<TemporalDateTime>> = None;
-                let mut f_57: Option<Option<TemporalDateTime>> = None;
-                let mut f_58: Option<i64> = None;
+                let mut f_55: Option<Option<IdentityUUID>> = None;
+                let mut f_56: Option<Option<IdentityUUID>> = None;
+                let mut f_57: Option<GenericInt64> = None;
+                let mut f_58: Option<TemporalDateTime> = None;
+                let mut f_59: Option<Option<TemporalDateTime>> = None;
+                let mut f_60: Option<Option<TemporalDateTime>> = None;
+                let mut f_61: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -4045,27 +4142,45 @@ impl<'de> Deserialize<'de> for AgentRun {
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
                             }
                             f_58 = Some(map.next_value()?);
+                        }
+                        Field::F59 => {
+                            if f_59.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_59 = Some(map.next_value()?);
+                        }
+                        Field::F60 => {
+                            if f_60.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_60 = Some(map.next_value()?);
+                        }
+                        Field::F61 => {
+                            if f_61.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_61 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -4127,10 +4242,13 @@ impl<'de> Deserialize<'de> for AgentRun {
                 let f_52 = f_52.unwrap_or_default();
                 let f_53 = f_53.unwrap_or_default();
                 let f_54 = f_54.unwrap_or_default();
-                let f_55 = f_55.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_55 = f_55.unwrap_or_default();
                 let f_56 = f_56.unwrap_or_default();
-                let f_57 = f_57.unwrap_or_default();
-                let f_58 = f_58.unwrap_or_default();
+                let f_57 = f_57.unwrap_or_else(default_agent_run_depth);
+                let f_58 = f_58.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_59 = f_59.unwrap_or_default();
+                let f_60 = f_60.unwrap_or_default();
+                let f_61 = f_61.unwrap_or_default();
                 Ok(AgentRun {
                     id: f_0,
                     lease_holder: f_1,
@@ -4187,10 +4305,13 @@ impl<'de> Deserialize<'de> for AgentRun {
                     transcript: f_52,
                     transcript_object: f_53,
                     transcript_pruned_at: f_54,
-                    created_at: f_55,
-                    started_at: f_56,
-                    ended_at: f_57,
-                    version: f_58,
+                    parent_run_id: f_55,
+                    root_run_id: f_56,
+                    depth: f_57,
+                    created_at: f_58,
+                    started_at: f_59,
+                    ended_at: f_60,
+                    version: f_61,
                 })
             }
         }

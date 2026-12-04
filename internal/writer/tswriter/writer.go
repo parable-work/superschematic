@@ -383,6 +383,9 @@ func (e *emitter) emitWorker(worker *ir.Worker) {
 	if worker.Grace != "" {
 		parts = append(parts, "grace: "+quote(worker.Grace))
 	}
+	if worker.MCP {
+		parts = append(parts, "mcp: true")
+	}
 	e.body.WriteString("\n")
 	e.comment("", worker.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\nexport abstract class %s {}\n", e.use("worker"), objectLiteral(parts), e.ident(worker.Name, "worker"))

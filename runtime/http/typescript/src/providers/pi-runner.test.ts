@@ -1505,4 +1505,120 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  test('#792: Pi runner spawns sub-agent, suspends durably on await_subagents, wakes when child completes, and synthesizes bounded child summary', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'pi-subagent-await-'));
+    try {
+      let step = 0;
+      let spawnedChildId = '';
+      const seenTurns: ModelTurn[] = [];
+      const modelProvider: ModelProvider = {
+        async complete(turn) {
+          seenTurns.push(turn);
+          step++;
+          if (step === 1) {
+            return {
+              content: '',
+              toolCalls: [{ id: 'tc-spawn', name: 'spawn_subagent', input: { agent: 'researcher', task: 'Check pricing on t1' } }],
+              stop: 'toolUse',
+              usage: { inputTokens: 40, outputTokens: 15 },
+            };
+          }
+          if (step === 2) {
+            const spawnResultMsg = turn.messages.find(m => m.role === 'tool' && m.toolCallId === 'tc-spawn');
+            const parsed = JSON.parse(String(spawnResultMsg?.content ?? '{}')) as { runId?: string };
+            spawnedChildId = parsed.runId ?? '';
+            return {
+              content: '',
+              toolCalls: [{ id: 'tc-await', name: 'await_subagents', input: { runIds: [spawnedChildId] } }],
+              stop: 'toolUse',
+              usage: { inputTokens: 60, outputTokens: 15 },
+            };
+          }
+          const awaitResultMsg = turn.messages.find(m => m.role === 'tool' && m.toolCallId === 'tc-await');
+          const awaitParsed = JSON.parse(String(awaitResultMsg?.content ?? '{}')) as { results?: Array<{ summary: string }> };
+          return {
+            content: `Synthesized from child: ${awaitParsed.results?.[0]?.summary ?? 'none'}`,
+            toolCalls: [],
+            stop: 'end',
+            usage: { inputTokens: 90, outputTokens: 20 },
+          };
+        },
+      };
+
+      const harness = createMemoryHarness({
+        modelProvider,
+        definitions: [
+          {
+            id: 'def-parent',
+            name: 'orchestrator',
+            _version: 1,
+            role: 'worker-agent',
+            capabilityProfile: 'credentialed',
+            model: 'claude-sonnet-test',
+            instructions: 'Delegate to researcher and synthesize.',
+            tools: ['spawn_subagent', 'await_subagents'],
+            canDelegateTo: ['researcher'],
+            maxSubagentDepth: 2,
+            maxSubagentsPerRun: 3,
+            limits: { maxTurns: 10 },
+          },
+          {
+            id: 'def-researcher',
+            name: 'researcher',
+            _version: 1,
+            role: 'worker-agent',
+            capabilityProfile: 'credentialed',
+            model: 'claude-sonnet-test',
+            instructions: 'Research task.',
+            tools: [],
+            limits: { maxTurns: 5 },
+          },
+        ],
+      });
+
+      // Start parent run (cold-suspend mode: warmHoldSeconds=0).
+      await harness.agents.handle({
+        step: 'start',
+        agent: 'orchestrator',
+        trigger: 'principal',
+        subjectTable: 'Invoice',
+        subjectKey: 't1',
+      });
+      const spec1 = harness.startedSpecs[0]!;
+      const parentRunId = spec1.env.AGENT_RUN_ID!;
+
+      const pass1 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...spec1.env, AGENT_RUN_TOKEN: spec1.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: harness.routeFetch,
+        steerPollMs: 0,
+      });
+      expect(pass1.outcome).toBe('waiting');
+      expect(spawnedChildId).toBeTruthy();
+      const parentRow = harness.orm.agentRun.rows.find((r: Row) => r.id === parentRunId)!;
+      expect(parentRow.status).toBe('waiting');
+      expect((parentRow.input as Row)._checkpoint.waitingFor).toBe('subagents');
+
+      // Complete the spawned child run -> automatically wakes parent!
+      await harness.agents.cancel(spawnedChildId, 'done', 'Lowest price is $18.50');
+      await harness.agents.handle({ step: 'start', run: parentRunId });
+      const spec2 = harness.startedSpecs[1]!;
+      expect(spec2).toBeDefined();
+
+      const pass2 = await runPiAgentInstance({
+        cwd: workdir,
+        env: { ...spec2.env, AGENT_RUN_TOKEN: spec2.secrets.AGENT_RUN_TOKEN!.reveal() },
+        fetch: harness.routeFetch,
+        steerPollMs: 0,
+      });
+      expect(pass2).toEqual({
+        outcome: 'done',
+        turns: 3,
+        summary: 'Synthesized from child: Lowest price is $18.50',
+      });
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
 });

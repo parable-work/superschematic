@@ -356,6 +356,44 @@ export interface RespondToRunResult {
   readonly approvalResult?: ConfirmApprovalResult;
 }
 
+/** Receipt returned by `Agents.request()` for deterministic correlation with the queued run. */
+export interface AgentRequestReceipt {
+  readonly requestId: string;
+  /** Pre-allocated `AgentRun` ID in `queued` state when the target definition and scope resolved at enqueue time. */
+  readonly runId?: string;
+}
+
+/** Monotonic authority & lineage record attached to bounded sub-agent runs (D158 / #792). */
+export interface SubagentLineage {
+  readonly parentRunId: string;
+  readonly rootRunId: string;
+  readonly depth: number;
+  readonly parentPermissions: readonly string[];
+  readonly parentReaches: readonly {
+    readonly targetType: string;
+    readonly targetId: string;
+    readonly reaches: Readonly<Record<string, readonly string[]>>;
+  }[];
+  readonly inheritedMaxDepth: number;
+  readonly parentAgentId?: string;
+  readonly parentAgentName?: string;
+}
+
+/** Bounded child run summary returned to a parent run from `await_subagents`. */
+export interface SubagentOutcomeSummary {
+  readonly runId: string;
+  readonly agentName: string;
+  readonly status: string;
+  readonly outcome?: string;
+  readonly summary: string;
+  readonly cost: number;
+  readonly turns: number;
+  readonly depth: number;
+  readonly waitingFor?: 'approval' | 'action' | 'reply' | 'subagents';
+  readonly approvalId?: string;
+  readonly actionId?: string;
+}
+
 /**
  * A message of the dispatcher's queue: a run request, whose step is start
  * (or null), and the dispatcher's own watch and followUp steps. Section 7's
@@ -400,6 +438,8 @@ export interface AgentRunRequest {
   readonly ask?: { readonly table: string; readonly key: string; readonly message: string; readonly question: string } | null;
   /** A conversational message_user reply deadline. */
   readonly replyFollowUp?: { readonly threadId: string; readonly question: string; readonly askedAt: string } | null;
+  /** A bounded sub-agent await timeout deadline. */
+  readonly subagentTimeout?: { readonly runIds: readonly string[]; readonly askedAt: string } | null;
 }
 
 /** The classes of operation an autonomy policy names (D158). */
@@ -527,12 +567,14 @@ export interface RunCheckpoint {
   readonly approvalId: string;
   /** Set when the run suspended awaiting an ephemeral AgentAction link submission. */
   readonly actionId?: string;
-  /** What the suspended run is waiting for ('approval', 'action', or 'reply'). */
-  readonly waitingFor?: 'approval' | 'action' | 'reply';
+  /** What the suspended run is waiting for ('approval', 'action', 'reply', or 'subagents'). */
+  readonly waitingFor?: 'approval' | 'action' | 'reply' | 'subagents';
   /** Thread identifier awaited when waitingFor === 'reply'. */
   readonly replyThreadId?: string;
   /** Provider message identifier awaited when waitingFor === 'reply'. */
   readonly replyMessageId?: string;
+  /** Child run IDs awaited when waitingFor === 'subagents'. */
+  readonly subagentRunIds?: readonly string[];
   readonly suspended: boolean;
   readonly suspendedAt: string;
   /** True while the run is in a warm-hold window keeping its sandbox alive. */
@@ -747,8 +789,8 @@ export type GateOutcome =
 export interface Agents {
   /** Execution plane this dispatcher enforces (`'product'` for Plane 1, `'platform'` for Plane 2). */
   readonly plane: AgentPlane;
-  /** Puts a run request on the dispatcher's queue in the caller's transaction; a principal of kind agent may not. */
-  request(tx: any, input: AgentRunRequest, options?: { readonly delaySeconds?: number }): Promise<void>;
+  /** Puts a run request on the dispatcher's queue in the caller's transaction; returns deterministic `{ requestId, runId }`. A principal of kind agent may not. */
+  request(tx: any, input: AgentRunRequest, options?: { readonly delaySeconds?: number }): Promise<AgentRequestReceipt>;
   /** Handles one message of the request queue: the dispatcher's worker handler. */
   handle(message: AgentRunRequest): Promise<void>;
   /** The request queue as a worker runs it, over a pg pool, a SqlDatabase (D189) or the queue's claims already made. */
@@ -1706,7 +1748,7 @@ export function createAgents(options: AgentsOptions): Agents {
   /** The ORM as the dispatcher: the system actor, whose behaviors' commands run as the dispatcher's caller. */
   const self = (db: any): any => sys(db).withBehaviorCaller(dispatcher);
   const repo = (db: any, member: string | undefined): RepositoryShape => db[member!] as RepositoryShape;
-  const defs = () => repo(self(orm), parts.definitions);
+  const defs = (db: any = orm) => repo(self(db), parts.definitions);
   const runs = (db: any = orm) => repo(self(db), parts.runs);
   const runsDef = all.find(([m]) => m === parts.runs)![1].def;
   const controlsDef = all.find(([m]) => m === parts.controls)![1].def;
@@ -1841,6 +1883,7 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(checkpoint.waitingFor ? { waitingFor: checkpoint.waitingFor } : {}),
       ...(checkpoint.replyThreadId ? { replyThreadId: checkpoint.replyThreadId } : {}),
       ...(checkpoint.replyMessageId ? { replyMessageId: checkpoint.replyMessageId } : {}),
+      ...(checkpoint.subagentRunIds && checkpoint.subagentRunIds.length > 0 ? { subagentRunIds: checkpoint.subagentRunIds } : {}),
       ...(checkpoint.warm !== undefined ? { warm: checkpoint.warm } : {}),
       ...(checkpoint.warmUntil ? { warmUntil: checkpoint.warmUntil } : {}),
       ...(checkpoint.wakePending !== undefined ? { wakePending: checkpoint.wakePending } : {}),
@@ -2013,24 +2056,251 @@ export function createAgents(options: AgentsOptions): Agents {
     await options.notifier.raise(tx, { table, key, kind, ...(payload ? { payload } : {}), ...(urgency ? { urgency } : {}) });
   };
 
-  /** Records usage on the agent's control row: warns at its threshold and pauses the agent at its cap. */
-  const meterUsage = async (agent: string, amount: number): Promise<void> => {
+  /** Reads opt-in sub-agent delegation policy from an agent definition (disabled by default). */
+  const delegationConfigOf = (definition: Values | null | undefined): {
+    readonly canDelegateTo: readonly string[];
+    readonly maxSubagentDepth: number;
+    readonly maxSubagentsPerRun: number;
+  } => {
+    const limits = (definition?.limits as Values | null) ?? {};
+    const rawAllow = definition?.canDelegateTo ?? limits.canDelegateTo;
+    const canDelegateTo = Array.isArray(rawAllow)
+      ? [...new Set(rawAllow.map(v => String(v ?? '').trim()).filter(Boolean))]
+      : [];
+    const rawDepth = definition?.maxSubagentDepth ?? limits.maxSubagentDepth ?? 0;
+    const rawMax = definition?.maxSubagentsPerRun ?? limits.maxSubagentsPerRun ?? 0;
+    const maxSubagentDepth = Number.isFinite(Number(rawDepth)) && Number(rawDepth) > 0 ? Math.floor(Number(rawDepth)) : 0;
+    const maxSubagentsPerRun = Number.isFinite(Number(rawMax)) && Number(rawMax) > 0 ? Math.floor(Number(rawMax)) : 0;
+    return { canDelegateTo, maxSubagentDepth, maxSubagentsPerRun };
+  };
+
+  /** Extracts sub-agent lineage metadata from a run row (`input._lineage` and/or columns). */
+  const lineageOf = (run: Values | null | undefined): SubagentLineage | null => {
+    if (!run) return null;
+    const raw = ((run.input as Values | null) ?? {})._lineage as Values | undefined;
+    const parentRunId =
+      typeof run.parentRunId === 'string' && run.parentRunId
+        ? run.parentRunId
+        : typeof raw?.parentRunId === 'string' && raw.parentRunId
+          ? raw.parentRunId
+          : '';
+    if (!parentRunId) return null;
+    const rootRunId =
+      typeof run.rootRunId === 'string' && run.rootRunId
+        ? run.rootRunId
+        : typeof raw?.rootRunId === 'string' && raw.rootRunId
+          ? raw.rootRunId
+          : parentRunId;
+    const depthVal = Number(run.depth ?? raw?.depth ?? 1);
+    const depth = Number.isFinite(depthVal) && depthVal >= 1 ? Math.floor(depthVal) : 1;
+    const parentPermissions = Array.isArray(raw?.parentPermissions) ? (raw!.parentPermissions as unknown[]).map(String) : [];
+    const parentReaches = Array.isArray(raw?.parentReaches)
+      ? (raw!.parentReaches as { targetType: string; targetId: string; reaches: Record<string, string[]> }[])
+      : [];
+    const inheritedMaxDepth = Number.isFinite(Number(raw?.inheritedMaxDepth)) ? Math.floor(Number(raw!.inheritedMaxDepth)) : depth;
+    return {
+      parentRunId,
+      rootRunId,
+      depth,
+      parentPermissions,
+      parentReaches,
+      inheritedMaxDepth,
+      ...(typeof raw?.parentAgentId === 'string' ? { parentAgentId: raw.parentAgentId } : {}),
+      ...(typeof raw?.parentAgentName === 'string' ? { parentAgentName: raw.parentAgentName } : {}),
+    };
+  };
+
+  const depthOf = (run: Values | null | undefined): number => {
+    const lineage = lineageOf(run);
+    if (lineage) return lineage.depth;
+    const raw = Number(run?.depth ?? 0);
+    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+  };
+
+  const runsDeclaredFields: Set<string> | null = (() => {
+    const rawFields = (runsDef as { fields?: Record<string, unknown> | readonly { name?: string }[] }).fields;
+    if (!rawFields) return null;
+    if (Array.isArray(rawFields)) {
+      const names = rawFields.map(f => (f && typeof f === 'object' ? String((f as { name?: string }).name ?? '') : '')).filter(Boolean);
+      return names.length > 0 ? new Set(names) : null;
+    }
+    const keys = Object.keys(rawFields);
+    return keys.length > 0 ? new Set(keys) : null;
+  })();
+
+  const supportsRunColumn = (name: string): boolean => runsDeclaredFields === null || runsDeclaredFields.has(name);
+
+  /** Lists direct active or all child runs spawned by `parentRunId`. */
+  const listChildRuns = async (db: any, parentRunId: string, activeOnly = false): Promise<Values[]> => {
+    const filter: Values = activeOnly ? { status: { in: ['queued', 'running', 'waiting'] } } : {};
+    if (supportsRunColumn('parentRunId')) {
+      try {
+        const direct = (await runs(db).findMany({ ...filter, parentRunId: { eq: parentRunId } }, { limit: 500, count: false })).rows;
+        if (direct.length > 0) return direct;
+      } catch {
+        // Fall through to input._lineage scan for older schemas without parentRunId column.
+      }
+    }
+    const all = (await runs(db).findMany(filter, { limit: 1000, count: false })).rows;
+    return all.filter(r => lineageOf(r)?.parentRunId === parentRunId);
+  };
+
+  /** Determines whether a child run is settled for `await_subagents` (terminal or waiting on human approval/action). */
+  const isChildSettledForAwait = async (db: any, childRun: Values): Promise<{
+    readonly settled: boolean;
+    readonly waitingFor?: 'approval' | 'action' | 'reply' | 'subagents';
+    readonly approvalId?: string;
+    readonly actionId?: string;
+  }> => {
+    const status = String(childRun.status ?? '');
+    if (['done', 'failed', 'cancelled'].includes(status)) return { settled: true };
+    if (status === 'waiting') {
+      const cp = checkpointOf(childRun);
+      if (cp?.waitingFor === 'approval' || cp?.waitingFor === 'action') {
+        return {
+          settled: true,
+          waitingFor: cp.waitingFor,
+          ...(cp.approvalId ? { approvalId: cp.approvalId } : {}),
+          ...(cp.actionId ? { actionId: cp.actionId } : {}),
+        };
+      }
+      const pendingApprovals = (
+        await repo(self(db), parts.approvals).findMany({ run: { eq: childRun.id }, state: { eq: 'pending' } }, { limit: 1, count: false })
+      ).rows;
+      if (pendingApprovals.length > 0) {
+        return { settled: true, waitingFor: 'approval', approvalId: String(pendingApprovals[0]!.id) };
+      }
+    }
+    return { settled: false };
+  };
+
+  /** Builds a redacted, bounded outcome summary for one child run. */
+  const summarizeChildRun = async (db: any, childRun: Values): Promise<SubagentOutcomeSummary> => {
+    const settledInfo = await isChildSettledForAwait(db, childRun);
+    let rawSummary = typeof childRun.detail === 'string' && childRun.detail.trim() ? childRun.detail.trim() : '';
+    if (!rawSummary) {
+      const entries = await loadTranscript(childRun).catch(() => [] as TranscriptEntry[]);
+      const lastCompletion = [...entries].reverse().find(e => e.kind === 'completion' && typeof e.content === 'string' && e.content.trim());
+      if (lastCompletion && typeof lastCompletion.content === 'string') {
+        rawSummary = lastCompletion.content.trim();
+      } else {
+        const lastNote = [...entries].reverse().find(e => e.kind === 'note' && typeof e.content === 'string' && e.content.trim());
+        if (lastNote && typeof lastNote.content === 'string') rawSummary = lastNote.content.trim();
+      }
+    }
+    if (!rawSummary) {
+      rawSummary = settledInfo.waitingFor
+        ? `${String(childRun.agentName ?? 'subagent')} is waiting for human ${settledInfo.waitingFor}`
+        : `${String(childRun.agentName ?? 'subagent')} ${String(childRun.outcome ?? childRun.status ?? 'unknown')}`;
+    }
+    return {
+      runId: String(childRun.id),
+      agentName: String(childRun.agentName ?? ''),
+      status: String(childRun.status ?? ''),
+      ...(childRun.outcome ? { outcome: String(childRun.outcome) } : {}),
+      summary: redactText(rawSummary).slice(0, 2000),
+      cost: Number(childRun.cost ?? 0),
+      turns: Number(childRun.turns ?? 0),
+      depth: depthOf(childRun),
+      ...(settledInfo.waitingFor ? { waitingFor: settledInfo.waitingFor } : {}),
+      ...(settledInfo.approvalId ? { approvalId: settledInfo.approvalId } : {}),
+      ...(settledInfo.actionId ? { actionId: settledInfo.actionId } : {}),
+    };
+  };
+
+  /** Checks if a child run's parent is waiting on `await_subagents` and wakes it once all awaited children settle. */
+  const maybeWakeAwaitingParent = async (childRunId: string): Promise<void> => {
+    const child = await runs().findOne({ id: { eq: childRunId } });
+    const lineage = lineageOf(child);
+    if (!lineage?.parentRunId) return;
+    await orm.transaction(async (tx: any) => {
+      const parent = await runs(tx).findOne({ id: { eq: lineage.parentRunId } });
+      if (!parent || String(parent.status) !== 'waiting') return;
+      const cp = checkpointOf(parent);
+      if (!cp || cp.waitingFor !== 'subagents' || !cp.subagentRunIds || cp.subagentRunIds.length === 0) return;
+      if (!cp.subagentRunIds.includes(childRunId)) return;
+      for (const awaitedId of cp.subagentRunIds) {
+        const sub = await runs(tx).findOne({ id: { eq: awaitedId } });
+        if (!sub) continue;
+        const info = await isChildSettledForAwait(tx, sub);
+        if (!info.settled) return;
+      }
+      await wakeWaitingRun(tx, parent);
+    });
+  };
+
+  /** Records usage on the agent's control row and rolls up child run costs into ancestor runs and budgets (D158 / #792). */
+  const meterUsage = async (agent: string, amount: number, runId?: string): Promise<void> => {
     if (amount <= 0) return;
     const controls = repo(self(orm), parts.controls);
-    if (!controls.budget?.recordUsage) return;
-    const own = await controlOf(orm, agent);
-    const used = await controls.budget.recordUsage(own.id, { meter, amount }, { caller: dispatcher });
-    const limit = own.budgetLimit === null || own.budgetLimit === undefined ? undefined : Number(own.budgetLimit);
-    const after = Number(used?.used ?? 0);
-    const before = after - amount;
-    const warnAt = Number(own.warnAt ?? 80);
-    const crossing = budgetCrossing(before, after, limit, warnAt);
-    if (crossing.warns) {
-      await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(own.id), 'agent.budgetWarning', { used: after, limit, warnAt }));
+    const own = controls.budget?.recordUsage ? await controlOf(orm, agent) : null;
+    if (controls.budget?.recordUsage && own) {
+      const used = await controls.budget.recordUsage(own.id, { meter, amount }, { caller: dispatcher });
+      const limit = own.budgetLimit === null || own.budgetLimit === undefined ? undefined : Number(own.budgetLimit);
+      const after = Number(used?.used ?? 0);
+      const before = after - amount;
+      const warnAt = Number(own.warnAt ?? 80);
+      const crossing = budgetCrossing(before, after, limit, warnAt);
+      if (crossing.warns) {
+        await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(own.id), 'agent.budgetWarning', { used: after, limit, warnAt }));
+      }
+      const overruns = (used?.overruns as { schema: string; id: string }[] | undefined) ?? [];
+      if (overruns.some(o => o.schema === controlsDef.name && String(o.id) === String(own.id)) || crossing.capped) {
+        await setPaused(agent, true, 'budget', 'budget');
+      }
     }
-    const overruns = (used?.overruns as { schema: string; id: string }[] | undefined) ?? [];
-    if (overruns.some(o => o.schema === controlsDef.name && String(o.id) === String(own.id)) || crossing.capped) {
-      await setPaused(agent, true, 'budget', 'budget');
+
+    // Roll up child run spend into ancestor runs and ancestor agent controls.
+    if (!runId) return;
+    const childRow = await runs().findOne({ id: { eq: runId } });
+    let nextParentId = lineageOf(childRow)?.parentRunId;
+    const visitedRuns = new Set<string>([runId]);
+    const meteredAgents = new Set<string>([agent]);
+    const childTotalKey = totalRelation && own ? own[totalRelation.column] : undefined;
+    while (nextParentId && !visitedRuns.has(nextParentId)) {
+      visitedRuns.add(nextParentId);
+      const ancestor = await runs().findOne({ id: { eq: nextParentId } });
+      if (!ancestor) break;
+      const ancestorId = String(ancestor.id);
+      const ancestorCostBefore = Number(ancestor.cost ?? 0);
+      const ancestorCostAfter = ancestorCostBefore + amount;
+      await runs().updateOne(ancestorId, { cost: ancestorCostAfter });
+      const ancestorAgent = String(ancestor.agent ?? '');
+      if (ancestorAgent && !meteredAgents.has(ancestorAgent)) {
+        meteredAgents.add(ancestorAgent);
+        const ancestorControl = await controlOf(orm, ancestorAgent);
+        const ancestorTotalKey = totalRelation ? ancestorControl[totalRelation.column] : undefined;
+        const sharesTotalScope = Boolean(
+          totalRelation && childTotalKey !== null && childTotalKey !== undefined && idKey(childTotalKey) === idKey(ancestorTotalKey)
+        );
+        if (controls.budget?.recordUsage && !sharesTotalScope) {
+          const used = await controls.budget.recordUsage(ancestorControl.id, { meter, amount }, { caller: dispatcher });
+          const limit = ancestorControl.budgetLimit === null || ancestorControl.budgetLimit === undefined ? undefined : Number(ancestorControl.budgetLimit);
+          const after = Number(used?.used ?? 0);
+          const before = after - amount;
+          const warnAt = Number(ancestorControl.warnAt ?? 80);
+          const crossing = budgetCrossing(before, after, limit, warnAt);
+          if (crossing.warns) {
+            await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(ancestorControl.id), 'agent.budgetWarning', { used: after, limit, warnAt }));
+          }
+          const overruns = (used?.overruns as { schema: string; id: string }[] | undefined) ?? [];
+          if (overruns.some(o => o.schema === controlsDef.name && String(o.id) === String(ancestorControl.id)) || crossing.capped) {
+            await setPaused(ancestorAgent, true, 'budget', 'budget');
+          }
+        } else {
+          // Shared total scope was already metered via the child control; enforce the ancestor agent's own cap without double-charging total.
+          const limit = ancestorControl.budgetLimit === null || ancestorControl.budgetLimit === undefined ? undefined : Number(ancestorControl.budgetLimit);
+          const warnAt = Number(ancestorControl.warnAt ?? 80);
+          const crossing = budgetCrossing(ancestorCostBefore, ancestorCostAfter, limit, warnAt);
+          if (crossing.warns) {
+            await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(ancestorControl.id), 'agent.budgetWarning', { used: ancestorCostAfter, limit, warnAt }));
+          }
+          if (crossing.capped) {
+            await setPaused(ancestorAgent, true, 'budget', 'budget');
+          }
+        }
+      }
+      nextParentId = lineageOf(ancestor)?.parentRunId;
     }
   };
 
@@ -2227,11 +2497,35 @@ export function createAgents(options: AgentsOptions): Agents {
     // The lease is given back once the run has ended, so its end moves no state of a run in flight.
     await leaseCall(runId, 'release');
     // The instance's cost counts once the run has ended, so a cap it reaches pauses the agent without ending this run again.
-    await meterUsage(String(run.agent), spent);
+    await meterUsage(String(run.agent), spent, runId);
+    // Cascade-cancel active descendant sub-agents whenever a parent run terminates non-successfully.
+    if (outcome !== 'done') {
+      await cascadeCancelChildren(runId, outcome === 'budget' || outcome === 'paused' ? outcome : 'cancelled', `parent run ${runId} ended (${outcome})`);
+    }
+    // If this was a bounded sub-agent awaited by its parent, wake the parent once all awaited siblings settle.
+    await maybeWakeAwaitingParent(runId).catch(() => undefined);
     if (outcome !== 'done' && run.trigger === 'assigned' && run.triggerTable && run.triggerKey && options.onReturn) {
       await orm.transaction((tx: any) => options.onReturn!(tx, { run, row: { table: String(run.triggerTable), key: String(run.triggerKey) } }));
     }
     await replyEnded(run, outcome, finalDetail);
+  };
+
+  const cascadeCancelChildren = async (parentRunId: string, outcome: string, detail: string, visited = new Set<string>()): Promise<void> => {
+    if (visited.has(parentRunId)) return;
+    visited.add(parentRunId);
+    const cascadeOutcome = outcome === 'budget' || outcome === 'paused' ? outcome : 'cancelled';
+    // Walk all direct children (including already-finished intermediates) so any still-active
+    // grandchildren in the delegation tree are also cascade-cancelled.
+    const children = await listChildRuns(orm, parentRunId, false).catch(() => [] as Values[]);
+    for (const child of children) {
+      const childId = String(child.id);
+      if (visited.has(childId)) continue;
+      if (['queued', 'running', 'waiting'].includes(String(child.status))) {
+        await cancel(childId, cascadeOutcome, detail, visited);
+      } else {
+        await cascadeCancelChildren(childId, cascadeOutcome, detail, visited);
+      }
+    }
   };
 
   /** A run that interpreted a reply (#602) has ended: the notifier ends a reply it did not act on, and tells its sender. */
@@ -2244,9 +2538,14 @@ export function createAgents(options: AgentsOptions): Agents {
     }
   };
 
-  const cancel = async (runId: string, outcome = 'cancelled', detail?: string): Promise<void> => {
+  const cancel = async (runId: string, outcome = 'cancelled', detail?: string, visited = new Set<string>()): Promise<void> => {
     const run = await runs().findOne({ id: { eq: runId } });
-    if (!run || ['done', 'failed', 'cancelled'].includes(String(run.status))) return;
+    if (!run || ['done', 'failed', 'cancelled'].includes(String(run.status))) {
+      if (outcome !== 'done') {
+        await cascadeCancelChildren(runId, outcome, detail ?? `parent run ${runId} ended (${outcome})`, visited);
+      }
+      return;
+    }
     if (run.instance && run.sandboxSlot && options.providers) {
       try {
         await (await options.providers.sandbox(String(run.sandboxSlot))).cancel(String(run.instance));
@@ -2255,6 +2554,9 @@ export function createAgents(options: AgentsOptions): Agents {
       }
     }
     await finish(runId, outcome, detail);
+    if (outcome !== 'done') {
+      await cascadeCancelChildren(runId, outcome, detail ?? `parent run ${runId} ended (${outcome})`, visited);
+    }
   };
 
   const refuseRun = async (request: AgentRunRequest, definition: Values | null, outcome: string, detail: string): Promise<void> => {
@@ -2616,6 +2918,26 @@ export function createAgents(options: AgentsOptions): Agents {
   };
 
   const followUp = async (request: AgentRunRequest): Promise<void> => {
+    if (request.subagentTimeout && request.run) {
+      const run = await runs().findOne({ id: { eq: request.run } });
+      if (!run || String(run.status) !== 'waiting') return;
+      const cp = checkpointOf(run);
+      if (!cp || cp.waitingFor !== 'subagents') return;
+      const awaitMeta = ((run.input as Values | null) ?? {})._awaitingSubagents as { askedAt?: string } | undefined;
+      if (awaitMeta?.askedAt && request.subagentTimeout.askedAt && awaitMeta.askedAt !== request.subagentTimeout.askedAt) return;
+      await append(orm, String(run.id), [{ kind: 'note', content: `await_subagents timed out waiting for [${request.subagentTimeout.runIds.join(', ')}]` }]);
+      await orm.transaction(async (tx: any) => {
+        const current = await runs(tx).findOne({ id: { eq: request.run } });
+        if (!current || String(current.status) !== 'waiting') return;
+        const curInput = (current.input as Values | null) ?? {};
+        await runs(tx).updateOne(request.run, {
+          input: { ...curInput, _subagentTimedOutAt: now().toISOString() },
+        });
+        const refreshed = (await runs(tx).findOne({ id: { eq: request.run } })) ?? current;
+        await wakeWaitingRun(tx, refreshed);
+      });
+      return;
+    }
     if (request.replyFollowUp && request.run) {
       const run = await runs().findOne({ id: { eq: request.run } });
       if (!run || String(run.status) !== 'waiting') return;
@@ -2655,23 +2977,88 @@ export function createAgents(options: AgentsOptions): Agents {
   const workerQueue = (source: QueueSource): WorkerQueue => workerQueueOf(claimsOver(source, options.requests), message => handle(message as AgentRunRequest), limit => prune(limit));
 
 
-  const request = async (tx: any, input: AgentRunRequest, enqueueOptions?: { readonly delaySeconds?: number }): Promise<void> => {
+  const request = async (
+    tx: any,
+    input: AgentRunRequest,
+    enqueueOptions?: { readonly delaySeconds?: number }
+  ): Promise<AgentRequestReceipt> => {
     if (input.requestedBy?.kind === 'agent') {
       throw new AgentsError(403, 'agents_cannot_request', 'an agent run may not start a run: only the dispatcher starts one (D158)');
     }
     if (input.trigger === 'inbound' && (!input.party || !input.grant)) {
       throw new AgentsError(400, 'invalid_request', "an inbound message's request names its party and its grant");
     }
+    const requestId = crypto.randomUUID();
     const coord = normalizeCoordinatorContext(input.coordinator ?? (input.input as Values | null)?._coordinator);
+    let runId: string | undefined = input.run ? String(input.run) : undefined;
+    // Pre-allocate the AgentRun row in `queued` state when definition & scope resolve cleanly so callers get deterministic `{ requestId, runId }`.
+    if (!runId) {
+      try {
+        let definition: Values | null = null;
+        if (input.agent) {
+          definition = await defs(tx).findOne({ name: { eq: input.agent } });
+          if (!definition) {
+            try {
+              definition = await defs(tx).findOne({ id: { eq: input.agent } });
+            } catch {
+              definition = null;
+            }
+          }
+        } else if (input.trigger === 'inbound') {
+          definition = (await defs(tx).findMany({ inbound: { eq: true } }, { limit: 1, count: false, orderBy: [{ field: 'name' }] })).rows[0] ?? null;
+        }
+        if (definition) {
+          const targets = await scopeOf(input);
+          if (Array.isArray(targets)) {
+            const fields = runFields(input, definition, targets);
+            if (input.trigger === 'inbound') {
+              fields.input = { ...(fields.input as Values), grant: String(input.grant) };
+              const read =
+                typeof input.message === 'string' || messageRefOf(input.message)
+                  ? await readInbound({ party: input.party!, message: input.message, grant: String(input.grant) })
+                  : null;
+              if (read) {
+                fields.input = {
+                  ...(fields.input as Values),
+                  inboundText: read.text,
+                  ...(read.via ? { channel: read.via } : {}),
+                };
+              }
+              fields.trust = trustOf(read?.trust);
+            }
+            const created = await runs(tx).createOne(fields);
+            if (created?.id !== undefined && created?.id !== null) {
+              runId = String(created.id);
+              if (created.triggerTable && created.triggerKey && tx.references?.add) {
+                try {
+                  await self(tx).references.add({
+                    from: { table: runsDef.name, key: runId },
+                    to: { table: String(created.triggerTable), key: String(created.triggerKey) },
+                    role: 'agentRun',
+                  });
+                } catch {
+                  // A runs table without @references keeps no timeline entry.
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall back to enqueue-only when tx is a raw queue-only handle or cannot pre-create runs.
+        runId = undefined;
+      }
+    }
     const payload: AgentRunRequest = coord
       ? {
           step: 'start',
           ...input,
+          ...(runId ? { run: runId } : {}),
           coordinator: coord,
           input: { ...((input.input as Values | null) ?? {}), _coordinator: coord },
         }
-      : { step: 'start', ...input };
+      : { step: 'start', ...input, ...(runId ? { run: runId } : {}) };
     await enqueue(tx, options.requests, payload, enqueueOptions?.delaySeconds ? { delaySeconds: enqueueOptions.delaySeconds } : undefined);
+    return { requestId, ...(runId ? { runId } : {}) };
   };
 
   // ---- the run's principal ----
@@ -2739,16 +3126,28 @@ export function createAgents(options: AgentsOptions): Agents {
         partyGrants.push({ targetType: String(grant.targetType), targetId: String(grant.targetId), reaches: roleReaches(grant.role) });
       }
     }
+    const lineage = lineageOf(run);
     for (const grant of own) {
-      const reachesOfGrant = roleReaches(grant.role);
+      let reachesOfGrant = roleReaches(grant.role);
+      // Monotonic grant reach attenuation for bounded sub-agents: child reaches never exceed parent's reaches.
+      if (lineage && lineage.parentReaches.length > 0) {
+        const parentForTarget = lineage.parentReaches
+          .filter(g => g.targetType === String(grant.targetType) && idKey(g.targetId) === idKey(grant.targetId))
+          .map(g => g.reaches);
+        if (parentForTarget.length > 0) {
+          reachesOfGrant = narrowReaches(reachesOfGrant, parentForTarget);
+        }
+      }
       const narrowed = partyGrants
         ? narrowReaches(reachesOfGrant, partyGrants.filter(g => g.targetType === String(grant.targetType) && g.targetId === String(grant.targetId)).map(g => g.reaches))
         : reachesOfGrant;
       reaches.push({ id: String(grant.id), targetType: String(grant.targetType), targetId: String(grant.targetId), reaches: narrowed });
     }
+    // Monotonic permission attenuation: childRole ∩ parentEffectivePermissions ∩ actingForPermissions.
+    const parentNarrowed = lineage ? narrow(base.permissions, lineage.parentPermissions) : [...base.permissions];
     const rawPermissions = actingFor
-      ? narrow(base.permissions, await permissionsOf({ ...actingFor, ...(run.actingForTable ? { table: String(run.actingForTable) } : {}), ...(typeof input.grant === 'string' ? { grant: input.grant } : {}) }))
-      : [...base.permissions];
+      ? narrow(parentNarrowed, await permissionsOf({ ...actingFor, ...(run.actingForTable ? { table: String(run.actingForTable) } : {}), ...(typeof input.grant === 'string' ? { grant: input.grant } : {}) }))
+      : parentNarrowed;
     // Hard Plane 1 -> Plane 2 wall: a product-plane run never carries platform.* permissions.
     const permissions = plane === 'product' ? stripPlatformPermissions(rawPermissions) : rawPermissions;
     const effectiveTrust = await runTrustOf(run);
@@ -2759,7 +3158,14 @@ export function createAgents(options: AgentsOptions): Agents {
       grants: reaches,
       ...(actingFor ? { actingFor } : {}),
       ...(base.credential ? { credential: base.credential } : {}),
-      claims: { run: String(run.id), agent: String(run.agent), definitionVersion: Number(run.definitionVersion), plane, ...(effectiveTrust ? { trust: effectiveTrust } : {}) },
+      claims: {
+        run: String(run.id),
+        agent: String(run.agent),
+        definitionVersion: Number(run.definitionVersion),
+        plane,
+        ...(effectiveTrust ? { trust: effectiveTrust } : {}),
+        ...(lineage ? { parentRunId: lineage.parentRunId, rootRunId: lineage.rootRunId, depth: lineage.depth } : {}),
+      },
     };
   };
 
@@ -3008,10 +3414,18 @@ export function createAgents(options: AgentsOptions): Agents {
     const approvals = repo(self(orm), parts.approvals);
     const hash = extra?.hashOverride ?? paramsHash(operation, params);
     const expiresAt = new Date(now().getTime() + approvalTtl * 1000);
-    const storedParams =
+    const childLineage = lineageOf(run);
+    const lineageSummary = childLineage
+      ? { parentRunId: childLineage.parentRunId, rootRunId: childLineage.rootRunId, depth: childLineage.depth }
+      : undefined;
+    const baseParams =
       extra?.confirmationMode && params && typeof params === 'object' && !Array.isArray(params) && !('confirmationMode' in (params as Values))
         ? { ...(params as Values), _confirmationMode: extra.confirmationMode }
         : params;
+    const storedParams =
+      lineageSummary && baseParams && typeof baseParams === 'object' && !Array.isArray(baseParams)
+        ? { ...(baseParams as Values), _lineage: lineageSummary }
+        : baseParams;
     const isCoordinatorOwned = Boolean(coordinatorOf(run) && options.onCoordinatorEvent);
     const effectiveConfirmationMode = extra?.confirmationMode ?? 'ephemeral_link';
     const needsAutoAction = !extra?.skipEmit && isCoordinatorOwned && effectiveConfirmationMode === 'ephemeral_link' && !extra?.actionId;
@@ -3067,6 +3481,7 @@ export function createAgents(options: AgentsOptions): Agents {
         });
       });
     }
+    await maybeWakeAwaitingParent(String(run.id)).catch(() => undefined);
     return created;
   };
 
@@ -5229,6 +5644,304 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     }
 
+    // Bounded sub-agent delegation tools (D158 / #792): offered only when opt-in delegation policy allows it.
+    const delegationCfg = delegationConfigOf(definition);
+    const currentDepth = depthOf(run);
+    const currentLineage = lineageOf(run);
+    const effectiveMaxDepth = Math.min(
+      delegationCfg.maxSubagentDepth,
+      currentLineage ? currentLineage.inheritedMaxDepth : delegationCfg.maxSubagentDepth
+    );
+    const runInputForSubagents = (run.input as Values | null) ?? {};
+    const previouslySpawnedIds = Array.isArray(runInputForSubagents._spawnedSubagents)
+      ? (runInputForSubagents._spawnedSubagents as unknown[]).map(String)
+      : [];
+    if (
+      delegationCfg.canDelegateTo.length > 0 &&
+      effectiveMaxDepth > currentDepth &&
+      delegationCfg.maxSubagentsPerRun > 0 &&
+      allowed(definition, 'spawn_subagent')
+    ) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'spawn_subagent',
+          description: `Spawns a bounded child sub-agent run from the explicit allowlist [${delegationCfg.canDelegateTo.join(', ')}] with strictly narrowed permissions, grant reach, trust ceiling, and budget rollup.`,
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['agent', 'task'],
+            properties: {
+              agent: { type: 'string', enum: [...delegationCfg.canDelegateTo] },
+              task: { type: 'string', minLength: 1 },
+              targets: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['table', 'key'],
+                  properties: {
+                    table: { type: 'string', minLength: 1 },
+                    key: { type: 'string', minLength: 1 },
+                  },
+                },
+              },
+            },
+          },
+        },
+        call: async args => {
+          const targetAgent = typeof args.agent === 'string' ? args.agent.trim() : '';
+          const childTask = typeof args.task === 'string' ? args.task.trim() : '';
+          if (!targetAgent || !childTask) {
+            return problem(400, 'invalid_request', 'spawn_subagent requires non-empty agent and task');
+          }
+          if (!delegationCfg.canDelegateTo.includes(targetAgent)) {
+            await record('spawn_subagent', { agent: targetAgent }, 'subagent_not_allowed', {});
+            return problem(403, 'subagent_not_allowed', `agent ${String(definition.name)} may not delegate to ${targetAgent}`);
+          }
+          if (currentDepth + 1 > effectiveMaxDepth) {
+            await record('spawn_subagent', { agent: targetAgent }, 'subagent_depth_exceeded', {});
+            return problem(403, 'subagent_depth_exceeded', `maximum sub-agent depth (${effectiveMaxDepth}) reached`);
+          }
+          const latestParent = (await runs().findOne({ id: { eq: run.id } })) ?? run;
+          const latestInput = (latestParent.input as Values | null) ?? {};
+          const trackedSpawned = Array.isArray(latestInput._spawnedSubagents) ? (latestInput._spawnedSubagents as unknown[]).map(String) : [];
+          const existingChildren = await listChildRuns(orm, String(run.id), false);
+          const spawnedCount = Math.max(trackedSpawned.length, existingChildren.length);
+          if (spawnedCount >= delegationCfg.maxSubagentsPerRun) {
+            await record('spawn_subagent', { agent: targetAgent }, 'subagent_limit_exceeded', {});
+            return problem(403, 'subagent_limit_exceeded', `maximum sub-agents per run (${delegationCfg.maxSubagentsPerRun}) reached`);
+          }
+          const childDef = await findDefinition(targetAgent);
+          if (!childDef) {
+            await record('spawn_subagent', { agent: targetAgent }, 'not_found', {});
+            return problem(404, 'not_found', `child agent ${targetAgent} not found`);
+          }
+          const childStand = await standing(orm, String(childDef.id));
+          if (childStand.paused) {
+            await record('spawn_subagent', { agent: targetAgent }, 'paused', {});
+            return problem(409, 'agent_paused', `child agent ${targetAgent} is paused (${childStand.reason})`);
+          }
+          if (childStand.agentCapped || childStand.totalCapped) {
+            await record('spawn_subagent', { agent: targetAgent }, 'budget', {});
+            return problem(409, 'budget_exhausted', `child agent ${targetAgent} is over its budget cap`);
+          }
+
+          // Parent allowed target universe: initial targets UNION live grants held by the parent (including rows parent created).
+          const parentTargets = targetsOf(latestParent);
+          const parentLiveGrants = await activeGrants(sys(orm), { holder: String(run.id), now: now() });
+          const allowedTargets: RowRef[] = [...parentTargets];
+          for (const g of parentLiveGrants) {
+            const ref: RowRef = { table: String(g.targetType), key: String(g.targetId) };
+            if (!allowedTargets.some(t => t.table === ref.table && idKey(t.key) === idKey(ref.key))) {
+              allowedTargets.push(ref);
+            }
+          }
+          let childTargets: RowRef[] = parentTargets;
+          if (Array.isArray(args.targets) && args.targets.length > 0) {
+            const requestedTargets: RowRef[] = [];
+            for (const rawTarget of args.targets as Values[]) {
+              const tTable = typeof rawTarget?.table === 'string' ? rawTarget.table.trim() : '';
+              const tKey = typeof rawTarget?.key === 'string' ? rawTarget.key.trim() : '';
+              if (!tTable || !tKey) {
+                return problem(400, 'invalid_request', 'each target must include non-empty table and key');
+              }
+              const permitted = allowedTargets.some(a => a.table === tTable && idKey(a.key) === idKey(tKey));
+              if (!permitted) {
+                await record('spawn_subagent', { agent: targetAgent, targets: args.targets }, 'subagent_target_out_of_scope', {});
+                return problem(403, 'subagent_target_out_of_scope', `target ${tTable}:${tKey} is outside parent run reach`);
+              }
+              if (!requestedTargets.some(r => r.table === tTable && idKey(r.key) === idKey(tKey))) {
+                requestedTargets.push({ table: tTable, key: tKey });
+              }
+            }
+            childTargets = requestedTargets;
+          }
+          if (childTargets.length === 0) {
+            return problem(400, 'invalid_request', 'cannot spawn sub-agent with empty target scope');
+          }
+
+          const parentTrust = await runTrustOf(latestParent);
+          const parentUntrustedCount = Number(latestParent.untrusted ?? 0);
+          const childTrust: RunTrust | null =
+            parentTrust === 'entered' || parentUntrustedCount > 0 ? 'entered' : parentTrust;
+          const rootRunId = currentLineage?.rootRunId ?? String(run.id);
+          const childDepth = currentDepth + 1;
+          const childLineagePayload: SubagentLineage = {
+            parentRunId: String(run.id),
+            rootRunId,
+            depth: childDepth,
+            parentPermissions: [...principal.permissions],
+            parentReaches: (principal.grants ?? []).map(g => ({
+              targetType: g.targetType,
+              targetId: g.targetId,
+              reaches: g.reaches,
+            })),
+            inheritedMaxDepth: effectiveMaxDepth,
+            parentAgentId: String(latestParent.agent),
+            parentAgentName: String(latestParent.agentName ?? definition.name ?? ''),
+          };
+          const parentCoord = coordinatorOf(latestParent);
+          const childInput: Values = {
+            task: childTask,
+            _lineage: childLineagePayload,
+            ...(parentCoord ? { _coordinator: parentCoord } : {}),
+            ...(typeof latestInput.grant === 'string' ? { grant: latestInput.grant } : {}),
+            ...(typeof latestInput.channel === 'string' ? { channel: latestInput.channel } : {}),
+          };
+          const childSubject = childTargets[0]!;
+          const childRowFields: Values = {
+            agent: childDef.id,
+            agentName: childDef.name,
+            definitionVersion: Number(childDef._version ?? 0),
+            trigger: 'principal',
+            triggerTable: childSubject.table,
+            triggerKey: childSubject.key,
+            event: null,
+            input: childInput,
+            requestedBy: String(run.id),
+            requestedByKind: 'agent',
+            actingForKind: latestParent.actingForKind ?? null,
+            actingFor: latestParent.actingFor ?? null,
+            actingForTable: latestParent.actingForTable ?? null,
+            ...(childTrust ? { trust: childTrust } : {}),
+            targets: childTargets,
+            ...(supportsRunColumn('parentRunId') ? { parentRunId: String(run.id) } : {}),
+            ...(supportsRunColumn('rootRunId') ? { rootRunId } : {}),
+            ...(supportsRunColumn('depth') ? { depth: childDepth } : {}),
+          };
+
+          const createdChildId = await orm.transaction(async (tx: any) => {
+            const childRow = await runs(tx).createOne(childRowFields);
+            const id = String(childRow.id);
+            const refreshedParent = (await runs(tx).findOne({ id: { eq: run.id } })) ?? latestParent;
+            const refreshedInput = (refreshedParent.input as Values | null) ?? {};
+            const prevList = Array.isArray(refreshedInput._spawnedSubagents) ? (refreshedInput._spawnedSubagents as unknown[]).map(String) : [];
+            if (!prevList.includes(id)) {
+              await runs(tx).updateOne(run.id, {
+                input: { ...refreshedInput, _spawnedSubagents: [...prevList, id] },
+              });
+            }
+            await enqueue(tx, options.requests, {
+              step: 'start',
+              run: id,
+              agent: String(childDef.name),
+              trigger: 'principal',
+              subjectTable: childSubject.table,
+              subjectKey: childSubject.key,
+              targets: childTargets,
+              ...(parentCoord ? { coordinator: parentCoord } : {}),
+            });
+            return id;
+          });
+
+          await record('spawn_subagent', { agent: targetAgent, targets: childTargets }, 'done', { writes: 1 }, createdChildId);
+          return {
+            result: {
+              runId: createdChildId,
+              agent: String(childDef.name),
+              status: 'queued',
+              depth: childDepth,
+              targets: childTargets,
+            },
+          };
+        },
+      });
+    }
+
+    if ((delegationCfg.canDelegateTo.length > 0 || previouslySpawnedIds.length > 0) && allowed(definition, 'await_subagents')) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'await_subagents',
+          description:
+            'Waits durably for one or more spawned child sub-agent runs to finish (or enter waiting for human approval) and returns bounded outcome summaries.',
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['runIds'],
+            properties: {
+              runIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+              timeoutSeconds: { type: 'integer', minimum: 5, maximum: 86400 },
+            },
+          },
+        },
+        call: async args => {
+          const rawIds = Array.isArray(args.runIds)
+            ? [...new Set((args.runIds as unknown[]).map(v => String(v ?? '').trim()).filter(Boolean))]
+            : [];
+          if (rawIds.length === 0) {
+            return problem(400, 'invalid_request', 'await_subagents requires a non-empty runIds array');
+          }
+          const timeoutSeconds =
+            typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) && args.timeoutSeconds >= 5
+              ? Math.floor(args.timeoutSeconds)
+              : undefined;
+          const latestParent = (await runs().findOne({ id: { eq: run.id } })) ?? run;
+          const latestInput = (latestParent.input as Values | null) ?? {};
+          const trackedSet = new Set<string>(
+            Array.isArray(latestInput._spawnedSubagents) ? (latestInput._spawnedSubagents as unknown[]).map(String) : []
+          );
+          const summaries: SubagentOutcomeSummary[] = [];
+          const pendingRunIds: string[] = [];
+          for (const childId of rawIds) {
+            const childRow = await runs().findOne({ id: { eq: childId } });
+            if (!childRow) {
+              return problem(404, 'not_found', `sub-agent run ${childId} not found`);
+            }
+            const childLin = lineageOf(childRow);
+            if (childLin?.parentRunId !== String(run.id) && !trackedSet.has(childId)) {
+              return problem(403, 'not_child_run', `run ${childId} is not a child of run ${String(run.id)}`);
+            }
+            const settledInfo = await isChildSettledForAwait(orm, childRow);
+            summaries.push(await summarizeChildRun(orm, childRow));
+            if (!settledInfo.settled) pendingRunIds.push(childId);
+          }
+          const timedOutAt = typeof latestInput._subagentTimedOutAt === 'string' ? latestInput._subagentTimedOutAt : undefined;
+          if (pendingRunIds.length === 0 || timedOutAt) {
+            if (latestInput._awaitingSubagents || latestInput._subagentTimedOutAt) {
+              const cleanedInput = { ...latestInput };
+              delete cleanedInput._awaitingSubagents;
+              delete cleanedInput._subagentTimedOutAt;
+              await runs().updateOne(run.id, { input: cleanedInput });
+            }
+            await record('await_subagents', { runIds: rawIds }, timedOutAt && pendingRunIds.length > 0 ? 'timed_out' : 'done', { reads: 1 });
+            return {
+              result: {
+                waiting: false,
+                completed: pendingRunIds.length === 0,
+                ...(timedOutAt && pendingRunIds.length > 0 ? { timedOut: true } : {}),
+                pendingRunIds,
+                results: summaries,
+              },
+            };
+          }
+          const askedAt = now().toISOString();
+          await runs().updateOne(run.id, {
+            input: {
+              ...latestInput,
+              _awaitingSubagents: {
+                runIds: rawIds,
+                askedAt,
+                ...(timeoutSeconds ? { timeoutSeconds } : {}),
+              },
+            },
+          });
+          await record('await_subagents', { runIds: rawIds }, 'waiting', { reads: 1 });
+          return {
+            result: {
+              waiting: true,
+              waitingFor: 'subagents' as const,
+              runIds: rawIds,
+              pendingRunIds,
+              ...(timeoutSeconds ? { timeoutSeconds } : {}),
+              results: summaries,
+            },
+          };
+        },
+      });
+    }
+
     // Platform-wide generated API MCP CRUD delegation (schemas/dist/api/<service>/mcp.ts).
     if (attachedMcp) {
       const bridgedSet = typeof attachedMcp === 'function' ? await attachedMcp({ principal, run, ...(request ? { request } : {}) }) : attachedMcp;
@@ -5574,7 +6287,7 @@ export function createAgents(options: AgentsOptions): Agents {
           ...(completion.providerState !== undefined ? { providerState: completion.providerState } : {}),
         },
       ]);
-      await meterUsage(agent, spent);
+      await meterUsage(agent, spent, String(run.id));
       const latestRun = await runs().findOne({ id: { eq: run.id } });
       if (latestRun && checkpointOf(latestRun)) {
         await clearCheckpoint(String(run.id), latestRun);
@@ -5856,12 +6569,41 @@ export function createAgents(options: AgentsOptions): Agents {
     const approvalsRepo = repo(self(orm), parts.approvals);
     let approvalId = '';
     let actionId: string | undefined;
-    let waitingFor: 'approval' | 'action' | 'reply' = 'approval';
+    let waitingFor: 'approval' | 'action' | 'reply' | 'subagents' = 'approval';
     let replyThreadId: string | undefined;
     let replyMessageId: string | undefined;
+    let subagentRunIds: string[] | undefined;
     let alreadyDecided = false;
 
-    if (body.waitingFor === 'reply') {
+    if (body.waitingFor === 'subagents') {
+      waitingFor = 'subagents';
+      const awaitMeta = ((run.input as Values | null) ?? {})._awaitingSubagents as { runIds?: unknown[]; timeoutSeconds?: number; askedAt?: string } | undefined;
+      const requestedIds = Array.isArray(body.subagentRunIds)
+        ? [...new Set((body.subagentRunIds as unknown[]).map(v => String(v ?? '').trim()).filter(Boolean))]
+        : Array.isArray(awaitMeta?.runIds)
+          ? [...new Set(awaitMeta!.runIds!.map(v => String(v ?? '').trim()).filter(Boolean))]
+          : [];
+      if (requestedIds.length === 0) {
+        return refusal(400, 'invalid_request', 'suspend waitingFor subagents requires non-empty subagentRunIds');
+      }
+      const trackedSet = new Set<string>(
+        Array.isArray(((run.input as Values | null) ?? {})._spawnedSubagents)
+          ? (((run.input as Values)._spawnedSubagents as unknown[]).map(String))
+          : []
+      );
+      let allSettled = true;
+      for (const cid of requestedIds) {
+        const child = await runs().findOne({ id: { eq: cid } });
+        if (!child) return refusal(400, 'invalid_request', `sub-agent run ${cid} does not exist`);
+        if (lineageOf(child)?.parentRunId !== runId && !trackedSet.has(cid)) {
+          return refusal(403, 'not_child_run', `run ${cid} is not a child of run ${runId}`);
+        }
+        const info = await isChildSettledForAwait(orm, child);
+        if (!info.settled) allSettled = false;
+      }
+      subagentRunIds = requestedIds;
+      alreadyDecided = allSettled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt);
+    } else if (body.waitingFor === 'reply') {
       waitingFor = 'reply';
       const conv = conversationOf(run);
       replyThreadId =
@@ -5971,6 +6713,7 @@ export function createAgents(options: AgentsOptions): Agents {
         waitingFor,
         ...(replyThreadId ? { replyThreadId } : {}),
         ...(replyMessageId ? { replyMessageId } : {}),
+        ...(subagentRunIds ? { subagentRunIds } : {}),
         suspended: false,
         warm: true,
         warmUntil: warmUntilIso,
@@ -5982,17 +6725,21 @@ export function createAgents(options: AgentsOptions): Agents {
         pendingToolCalls,
       });
       await moveRun(orm, runId, 'waiting');
+      if (waitingFor === 'approval' || waitingFor === 'action') {
+        await maybeWakeAwaitingParent(runId).catch(() => undefined);
+      }
       return json(200, {
         ok: true,
         mode: 'warm',
         suspended: false,
         warmUntil: warmUntilIso,
         ...(wakeAlready ? { wakePending: true } : {}),
-        ...(waitingFor === 'reply' ? { waitingFor } : {}),
+        ...(waitingFor === 'reply' || waitingFor === 'subagents' ? { waitingFor } : {}),
         ...(approvalId ? { approvalId } : {}),
         ...(actionId ? { actionId } : {}),
         ...(replyThreadId ? { replyThreadId } : {}),
         ...(replyMessageId ? { replyMessageId } : {}),
+        ...(subagentRunIds ? { subagentRunIds } : {}),
       });
     }
 
@@ -6006,6 +6753,7 @@ export function createAgents(options: AgentsOptions): Agents {
       waitingFor,
       ...(replyThreadId ? { replyThreadId } : {}),
       ...(replyMessageId ? { replyMessageId } : {}),
+      ...(subagentRunIds ? { subagentRunIds } : {}),
       suspended: !alreadyDecided,
       warm: false,
       wakePending: false,
@@ -6040,6 +6788,18 @@ export function createAgents(options: AgentsOptions): Agents {
         const act = await actionStore.get(actionId);
         if (act && act.state !== 'open') settledNow = true;
       }
+      if (!settledNow && waitingFor === 'subagents' && subagentRunIds && subagentRunIds.length > 0) {
+        let allSettledNow = true;
+        for (const cid of subagentRunIds) {
+          const child = await runs(tx).findOne({ id: { eq: cid } });
+          if (!child) continue;
+          if (!(await isChildSettledForAwait(tx, child)).settled) {
+            allSettledNow = false;
+            break;
+          }
+        }
+        if (allSettledNow || Boolean(((current.input as Values | null) ?? {})._subagentTimedOutAt)) settledNow = true;
+      }
       if (settledNow || prevCp?.wakePending || currentCp?.wakePending || newSteeringArrived) {
         shouldResumeImmediately = true;
         if (currentCp) {
@@ -6066,14 +6826,45 @@ export function createAgents(options: AgentsOptions): Agents {
     for (const grant of liveGrants) await revokeGrant(orm, String(grant.id), now());
     await moveRun(orm, runId, 'waiting', { instance: null, cost });
     const suspendNote =
-      waitingFor === 'reply'
-        ? `suspended awaiting reply on thread ${replyThreadId ?? replyMessageId}`
-        : actionId
-          ? `suspended awaiting action ${actionId}`
-          : `suspended awaiting approval ${approvalId}`;
+      waitingFor === 'subagents'
+        ? `suspended awaiting sub-agents [${(subagentRunIds ?? []).join(', ')}]`
+        : waitingFor === 'reply'
+          ? `suspended awaiting reply on thread ${replyThreadId ?? replyMessageId}`
+          : actionId
+            ? `suspended awaiting action ${actionId}`
+            : `suspended awaiting approval ${approvalId}`;
     await append(orm, runId, [{ kind: 'note', content: suspendNote }]);
     await leaseCall(runId, 'release');
-    await meterUsage(String(run.agent), spent);
+    await meterUsage(String(run.agent), spent, runId);
+    if (waitingFor === 'approval' || waitingFor === 'action') {
+      await maybeWakeAwaitingParent(runId).catch(() => undefined);
+    }
+    if (!shouldResumeImmediately && waitingFor === 'subagents' && subagentRunIds && subagentRunIds.length > 0) {
+      const awaitMeta = ((run.input as Values | null) ?? {})._awaitingSubagents as { timeoutSeconds?: number; askedAt?: string } | undefined;
+      const subagentTimeoutSec =
+        typeof body.timeoutSeconds === 'number' && body.timeoutSeconds >= 5
+          ? Math.floor(body.timeoutSeconds)
+          : typeof awaitMeta?.timeoutSeconds === 'number' && awaitMeta.timeoutSeconds >= 5
+            ? Math.floor(awaitMeta.timeoutSeconds)
+            : 0;
+      if (subagentTimeoutSec > 0) {
+        await orm.transaction((tx: any) =>
+          enqueue(
+            tx,
+            options.requests,
+            {
+              step: 'followUp',
+              run: runId,
+              subagentTimeout: {
+                runIds: subagentRunIds!,
+                askedAt: awaitMeta?.askedAt ?? now().toISOString(),
+              },
+            },
+            { delaySeconds: subagentTimeoutSec }
+          )
+        );
+      }
+    }
     if (!shouldResumeImmediately && waitingFor === 'reply' && typeof body.followUpAfterSeconds === 'number' && body.followUpAfterSeconds > 0) {
       const conv = conversationOf(run);
       await orm.transaction((tx: any) =>
@@ -6096,11 +6887,12 @@ export function createAgents(options: AgentsOptions): Agents {
     return json(200, {
       ...(body.mode !== undefined ? { ok: true, mode: 'cold' as const } : {}),
       suspended: true,
-      ...(waitingFor === 'reply' ? { waitingFor } : {}),
+      ...(waitingFor === 'reply' || waitingFor === 'subagents' ? { waitingFor } : {}),
       ...(approvalId ? { approvalId } : {}),
       ...(actionId ? { actionId } : {}),
       ...(replyThreadId ? { replyThreadId } : {}),
       ...(replyMessageId ? { replyMessageId } : {}),
+      ...(subagentRunIds ? { subagentRunIds } : {}),
       resumedImmediately: shouldResumeImmediately,
     });
   };
@@ -7148,6 +7940,17 @@ export function createAgents(options: AgentsOptions): Agents {
         } else if (cp.actionId) {
           const act = await actionStore.get(cp.actionId);
           if (act && act.state !== 'open') wake = true;
+        } else if (cp.waitingFor === 'subagents' && cp.subagentRunIds && cp.subagentRunIds.length > 0) {
+          let allSettled = true;
+          for (const cid of cp.subagentRunIds) {
+            const child = await runs().findOne({ id: { eq: cid } });
+            if (!child) continue;
+            if (!(await isChildSettledForAwait(orm, child)).settled) {
+              allSettled = false;
+              break;
+            }
+          }
+          if (allSettled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt)) wake = true;
         }
       }
       const accept = (req.headers.get('accept') ?? '').toLowerCase();
@@ -7421,6 +8224,23 @@ export function createAgents(options: AgentsOptions): Agents {
     if (hasBashCapability(merged) && mergedCreds.length > 0 && !hasOutOfProcessBroker) {
       throw new AgentsError(400, 'credential_bash_conflict', 'an agent with bash capability may not hold raw credentials without an out-of-process credentialBroker');
     }
+    const rawDelegateTo = (input as Values).canDelegateTo ?? ((input as Values).limits as Values | null)?.canDelegateTo;
+    if (rawDelegateTo !== undefined && rawDelegateTo !== null) {
+      if (!Array.isArray(rawDelegateTo) || rawDelegateTo.some(v => typeof v !== 'string' || !v.trim())) {
+        throw new AgentsError(400, 'invalid_delegation', 'canDelegateTo must be an array of non-empty agent names');
+      }
+    }
+    for (const [k, rawVal] of [
+      ['maxSubagentDepth', (input as Values).maxSubagentDepth ?? ((input as Values).limits as Values | null)?.maxSubagentDepth],
+      ['maxSubagentsPerRun', (input as Values).maxSubagentsPerRun ?? ((input as Values).limits as Values | null)?.maxSubagentsPerRun],
+    ] as const) {
+      if (rawVal !== undefined && rawVal !== null) {
+        const n = Number(rawVal);
+        if (!Number.isInteger(n) || n < 0) {
+          throw new AgentsError(400, 'invalid_delegation', `${k} must be a non-negative integer`);
+        }
+      }
+    }
     const written = existing ? await defs().updateOne(existing.id, input as Values) : await defs().createOne(input as Values);
     await controlOf(orm, String(written.id));
     return written;
@@ -7538,6 +8358,10 @@ export function createAgents(options: AgentsOptions): Agents {
     cancel,
     transcript,
     prune,
-    notifierAgents: { request: (tx, input) => request(tx, input) },
+    notifierAgents: {
+      request: async (tx, input) => {
+        await request(tx, input);
+      },
+    },
   };
 }

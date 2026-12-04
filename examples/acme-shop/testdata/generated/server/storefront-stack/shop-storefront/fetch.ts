@@ -40,7 +40,7 @@ import * as shopStorefrontApi from '@acme/shop-storefront-api';
 import * as shopStorefrontImpl from '@acme/shop-storefront-implementation';
 
 /** What answers a request, once the isolate has built it. */
-type Handle = (request: Request) => Response | Promise<Response>;
+type Handle = (request: Request, ctx?: ExecutionContext) => Response | Promise<Response>;
 
 const logger = createLogger({ stack: 'storefront-stack', server: 'shop-storefront' });
 
@@ -78,10 +78,15 @@ async function build(): Promise<Handle> {
   app.route('/', shopStorefrontApi.buildRouter(shopStorefrontImplementations, { authenticate: shopStorefrontAuthenticate, minClientVersions: shopStorefrontConfig.MIN_CLIENT_VERSIONS }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
+  const dispatch: Handle = (request, ctx) =>
+    app.fetch(request, {
+      requestIP,
+      ...(ctx ? { waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise) } : {}),
+    });
 
-  // Hono hands requestIP to the routes, from which the runtime reads the
-  // client's address.
-  return request => app.fetch(request, { requestIP });
+  // Hono hands requestIP and waitUntil to the routes, from which the runtime
+  // reads the client's address and registers background work (#793).
+  return dispatch;
 }
 
 /** The server, built on an isolate's first request, and again after a failure. */
@@ -97,7 +102,7 @@ export default {
       return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503, headers: { 'content-type': 'application/json' } });
     }
     try {
-      return await handle(request);
+      return await handle(request, ctx);
     } finally {
       // The spans the request ended go out after its response.
       ctx.waitUntil(telemetry.flush());

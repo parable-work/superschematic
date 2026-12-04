@@ -349,6 +349,12 @@ pub struct AgentRow {
     pub command: Option<GenericJSON>,
     /// Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }.
     pub limits: Option<GenericJSON>,
+    /// Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158).
+    pub can_delegate_to: Option<GenericJSON>,
+    /// Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158).
+    pub max_subagent_depth: GenericInt64,
+    /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
+    pub max_subagents_per_run: GenericInt64,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: bool,
     pub created_at: TemporalDateTime,
@@ -361,7 +367,7 @@ impl Serialize for AgentRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRow", 17)?;
+        let mut state = serializer.serialize_struct("AgentRow", 20)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("name", &self.name)?;
         state.serialize_field("purpose", &self.purpose)?;
@@ -376,6 +382,9 @@ impl Serialize for AgentRow {
         state.serialize_field("image", &self.image)?;
         state.serialize_field("command", &self.command)?;
         state.serialize_field("limits", &self.limits)?;
+        state.serialize_field("canDelegateTo", &self.can_delegate_to)?;
+        state.serialize_field("maxSubagentDepth", &self.max_subagent_depth)?;
+        state.serialize_field("maxSubagentsPerRun", &self.max_subagents_per_run)?;
         state.serialize_field("inbound", &self.inbound)?;
         state.serialize_field("createdAt", &self.created_at)?;
         state.serialize_field("_version", &self.version)?;
@@ -388,7 +397,7 @@ impl<'de> Deserialize<'de> for AgentRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -409,6 +418,9 @@ impl<'de> Deserialize<'de> for AgentRow {
             F14,
             F15,
             F16,
+            F17,
+            F18,
+            F19,
             Ignore,
         }
 
@@ -439,9 +451,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                     "image" => Ok(Field::F11),
                     "command" => Ok(Field::F12),
                     "limits" => Ok(Field::F13),
-                    "inbound" => Ok(Field::F14),
-                    "createdAt" => Ok(Field::F15),
-                    "_version" => Ok(Field::F16),
+                    "canDelegateTo" => Ok(Field::F14),
+                    "maxSubagentDepth" => Ok(Field::F15),
+                    "maxSubagentsPerRun" => Ok(Field::F16),
+                    "inbound" => Ok(Field::F17),
+                    "createdAt" => Ok(Field::F18),
+                    "_version" => Ok(Field::F19),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -483,9 +498,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let mut f_11: Option<Option<String>> = None;
                 let mut f_12: Option<Option<GenericJSON>> = None;
                 let mut f_13: Option<Option<GenericJSON>> = None;
-                let mut f_14: Option<bool> = None;
-                let mut f_15: Option<TemporalDateTime> = None;
-                let mut f_16: Option<i64> = None;
+                let mut f_14: Option<Option<GenericJSON>> = None;
+                let mut f_15: Option<GenericInt64> = None;
+                let mut f_16: Option<GenericInt64> = None;
+                let mut f_17: Option<bool> = None;
+                let mut f_18: Option<TemporalDateTime> = None;
+                let mut f_19: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -574,21 +592,39 @@ impl<'de> Deserialize<'de> for AgentRow {
                         }
                         Field::F14 => {
                             if f_14.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
                             }
                             f_14 = Some(map.next_value()?);
                         }
                         Field::F15 => {
                             if f_15.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
                             }
                             f_15 = Some(map.next_value()?);
                         }
                         Field::F16 => {
                             if f_16.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
                             }
                             f_16 = Some(map.next_value()?);
+                        }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inbound"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::F19 => {
+                            if f_19.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_19 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -609,9 +645,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let f_11 = f_11.unwrap_or_default();
                 let f_12 = f_12.unwrap_or_default();
                 let f_13 = f_13.unwrap_or_default();
-                let f_14 = f_14.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
-                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
-                let f_16 = f_16.unwrap_or_default();
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("maxSubagentDepth"))?;
+                let f_16 = f_16.ok_or_else(|| serde::de::Error::missing_field("maxSubagentsPerRun"))?;
+                let f_17 = f_17.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
+                let f_18 = f_18.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_19 = f_19.unwrap_or_default();
                 Ok(AgentRow {
                     id: f_0,
                     name: f_1,
@@ -627,9 +666,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                     image: f_11,
                     command: f_12,
                     limits: f_13,
-                    inbound: f_14,
-                    created_at: f_15,
-                    version: f_16,
+                    can_delegate_to: f_14,
+                    max_subagent_depth: f_15,
+                    max_subagents_per_run: f_16,
+                    inbound: f_17,
+                    created_at: f_18,
+                    version: f_19,
                 })
             }
         }
@@ -669,6 +711,12 @@ pub struct AgentCreate {
     pub command: Option<GenericJSON>,
     /// Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }.
     pub limits: Option<GenericJSON>,
+    /// Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158).
+    pub can_delegate_to: Option<GenericJSON>,
+    /// Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158).
+    pub max_subagent_depth: Option<GenericInt64>,
+    /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
+    pub max_subagents_per_run: Option<GenericInt64>,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: Option<bool>,
 }
@@ -716,6 +764,15 @@ impl Serialize for AgentCreate {
         if self.limits.is_some() {
             len += 1;
         }
+        if self.can_delegate_to.is_some() {
+            len += 1;
+        }
+        if self.max_subagent_depth.is_some() {
+            len += 1;
+        }
+        if self.max_subagents_per_run.is_some() {
+            len += 1;
+        }
         if self.inbound.is_some() {
             len += 1;
         }
@@ -758,6 +815,15 @@ impl Serialize for AgentCreate {
         if let Some(ref value) = self.limits {
             state.serialize_field("limits", value)?;
         }
+        if let Some(ref value) = self.can_delegate_to {
+            state.serialize_field("canDelegateTo", value)?;
+        }
+        if let Some(ref value) = self.max_subagent_depth {
+            state.serialize_field("maxSubagentDepth", value)?;
+        }
+        if let Some(ref value) = self.max_subagents_per_run {
+            state.serialize_field("maxSubagentsPerRun", value)?;
+        }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
         }
@@ -794,6 +860,12 @@ pub struct AgentUpdate {
     pub command: Option<Option<GenericJSON>>,
     /// Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }. `Some(None)` sets the column NULL.
     pub limits: Option<Option<GenericJSON>>,
+    /// Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158). `Some(None)` sets the column NULL.
+    pub can_delegate_to: Option<Option<GenericJSON>>,
+    /// Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158).
+    pub max_subagent_depth: Option<GenericInt64>,
+    /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
+    pub max_subagents_per_run: Option<GenericInt64>,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: Option<bool>,
 }
@@ -844,6 +916,15 @@ impl Serialize for AgentUpdate {
         if self.limits.is_some() {
             len += 1;
         }
+        if self.can_delegate_to.is_some() {
+            len += 1;
+        }
+        if self.max_subagent_depth.is_some() {
+            len += 1;
+        }
+        if self.max_subagents_per_run.is_some() {
+            len += 1;
+        }
         if self.inbound.is_some() {
             len += 1;
         }
@@ -887,6 +968,15 @@ impl Serialize for AgentUpdate {
         if let Some(ref value) = self.limits {
             state.serialize_field("limits", value)?;
         }
+        if let Some(ref value) = self.can_delegate_to {
+            state.serialize_field("canDelegateTo", value)?;
+        }
+        if let Some(ref value) = self.max_subagent_depth {
+            state.serialize_field("maxSubagentDepth", value)?;
+        }
+        if let Some(ref value) = self.max_subagents_per_run {
+            state.serialize_field("maxSubagentsPerRun", value)?;
+        }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
         }
@@ -912,6 +1002,9 @@ pub struct AgentFilter {
     pub image: Option<orm::Text<String>>,
     pub command: Option<orm::Equals<GenericJSON>>,
     pub limits: Option<orm::Equals<GenericJSON>>,
+    pub can_delegate_to: Option<orm::Equals<GenericJSON>>,
+    pub max_subagent_depth: Option<orm::Ordered<GenericInt64>>,
+    pub max_subagents_per_run: Option<orm::Ordered<GenericInt64>>,
     pub inbound: Option<orm::Equals<bool>>,
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     pub version: Option<orm::Ordered<i64>>,
@@ -970,6 +1063,15 @@ impl Serialize for AgentFilter {
             len += 1;
         }
         if self.limits.is_some() {
+            len += 1;
+        }
+        if self.can_delegate_to.is_some() {
+            len += 1;
+        }
+        if self.max_subagent_depth.is_some() {
+            len += 1;
+        }
+        if self.max_subagents_per_run.is_some() {
             len += 1;
         }
         if self.inbound.is_some() {
@@ -1032,6 +1134,15 @@ impl Serialize for AgentFilter {
         }
         if let Some(ref value) = self.limits {
             state.serialize_field("limits", value)?;
+        }
+        if let Some(ref value) = self.can_delegate_to {
+            state.serialize_field("canDelegateTo", value)?;
+        }
+        if let Some(ref value) = self.max_subagent_depth {
+            state.serialize_field("maxSubagentDepth", value)?;
+        }
+        if let Some(ref value) = self.max_subagents_per_run {
+            state.serialize_field("maxSubagentsPerRun", value)?;
         }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
@@ -2710,6 +2821,12 @@ pub struct AgentRunRow {
     pub transcript_object: Option<String>,
     /// When the transcript was deleted, its retention passed.
     pub transcript_pruned_at: Option<TemporalDateTime>,
+    /// Parent agent run that spawned this bounded sub-agent run; null for root runs (D158).
+    pub parent_run_id: Option<IdentityUUID>,
+    /// Root agent run of a sub-agent delegation tree; null for root runs (D158).
+    pub root_run_id: Option<IdentityUUID>,
+    /// Sub-agent delegation nesting depth; 0 for root runs (D158).
+    pub depth: GenericInt64,
     pub created_at: TemporalDateTime,
     /// When its sandbox instance started.
     pub started_at: Option<TemporalDateTime>,
@@ -2724,7 +2841,7 @@ impl Serialize for AgentRunRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRunRow", 59)?;
+        let mut state = serializer.serialize_struct("AgentRunRow", 62)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("leaseHolder", &self.lease_holder)?;
         state.serialize_field("leaseToken", &self.lease_token)?;
@@ -2780,6 +2897,9 @@ impl Serialize for AgentRunRow {
         state.serialize_field("transcript", &self.transcript)?;
         state.serialize_field("transcriptObject", &self.transcript_object)?;
         state.serialize_field("transcriptPrunedAt", &self.transcript_pruned_at)?;
+        state.serialize_field("parentRunId", &self.parent_run_id)?;
+        state.serialize_field("rootRunId", &self.root_run_id)?;
+        state.serialize_field("depth", &self.depth)?;
         state.serialize_field("createdAt", &self.created_at)?;
         state.serialize_field("startedAt", &self.started_at)?;
         state.serialize_field("endedAt", &self.ended_at)?;
@@ -2793,7 +2913,7 @@ impl<'de> Deserialize<'de> for AgentRunRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -2856,6 +2976,9 @@ impl<'de> Deserialize<'de> for AgentRunRow {
             F56,
             F57,
             F58,
+            F59,
+            F60,
+            F61,
             Ignore,
         }
 
@@ -2927,10 +3050,13 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     "transcript" => Ok(Field::F52),
                     "transcriptObject" => Ok(Field::F53),
                     "transcriptPrunedAt" => Ok(Field::F54),
-                    "createdAt" => Ok(Field::F55),
-                    "startedAt" => Ok(Field::F56),
-                    "endedAt" => Ok(Field::F57),
-                    "_version" => Ok(Field::F58),
+                    "parentRunId" => Ok(Field::F55),
+                    "rootRunId" => Ok(Field::F56),
+                    "depth" => Ok(Field::F57),
+                    "createdAt" => Ok(Field::F58),
+                    "startedAt" => Ok(Field::F59),
+                    "endedAt" => Ok(Field::F60),
+                    "_version" => Ok(Field::F61),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3013,10 +3139,13 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let mut f_52: Option<Option<GenericJSON>> = None;
                 let mut f_53: Option<Option<String>> = None;
                 let mut f_54: Option<Option<TemporalDateTime>> = None;
-                let mut f_55: Option<TemporalDateTime> = None;
-                let mut f_56: Option<Option<TemporalDateTime>> = None;
-                let mut f_57: Option<Option<TemporalDateTime>> = None;
-                let mut f_58: Option<i64> = None;
+                let mut f_55: Option<Option<IdentityUUID>> = None;
+                let mut f_56: Option<Option<IdentityUUID>> = None;
+                let mut f_57: Option<GenericInt64> = None;
+                let mut f_58: Option<TemporalDateTime> = None;
+                let mut f_59: Option<Option<TemporalDateTime>> = None;
+                let mut f_60: Option<Option<TemporalDateTime>> = None;
+                let mut f_61: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -3351,27 +3480,45 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
                             }
                             f_58 = Some(map.next_value()?);
+                        }
+                        Field::F59 => {
+                            if f_59.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_59 = Some(map.next_value()?);
+                        }
+                        Field::F60 => {
+                            if f_60.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_60 = Some(map.next_value()?);
+                        }
+                        Field::F61 => {
+                            if f_61.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_61 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -3433,10 +3580,13 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let f_52 = f_52.unwrap_or_default();
                 let f_53 = f_53.unwrap_or_default();
                 let f_54 = f_54.unwrap_or_default();
-                let f_55 = f_55.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_55 = f_55.unwrap_or_default();
                 let f_56 = f_56.unwrap_or_default();
-                let f_57 = f_57.unwrap_or_default();
-                let f_58 = f_58.unwrap_or_default();
+                let f_57 = f_57.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
+                let f_58 = f_58.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_59 = f_59.unwrap_or_default();
+                let f_60 = f_60.unwrap_or_default();
+                let f_61 = f_61.unwrap_or_default();
                 Ok(AgentRunRow {
                     id: f_0,
                     lease_holder: f_1,
@@ -3493,10 +3643,13 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     transcript: f_52,
                     transcript_object: f_53,
                     transcript_pruned_at: f_54,
-                    created_at: f_55,
-                    started_at: f_56,
-                    ended_at: f_57,
-                    version: f_58,
+                    parent_run_id: f_55,
+                    root_run_id: f_56,
+                    depth: f_57,
+                    created_at: f_58,
+                    started_at: f_59,
+                    ended_at: f_60,
+                    version: f_61,
                 })
             }
         }
@@ -3582,6 +3735,12 @@ pub struct AgentRunCreate {
     pub transcript_object: Option<String>,
     /// When the transcript was deleted, its retention passed.
     pub transcript_pruned_at: Option<TemporalDateTime>,
+    /// Parent agent run that spawned this bounded sub-agent run; null for root runs (D158).
+    pub parent_run_id: Option<IdentityUUID>,
+    /// Root agent run of a sub-agent delegation tree; null for root runs (D158).
+    pub root_run_id: Option<IdentityUUID>,
+    /// Sub-agent delegation nesting depth; 0 for root runs (D158).
+    pub depth: Option<GenericInt64>,
     /// When its sandbox instance started.
     pub started_at: Option<TemporalDateTime>,
     /// When it ended.
@@ -3689,6 +3848,15 @@ impl Serialize for AgentRunCreate {
             len += 1;
         }
         if self.transcript_pruned_at.is_some() {
+            len += 1;
+        }
+        if self.parent_run_id.is_some() {
+            len += 1;
+        }
+        if self.root_run_id.is_some() {
+            len += 1;
+        }
+        if self.depth.is_some() {
             len += 1;
         }
         if self.started_at.is_some() {
@@ -3799,6 +3967,15 @@ impl Serialize for AgentRunCreate {
         if let Some(ref value) = self.transcript_pruned_at {
             state.serialize_field("transcriptPrunedAt", value)?;
         }
+        if let Some(ref value) = self.parent_run_id {
+            state.serialize_field("parentRunId", value)?;
+        }
+        if let Some(ref value) = self.root_run_id {
+            state.serialize_field("rootRunId", value)?;
+        }
+        if let Some(ref value) = self.depth {
+            state.serialize_field("depth", value)?;
+        }
         if let Some(ref value) = self.started_at {
             state.serialize_field("startedAt", value)?;
         }
@@ -3884,6 +4061,12 @@ pub struct AgentRunUpdate {
     pub transcript_object: Option<Option<String>>,
     /// When the transcript was deleted, its retention passed. `Some(None)` sets the column NULL.
     pub transcript_pruned_at: Option<Option<TemporalDateTime>>,
+    /// Parent agent run that spawned this bounded sub-agent run; null for root runs (D158). `Some(None)` sets the column NULL.
+    pub parent_run_id: Option<Option<IdentityUUID>>,
+    /// Root agent run of a sub-agent delegation tree; null for root runs (D158). `Some(None)` sets the column NULL.
+    pub root_run_id: Option<Option<IdentityUUID>>,
+    /// Sub-agent delegation nesting depth; 0 for root runs (D158).
+    pub depth: Option<GenericInt64>,
     /// When its sandbox instance started. `Some(None)` sets the column NULL.
     pub started_at: Option<Option<TemporalDateTime>>,
     /// When it ended. `Some(None)` sets the column NULL.
@@ -4005,6 +4188,15 @@ impl Serialize for AgentRunUpdate {
         if self.transcript_pruned_at.is_some() {
             len += 1;
         }
+        if self.parent_run_id.is_some() {
+            len += 1;
+        }
+        if self.root_run_id.is_some() {
+            len += 1;
+        }
+        if self.depth.is_some() {
+            len += 1;
+        }
         if self.started_at.is_some() {
             len += 1;
         }
@@ -4120,6 +4312,15 @@ impl Serialize for AgentRunUpdate {
         if let Some(ref value) = self.transcript_pruned_at {
             state.serialize_field("transcriptPrunedAt", value)?;
         }
+        if let Some(ref value) = self.parent_run_id {
+            state.serialize_field("parentRunId", value)?;
+        }
+        if let Some(ref value) = self.root_run_id {
+            state.serialize_field("rootRunId", value)?;
+        }
+        if let Some(ref value) = self.depth {
+            state.serialize_field("depth", value)?;
+        }
         if let Some(ref value) = self.started_at {
             state.serialize_field("startedAt", value)?;
         }
@@ -4189,6 +4390,9 @@ pub struct AgentRunFilter {
     pub transcript: Option<orm::Equals<GenericJSON>>,
     pub transcript_object: Option<orm::Text<String>>,
     pub transcript_pruned_at: Option<orm::Ordered<TemporalDateTime>>,
+    pub parent_run_id: Option<orm::Equals<IdentityUUID>>,
+    pub root_run_id: Option<orm::Equals<IdentityUUID>>,
+    pub depth: Option<orm::Ordered<GenericInt64>>,
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     pub started_at: Option<orm::Ordered<TemporalDateTime>>,
     pub ended_at: Option<orm::Ordered<TemporalDateTime>>,
@@ -4371,6 +4575,15 @@ impl Serialize for AgentRunFilter {
             len += 1;
         }
         if self.transcript_pruned_at.is_some() {
+            len += 1;
+        }
+        if self.parent_run_id.is_some() {
+            len += 1;
+        }
+        if self.root_run_id.is_some() {
+            len += 1;
+        }
+        if self.depth.is_some() {
             len += 1;
         }
         if self.created_at.is_some() {
@@ -4559,6 +4772,15 @@ impl Serialize for AgentRunFilter {
         }
         if let Some(ref value) = self.transcript_pruned_at {
             state.serialize_field("transcriptPrunedAt", value)?;
+        }
+        if let Some(ref value) = self.parent_run_id {
+            state.serialize_field("parentRunId", value)?;
+        }
+        if let Some(ref value) = self.root_run_id {
+            state.serialize_field("rootRunId", value)?;
+        }
+        if let Some(ref value) = self.depth {
+            state.serialize_field("depth", value)?;
         }
         if let Some(ref value) = self.created_at {
             state.serialize_field("createdAt", value)?;
@@ -32150,6 +32372,62 @@ pub const POSTGRES: &str = r#"{
           ]
         },
         {
+          "name": "canDelegateTo",
+          "column": "can_delegate_to",
+          "field": "canDelegateTo",
+          "qualified": "agent.can_delegate_to",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "maxSubagentDepth",
+          "column": "max_subagent_depth",
+          "field": "maxSubagentDepth",
+          "qualified": "agent.max_subagent_depth",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxSubagentsPerRun",
+          "column": "max_subagents_per_run",
+          "field": "maxSubagentsPerRun",
+          "qualified": "agent.max_subagents_per_run",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "inbound",
           "column": "inbound",
           "field": "inbound",
@@ -32211,9 +32489,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -32232,11 +32510,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = $1",
@@ -32247,12 +32525,12 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
         }
       },
       "agents": "definitions"
@@ -33941,6 +34219,57 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "parentRunId",
+          "column": "parent_run_id",
+          "field": "parentRunId",
+          "qualified": "agent_run.parent_run_id",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "rootRunId",
+          "column": "root_run_id",
+          "field": "rootRunId",
+          "qualified": "agent_run.root_run_id",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "depth",
+          "column": "depth",
+          "field": "depth",
+          "qualified": "agent_run.depth",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "createdAt",
           "column": "created_at",
           "field": "createdAt",
@@ -34026,9 +34355,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -34047,11 +34376,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = $1",
@@ -34062,7 +34391,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
         }
       },
       "behaviors": {
@@ -41351,6 +41680,62 @@ pub const SQLITE: &str = r#"{
           ]
         },
         {
+          "name": "canDelegateTo",
+          "column": "can_delegate_to",
+          "field": "canDelegateTo",
+          "qualified": "agent.can_delegate_to",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "maxSubagentDepth",
+          "column": "max_subagent_depth",
+          "field": "maxSubagentDepth",
+          "qualified": "agent.max_subagent_depth",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxSubagentsPerRun",
+          "column": "max_subagents_per_run",
+          "field": "maxSubagentsPerRun",
+          "qualified": "agent.max_subagents_per_run",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "inbound",
           "column": "inbound",
           "field": "inbound",
@@ -41412,9 +41797,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -41433,11 +41818,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\"",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = ?1",
@@ -41448,12 +41833,12 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
         }
       },
       "agents": "definitions"
@@ -43142,6 +43527,57 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "parentRunId",
+          "column": "parent_run_id",
+          "field": "parentRunId",
+          "qualified": "agent_run.parent_run_id",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "rootRunId",
+          "column": "root_run_id",
+          "field": "rootRunId",
+          "qualified": "agent_run.root_run_id",
+          "uuid": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "depth",
+          "column": "depth",
+          "field": "depth",
+          "qualified": "agent_run.depth",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "createdAt",
           "column": "created_at",
           "field": "createdAt",
@@ -43227,9 +43663,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -43248,11 +43684,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = ?1",
@@ -43263,7 +43699,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
         }
       },
       "behaviors": {
