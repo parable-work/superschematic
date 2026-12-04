@@ -104,20 +104,181 @@ func ToolKeysForNaming(n naming.Naming) ToolKeys {
 }
 
 // ToolHook edits what the SDK generators publish about an API's MCP tools:
-// the vendor keys of the tool documents and each operation's resolved @mcp
-// record. It is how an extension renames the core's keys, adds its own
-// argument-schema keys, fills in the family and style of its icon set, or
-// adds _meta entries, without a core option. Registered with
-// Registry.RegisterToolHook; hooks run in registration order after the api
-// generator resolves the records and before it checks them for collisions.
+// the vendor keys of the tool documents, each operation's resolved @mcp
+// record, and keys of the hook's own in each tool's entries. It is how an
+// extension renames the core's keys, adds its own argument-schema keys,
+// fills in the family and style of its icon set, adds _meta entries, or
+// adds tool-level keys, without a core option. Registered with
+// Registry.RegisterToolHook; Edit runs in registration order after the api
+// generator resolves the records and before it checks them for collisions,
+// and Entry runs when an SDK generator builds the tool documents.
 type ToolHook struct {
 	// Name identifies the hook in errors.
 	Name string
 	// Extension is the registering extension's Name().
 	Extension string
 	// Edit receives the API schema and the tool set and edits the set in
-	// place. An error fails the api generator and names the hook.
+	// place. An error fails the api generator and names the hook. Nil
+	// edits nothing.
 	Edit func(schema *ir.Schema, tools *ToolSet) error
+	// Entry returns the keys the hook adds to one tool's entries in the
+	// tool documents. Each SDK generator calls it once per tool, in hook
+	// registration order, after every hook's Edit has run, with the tool
+	// as its documents describe it, so a key's value can be derived from
+	// the tool's argument schema. An error, or a key the core writes in
+	// that place or another key already added there, fails the generator
+	// and names the hook and the tool. Nil adds nothing.
+	Entry func(schema *ir.Schema, tool ToolEntry) (ToolEntryKeys, error)
+}
+
+// ToolEntry is one tool as its documents describe it, which a ToolHook's
+// Entry reads. Read it; do not change it.
+type ToolEntry struct {
+	// Name is the tool's name ("catalog.listItems").
+	Name string
+	// OperationID is the operation's OpenAPI operation id, its handler
+	// name.
+	OperationID string
+	// Namespace is the tool's namespace ("catalog").
+	Namespace string
+	// Operation is the schema's operation.
+	Operation *ir.FieldDef
+	// MCP is the @mcp record the documents write, the guidance in its
+	// _meta; nil when the operation has no @mcp.
+	MCP *ir.OperationMCP
+	// Description is the tool's description as the documents write it.
+	Description string
+	// Parameters is the tool's argument schema, the JSON Schema object the
+	// documents write under "parameters".
+	Parameters json.RawMessage
+}
+
+// ToolEntryKeys are the keys a ToolHook's Entry adds to one tool's entries
+// in the tool documents. Each list is written in order after the core's
+// keys of its place, and after the lists of the hooks registered before.
+// A value must encode as JSON.
+type ToolEntryKeys struct {
+	// Tool are keys of the tool's entry in tools/schema.json.
+	Tool []ToolKeyValue
+	// MCP are keys of the tool's mcp record in tools/schema.json. A tool
+	// without an @mcp record has none, so it takes none.
+	MCP []ToolKeyValue
+	// Audit are keys of the tool's entry in tools/mcp-audit.json.
+	Audit []ToolKeyValue
+}
+
+// Empty reports whether keys add nothing.
+func (k ToolEntryKeys) Empty() bool {
+	return len(k.Tool) == 0 && len(k.MCP) == 0 && len(k.Audit) == 0
+}
+
+// coreToolEntryKeys are the keys tools/schema.json writes in a tool's
+// entry; ToolEntryKeys.Tool cannot reuse them.
+var coreToolEntryKeys = []string{
+	"name", "operationId", "title", "mcp", "capability", "lifecycle", "visibility", "audience",
+	"guidance", "replay", "description", "namespace", "methodName", "httpMethod", "httpPath",
+	"requiresAuth", "requiredPermissions", "isScoped", "bindingStatus", "inputSchemaDigest",
+	"parameters", "returns",
+}
+
+// coreToolMCPKeys are the keys of an @mcp record (ir.OperationMCP's JSON
+// names), which tools/schema.json's mcp record writes or a reader of it
+// decodes, beside the invocation policy's key; ToolEntryKeys.MCP cannot
+// reuse them.
+var coreToolMCPKeys = []string{
+	"handle", "hidden", "hiddenReason", "additive", "_meta", "name", "description", "icon", "annotations",
+}
+
+// coreToolAuditKeys are the keys tools/mcp-audit.json writes in a tool's
+// entry, beside the invocation policy's key; ToolEntryKeys.Audit cannot
+// reuse them.
+var coreToolAuditKeys = []string{
+	"apiId", "namespace", "operationId", "method", "path", "handle", "title", "description", "icon",
+	"hidden", "hiddenReason", "requiresAuth", "requiredPermissions", "capability", "lifecycle",
+	"audience", "guidance", "replay", "inputSchemaDigest", "bindingStatus",
+}
+
+// CoreToolEntryKeys returns the keys the core writes in each place a
+// ToolEntryKeys list adds to, under invocationKey, the key of the
+// invocation policy the documents are written with.
+func CoreToolEntryKeys(invocationKey string) (tool, mcp, audit []string) {
+	tool = slices.Clone(coreToolEntryKeys)
+	mcp = append(slices.Clone(coreToolMCPKeys), invocationKey)
+	audit = append(slices.Clone(coreToolAuditKeys), invocationKey)
+	return tool, mcp, audit
+}
+
+// HasToolEntryHooks reports whether a tool hook of the API has an Entry.
+func (o *APIOutput) HasToolEntryHooks() bool {
+	if o == nil {
+		return false
+	}
+	return slices.ContainsFunc(o.toolHooks, func(h ToolHook) bool { return h.Entry != nil })
+}
+
+// ToolEntryKeys runs the Entry of each of the API's tool hooks over entry,
+// in registration order, and returns the keys they add. entry.Operation is
+// filled in from the endpoint whose handler name is entry.OperationID when
+// it is nil. It fails when a hook fails, when a key is empty, does not
+// encode as JSON, is one the core writes in its place, or is added there
+// twice, and when a tool without an @mcp record is given MCP keys.
+func (o *APIOutput) ToolEntryKeys(entry ToolEntry) (ToolEntryKeys, error) {
+	var keys ToolEntryKeys
+	if !o.HasToolEntryHooks() {
+		return keys, nil
+	}
+	if entry.Operation == nil {
+		for _, endpoint := range o.Endpoints {
+			if endpoint.HandlerName == entry.OperationID {
+				entry.Operation = endpoint.Operation
+				break
+			}
+		}
+	}
+	coreTool, coreMCP, coreAudit := CoreToolEntryKeys(o.ToolInvocation.OrDefault().Key)
+	for _, hook := range o.toolHooks {
+		if hook.Entry == nil {
+			continue
+		}
+		added, err := hook.Entry(o.toolSchema, entry)
+		if err == nil && len(added.MCP) > 0 && entry.MCP == nil {
+			err = fmt.Errorf("it adds mcp record keys to a tool without an @mcp record")
+		}
+		if err == nil {
+			keys.Tool, err = appendToolEntryKeys("tool", keys.Tool, added.Tool, coreTool)
+		}
+		if err == nil {
+			keys.MCP, err = appendToolEntryKeys("mcp record", keys.MCP, added.MCP, coreMCP)
+		}
+		if err == nil {
+			keys.Audit, err = appendToolEntryKeys("audit", keys.Audit, added.Audit, coreAudit)
+		}
+		if err != nil {
+			return ToolEntryKeys{}, fmt.Errorf("apigen: tool hook %s: tool %s: %w", hook.Name, entry.Name, err)
+		}
+	}
+	return keys, nil
+}
+
+// appendToolEntryKeys appends added to keys, refusing an empty key, a key
+// the core writes in the place, a key already in keys or added twice, and
+// a value that does not encode as JSON.
+func appendToolEntryKeys(place string, keys, added []ToolKeyValue, core []string) ([]ToolKeyValue, error) {
+	for _, kv := range added {
+		switch {
+		case kv.Key == "":
+			return nil, fmt.Errorf("a %s key is empty", place)
+		case slices.Contains(core, kv.Key):
+			return nil, fmt.Errorf("%s key %q is written by the core", place, kv.Key)
+		case slices.ContainsFunc(keys, func(existing ToolKeyValue) bool { return existing.Key == kv.Key }):
+			return nil, fmt.Errorf("%s key %q is added twice", place, kv.Key)
+		}
+		if _, err := json.Marshal(kv.Value); err != nil {
+			return nil, fmt.Errorf("%s key %q: value does not encode as JSON: %w", place, kv.Key, err)
+		}
+		keys = append(keys, kv)
+	}
+	return keys, nil
 }
 
 // ToolSet is what a ToolHook edits.

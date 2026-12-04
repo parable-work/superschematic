@@ -160,6 +160,46 @@ func TestToolHookReachesTheRustDocuments(t *testing.T) {
 	}
 }
 
+// TestToolHookEntryKeysReachTheRustDocuments: the keys a hook's Entry adds
+// are in each tool's entry of the Rust SDK's tools/schema.json, in a
+// visible tool's mcp record and in each entry of tools/mcp-audit.json.
+func TestToolHookEntryKeysReachTheRustDocuments(t *testing.T) {
+	outDir := writeMCPTools(t, apigen.ToolHook{
+		Name: "vendorEntries",
+		Entry: func(_ *ir.Schema, tool apigen.ToolEntry) (apigen.ToolEntryKeys, error) {
+			keys := apigen.ToolEntryKeys{
+				Tool:  []apigen.ToolKeyValue{{Key: "tokenScope", Value: tool.Name}},
+				Audit: []apigen.ToolKeyValue{{Key: "tokenScope", Value: tool.Name}},
+			}
+			if tool.MCP != nil && !tool.MCP.Hidden {
+				keys.MCP = []apigen.ToolKeyValue{{Key: "profile", Value: "customer"}}
+			}
+			return keys, nil
+		},
+	})
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	schema, audit := read("tools/schema.json"), read("tools/mcp-audit.json")
+	for _, want := range []string{
+		"\"inputSchemaDigest\": ",
+		"\n      \"tokenScope\": \"order.listOrders\",\n      \"returns\": {",
+		"\n        \"profile\": \"customer\"\n      },",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("tools/schema.json lacks %q", want)
+		}
+	}
+	if !strings.Contains(audit, "\"bindingStatus\": \"ready\",\n      \"tokenScope\": \"order.listOrders\"\n") {
+		t.Error("tools/mcp-audit.json lacks the token scope after bindingStatus")
+	}
+}
+
 // TestWriteToolsUnderAnExtensionsInvocationPolicy: under an extension's
 // invocation policy the Rust tool documents write its key and values where
 // they write the core's, and nothing else changes.

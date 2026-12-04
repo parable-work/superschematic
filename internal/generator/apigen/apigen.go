@@ -557,6 +557,11 @@ type APIOutput struct {
 	// ToolInvocation is the invocation policy the tool documents write
 	// each visible tool's policy under (Options.ToolInvocation).
 	ToolInvocation ToolInvocationPolicy
+	// toolHooks are the tool hooks the API was generated with
+	// (Options.ToolHooks), whose Entry ToolEntryKeys calls, and toolSchema
+	// the API schema it passes them.
+	toolHooks  []ToolHook
+	toolSchema *ir.Schema
 
 	// RateLimitKeys are the extensions' principal @rateLimit keys
 	// (Options.RateLimitKeys).
@@ -1203,6 +1208,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		return nil, err
 	}
 	output.ToolKeys = keys
+	output.toolHooks, output.toolSchema = opts.ToolHooks, schema
 	if err := validateMCPInvocations(output.Endpoints, opts.ToolInvocation); err != nil {
 		return nil, err
 	}

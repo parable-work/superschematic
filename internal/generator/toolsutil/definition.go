@@ -2,6 +2,7 @@ package toolsutil
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -28,6 +29,30 @@ type ToolOperation struct {
 	RequiredPerms            []string                 // permissions the route requires
 	BindingStatus            string                   // ready, or unsupported_multipart for a file upload
 	InputSchemaDigest        string                   // sha256 of the encoded parameters
+	EntryKeys                apigen.ToolEntryKeys     // the tool hooks' keys of the tool's entries (SetEntryKeys)
+}
+
+// SetEntryKeys sets the operation's EntryKeys: the keys the API's tool
+// hooks add to the entries of the tool name, whose operation is
+// operationID in namespace, with its description and parameters
+// (apigen.ToolHook.Entry). Without a hook that adds keys it sets none.
+func (o *ToolOperation) SetEntryKeys(api *apigen.APIOutput, name, operationID, namespace, description string, parameters JSONSchemaObject) error {
+	if !api.HasToolEntryHooks() {
+		return nil
+	}
+	encoded, err := json.Marshal(parameters)
+	if err != nil {
+		return fmt.Errorf("tool %s: encode parameters: %w", name, err)
+	}
+	keys, err := api.ToolEntryKeys(apigen.ToolEntry{
+		Name: name, OperationID: operationID, Namespace: namespace,
+		MCP: o.MCP, Description: description, Parameters: encoded,
+	})
+	if err != nil {
+		return err
+	}
+	o.EntryKeys = keys
+	return nil
 }
 
 // NewToolOperation derives a tool's ToolOperation from its operation's

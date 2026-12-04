@@ -38,6 +38,9 @@
       }{{else}}null{{end}},
       "inputSchemaDigest": "{{$tool.InputSchemaDigest}}",
       "bindingStatus": "{{$tool.BindingStatus}}"
+{{- range $tool.EntryKeys.Audit}},
+      "{{escapeJSON .Key}}": {{jsonValue .Value}}
+{{- end}}
     }
 {{- end}}
   ]

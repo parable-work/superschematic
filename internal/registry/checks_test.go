@@ -110,24 +110,32 @@ func TestRegisterOpenAPIHookKeepsOrderAndRejectsInvalid(t *testing.T) {
 
 func noopToolEdit(*ir.Schema, *apigen.ToolSet) error { return nil }
 
+func noopToolEntry(*ir.Schema, apigen.ToolEntry) (apigen.ToolEntryKeys, error) {
+	return apigen.ToolEntryKeys{}, nil
+}
+
 func TestRegisterToolHookKeepsOrderAndRejectsInvalid(t *testing.T) {
 	reg := New(naming.Default())
 	if err := reg.RegisterToolHook(ToolHook{Edit: noopToolEdit}); err == nil {
 		t.Error("nameless hook: want error")
 	}
 	if err := reg.RegisterToolHook(ToolHook{Name: "keys"}); err == nil {
-		t.Error("hook without Edit: want error")
+		t.Error("hook without Edit or Entry: want error")
 	}
 	for _, name := range []string{"second", "first"} {
 		if err := reg.RegisterToolHook(ToolHook{Name: name, Extension: "policy", Edit: noopToolEdit}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// A hook that only adds keys to the tools' entries needs no Edit.
+	if err := reg.RegisterToolHook(ToolHook{Name: "entries", Entry: noopToolEntry}); err != nil {
+		t.Fatalf("hook with only an Entry: %v", err)
+	}
 	if err := reg.RegisterToolHook(ToolHook{Name: "first", Edit: noopToolEdit}); err == nil {
 		t.Error("duplicate hook: want error")
 	}
 	hooks := reg.ToolHooks()
-	if len(hooks) != 2 || hooks[0].Name != "second" || hooks[1].Name != "first" {
+	if len(hooks) != 3 || hooks[0].Name != "second" || hooks[1].Name != "first" || hooks[2].Name != "entries" {
 		t.Fatalf("ToolHooks() = %+v", hooks)
 	}
 	if !slices.Contains(reg.Extensions(), "policy") {

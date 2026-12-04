@@ -141,7 +141,7 @@ public packages at the module root:
 
 | Package | What it is |
 | --- | --- |
-| `registry` | Aliases and forwarding functions over `internal/registry`, plus the helpers an extension calls: `Assemble`, `DecodeArgs`, `ArgErrorf`, `ParseOutputs`, `DecodeOutput`, `Generate`, `EnvConfigOf`, `RustAPIOf` and `APIDir` (the Rust API crate the `api` generator writes, as `RustAPI` with its `RustEndpoint`, `RustParam`, `RustInput` and `RustPage` records, and where), `HasTable`, `AnalyzeSessionStores`, `AuthSnippetFunc`, `CoreScalars`, `ScalarCatalogOf`, `ScalarCatalogWithUploads`, `ScalarCatalogWithRawBodyChecks`, `ScalarCatalogWithNpmPackages`, `DefaultNaming`, `LoadNaming`, `ParseNaming`, `GoPublicIdentifier`. The hook types (`BuildAllService`, `CheckSpec`, `VerifyReporter`, `OpenAPIHook`, `ToolHook`, `ToolSet`, `Tool`, `ToolKeys`, `ToolKeyValue`), the behavior types (`BehaviorSpec`, `BehaviorRust`, `BehaviorDeclaration`, `BehaviorField`, `BehaviorOperation`, `Behavior`), the default vendor keys (`OpenAPIDocsKey`, `OpenAPIReferenceKey`, `OpenAPISearchKey`, `OpenAPISortKey`, `DefaultToolScalarKey`, `DefaultToolReferenceKey`, `DefaultToolSearchKey`, `DefaultToolSortKey`, `DefaultToolGuidanceKey`) and the stack model's specs (`PlatformSpec`, `ConnectorSpec`, `TargetSpec`, `DNSPlatformSpec`, `ProvisionerSpec`, the `Provisioner` interface and their contexts) are aliased here too |
+| `registry` | Aliases and forwarding functions over `internal/registry`, plus the helpers an extension calls: `Assemble`, `DecodeArgs`, `ArgErrorf`, `ParseOutputs`, `DecodeOutput`, `Generate`, `EnvConfigOf`, `RustAPIOf` and `APIDir` (the Rust API crate the `api` generator writes, as `RustAPI` with its `RustEndpoint`, `RustParam`, `RustInput` and `RustPage` records, and where), `HasTable`, `AnalyzeSessionStores`, `AuthSnippetFunc`, `CoreScalars`, `ScalarCatalogOf`, `ScalarCatalogWithUploads`, `ScalarCatalogWithRawBodyChecks`, `ScalarCatalogWithNpmPackages`, `DefaultNaming`, `LoadNaming`, `ParseNaming`, `GoPublicIdentifier`. The hook types (`BuildAllService`, `CheckSpec`, `VerifyReporter`, `OpenAPIHook`, `ToolHook`, `ToolSet`, `Tool`, `ToolKeys`, `ToolKeyValue`, `ToolEntry`, `ToolEntryKeys`), the behavior types (`BehaviorSpec`, `BehaviorRust`, `BehaviorDeclaration`, `BehaviorField`, `BehaviorOperation`, `Behavior`), the default vendor keys (`OpenAPIDocsKey`, `OpenAPIReferenceKey`, `OpenAPISearchKey`, `OpenAPISortKey`, `DefaultToolScalarKey`, `DefaultToolReferenceKey`, `DefaultToolSearchKey`, `DefaultToolSortKey`, `DefaultToolGuidanceKey`) and the stack model's specs (`PlatformSpec`, `ConnectorSpec`, `TargetSpec`, `DNSPlatformSpec`, `ProvisionerSpec`, the `Provisioner` interface and their contexts) are aliased here too |
 | `loader` | `LoadService` and `LoadServiceWithConfig` with `WithRegistry`, `WithNaming` and `WithSchemaCatalog`, for extension tests against real fixtures; `NewDeclarationProgram`, a type-checked TypeScript program over in-memory files with the loader's compiler, lib files and module resolution, for an extension that checks declarations the schema frontend does not walk; `SchemaError` and `SchemaErrorList`, its located diagnostics |
 | `cli` | `cli.New`, `cli.Config`, `cli.CommandProvider` |
 | `ir` | The IR, its own Go module, with the extension codecs (section 4.2) |
@@ -187,7 +187,7 @@ Each `Register*` method checks its own spec:
 | `RegisterBuildAllHook` | an empty name, no `Run`, a duplicate name |
 | `RegisterCheck` | an empty name, no `Verify`, a duplicate name |
 | `RegisterOpenAPIHook` | an empty name, no `Edit`, a duplicate name |
-| `RegisterToolHook` | an empty name, no `Edit`, a duplicate name |
+| `RegisterToolHook` | an empty name, neither `Edit` nor `Entry`, a duplicate name |
 | `RegisterRateLimitKey` | an empty name, `ip` or `principal`, no `GoPrincipal`, a duplicate name |
 | `RegisterScalars` | an empty owner, a nil catalog, a second catalog, a row whose primitive reads as object that the validators would check as a string: no `JSONSchemaType` of `object`, `array` or `any`, a pattern or a length beside `object` or `array`, or upload metadata |
 | `RegisterToolInvocationPolicy` | no `Extension`, a key, value list or default that fails `Validate`, a second policy |
@@ -736,6 +736,7 @@ type ToolHook struct {
     Name      string
     Extension string
     Edit      func(schema *ir.Schema, tools *ToolSet) error
+    Entry     func(schema *ir.Schema, tool ToolEntry) (ToolEntryKeys, error)
 }
 ```
 
@@ -759,8 +760,23 @@ A hook may change a visible tool's invocation policy, but only to another
 value of the registry's policy (section 3.15); the generator checks every
 tool again after the hooks.
 
-The core registers none. acme's `acmeTools` writes its own keys and fills
-in each tool icon's family and style.
+`Entry` adds keys of the extension's own to one tool's entries: top-level
+keys of its entry in `tools/schema.json` (`ToolEntryKeys.Tool`), keys of
+its `mcp` record there (`MCP`) and keys of its entry in
+`tools/mcp-audit.json` (`Audit`). Each SDK generator calls it once per
+tool, in registration order and after every hook's `Edit`, with a
+`ToolEntry`: the tool's name, operation id and namespace, the schema's
+operation, the `mcp` record the documents write, its description and its
+argument schema as JSON. A key the core writes in that place
+(`apigen.CoreToolEntryKeys`), a key added there twice, an empty key, a
+value that does not encode as JSON and `mcp` record keys on a tool
+without an `@mcp` record fail the generator, naming the hook and the
+tool. A hook needs an `Edit`, an `Entry` or both; with no `Entry`, or one
+that adds nothing, the documents are byte for byte the core's.
+
+The core registers none. acme's `acmeTools` writes its own keys, fills
+in each tool icon's family and style, and adds each tool's argument names
+and, on a visible tool of `shop-api`, the surface it is offered on.
 
 ### 3.15 Tool invocation policy
 

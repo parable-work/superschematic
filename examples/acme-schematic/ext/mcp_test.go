@@ -160,6 +160,34 @@ func TestShopAPIToolsCarryAcmeKeys(t *testing.T) {
 			t.Errorf("acme schema.json still carries %s", core)
 		}
 	}
+	// The hook's Entry adds acme's keys to each tool's entry and to each
+	// visible tool's mcp record; the core writes neither.
+	var entries struct {
+		Tools []map[string]any `json:"tools"`
+	}
+	readJSON(t, filepath.Join(acmeOut, tools, "schema.json"), &entries)
+	for _, tool := range entries.Tools {
+		if tool["name"] == "product.getProduct" {
+			if names, _ := tool[ext.ToolArgumentNamesKey].([]any); len(names) != 1 || names[0] != "id" {
+				t.Errorf("acme getProduct %s = %v, want [id]", ext.ToolArgumentNamesKey, tool[ext.ToolArgumentNamesKey])
+			}
+		}
+		if _, ok := tool[ext.ToolArgumentNamesKey]; !ok {
+			t.Errorf("acme %v has no %s", tool["name"], ext.ToolArgumentNamesKey)
+		}
+		if record, ok := tool["mcp"].(map[string]any); ok && record["hidden"] == false && record[ext.ToolSurfaceKey] != ext.ToolSurface {
+			t.Errorf("acme %v mcp record = %v, want %s %s", tool["name"], record, ext.ToolSurfaceKey, ext.ToolSurface)
+		}
+	}
+	coreSchema, err := os.ReadFile(filepath.Join(coreOut, tools, "schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{ext.ToolArgumentNamesKey, ext.ToolSurfaceKey} {
+		if strings.Contains(string(coreSchema), `"`+key+`"`) {
+			t.Errorf("core schema.json carries acme's %s", key)
+		}
+	}
 	var audit struct {
 		RegistryDigestInputs []struct {
 			Handle string `json:"handle"`

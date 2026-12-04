@@ -743,6 +743,37 @@ r.RegisterToolHook(registry.ToolHook{
 digests another compiler wrote (D135)
 ([Rules an extension adds](/superschematic/reference/mcp-tools/#rules-an-extension-adds)).
 
+A tool hook's `Entry` adds keys of the extension's own to each tool's
+entries: top-level keys of its entry in `tools/schema.json`, keys of its
+`mcp` record there, and keys of its entry in `tools/mcp-audit.json`. Each
+SDK generator calls it once per tool, after every hook's `Edit`, with the
+tool as its documents describe it, so a value can be derived from the
+tool's argument schema:
+
+```go
+r.RegisterToolHook(registry.ToolHook{
+    Name:      "toolScopes",
+    Extension: Name,
+    Entry: func(schema *ir.Schema, tool registry.ToolEntry) (registry.ToolEntryKeys, error) {
+        scope := registry.ToolKeyValue{Key: "tokenScope", Value: "shop:" + tool.Namespace}
+        keys := registry.ToolEntryKeys{
+            Tool:  []registry.ToolKeyValue{scope},
+            Audit: []registry.ToolKeyValue{scope},
+        }
+        if tool.MCP != nil && !tool.MCP.Hidden {
+            keys.MCP = []registry.ToolKeyValue{{Key: "surface", Value: "storefront"}}
+        }
+        return keys, nil
+    },
+})
+```
+
+A hook needs an `Edit`, an `Entry` or both. A key the core writes in
+that place, a key added there twice, an empty key, a value that does not
+encode as JSON, and `mcp` record keys on a tool without an `@mcp` record
+fail the build, naming the hook and the tool. With no `Entry`, or one
+that adds nothing, the documents are byte for byte the core's.
+
 A visible tool's invocation policy, whether an MCP client runs it when a
 model calls it or asks the person first, is a core field whose key,
 values and default an extension can replace. The core's is

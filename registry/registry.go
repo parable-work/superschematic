@@ -52,8 +52,10 @@ type (
 	// OpenAPIHook edits the OpenAPI document the api generator builds.
 	OpenAPIHook = registry.OpenAPIHook
 	// ToolHook edits the vendor keys of an API's SDK tool documents and the
-	// resolved @mcp records of its operations. It edits a ToolSet: the
-	// ToolKeys (with ToolKeyValue entries) and one Tool per operation.
+	// resolved @mcp records of its operations, and adds keys to each tool's
+	// entries. Its Edit edits a ToolSet: the ToolKeys (with ToolKeyValue
+	// entries) and one Tool per operation. Its Entry reads a ToolEntry and
+	// returns ToolEntryKeys.
 	ToolHook = registry.ToolHook
 	// RateLimitKey is a principal @rateLimit key an extension names (D131).
 	RateLimitKey = apigen.RateLimitKey
@@ -71,6 +73,8 @@ type (
 	Tool                = apigen.Tool
 	ToolKeys            = apigen.ToolKeys
 	ToolKeyValue        = apigen.ToolKeyValue
+	ToolEntry           = apigen.ToolEntry
+	ToolEntryKeys       = apigen.ToolEntryKeys
 	// ToolInvocationPolicy is the key, values and default of a visible
 	// MCP tool's invocation policy; RegisterToolInvocationPolicy replaces
 	// the core's.

@@ -977,6 +977,48 @@ names the hook. The `ir` wire types spell the default keys: a
 distribution that renames them decodes its documents with its own
 types.
 
+A tool hook's `Entry` adds keys to each tool's entries that the core does
+not write. Each SDK generator calls it once per tool, in registration
+order and after every hook's `Edit`, with a `ToolEntry`: the tool's name,
+operation id and namespace, the schema's operation, the `mcp` record the
+documents write, the tool's description and its argument schema as the
+documents write it under `parameters`. It returns `ToolEntryKeys`:
+
+| `ToolEntryKeys` field | Written |
+| --- | --- |
+| `Tool` | in the tool's entry of `tools/schema.json`, after `parameters` and before `returns` |
+| `MCP` | in the tool's `mcp` record of `tools/schema.json`, after the core's keys |
+| `Audit` | in the tool's entry of `tools/mcp-audit.json`, after `bindingStatus` |
+
+Each list is written in order, after the lists of the hooks registered
+before. A key may not be empty, be added twice in its place, or be one the
+core writes there (`apigen.CoreToolEntryKeys`): in a tool's entry, `name`,
+`operationId`, `title`, `mcp`, `capability`, `lifecycle`, `visibility`,
+`audience`, `guidance`, `replay`, `description`, `namespace`, `methodName`,
+`httpMethod`, `httpPath`, `requiresAuth`, `requiredPermissions`,
+`isScoped`, `bindingStatus`, `inputSchemaDigest`, `parameters` and
+`returns`; in an `mcp` record, the keys of `@mcp` (`handle`, `hidden`,
+`hiddenReason`, `additive`, `_meta`, `name`, `description`, `icon`,
+`annotations`) and the invocation policy's key; in an audit entry, `apiId`,
+`namespace`, `operationId`, `method`, `path`, `handle`, `title`,
+`description`, `icon`, `hidden`, `hiddenReason`, `requiresAuth`,
+`requiredPermissions`, `capability`, `lifecycle`, `audience`, `guidance`,
+`replay`, `inputSchemaDigest`, `bindingStatus` and the invocation policy's
+key. A value must encode as JSON, and a tool without an `@mcp` record
+takes no `MCP` keys. Each refusal fails the build and names the hook and
+the tool. `tools/mcp-binding.json`, the provider tool lists and
+`tools/index.ts` are not changed, and an `Entry` that adds nothing leaves
+every document byte for byte as the core writes it. `ir.ToolManifest`
+reads an `mcp` record strictly, its own keys and one invocation policy
+key, so a distribution that adds `MCP` keys decodes `tools/schema.json`
+with its own types.
+
+A model-facing form of a tool's argument schema, such as one that writes
+each shape used twice once under `$defs` and abbreviates large shapes to
+fit a size budget, is an `Entry` key: the budget and the description it
+is measured with are a distribution's rules, and the core's MCP endpoint
+lists each tool with its argument schema as it is.
+
 A distribution's own invocation policy is
 `Registry.RegisterToolInvocationPolicy` with a `ToolInvocationPolicy`:
 

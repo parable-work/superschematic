@@ -648,8 +648,21 @@ r.RegisterToolHook(registry.ToolHook{
 		// set Icon.Family and Icon.Style on every tool icon
 		return nil
 	},
+	Entry: func(schema *ir.Schema, tool registry.ToolEntry) (registry.ToolEntryKeys, error) {
+		// argumentNames: the names of tool.Parameters' properties, sorted
+		keys := registry.ToolEntryKeys{Tool: []registry.ToolKeyValue{{Key: "argumentNames", Value: names}}}
+		if schema.Name == "shop-api" && tool.MCP != nil && !tool.MCP.Hidden {
+			keys.MCP = []registry.ToolKeyValue{{Key: "surface", Value: "storefront"}}
+		}
+		return keys, nil
+	},
 })
 ```
+
+The hook's `Entry` adds keys the core does not write: each tool's entry in
+`tools/schema.json` carries its `argumentNames`, and a visible tool's
+`mcp` record there its `surface`. A key the core writes in that place
+fails the build.
 
 A visible tool's invocation policy says whether a client runs it when a
 model calls it or asks the person first. The core spells it

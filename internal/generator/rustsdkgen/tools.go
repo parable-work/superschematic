@@ -152,6 +152,9 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 			if err := toolsutil.ValidateReplayContract(tool.Parameters, tool.ReplayMode, tool.IdempotencyKeyPointers, tool.ExpectedRevisionPointers); err != nil {
 				return nil, fmt.Errorf("operation %s replay contract: %w", tool.OperationID, err)
 			}
+			if err := tool.SetEntryKeys(apiOutput, tool.Name, tool.OperationID, tool.Namespace, tool.Description, tool.Parameters); err != nil {
+				return nil, err
+			}
 			toolsNS.Tools = append(toolsNS.Tools, tool)
 			output.Tools = append(output.Tools, tool)
 			if tool.MCP != nil && !tool.MCP.Hidden {
