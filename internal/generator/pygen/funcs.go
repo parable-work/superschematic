@@ -31,6 +31,8 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 		"pythonRawString":       pythonRawString,
 		"pythonPattern":         pythonPattern,
 		"pythonComment":         pythonComment,
+		"pythonDocstring":       pythonDocstring,
+		"pythonEscape":          pythonEscape,
 		"pythonScalarType":      pythonScalarType,
 		"pythonScalarSymbol":    pythonScalarSymbol,
 		"pythonScalarModule":    pythonScalarModule,
@@ -412,8 +414,37 @@ func pythonRawString(s string) string {
 }
 
 // pythonComment formats multi-line doc text for emission as Python comments,
-// prefixing continuation lines with "# " and normalizing typography to ASCII.
+// prefixing continuation lines with "# " and normalizing typography to ASCII
+// (pythonDocText). A control character other than a tab, which would end
+// the comment or is no source text, is written as its \xNN escape.
 func pythonComment(s string) string {
+	var b strings.Builder
+	for _, r := range pythonDocText(s) {
+		if r != '\n' && r != '\t' && (r < 0x20 || r == 0x7f) {
+			fmt.Fprintf(&b, `\x%02x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// pythonDocstring formats doc text for the inside of a """ docstring: the
+// text pythonDocText gives, with a backslash, a quote that would end the
+// literal and a control character other than a newline or a tab escaped
+// (pyTripleQuotedBody), so the docstring's value is that text and the
+// module compiles under python3 -W error whatever the schema wrote.
+func pythonDocstring(s string) string {
+	return pyTripleQuotedBody(pythonDocText(s))
+}
+
+// pythonDocText is doc text as the generated Python writes it: a carriage
+// return, alone or before a newline, is a newline, as Python reads one in
+// source; typography is normalized to ASCII; and each continuation line
+// that is not blank starts with "# ".
+func pythonDocText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	s = asciiArrows(s)
 	s = strings.ReplaceAll(s, "\u2026", "...")
 	s = strings.ReplaceAll(s, "\u2013", "-")

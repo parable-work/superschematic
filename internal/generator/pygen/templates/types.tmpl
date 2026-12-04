@@ -372,7 +372,7 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
 {{range .Types}}
 class {{.Name}}(BaseModel):
     """
-    {{if .Doc}}{{pythonComment .Doc}}{{else}}{{.Name}} type{{end}}
+    {{if .Doc}}{{pythonDocstring .Doc}}{{else}}{{.Name}} type{{end}}
     """
 
     model_config = ConfigDict(

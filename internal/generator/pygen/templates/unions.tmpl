@@ -43,7 +43,7 @@ from .scalars import (
     Field(discriminator={{printf "%q" (pythonFieldName .Discriminator)}}),
 ]
 """
-{{if .Doc}}{{pythonComment .Doc}}{{else}}{{.Name}} discriminated union type{{end}}
+{{if .Doc}}{{pythonDocstring .Doc}}{{else}}{{.Name}} discriminated union type{{end}}
 
 Discriminator field: {{.Discriminator}}
 Members: {{range $i, $type := .Types}}{{if $i}}, {{end}}{{$type}}{{end}}
@@ -54,7 +54,7 @@ Members: {{range $i, $type := .Types}}{{if $i}}, {{end}}{{$type}}{{end}}
     {{end}}{{$type}}{{end}}
 ]
 """
-{{if .Doc}}{{pythonComment .Doc}}{{else}}{{.Name}} union type{{end}}
+{{if .Doc}}{{pythonDocstring .Doc}}{{else}}{{.Name}} union type{{end}}
 
 This is a union of: {{range $i, $type := .Types}}{{if $i}}, {{end}}{{$type}}{{end}}
 """

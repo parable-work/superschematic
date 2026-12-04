@@ -14,11 +14,11 @@ from pydantic_core import PydanticCustomError, core_schema
 {{range .Enums}}
 class {{.Name}}(str, Enum):
     """
-    {{if .Doc}}{{pythonComment .Doc}}{{else}}{{.Name}} enumeration{{end}}
+    {{if .Doc}}{{pythonDocstring .Doc}}{{else}}{{.Name}} enumeration{{end}}
     """
     {{range .Values}}
     {{if .Doc}}# {{pythonComment .Doc}}{{end}}
-    {{.Name}} = "{{.Value}}"
+    {{.Name}} = "{{pythonEscape .Value}}"
     {{end}}
 
     @classmethod

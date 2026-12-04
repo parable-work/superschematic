@@ -176,11 +176,19 @@ func isAuditField(name string) bool {
 	return false
 }
 
-// pyTripleQuoted writes s as a Python triple-quoted string literal: a
-// backslash is escaped, and so is a quote that would end the literal.
+// pyTripleQuoted writes s as a Python triple-quoted string literal whose
+// value is s (pyTripleQuotedBody).
 func pyTripleQuoted(s string) string {
+	return `"""` + pyTripleQuotedBody(s) + `"""`
+}
+
+// pyTripleQuotedBody writes s for the inside of a Python triple-quoted
+// string literal, so the literal's value is s: a backslash is escaped, and
+// so is a quote that would end the literal, the third of a run or the last
+// character; a control character other than a newline or a tab is written
+// as its \xNN escape.
+func pyTripleQuotedBody(s string) string {
 	var b strings.Builder
-	b.WriteString(`"""`)
 	quotes := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -194,12 +202,14 @@ func pyTripleQuoted(s string) string {
 		case c == '"':
 			b.WriteByte(c)
 			quotes++
+		case (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, c)
+			quotes = 0
 		default:
 			b.WriteByte(c)
 			quotes = 0
 		}
 	}
-	b.WriteString(`"""`)
 	return b.String()
 }
 

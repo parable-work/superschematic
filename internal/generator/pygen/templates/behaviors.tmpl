@@ -29,7 +29,7 @@ from .scalars import (
 
 class {{.Name}}(str, Enum):
     """
-    {{pythonComment .Doc}}
+    {{pythonDocstring .Doc}}
     """
 {{range .Members}}
     {{pythonEnumMember .Name}} = "{{pythonString .Value}}"
@@ -52,7 +52,7 @@ class {{.Name}}(str, Enum):
 
 class {{.Name}}(BaseModel):
     """
-    {{pythonComment .Doc}}
+    {{pythonDocstring .Doc}}
     """
 
     model_config = ConfigDict(
