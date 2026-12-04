@@ -196,7 +196,12 @@ projection_timestamptz = "utc"
 # set, and a read with no Limit reads the first 100 rows; "with_total"
 # counts only when WithTotal is set, and a read with no Limit and no
 # WithTotal returns ErrDefaultLimitExceeded and no rows when more than
-# DefaultFindLimit (100) match.
+# DefaultFindLimit (100) match. enum_json is what a Go enum's JSON decoding
+# takes: "strict" refuses a string that is not a member, and ""; "lenient"
+# decodes any JSON string as the enum's value, and Validate still refuses
+# one that is not a member. required_enum_omitzero "on" leaves an unset
+# required enum out of the JSON; "off" writes it as "", which the enum's
+# decoder then reads as unset.
 [go]
 limit_constants = "off"
 optional_zero = "omit"
@@ -206,6 +211,8 @@ orm_default_selection = "all"
 orm_find_total = "unless_skipped"
 enum_text_methods = "off"
 enums_package = "off"
+enum_json = "strict"
+required_enum_omitzero = "on"
 
 # The Go types of a DB schema can write two functions that return the
 # SELECT behind each @projection view that reads only one setting, and the

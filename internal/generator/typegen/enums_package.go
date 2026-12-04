@@ -58,6 +58,22 @@ type EnumsFile struct {
 
 	// Enums are the enums the file declares in full, with their methods.
 	Enums []EnumInfo
+
+	// LenientJSON writes no UnmarshalJSON for the enums, so encoding/json
+	// decodes each as the string it is (go.enum_json = "lenient").
+	LenientJSON bool
+
+	// EmptyIsUnset makes each enum's UnmarshalJSON read "" as the unset
+	// value, which a required enum field writes with
+	// go.required_enum_omitzero = "off".
+	EmptyIsUnset bool
+}
+
+// enumDecoding sets the file's enum decoding from the [go] table.
+func (o *ModuleOutput) enumDecoding(file EnumsFile) EnumsFile {
+	file.LenientJSON = o.Naming.Go.DecodesEnumsLeniently()
+	file.EmptyIsUnset = !o.Naming.Go.OmitsUnsetRequiredEnums()
+	return file
 }
 
 // ValidationImport is the import a file aliases ValidationError from.
@@ -96,6 +112,7 @@ func (o *ModuleOutput) enumsFile() EnumsFile {
 	if len(o.Enums) > 0 && !o.WritesScalars() {
 		file.Validation = o.scalarsValidation()
 	}
+	file = o.enumDecoding(file)
 	if !o.WritesEnumsPackage() {
 		return file
 	}
@@ -120,12 +137,12 @@ func (o *ModuleOutput) enumsPackage() EnumsFile {
 // It imports no cgo package, so a program that needs only these enums
 // links no scalar archive. The types package of the module declares the
 // same names as aliases.`, o.SchemaName)
-	return EnumsFile{
+	return o.enumDecoding(EnumsFile{
 		PackageName:    EnumsPackageDir,
 		PackageComment: comment,
 		Validation:     o.packageValidation(),
 		Enums:          o.Enums,
-	}
+	})
 }
 
 // removeEmptyEnumsPackage removes the enums package's directory when the

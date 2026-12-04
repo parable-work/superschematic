@@ -1207,6 +1207,81 @@ is not a member names the type `enums.OrderStatus`, where it names
 `off` declares the enums in `enums.go` of the types package and writes no
 `enums` package. Any other value fails the load.
 
+### `go.enum_json`
+
+Default: `strict`
+
+What a Go enum's JSON decoding takes. `strict` gives each enum an
+`UnmarshalJSON` that refuses a string that is not one of its members, and
+`""`, as the Rust, TypeScript and Python readers refuse it.
+
+`lenient` writes no `UnmarshalJSON`, so `encoding/json` decodes the enum
+as the string type it is: any JSON string is its value, `null` leaves it
+as it was, and any other JSON value is the `*json.UnmarshalTypeError`
+`encoding/json` gives a string type, naming the enum and the field. Code
+that reads a retired or newer member, such as `"full_sync_only"`, decodes
+it and maps it itself:
+
+```go
+var task types.Task
+_ = json.Unmarshal([]byte(`{"stage":"full_sync_only"}`), &task)
+// task.Stage == "full_sync_only"; task.Stage.IsValid() == false
+```
+
+The strict decoders, `FromJSON` and `FromYAML`, decode through
+`encoding/json`, so they take the string too; they still refuse an
+undeclared key. `Validate()` of a type that holds the enum still reports
+a value that is not a member as `enum`, and an empty required one as
+`required`. A generated Go route decodes a body, then validates it, so it
+still refuses such a value, from `Validate` rather than from the decoder:
+"validation failed" with `enum` at the value's path, also for a
+`@strictJSON` input whose refusals
+[`go_api.strict_input_refusals`](#go_apistrict_input_refusals) otherwise
+gives as the decoder's.
+`String()`, `IsValid()`, `Values()`, `Validate()`, `ValidateRequired()`
+and the methods of [`go.enum_text_methods`](#goenum_text_methods) do not
+change, and [`go.enums_package`](#goenums_package) writes its enums the
+same way. A query or path argument is not JSON and does not change: the
+route checks it against the enum's members. The Postgres ORM scans an
+enum column without a decoder under either value; a JSON column, and
+every row the SQLite ORM reads, decode through `encoding/json` and follow
+the key.
+
+What `lenient` gives up: a Go reader no longer refuses a value no other
+language's reader takes, so a value Go decodes is not known to be a
+member until it is validated. Any other value fails the load.
+
+### `go.required_enum_omitzero`
+
+Default: `on`
+
+Whether a required enum field's `json` tag has `omitzero`. A required
+enum that was never set holds the Go zero value `""`, which no reader
+takes for a member. `on` leaves its key out instead of writing `""`, so Go
+decodes what it encodes: an object nested in another one with its enums
+unset, such as a related row read by id alone, survives the trip, and the
+absent key decodes as the field's `@default` when it has one.
+
+`off` tags a required enum with neither `omitzero` nor `omitempty`, so
+`""` is written as `"stage":""`, and a tool that reads the tags, such as a
+JSON schema reflector that takes `omitzero` for an optional field, sees
+the field as required. So that Go still decodes what it encodes, the
+enum's `UnmarshalJSON` then reads `""` as the unset value (under
+`go.enum_json = "strict"`; `lenient` takes any string). It still refuses
+any other string that is not a member, and `Validate()` reports `""` in a
+required field as `required`, so a generated Go route answers a `""` with
+`required` where `on` answers `enum`.
+
+What `off` gives up: an unset required enum is written as `""`, which the
+Rust, TypeScript and Python readers refuse, so a payload Go writes with
+one fails to decode there. `""` is a value, not an absent key, so it does
+not decode as the field's `@default`. The SQLite ORM writes a row
+through its JSON, so its create binds `''` for an unset required enum
+without a `@default`, as the Postgres ORM does, where `on` leaves the
+column out; one with a `@default` binds the default under either value.
+The optional enum, a list of enums and every other field keep their
+tags. Any other value fails the load.
+
 ### `[go.projection_capture]`
 
 Default: unset

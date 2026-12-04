@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/testpaths"
@@ -25,7 +26,14 @@ func runGeneratedModuleTest(t *testing.T, output *ModuleOutput, name, code strin
 	if testing.Short() {
 		t.Skip("skipping generated-module run in -short mode")
 	}
-	paths := testpaths.Local(t)
+	runGeneratedModuleTestWith(t, testpaths.Local(t), output, name, code)
+}
+
+// runGeneratedModuleTestWith is runGeneratedModuleTest against paths, such
+// as a scalar library with the validation package go.enums_package needs
+// (splitScalarLibrary).
+func runGeneratedModuleTestWith(t *testing.T, paths naming.LocalPaths, output *ModuleOutput, name, code string) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
 	if err := SetReplacePaths(output, paths, dir); err != nil {
 		t.Fatal(err)

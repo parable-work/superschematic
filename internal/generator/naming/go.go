@@ -91,6 +91,27 @@ type GoConfig struct {
 	// own ValidationError is an alias of the package's.
 	EnumsPackage string `toml:"enums_package"`
 
+	// EnumJSON is "strict" (default) or "lenient": what a Go enum's JSON
+	// decoding takes. "strict" is the core's rule (D31, amended): the
+	// enum's UnmarshalJSON refuses a string that is not one of its members,
+	// and "", as every other language's decoder refuses it. "lenient"
+	// writes no UnmarshalJSON, so encoding/json decodes the enum as the
+	// string it is: any JSON string is its value, null leaves it as it
+	// was, and any other JSON value is a *json.UnmarshalTypeError. The
+	// strict decoders (FromJSON, FromYAML) follow it, as they decode
+	// through encoding/json. Validate still refuses a value that is not a
+	// member, and the enum's other methods do not change.
+	EnumJSON string `toml:"enum_json"`
+
+	// RequiredEnumOmitZero is "on" (default) or "off": whether a required
+	// enum field's json tag has omitzero (D202). "on" leaves an unset
+	// required enum, the Go zero value "", out of the JSON. "off" tags it
+	// with neither omitzero nor omitempty, so "" is written as "", and the
+	// enum's UnmarshalJSON reads "" as the unset value, so a value Go writes
+	// decodes again; it still refuses any other string that is not a
+	// member, and Validate reports "" in a required field as required.
+	RequiredEnumOmitZero string `toml:"required_enum_omitzero"`
+
 	// ProjectionCapture is the [go.projection_capture] table (D168). Unset,
 	// the Go types write no capture functions.
 	ProjectionCapture GoProjectionCapture `toml:"projection_capture"`
@@ -165,17 +186,22 @@ const (
 
 	GoFindTotalUnlessSkipped = "unless_skipped"
 	GoFindTotalWithTotal     = "with_total"
+
+	GoEnumJSONStrict  = "strict"
+	GoEnumJSONLenient = "lenient"
 )
 
 func defaultGoConfig() GoConfig {
 	return GoConfig{
-		LimitConstants:      GoOff,
-		OptionalZero:        GoOptionalOmit,
-		EnvNumberScalars:    GoEnvParse,
-		ORMDefaultSelection: GoSelectAll,
-		ORMFindTotal:        GoFindTotalUnlessSkipped,
-		EnumTextMethods:     GoOff,
-		EnumsPackage:        GoOff,
+		LimitConstants:       GoOff,
+		OptionalZero:         GoOptionalOmit,
+		EnvNumberScalars:     GoEnvParse,
+		ORMDefaultSelection:  GoSelectAll,
+		ORMFindTotal:         GoFindTotalUnlessSkipped,
+		EnumTextMethods:      GoOff,
+		EnumsPackage:         GoOff,
+		EnumJSON:             GoEnumJSONStrict,
+		RequiredEnumOmitZero: GoOn,
 	}
 }
 
@@ -188,11 +214,13 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.ORMFindTotal, d.ORMFindTotal)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
 	fill(&c.EnumsPackage, d.EnumsPackage)
+	fill(&c.EnumJSON, d.EnumJSON)
+	fill(&c.RequiredEnumOmitZero, d.RequiredEnumOmitZero)
 }
 
 // check refuses a value the [go] table does not take.
 func (c GoConfig) check() error {
-	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}, {"enums_package", c.EnumsPackage}} {
+	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}, {"enums_package", c.EnumsPackage}, {"required_enum_omitzero", c.RequiredEnumOmitZero}} {
 		if kv[1] != "" && kv[1] != GoOn && kv[1] != GoOff {
 			return fmt.Errorf("go.%s is %q: use %q or %q", kv[0], kv[1], GoOn, GoOff)
 		}
@@ -208,6 +236,9 @@ func (c GoConfig) check() error {
 	}
 	if c.ORMFindTotal != "" && c.ORMFindTotal != GoFindTotalUnlessSkipped && c.ORMFindTotal != GoFindTotalWithTotal {
 		return fmt.Errorf("go.orm_find_total is %q: use %q or %q", c.ORMFindTotal, GoFindTotalUnlessSkipped, GoFindTotalWithTotal)
+	}
+	if c.EnumJSON != "" && c.EnumJSON != GoEnumJSONStrict && c.EnumJSON != GoEnumJSONLenient {
+		return fmt.Errorf("go.enum_json is %q: use %q or %q", c.EnumJSON, GoEnumJSONStrict, GoEnumJSONLenient)
 	}
 	if c.ORMRelationFilterSuffix != "" && !goSuffixRE.MatchString(c.ORMRelationFilterSuffix) {
 		return fmt.Errorf("go.orm_relation_filter_suffix is %q: use ASCII letters and digits, starting with an upper-case letter, or leave it out", c.ORMRelationFilterSuffix)
@@ -236,6 +267,13 @@ func (c GoConfig) WritesEnumTextMethods() bool { return c.EnumTextMethods == GoO
 
 // WritesEnumsPackage reports whether enums_package is "on".
 func (c GoConfig) WritesEnumsPackage() bool { return c.EnumsPackage == GoOn }
+
+// DecodesEnumsLeniently reports whether enum_json is "lenient".
+func (c GoConfig) DecodesEnumsLeniently() bool { return c.EnumJSON == GoEnumJSONLenient }
+
+// OmitsUnsetRequiredEnums reports whether required_enum_omitzero is "on",
+// its default, which an unfilled table also holds.
+func (c GoConfig) OmitsUnsetRequiredEnums() bool { return c.RequiredEnumOmitZero != GoOff }
 
 // ScalarGoValidationPackage is the import path of the scalar library's
 // validation package, which the enums package of go.enums_package takes
