@@ -6632,7 +6632,11 @@ as a loopback call does on the other targets.
 ### 18.11 DNS and exposure
 
 Exposure is a `workersCustomDomain` for `<label>.<domain>`, the label the
-deployable's name with a suffix under a parameter, in the exposure step, with no `zoneId`: Cloudflare finds the zone by the hostname within
+deployable's name with a suffix under a parameter (or, when the deployable
+sets `subdomain` on `cloudflare.workers`, `cloudflare.container`,
+`cloudflare.container-app`, or `cloudflare.sites`, those label(s) suffixed
+under a parameter, or the apex `<domain>` when `subdomain: ""`, refused when
+not exposed or when the environment sets no domain), in the exposure step, with no `zoneId`: Cloudflare finds the zone by the hostname within
 the account, writes the record and issues the certificate, so the Workers
 and site platforms return no `Records` and the DNS platform writes nothing
 for them. The rule `domain-on-cloudflare` refuses an environment with a

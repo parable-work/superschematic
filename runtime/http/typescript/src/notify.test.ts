@@ -11,6 +11,11 @@ describe('normaliseAddress', () => {
     expect(normaliseAddress('phone', '+1 (555) 010-0001')).toBe('+15550100001');
     expect(normaliseAddress('phone', '0044 20 7946 0000')).toBe('+442079460000');
     expect(normaliseAddress('handle', ' @ann ')).toBe('@ann');
+    expect(normaliseAddress('handle', ' Ann@iCloud.COM ')).toBe('ann@icloud.com');
+    expect(normaliseAddress('handle', '+1 (416) 555-0100')).toBe('+14165550100');
+    expect(normaliseAddress('handle', '0044 20 7946 0000')).toBe('+442079460000');
+    expect(normaliseAddress('handle', '+12345')).toBe('+12345');
+    expect(normaliseAddress('handle', '1234567890')).toBe('1234567890');
   });
 });
 
@@ -232,5 +237,90 @@ describe('recipient path parity and zero-recipient warnings', () => {
     expect(requested).toEqual(['triage']);
     expect(notices).toEqual([]);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('fromBehaviorEvent and onBehaviorEvent', () => {
+  const mockDispatch = {
+    name: 'dispatch',
+    database: 'test-db',
+    table: 'notice_dispatch',
+    fields: [
+      { name: 'step', column: 'step', type: 'string' },
+      { name: 'event', column: 'event', type: 'json' },
+    ],
+    statements: { insert: 'INSERT INTO notice_dispatch' },
+  } as never;
+
+  function mockQueueOrm() {
+    const enqueued: { step: unknown; event: Record<string, unknown> }[] = [];
+    const { orm } = mockRoutingOrm([], [{ id: 't-1', title: 'Fix valve', assigneeId: 'u-ben' }]);
+    orm.query = async (cfg: { values: unknown[] }) => {
+      const raw = cfg.values[1];
+      const event = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+      enqueued.push({ step: cfg.values[0], event });
+      return { rows: [] };
+    };
+    return { orm, enqueued };
+  }
+
+  test('falls through to default member.kind raise when hook returns undefined', async () => {
+    const { orm, enqueued } = mockQueueOrm();
+    const seen: unknown[] = [];
+    const notifier = createNotifier({
+      orm,
+      dispatch: mockDispatch,
+      onBehaviorEvent(_tx, table, member, event, ctx) {
+        seen.push({ table, member, event, hasAgents: 'agents' in ctx });
+        return undefined;
+      },
+    });
+
+    const id = await notifier.fromBehaviorEvent(orm, 'Ticket', 'schedules', { kind: 'run', key: 't-1', payload: { slot: 'daily' } });
+    expect(id).toBeTruthy();
+    expect(seen).toEqual([{ table: 'Ticket', member: 'schedules', event: { kind: 'run', key: 't-1', payload: { slot: 'daily' } }, hasAgents: false }]);
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.step).toBe('route');
+    expect(enqueued[0]!.event).toMatchObject({ table: 'Ticket', key: 't-1', kind: 'schedules.run', payload: { slot: 'daily' } });
+  });
+
+  test('suppresses default raise when hook returns empty string and exposes agents', async () => {
+    const { orm, enqueued } = mockQueueOrm();
+    const agentCalls: Record<string, unknown>[] = [];
+    const notifier = createNotifier({
+      orm,
+      dispatch: mockDispatch,
+      agents: {
+        async request(_tx, input) {
+          agentCalls.push(input);
+          return { requestId: 'req-1', runId: 'run-1' };
+        },
+      },
+      async onBehaviorEvent(tx, table, member, event, ctx) {
+        await ctx.agents!.request(tx, { agent: 'scheduler', table, key: event.key, kind: `${member}.${event.kind}` });
+        return '';
+      },
+    });
+
+    const id = await notifier.fromBehaviorEvent(orm, 'Ticket', 'schedules', { kind: 'run', key: 't-1' });
+    expect(id).toBe('');
+    expect(enqueued).toEqual([]);
+    expect(agentCalls).toEqual([{ agent: 'scheduler', table: 'Ticket', key: 't-1', kind: 'schedules.run' }]);
+  });
+
+  test('allows hook to raise a custom event and return its id without double-raising', async () => {
+    const { orm, enqueued } = mockQueueOrm();
+    const notifier = createNotifier({
+      orm,
+      dispatch: mockDispatch,
+      async onBehaviorEvent(tx, table, _member, event, ctx) {
+        return ctx.raise(tx, { table, key: event.key, kind: 'ticket.assigned', payload: { via: 'hook' } });
+      },
+    });
+
+    const id = await notifier.fromBehaviorEvent(orm, 'Ticket', 'schedules', { kind: 'run', key: 't-1' });
+    expect(id).toBeTruthy();
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.event).toMatchObject({ table: 'Ticket', key: 't-1', kind: 'ticket.assigned', payload: { via: 'hook' } });
   });
 });

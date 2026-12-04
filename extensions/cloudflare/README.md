@@ -187,6 +187,7 @@ DNS platform names no credential: the run's token carries the zone.
 | `cpuMs` | integer, 1 to 300000 | `limits.cpuMs` |
 | `placement` | `"smart"` | Smart Placement |
 | `telemetry` | boolean | trace export, the environment's by default |
+| `subdomain` | DNS label(s) or `""` | optional custom-domain label(s) under the environment's `domain` in place of `<server>` (`"api"` gives `api.<domain>`, `""` serves at `<domain>`); refused when not exposed or when the environment sets no `domain` |
 
 Config is bindings: `plain_text` for a literal, a parameter and each
 derived variable; `secret_text`, its text a reference to the output, for a
@@ -453,7 +454,8 @@ whose version holds:
   environment's parameters, and `SITE_FALLBACK` when the site has one;
 
 and under a domain `<site>.domain`, a `workersCustomDomain` for
-`<site>.<domain>`. `cloudflare.site-workers` gives a site edge to a
+`<site>.<domain>` (or `<subdomain>.<domain>`, or `<domain>` when
+`subdomain: ""`, via the `subdomain` setting). `cloudflare.site-workers` gives a site edge to a
 server on Workers the server's public address. The site store keeps a
 build's files under `superschematic/sites/<stack>/<site>/<hex>/` as the
 bundle store keeps a bundle's, writes no config, and fetches them back

@@ -363,6 +363,34 @@ func TestWorkerExposure(t *testing.T) {
 	if got := jsonOf(t, preview.Deployable("shop-storefront").PublicAddress); got != `{"$concat":["https://workers-stack-preview-shop-storefront-pr",{"$parameter":"pr"},".acme.workers.dev"]}` {
 		t.Errorf("the member's public address is %s", got)
 	}
+
+	t.Run("custom and apex subdomain", func(t *testing.T) {
+		s := workersStack()
+		s.Environments[1].Settings[0].Values["subdomain"] = "api"
+		custom, errs := resolveOver(t, reg, s, workersServices(), "Production")
+		if errs != nil {
+			t.Fatal(errs)
+		}
+		if got := custom.Deployable("shop-storefront").PublicAddress; got != "https://api.acme.dev" {
+			t.Errorf("custom worker public address = %v, want https://api.acme.dev", got)
+		}
+		if got := node(t, custom, "shop-storefront.domain").Properties["hostname"]; got != "api.acme.dev" {
+			t.Errorf("custom worker domain hostname = %v, want api.acme.dev", got)
+		}
+
+		sApex := workersStack()
+		sApex.Environments[1].Settings[0].Values["subdomain"] = ""
+		apex, errs := resolveOver(t, reg, sApex, workersServices(), "Production")
+		if errs != nil {
+			t.Fatal(errs)
+		}
+		if got := apex.Deployable("shop-storefront").PublicAddress; got != "https://acme.dev" {
+			t.Errorf("apex worker public address = %v, want https://acme.dev", got)
+		}
+		if got := node(t, apex, "shop-storefront.domain").Properties["hostname"]; got != "acme.dev" {
+			t.Errorf("apex worker domain hostname = %v, want acme.dev", got)
+		}
+	})
 }
 
 // TestWorkersRefusals: Workers runs TypeScript alone, a Worker's name is
@@ -479,6 +507,21 @@ func TestWorkersRefusals(t *testing.T) {
 		s.Environments[0].Settings[0].Values = map[string]any{"minInstances": float64(1)}
 		_, errs := resolveOver(t, reg, s, workersServices(), "Staging")
 		refusedWith(t, errs, stack.CodeInvalidSettings, "settings of shop-storefront on platform cloudflare.workers")
+	})
+	t.Run("subdomain on unexposed server", func(t *testing.T) {
+		s := workersStack()
+		s.Environments[1].Settings = append(s.Environments[1].Settings, &ir.DeployableSettings{
+			Of:     stacktest.Of(shopPricing),
+			Values: map[string]any{"subdomain": "pricing"},
+		})
+		_, errs := resolveOver(t, reg, s, workersServices(), "Production")
+		refusedWith(t, errs, stack.CodeLowering, "server shop-pricing sets subdomain, but is not exposed")
+	})
+	t.Run("subdomain without domain", func(t *testing.T) {
+		s := workersStack()
+		s.Environments[0].Settings[0].Values["subdomain"] = "api"
+		_, errs := resolveOver(t, reg, s, workersServices(), "Staging")
+		refusedWith(t, errs, stack.CodeLowering, "server shop-storefront sets subdomain, but environment Staging sets no domain")
 	})
 }
 

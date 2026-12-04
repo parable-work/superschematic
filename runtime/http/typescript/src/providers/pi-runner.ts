@@ -30,7 +30,8 @@ import {
   type TranscriptContext,
   type Usage,
 } from '@earendil-works/pi-ai';
-import { isToolAllowed, type PaymentAuthorization, type RunCheckpoint, type SteeringDirective, type SuspendedToolCall } from '../agents.js';
+import type { PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
+import { isToolAllowed } from './tool-pattern.js';
 import { useCredential } from './credentials.js';
 import type { ModelContentBlock, ModelMessage, ModelToolCall } from './model.js';
 import type { AgentInstanceOptions, AgentInstanceResult, BrokeredFetchResponse, SandboxToolContext, SandboxToolHandler } from './agent-runner.js';

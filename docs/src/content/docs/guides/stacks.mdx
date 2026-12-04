@@ -2260,6 +2260,7 @@ Its settings:
 | `cpuMs` | Cloudflare's | the CPU time a request may take, in milliseconds |
 | `placement` | none | `"smart"` for Smart Placement |
 | `telemetry` | the environment's | `false` or `true`: whether it exports its traces |
+| `subdomain` | `<server>` | optional DNS label(s) under the environment's `domain`, or `""` for the apex `<domain>` (exposed Workers, containers, and sites only) |
 
 The server's config reaches it as bindings: each setting and derived
 variable as plain text, a `Secret<T>` field as a binding to its Secrets

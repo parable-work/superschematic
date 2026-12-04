@@ -104,12 +104,25 @@ var siteScript string
 // build (section 18.8).
 func SiteScript() string { return siteScript }
 
+// siteSettings is the schema of a site's settings on Cloudflare:
+//
+//   - subdomain, optional label(s) under the environment's domain in place of
+//     the site's name (`app` gives `app.<domain>`, `""` serves at `<domain>`).
+const siteSettings = `{
+  "type": "object",
+  "properties": {
+    "subdomain": {"type": "string", "pattern": "` + subdomainPattern + `"}
+  },
+  "additionalProperties": false
+}`
+
 // sitesPlatform is the site platform's registration. A site's address,
 // the one AddressOf gives, is its public address: nothing else reaches it.
 func sitesPlatform() registry.PlatformSpec {
 	return registry.PlatformSpec{
 		Name:            Sites,
 		Kind:            ir.DeployableSite,
+		Settings:        json.RawMessage(siteSettings),
 		NameOf:          workerName,
 		AddressOf:       workerPublicAddress,
 		PublicAddressOf: workerPublicAddress,
@@ -135,6 +148,9 @@ func lowerSite(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, fmt.Errorf("site %s says nothing of how it builds", d.Name)
 	}
 	if err := checkWorkerName("the Worker of site "+d.Name, d.ResourceName, workerNameParts(env, d, "the site")); err != nil {
+		return registry.Lowered{}, err
+	}
+	if err := checkSubdomainSetting("site", d, env); err != nil {
 		return registry.Lowered{}, err
 	}
 	workersDev := env.Domain == ""

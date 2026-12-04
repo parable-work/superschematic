@@ -149,6 +149,56 @@ func hostLabel(env registry.StackEnvironment, deployable string) any {
 	return name
 }
 
+// subdomainPattern matches the optional `subdomain` setting of an exposed
+// Worker, container or site under an environment's domain in JSON Schema:
+// empty for the apex `<domain>`, or one or more lowercase DNS labels (`app`
+// gives `app.<domain>`, `a.b` gives `a.b.<domain>`).
+const subdomainPattern = `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*)?$`
+
+// customHostname is the hostname of an exposed Worker, container or site
+// under env.Domain (section 18.11): `<label>.<domain>` by default
+// (hostLabel). When the deployable's settings set `subdomain`, a non-empty
+// value replaces the deployable's kebab name (`app` gives `app.<domain>`,
+// or `app-pr123.<domain>` under a parameter), and an empty string serves
+// at the apex `<domain>` (or `pr123.<domain>` under a parameter).
+func customHostname(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	sub, ok := d.Settings["subdomain"].(string)
+	if !ok {
+		return join(hostLabel(env, d.Name), ".", env.Domain)
+	}
+	if sub == "" {
+		if len(env.Parameters) == 0 {
+			return env.Domain
+		}
+		var parts []any
+		for i, param := range env.Parameters {
+			if i > 0 {
+				parts = append(parts, "-")
+			}
+			parts = append(parts, param, ir.Parameter(param))
+		}
+		parts = append(parts, ".", env.Domain)
+		return join(parts...)
+	}
+	return join(suffixed(env, sub, "-"), ".", env.Domain)
+}
+
+// checkSubdomainSetting refuses a `subdomain` setting on a deployable that
+// takes no custom domain: one that is not exposed, or in an environment
+// with no domain.
+func checkSubdomainSetting(what string, d ir.ResolvedDeployable, env registry.StackEnvironment) error {
+	if _, ok := d.Settings["subdomain"]; !ok {
+		return nil
+	}
+	if !d.Exposed {
+		return fmt.Errorf("%s %s sets subdomain, but is not exposed", what, d.Name)
+	}
+	if env.Domain == "" {
+		return fmt.Errorf("%s %s sets subdomain, but environment %s sets no domain", what, d.Name, env.Name)
+	}
+	return nil
+}
+
 // suffixed names something of a member of a parameterized environment:
 // the base, then for each parameter the separator, the parameter's name and
 // its value, so `shop-api` is `shop-api-pr123` when pr is 123.

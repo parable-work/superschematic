@@ -250,6 +250,21 @@ export interface NotifierOptions {
   readonly expand?: (input: Record<string, unknown>) => { readonly occurrences: readonly { readonly dueAt: number }[] };
   readonly deliveryTimeoutSeconds?: number;
   readonly deliveryRetentionDays?: number;
+  /**
+   * Optional hook invoked by `fromBehaviorEvent` before the default raise.
+   * Return an event id (or `""` to suppress raising a notice) when handled;
+   * return `undefined` to fall through to the default `member.kind` raise.
+   */
+  readonly onBehaviorEvent?: (
+    tx: any,
+    table: string,
+    member: string,
+    event: { readonly kind: string; readonly key: string; readonly payload?: unknown; readonly at?: number },
+    ctx: {
+      readonly raise: (tx: any, event: RaiseInput) => Promise<string>;
+      readonly agents?: { request(tx: any, input: Readonly<Record<string, unknown>> & { readonly agent: string }): Promise<unknown> };
+    }
+  ) => Promise<string | undefined> | string | undefined;
   /** The clock; Date's unless set, for a test. */
   readonly now?: () => Date;
   readonly log?: Logger;
@@ -419,7 +434,7 @@ export function sameId(id: unknown): string {
   return idKey(id);
 }
 
-/** An address normalised as the kind of address it is: an email address in lower case, a phone number as + and its digits, a handle trimmed. */
+/** An address normalised as the kind of address it is: an email address in lower case, a phone number as + and its digits, a handle trimmed (with email handles lowercased and E.164 phone handles normalised). */
 export function normaliseAddress(kind: string, address: string): string {
   const text = address.trim();
   if (kind === 'email') {
@@ -429,6 +444,14 @@ export function normaliseAddress(kind: string, address: string): string {
   if (kind === 'phone') {
     const digits = text.replace(/[^0-9]/gu, '');
     return text.startsWith('+') || text.startsWith('00') ? `+${digits.replace(/^00/u, '')}` : `+${digits}`;
+  }
+  if (kind === 'handle') {
+    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(text)) return text.toLowerCase();
+    if (/^(?:\+|00)[0-9\s().-]+$/u.test(text)) {
+      const digits = text.replace(/[^0-9]/gu, '');
+      const normalized = text.startsWith('00') ? digits.slice(2) : digits;
+      if (normalized.length >= 7 && normalized.length <= 15) return `+${normalized}`;
+    }
   }
   return text;
 }
@@ -1726,6 +1749,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
   return {
     raise,
     async fromBehaviorEvent(tx, table, member, event) {
+      if (options.onBehaviorEvent) {
+        const handled = await options.onBehaviorEvent(tx, table, member, event, {
+          raise,
+          ...(options.agents ? { agents: options.agents } : {}),
+        });
+        if (handled !== undefined) return handled;
+      }
       return raiseIn(tx, { table, key: event.key, kind: `${member}.${event.kind}`, payload: (event.payload as Values | undefined) ?? {} }, true);
     },
     async cleared(tx, message) {

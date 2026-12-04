@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -144,6 +145,38 @@ func TestHostLabel(t *testing.T) {
 	n, refs := literalLength(prGot)
 	if !refs || n+parameterRoom > MaxWorkerName {
 		t.Errorf("parameterized long hostLabel = %s (literal=%d, refs=%v)", mustJSON(t, prGot), n, refs)
+	}
+}
+
+// TestCustomHostname: customHostname defaults to `<hostLabel>.<domain>`,
+// replaces the label when `subdomain` is non-empty (suffixed under
+// parameters), and serves at the apex `<domain>` (or `<param>.<domain>`
+// under parameters) when `subdomain` is empty.
+func TestCustomHostname(t *testing.T) {
+	plain := registry.StackEnvironment{Domain: "acme.dev"}
+	pr := registry.StackEnvironment{Domain: "acme.dev", Parameters: []string{"pr"}}
+	multi := registry.StackEnvironment{Domain: "acme.dev", Parameters: []string{"pr", "region"}}
+
+	if got := customHostname(plain, ir.ResolvedDeployable{Name: "storefront-web"}); got != "storefront-web.acme.dev" {
+		t.Errorf("default hostname = %v", got)
+	}
+	if got := customHostname(plain, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": "app"}}); got != "app.acme.dev" {
+		t.Errorf("single-label subdomain = %v", got)
+	}
+	if got := customHostname(plain, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": "a.b"}}); got != "a.b.acme.dev" {
+		t.Errorf("multi-label subdomain = %v", got)
+	}
+	if got := customHostname(plain, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": ""}}); got != "acme.dev" {
+		t.Errorf("apex subdomain = %v", got)
+	}
+	if got := mustJSON(t, customHostname(pr, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": "app"}})); got != `{"$concat":["app-pr",{"$parameter":"pr"},".acme.dev"]}` {
+		t.Errorf("parameterized subdomain = %s", got)
+	}
+	if got := mustJSON(t, customHostname(pr, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": ""}})); got != `{"$concat":["pr",{"$parameter":"pr"},".acme.dev"]}` {
+		t.Errorf("parameterized apex = %s", got)
+	}
+	if got := mustJSON(t, customHostname(multi, ir.ResolvedDeployable{Name: "storefront-web", Settings: map[string]any{"subdomain": ""}})); got != `{"$concat":["pr",{"$parameter":"pr"},"-region",{"$parameter":"region"},".acme.dev"]}` {
+		t.Errorf("multi-parameter apex = %s", got)
 	}
 }
 

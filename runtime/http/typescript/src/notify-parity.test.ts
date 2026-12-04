@@ -25,6 +25,11 @@ const addresses: [string, string][] = [
   ['phone', '+0044 20'],
   ['handle', ' @ann '],
   ['handle', 'Ann'],
+  ['handle', ' Ann@iCloud.COM '],
+  ['handle', '+1 (416) 555-0100'],
+  ['handle', '0044 20 7946 0000'],
+  ['handle', '+12345'],
+  ['handle', '1234567890'],
 ];
 
 const replies = ['ack', 'ACK 1', 'ok', 'Acknowledged #7', 'done 142', 'done 142 at the door', '  done   142  ', 'undo 3', 'UNDO', 'approve 12', 'deny 12 not now', '#5', '123456', 'A1B2', 'abc', 'ack 9x', '', 'done #'];

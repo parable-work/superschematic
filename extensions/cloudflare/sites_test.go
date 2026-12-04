@@ -219,6 +219,50 @@ func TestSiteExposure(t *testing.T) {
 	if b := siteBinding(node(t, bare, "storefront-web.version"), cloudflare.SiteFallbackBinding); b != nil {
 		t.Errorf("a site with no fallback binds %v", b)
 	}
+
+	t.Run("custom subdomain", func(t *testing.T) {
+		s := webStack()
+		s.Origins = []*ir.Origin{{Site: storefrontWeb, APIs: []ir.ServiceRef{stacktest.ShopStorefront}}}
+		s.Expose = nil
+		s.Environments[1].Settings = append(s.Environments[1].Settings, &ir.DeployableSettings{
+			Of:     stacktest.Of(storefrontWeb),
+			Values: map[string]any{"subdomain": "app"},
+		})
+		custom, errs := resolveOver(t, reg, s, webServices(), "Production")
+		if errs != nil {
+			t.Fatal(errs)
+		}
+		if got := custom.Deployable("storefront-web").PublicAddress; got != "https://app.acme.dev" {
+			t.Errorf("the site's public address is %v, want https://app.acme.dev", got)
+		}
+		if got := node(t, custom, "storefront-web.domain").Properties["hostname"]; got != "app.acme.dev" {
+			t.Errorf("the custom domain hostname is %v, want app.acme.dev", got)
+		}
+		if got := siteBinding(node(t, custom, "storefront-web.version"), cloudflare.SiteConfigBinding)["text"]; got != `{"apis":{"shop-storefront":{"url":"https://app.acme.dev/api/shop-storefront"}}}` {
+			t.Errorf("the site's config is %v", got)
+		}
+	})
+
+	t.Run("apex subdomain", func(t *testing.T) {
+		s := webStack()
+		s.Environments[1].Settings = append(s.Environments[1].Settings, &ir.DeployableSettings{
+			Of:     stacktest.Of(storefrontWeb),
+			Values: map[string]any{"subdomain": ""},
+		})
+		apex, errs := resolveOver(t, reg, s, webServices(), "Production")
+		if errs != nil {
+			t.Fatal(errs)
+		}
+		if got := apex.Deployable("storefront-web").PublicAddress; got != "https://acme.dev" {
+			t.Errorf("the apex site's public address is %v, want https://acme.dev", got)
+		}
+		if got := node(t, apex, "storefront-web.domain").Properties["hostname"]; got != "acme.dev" {
+			t.Errorf("the apex custom domain hostname is %v, want acme.dev", got)
+		}
+		if got := siteBinding(node(t, apex, "shop-storefront.version"), "SHOP_STOREFRONT_CORS_ORIGINS")["text"]; got != "https://acme.dev" {
+			t.Errorf("the apex CORS origin is %v", got)
+		}
+	})
 }
 
 // TestSiteRefusals: a site without a domain needs the workers.dev
@@ -267,6 +311,24 @@ func TestSiteRefusals(t *testing.T) {
 		if errs == nil || len(errs.Of(stack.CodeSiteCallsUnexposed)) == 0 {
 			t.Errorf("a site calling an internal API: %v", errs)
 		}
+	})
+	t.Run("subdomain without domain", func(t *testing.T) {
+		s := webStack()
+		s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+			Of:     stacktest.Of(storefrontWeb),
+			Values: map[string]any{"subdomain": "app"},
+		})
+		_, errs := resolveOver(t, reg, s, webServices(), "Staging")
+		refusedWith(t, errs, stack.CodeLowering, "site storefront-web sets subdomain, but environment Staging sets no domain")
+	})
+	t.Run("invalid subdomain", func(t *testing.T) {
+		s := webStack()
+		s.Environments[1].Settings = append(s.Environments[1].Settings, &ir.DeployableSettings{
+			Of:     stacktest.Of(storefrontWeb),
+			Values: map[string]any{"subdomain": "-bad"},
+		})
+		_, errs := resolveOver(t, reg, s, webServices(), "Production")
+		refusedWith(t, errs, stack.CodeInvalidSettings, "settings of storefront-web on platform cloudflare.sites")
 	})
 }
 

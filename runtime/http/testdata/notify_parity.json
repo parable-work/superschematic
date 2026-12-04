@@ -40,6 +40,31 @@
       "kind": "handle",
       "address": "Ann",
       "want": "Ann"
+    },
+    {
+      "kind": "handle",
+      "address": " Ann@iCloud.COM ",
+      "want": "ann@icloud.com"
+    },
+    {
+      "kind": "handle",
+      "address": "+1 (416) 555-0100",
+      "want": "+14165550100"
+    },
+    {
+      "kind": "handle",
+      "address": "0044 20 7946 0000",
+      "want": "+442079460000"
+    },
+    {
+      "kind": "handle",
+      "address": "+12345",
+      "want": "+12345"
+    },
+    {
+      "kind": "handle",
+      "address": "1234567890",
+      "want": "1234567890"
     }
   ],
   "replies": [

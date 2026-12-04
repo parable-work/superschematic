@@ -98,7 +98,8 @@ const containerSettings = `{
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "logs": {"type": "boolean"},
     "compatibilityDate": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-    "telemetry": {"type": "boolean"}
+    "telemetry": {"type": "boolean"},
+    "subdomain": {"type": "string", "pattern": "` + subdomainPattern + `"}
   },
   "additionalProperties": false
 }`
@@ -198,6 +199,9 @@ func lowerContainerServer(ctx registry.PlatformContext) (registry.Lowered, error
 	if err := checkWorkerName("the Container Worker of server "+d.Name, d.ResourceName, workerNameParts(env, d, "the deployable")); err != nil {
 		return registry.Lowered{}, err
 	}
+	if err := checkSubdomainSetting("server", d, env); err != nil {
+		return registry.Lowered{}, err
+	}
 	workersDev := d.Exposed && env.Domain == ""
 	if workersDev && v.workersSubdomain == "" {
 		return registry.Lowered{}, fmt.Errorf("server %s is exposed without a domain, at workers.dev, and environment %s records no workersSubdomain; run stack bootstrap %s, which records the account's workers.dev subdomain beside accountId, or set a domain", d.Name, env.Name, env.Name)
@@ -265,6 +269,9 @@ func lowerContainerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	env := ctx.Environment
 	v := targetValuesOf(env.Values)
 	if err := checkWorkerName("the Container Worker of app "+d.Name, d.ResourceName, workerNameParts(env, d, "the app")); err != nil {
+		return registry.Lowered{}, err
+	}
+	if err := checkSubdomainSetting("app", d, env); err != nil {
 		return registry.Lowered{}, err
 	}
 	workersDev := d.Exposed && env.Domain == ""

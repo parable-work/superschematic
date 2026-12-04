@@ -660,6 +660,66 @@ func TestCloudflareContainerApp(t *testing.T) {
 		}
 	})
 
+	t.Run("custom and apex subdomain on container app and server", func(t *testing.T) {
+		appAPI := ir.ServiceRef{Name: "backoffice-api", Kind: ir.SchemaKindAPI}
+		bridgeRef := ir.ServiceRef{Name: "device-bridge", Kind: ir.SchemaKindAPI}
+		appRef := stacktest.AppOf(appAPI, "Backoffice")
+
+		s := containerAppStack(true, true, nil)
+		s.Expose = append(s.Expose, stacktest.Of(bridgeRef))
+		s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+			Of:     appRef,
+			Values: map[string]any{"subdomain": "admin"},
+		})
+		for _, setting := range s.Environments[0].Settings {
+			if setting.Of.Service != nil && *setting.Of.Service == bridgeRef && setting.Of.Worker == "" && setting.Of.App == "" {
+				setting.Values = map[string]any{"subdomain": ""}
+			}
+		}
+		env, err := stack.Resolve(reg, stack.Input{Stack: s, Environment: "Staging", Services: containerAppTestServices(registry.APILanguageRust)})
+		if err != nil {
+			t.Fatalf("resolve with subdomain failed: %v", err)
+		}
+		if got := env.Deployable(appDeployable).PublicAddress; got != "https://admin.staging.acme.dev" {
+			t.Errorf("container app public address = %v, want https://admin.staging.acme.dev", got)
+		}
+		if got := env.Resources.Resource(appDeployable + ".domain").Properties["hostname"]; got != "admin.staging.acme.dev" {
+			t.Errorf("container app domain hostname = %v, want admin.staging.acme.dev", got)
+		}
+		if got := env.Deployable("device-bridge").PublicAddress; got != "https://staging.acme.dev" {
+			t.Errorf("apex container server public address = %v, want https://staging.acme.dev", got)
+		}
+		if got := env.Resources.Resource("device-bridge.domain").Properties["hostname"]; got != "staging.acme.dev" {
+			t.Errorf("apex container server domain hostname = %v, want staging.acme.dev", got)
+		}
+
+		// Refusals: unexposed container app / server and missing domain.
+		sInternal := containerAppStack(false, true, nil)
+		sInternal.Environments[0].Settings = append(sInternal.Environments[0].Settings, &ir.DeployableSettings{
+			Of:     appRef,
+			Values: map[string]any{"subdomain": "admin"},
+		})
+		_, errs := resolveOver(t, reg, sInternal, containerAppTestServices(registry.APILanguageRust), "Staging")
+		refusedWith(t, errs, stack.CodeLowering, "app "+appDeployable+" sets subdomain, but is not exposed")
+
+		sNoDomain := containerAppStack(true, false, nil)
+		sNoDomain.Environments[0].Settings = append(sNoDomain.Environments[0].Settings, &ir.DeployableSettings{
+			Of:     appRef,
+			Values: map[string]any{"subdomain": "admin"},
+		})
+		_, errs = resolveOver(t, reg, sNoDomain, containerAppTestServices(registry.APILanguageRust), "Staging")
+		refusedWith(t, errs, stack.CodeLowering, "app "+appDeployable+" sets subdomain, but environment Staging sets no domain")
+
+		sInternalServer := containerAppStack(false, true, nil)
+		for _, setting := range sInternalServer.Environments[0].Settings {
+			if setting.Of.Service != nil && *setting.Of.Service == bridgeRef && setting.Of.Worker == "" && setting.Of.App == "" {
+				setting.Values = map[string]any{"subdomain": "bridge"}
+			}
+		}
+		_, errs = resolveOver(t, reg, sInternalServer, containerAppTestServices(registry.APILanguageRust), "Staging")
+		refusedWith(t, errs, stack.CodeLowering, "server device-bridge sets subdomain, but is not exposed")
+	})
+
 	t.Run("disabled lowers to no container", func(t *testing.T) {
 		off := false
 		s := containerAppStack(true, true, &off)

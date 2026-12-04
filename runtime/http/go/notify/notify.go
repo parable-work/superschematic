@@ -111,7 +111,8 @@ func SameID(id string) string {
 
 // NormaliseAddress is an address normalised as the kind of address it is:
 // an email address in lower case, a phone number as + and its digits, a
-// handle trimmed.
+// handle trimmed (with email handles lowercased and E.164 phone handles
+// normalised).
 func NormaliseAddress(kind, address string) string {
 	text := strings.TrimSpace(address)
 	switch kind {
@@ -129,8 +130,63 @@ func NormaliseAddress(kind, address string) string {
 			return "+" + strings.TrimPrefix(d, "00")
 		}
 		return "+" + d
+	case "handle":
+		if isEmailHandle(text) {
+			return strings.ToLower(text)
+		}
+		if normalized, ok := normalisePhoneHandle(text); ok {
+			return normalized
+		}
 	}
 	return text
+}
+
+func isEmailHandle(text string) bool {
+	local, domain, ok := strings.Cut(text, "@")
+	if !ok || local == "" || strings.ContainsRune(domain, '@') {
+		return false
+	}
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	_, firstSize := utf8.DecodeRuneInString(domain)
+	_, lastSize := utf8.DecodeLastRuneInString(domain)
+	if firstSize == 0 || len(domain) <= firstSize+lastSize {
+		return false
+	}
+	return strings.ContainsRune(domain[firstSize:len(domain)-lastSize], '.')
+}
+
+func normalisePhoneHandle(text string) (string, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(text, "+"):
+		rest = text[1:]
+	case strings.HasPrefix(text, "00"):
+		rest = text[2:]
+	default:
+		return "", false
+	}
+	if rest == "" {
+		return "", false
+	}
+	var digits strings.Builder
+	for _, r := range rest {
+		switch {
+		case r >= '0' && r <= '9':
+			digits.WriteRune(r)
+		case r == '(' || r == ')' || r == '.' || r == '-' || unicode.IsSpace(r):
+		default:
+			return "", false
+		}
+	}
+	normalized := digits.String()
+	if len(normalized) >= 7 && len(normalized) <= 15 {
+		return "+" + normalized, true
+	}
+	return "", false
 }
 
 // DefaultAddressKind is the kind of address a channel kind sends to unless

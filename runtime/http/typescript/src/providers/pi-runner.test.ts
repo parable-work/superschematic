@@ -1621,4 +1621,17 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  test('pi-runner keeps ../agents.js strictly type-only (imports isToolAllowed from ./tool-pattern.js)', () => {
+    const src = readFileSync(new URL('./pi-runner.ts', import.meta.url), 'utf8');
+    // Any import from ../agents.js must be `import type`, so sandbox container
+    // bundles importing @superschematic/http-runtime/pi-runner do not drag in
+    // the server-side agents.ts runtime graph.
+    const agentImports = src.match(/^import\b[^;]*from\s+['"]\.\.\/agents\.js['"];/gmu) ?? [];
+    expect(agentImports.length).toBeGreaterThan(0);
+    for (const stmt of agentImports) {
+      expect(stmt.startsWith('import type ')).toBe(true);
+    }
+    expect(src).toContain("from './tool-pattern.js'");
+  });
 });

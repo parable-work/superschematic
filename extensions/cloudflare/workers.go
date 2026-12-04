@@ -87,7 +87,10 @@ const noIdentity = "a Worker's identity store runs on Postgres through Hyperdriv
 //   - placement, `smart` for Smart Placement, which runs the Worker near
 //     the backends it calls;
 //   - telemetry, which turns its trace export on or off against the
-//     environment's (telemetry.go).
+//     environment's (telemetry.go);
+//   - subdomain, optional label(s) under the environment's domain in place
+//     of the server's name (`api` gives `api.<domain>`, `""` serves at
+//     `<domain>`).
 const workersSettings = `{
   "type": "object",
   "properties": {
@@ -95,7 +98,8 @@ const workersSettings = `{
     "compatibilityDate": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
     "cpuMs": {"type": "integer", "minimum": 1, "maximum": 300000},
     "placement": {"enum": ["smart"]},
-    "telemetry": {"type": "boolean"}
+    "telemetry": {"type": "boolean"},
+    "subdomain": {"type": "string", "pattern": "` + subdomainPattern + `"}
   },
   "additionalProperties": false
 }`
@@ -142,18 +146,19 @@ func workerAddress(ctx registry.PlatformContext) any {
 }
 
 // workerPublicAddress is where a browser reaches an exposed Worker: under
-// a domain, `https://<label>.<domain>`, its custom domain, the label the
-// deployable's name (hostLabel); without one,
-// `https://<name>.<workersSubdomain>.workers.dev`, the Worker's name. An environment whose
-// values record no workersSubdomain gives it none, and lowerServer refuses
-// it. A Worker that is not exposed has none.
+// a domain, `https://<hostname>`, its custom domain (customHostname, which
+// defaults to `<label>.<domain>` and honors the `subdomain` setting);
+// without one, `https://<name>.<workersSubdomain>.workers.dev`, the
+// Worker's name. An environment whose values record no workersSubdomain
+// gives it none, and lowerServer refuses it. A Worker that is not exposed
+// has none.
 func workerPublicAddress(ctx registry.PlatformContext) any {
 	d := ctx.Deployable
 	if !d.Exposed {
 		return nil
 	}
 	if domain := ctx.Environment.Domain; domain != "" {
-		return join("https://", hostLabel(ctx.Environment, d.Name), ".", domain)
+		return join("https://", customHostname(ctx.Environment, d))
 	}
 	v := targetValuesOf(ctx.Environment.Values)
 	if v.workersSubdomain == "" {
@@ -178,6 +183,9 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	env := ctx.Environment
 	v := targetValuesOf(env.Values)
 	if err := checkWorkerName("the Worker of server "+d.Name, d.ResourceName, workerNameParts(env, d, "the deployable")); err != nil {
+		return registry.Lowered{}, err
+	}
+	if err := checkSubdomainSetting("server", d, env); err != nil {
 		return registry.Lowered{}, err
 	}
 	workersDev := d.Exposed && env.Domain == ""
@@ -243,14 +251,14 @@ func workerNodes(d ir.ResolvedDeployable, v accountValues, workersDev, logs bool
 	}
 }
 
-// customDomain is an exposed Worker's custom domain, `<label>.<domain>`
-// under the environment's domain (hostLabel), in the exposure step
-// (section 18.11). Cloudflare finds the zone by the hostname within the
-// account, writes its record and issues its certificate.
+// customDomain is an exposed Worker's custom domain under the
+// environment's domain (customHostname), in the exposure step (section
+// 18.11). Cloudflare finds the zone by the hostname within the account,
+// writes its record and issues its certificate.
 func customDomain(d ir.ResolvedDeployable, v accountValues, env registry.StackEnvironment) *ir.Resource {
 	return &ir.Resource{ID: domainID(d.Name), Type: TypeWorkersCustomDomain, Phase: ir.PhaseExposure, Properties: map[string]any{
 		"accountId": v.accountID,
-		"hostname":  join(hostLabel(env, d.Name), ".", env.Domain),
+		"hostname":  customHostname(env, d),
 		"service":   ir.Output{Resource: workerID(d.Name), Name: "name"},
 	}}
 }

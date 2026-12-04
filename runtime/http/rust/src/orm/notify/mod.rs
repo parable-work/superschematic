@@ -143,7 +143,8 @@ pub fn same_id(id: &str) -> String {
 }
 
 /// An address normalised as the kind of address it is: an email address in
-/// lower case, a phone number as `+` and its digits, a handle trimmed.
+/// lower case, a phone number as `+` and its digits, a handle trimmed (with
+/// email handles lowercased and E.164 phone handles normalised).
 pub fn normalise_address(kind: &str, address: &str) -> String {
     let text = address.trim();
     match kind {
@@ -156,7 +157,52 @@ pub fn normalise_address(kind: &str, address: &str) -> String {
                 format!("+{digits}")
             }
         }
+        "handle" => {
+            if is_email_handle(text) {
+                return text.to_lowercase();
+            }
+            if let Some(normalized) = normalise_phone_handle(text) {
+                return normalized;
+            }
+            text.to_owned()
+        }
         _ => text.to_owned(),
+    }
+}
+
+fn is_email_handle(text: &str) -> bool {
+    let Some((local, domain)) = text.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || domain.contains('@') || text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut chars = domain.chars();
+    if chars.next().is_none() || chars.next_back().is_none() {
+        return false;
+    }
+    chars.any(|c| c == '.')
+}
+
+fn normalise_phone_handle(text: &str) -> Option<String> {
+    let rest = text.strip_prefix('+').or_else(|| text.strip_prefix("00"))?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mut digits = String::with_capacity(rest.len());
+    for c in rest.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if matches!(c, '(' | ')' | '.' | '-') || c.is_whitespace() {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    if (7..=15).contains(&digits.len()) {
+        Some(format!("+{digits}"))
+    } else {
+        None
     }
 }
 
