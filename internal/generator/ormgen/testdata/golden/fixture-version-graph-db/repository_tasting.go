@@ -610,6 +610,16 @@ func (r *TastingRepository) batchRecipeByIDs(ctx context.Context, ids []types.Id
 		findOpts = &optsCopy
 	}
 
+	// A selection of the id alone reads nothing: the id is the foreign key
+	// the caller's row holds, and the caller's miss path writes that id-only
+	// value, which is what a read finds for a live row and what the caller
+	// writes for a row the read leaves out (deleted, held by access, or gone).
+	idAlone := findOpts.Fields
+	idAlone.Id = false
+	if findOpts.Fields.Id && idAlone.IsZero() {
+		return map[types.IdentityUUID]*types.Recipe{}, nil
+	}
+
 	if findOpts.Limit <= 0 || findOpts.Limit < len(ids) {
 		findOpts.Limit = len(ids)
 	}
@@ -686,6 +696,16 @@ func (r *TastingRepository) batchRefByIDs(ctx context.Context, ids []types.Ident
 	} else {
 		optsCopy := *findOpts
 		findOpts = &optsCopy
+	}
+
+	// A selection of the id alone reads nothing: the id is the foreign key
+	// the caller's row holds, and the caller's miss path writes that id-only
+	// value, which is what a read finds for a live row and what the caller
+	// writes for a row the read leaves out (deleted, held by access, or gone).
+	idAlone := findOpts.Fields
+	idAlone.Id = false
+	if findOpts.Fields.Id && idAlone.IsZero() {
+		return map[types.IdentityUUID]*types.RecipeRef{}, nil
 	}
 
 	if findOpts.Limit <= 0 || findOpts.Limit < len(ids) {

@@ -938,9 +938,15 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 				ids = append(ids, id)
 			}
 		}
+		// A selection of the id alone reads nothing: each row already holds
+		// the id, its foreign key, which is what a read finds for a live row
+		// and what a row the read leaves out keeps.
+		idAlone := child
+		idAlone.Id = false
+		readsTarget := !child.Id || !idAlone.IsZero()
 		if len(ids) > 0 {
 			related := map[types.IdentityUUID]*types.Account{}
-			if ctx, allowed := enterRelationHydration(ctx, "Entry", "account", "Account", childDefault); allowed {
+			if ctx, allowed := enterRelationHydration(ctx, "Entry", "account", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
 				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids)})
 				if err != nil {
@@ -975,9 +981,15 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 				ids = append(ids, id)
 			}
 		}
+		// A selection of the id alone reads nothing: each row already holds
+		// the id, its foreign key, which is what a read finds for a live row
+		// and what a row the read leaves out keeps.
+		idAlone := child
+		idAlone.Id = false
+		readsTarget := !child.Id || !idAlone.IsZero()
 		if len(ids) > 0 {
 			related := map[types.IdentityUUID]*types.Account{}
-			if ctx, allowed := enterRelationHydration(ctx, "Entry", "transfer", "Account", childDefault); allowed {
+			if ctx, allowed := enterRelationHydration(ctx, "Entry", "transfer", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
 				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids)})
 				if err != nil {

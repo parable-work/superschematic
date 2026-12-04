@@ -163,6 +163,16 @@ func (r *LineItemRepository) batchAccountByIDs(ctx context.Context, ids []types.
 		findOpts = &optsCopy
 	}
 
+	// A selection of the id alone reads nothing: the id is the foreign key
+	// the caller's row holds, and the caller's miss path writes that id-only
+	// value, which is what a read finds for a live row and what the caller
+	// writes for a row the read leaves out (deleted, held by access, or gone).
+	idAlone := findOpts.Fields
+	idAlone.Id = false
+	if findOpts.Fields.Id && idAlone.IsZero() {
+		return map[types.IdentityUUID]*types.Account{}, nil
+	}
+
 	if findOpts.Limit <= 0 || findOpts.Limit < len(ids) {
 		findOpts.Limit = len(ids)
 	}
@@ -241,6 +251,16 @@ func (r *LineItemRepository) batchCategoryByIDs(ctx context.Context, ids []types
 		findOpts = &optsCopy
 	}
 
+	// A selection of the id alone reads nothing: the id is the foreign key
+	// the caller's row holds, and the caller's miss path writes that id-only
+	// value, which is what a read finds for a live row and what the caller
+	// writes for a row the read leaves out (deleted, held by access, or gone).
+	idAlone := findOpts.Fields
+	idAlone.Id = false
+	if findOpts.Fields.Id && idAlone.IsZero() {
+		return map[types.IdentityUUID]*types.Category{}, nil
+	}
+
 	if findOpts.Limit <= 0 || findOpts.Limit < len(ids) {
 		findOpts.Limit = len(ids)
 	}
@@ -317,6 +337,16 @@ func (r *LineItemRepository) batchTransferGroupByIDs(ctx context.Context, ids []
 	} else {
 		optsCopy := *findOpts
 		findOpts = &optsCopy
+	}
+
+	// A selection of the id alone reads nothing: the id is the foreign key
+	// the caller's row holds, and the caller's miss path writes that id-only
+	// value, which is what a read finds for a live row and what the caller
+	// writes for a row the read leaves out (deleted, held by access, or gone).
+	idAlone := findOpts.Fields
+	idAlone.Id = false
+	if findOpts.Fields.Id && idAlone.IsZero() {
+		return map[types.IdentityUUID]*types.TransferGroup{}, nil
 	}
 
 	if findOpts.Limit <= 0 || findOpts.Limit < len(ids) {

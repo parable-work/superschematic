@@ -404,9 +404,15 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 				ids = append(ids, id)
 			}
 		}
+		// A selection of the id alone reads nothing: each row already holds
+		// the id, its foreign key, which is what a read finds for a live row
+		// and what a row the read leaves out keeps.
+		idAlone := child
+		idAlone.Id = false
+		readsTarget := !child.Id || !idAlone.IsZero()
 		if len(ids) > 0 {
 			related := map[types.IdentityUUID]*types.Order{}
-			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "order", "Order", childDefault); allowed {
+			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "order", "Order", childDefault); allowed && readsTarget {
 				target := &OrderSQLiteRepository{db: r.db, tx: r.tx}
 				found, err := target.findRelated(ctx, &OrderFilter{Id: &UUIDFilter{In: ids}}, &OrderFindOptions{Fields: child, Limit: len(ids)})
 				if err != nil {
@@ -441,9 +447,15 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 				ids = append(ids, id)
 			}
 		}
+		// A selection of the id alone reads nothing: each row already holds
+		// the id, its foreign key, which is what a read finds for a live row
+		// and what a row the read leaves out keeps.
+		idAlone := child
+		idAlone.Id = false
+		readsTarget := !child.Id || !idAlone.IsZero()
 		if len(ids) > 0 {
 			related := map[types.IdentityUUID]*types.Product{}
-			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "product", "Product", childDefault); allowed {
+			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "product", "Product", childDefault); allowed && readsTarget {
 				target := &ProductSQLiteRepository{db: r.db, tx: r.tx}
 				found, err := target.findRelated(ctx, &ProductFilter{Id: &UUIDFilter{In: ids}}, &ProductFindOptions{Fields: child, Limit: len(ids)})
 				if err != nil {
