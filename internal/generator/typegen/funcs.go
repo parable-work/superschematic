@@ -68,7 +68,7 @@ func validationStringExpr(field FieldInfo, valueVar string) string {
 // isValidatableScalarField reports whether field's Go type is a scalar with
 // its own Validate and ValidateRequired methods.
 func isValidatableScalarField(field FieldInfo) bool {
-	if !field.IsScalar || field.ScalarInfo == nil {
+	if !field.IsScalar || field.ScalarInfo == nil || field.UncheckedJSONScalar {
 		return false
 	}
 	// JSON-like scalars map to generic Go values (for example
@@ -166,9 +166,10 @@ func requiredSingleValue(field FieldInfo) bool {
 
 // isRequiredStringField reports whether field is a required single builtin
 // string that Validate checks for presence: not a scalar, union, RequiredNull,
-// list, map, wrapper, defaulted, or auto-filled field.
+// list, map, wrapper, defaulted, or auto-filled field, in a type that records
+// its decode (not go.decode_state_fields = "off").
 func isRequiredStringField(field FieldInfo) bool {
-	return !field.IsScalar && !field.IsUnion && !field.RequiredNull &&
+	return !field.IsScalar && !field.IsUnion && !field.RequiredNull && !field.NoDecodeState &&
 		field.Type == codegen.PrimitiveString && field.GoType == "string" &&
 		requiredSingleValue(field)
 }
@@ -424,6 +425,7 @@ func templateFuncs() template.FuncMap {
 		"isValidatableScalarField":    isValidatableScalarField,
 		"requiredAnyJSONField":        requiredAnyJSONField,
 		"requiredStructuredJSONField": requiredStructuredJSONField,
+		"uncheckedJSONObjectField":    uncheckedJSONObjectField,
 		"isRequiredStringField":       isRequiredStringField,
 		"jsonObjectFieldLiteral":      jsonObjectFieldLiteral,
 		"scalarSymbol":                scalarSymbol,

@@ -75,11 +75,12 @@ func (o *ModuleOutput) NeedsRuneCount() bool {
 // element is never null, and encoding/json would decode one to the
 // element type's zero value, which Validate cannot tell from a real one. A
 // map whose values are lists is not among them; no validator checks the
-// elements of a map value.
+// elements of a map value. Nor is a list whose null elements
+// go.json_list_null_elements = "keep" keeps (KeepsNullJSONElements).
 func (t TypeInfo) ListFields() []FieldInfo {
 	var fields []FieldInfo
 	for _, field := range t.Fields {
-		if field.IsArray && !field.IsMap {
+		if field.IsArray && !field.IsMap && !field.KeepsNullJSONElements {
 			fields = append(fields, field)
 		}
 	}
@@ -149,9 +150,10 @@ func (t TypeInfo) KeptNullJSONFields() []FieldInfo {
 }
 
 // keepsJSONNull reports whether field is an optional single value of a
-// scalar that holds any JSON value (Generic.JSON) and a pointer to it.
+// scalar that holds any JSON value (Generic.JSON) and a pointer to it, and
+// go.optional_json_null = "absent" does not read its null as absent.
 func keepsJSONNull(field FieldInfo) bool {
-	return !field.Required && !field.UsesWrapper && !field.IsArray && !field.IsMap &&
+	return !field.Required && !field.UsesWrapper && !field.IsArray && !field.IsMap && !field.ReadsJSONNullAsAbsent &&
 		field.IsScalar && field.ScalarInfo != nil && field.ScalarInfo.Traits.IsAnyJSON &&
 		strings.HasPrefix(field.GoType, "*")
 }
@@ -160,10 +162,12 @@ func keepsJSONNull(field FieldInfo) bool {
 // values (isJSONObjectField), in field order. UnmarshalJSON checks each
 // value's JSON with superscalar and notes a required struct value the JSON
 // left absent or null (decodeJSONObjects); Validate reports what it found.
+// A field go.validate_json_scalars = "off" leaves unchecked is not among
+// them, and under go.decode_state_fields = "off" none is.
 func (t TypeInfo) JSONObjectFields() []FieldInfo {
 	var fields []FieldInfo
 	for _, field := range t.Fields {
-		if isJSONObjectField(field) {
+		if isJSONObjectField(field) && !field.UncheckedJSONScalar && !field.NoDecodeState {
 			fields = append(fields, field)
 		}
 	}
@@ -219,6 +223,17 @@ func (t TypeInfo) DurationFields() []FieldInfo {
 		}
 	}
 	return fields
+}
+
+// RecordedDurationFields returns DurationFields, whose refused texts the
+// struct records for Validate in its durations field, or nil under
+// go.decode_state_fields = "off": UnmarshalJSON then reads each text the
+// same way and drops what it found.
+func (t TypeInfo) RecordedDurationFields() []FieldInfo {
+	if t.NoDecodeState {
+		return nil
+	}
+	return t.DurationFields()
 }
 
 // HasDurationFields reports whether any type in types.go has a field

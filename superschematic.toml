@@ -205,6 +205,18 @@ projection_timestamptz = "utc"
 [go]
 limit_constants = "off"
 optional_zero = "omit"
+# validate_json_scalars = "off" leaves the values of a JSON-like scalar
+# (Generic.StringMap, Geo.Location, any json_schema "object" scalar) to
+# Validate's presence check, without the scalar's validators;
+# decode_state_fields = "off" gives each struct exported fields only, and
+# Validate checks the Go values alone; json_list_null_elements = "keep"
+# decodes a null element of a Generic.JSON list as the JSON null;
+# optional_json_null = "absent" reads null in an optional single
+# Generic.JSON as nil, which the writer leaves out.
+validate_json_scalars = "on"
+decode_state_fields = "on"
+json_list_null_elements = "refuse"
+optional_json_null = "value"
 env_number_scalars = "parse"
 orm_relation_filter_suffix = ""
 orm_default_selection = "all"

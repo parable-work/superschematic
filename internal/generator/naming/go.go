@@ -34,6 +34,42 @@ type GoConfig struct {
 	// env loaders follow it (codegen.GoOptionalShapes).
 	OptionalZero string `toml:"optional_zero"`
 
+	// ValidateJSONScalars is "on" (default) or "off": whether a type's
+	// Validate hands the values of a field of a JSON-like scalar
+	// (codegen.ScalarTraits.IsJSONLike) to the scalar's validators. "on" is
+	// the core's rule: superscalar checks each value of a JSON-object scalar
+	// (Generic.StringMap, Geo.Location, any scalar whose json_schema
+	// mapping is "object") on its Go value and, at decode, on its JSON.
+	// "off" checks none of its values, at decode or in Validate: Validate
+	// reports a required field that holds no value, and the field's own
+	// Validate<> list bounds, as it does for Generic.JSON.
+	ValidateJSONScalars string `toml:"validate_json_scalars"`
+
+	// DecodeStateFields is "on" (default) or "off": whether a generated
+	// struct carries the unexported fields in which UnmarshalJSON records
+	// what Validate reports and the field's Go value cannot show
+	// (jsonObjects, durations, requiredStrings). "off" gives each struct
+	// exported fields only, so code that reads every field through reflect
+	// can call Interface on each; Validate then checks the Go values alone.
+	DecodeStateFields string `toml:"decode_state_fields"`
+
+	// JSONListNullElements is "refuse" (default) or "keep": what
+	// UnmarshalJSON does with a null element of a list of a scalar that
+	// holds any JSON value (Generic.JSON). "refuse" is the core's rule
+	// (D12): a list element is never null. "keep" decodes it as the JSON
+	// null token, GenericJSON("null"), which the list writes back as null.
+	// A list of any other element type refuses a null element under either
+	// value.
+	JSONListNullElements string `toml:"json_list_null_elements"`
+
+	// OptionalJSONNull is "value" (default) or "absent": what a generated
+	// struct reads JSON null as in an optional single Generic.JSON field, a
+	// *GenericJSON. "value" reads it as a pointer to the JSON null token,
+	// apart from an absent key, and writes it back as null. "absent" reads
+	// it as nil, which the field's omitempty leaves out on write, as
+	// [rust] optional_json_null = "absent" does for the Rust types.
+	OptionalJSONNull string `toml:"optional_json_null"`
+
 	// EnvNumberScalars is "parse" (default) or "strconv" (D162): how the
 	// Go env loader reads the variable of a number scalar, such as
 	// Network.Port. "parse" hands the text to the types package's
@@ -187,14 +223,24 @@ const (
 	GoFindTotalUnlessSkipped = "unless_skipped"
 	GoFindTotalWithTotal     = "with_total"
 
-	GoEnumJSONStrict  = "strict"
-	GoEnumJSONLenient = "lenient"
+	GoEnumJSONStrict         = "strict"
+	GoEnumJSONLenient        = "lenient"
+	GoJSONListNullRefuse     = "refuse"
+	GoJSONListNullKeep       = "keep"
+	GoOptionalJSONNullValue  = "value"
+	GoOptionalJSONNullAbsent = "absent"
 )
 
 func defaultGoConfig() GoConfig {
 	return GoConfig{
-		LimitConstants:       GoOff,
-		OptionalZero:         GoOptionalOmit,
+		LimitConstants: GoOff,
+		OptionalZero:   GoOptionalOmit,
+
+		ValidateJSONScalars:  GoOn,
+		DecodeStateFields:    GoOn,
+		JSONListNullElements: GoJSONListNullRefuse,
+		OptionalJSONNull:     GoOptionalJSONNullValue,
+
 		EnvNumberScalars:     GoEnvParse,
 		ORMDefaultSelection:  GoSelectAll,
 		ORMFindTotal:         GoFindTotalUnlessSkipped,
@@ -209,6 +255,10 @@ func defaultGoConfig() GoConfig {
 func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.LimitConstants, d.LimitConstants)
 	fill(&c.OptionalZero, d.OptionalZero)
+	fill(&c.ValidateJSONScalars, d.ValidateJSONScalars)
+	fill(&c.DecodeStateFields, d.DecodeStateFields)
+	fill(&c.JSONListNullElements, d.JSONListNullElements)
+	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
 	fill(&c.EnvNumberScalars, d.EnvNumberScalars)
 	fill(&c.ORMDefaultSelection, d.ORMDefaultSelection)
 	fill(&c.ORMFindTotal, d.ORMFindTotal)
@@ -227,6 +277,17 @@ func (c GoConfig) check() error {
 	}
 	if c.OptionalZero != "" && c.OptionalZero != GoOptionalOmit && c.OptionalZero != GoOptionalKeep {
 		return fmt.Errorf("go.optional_zero is %q: use %q or %q", c.OptionalZero, GoOptionalOmit, GoOptionalKeep)
+	}
+	for _, kv := range [][2]string{{"validate_json_scalars", c.ValidateJSONScalars}, {"decode_state_fields", c.DecodeStateFields}} {
+		if kv[1] != "" && kv[1] != GoOn && kv[1] != GoOff {
+			return fmt.Errorf("go.%s is %q: use %q or %q", kv[0], kv[1], GoOn, GoOff)
+		}
+	}
+	if c.JSONListNullElements != "" && c.JSONListNullElements != GoJSONListNullRefuse && c.JSONListNullElements != GoJSONListNullKeep {
+		return fmt.Errorf("go.json_list_null_elements is %q: use %q or %q", c.JSONListNullElements, GoJSONListNullRefuse, GoJSONListNullKeep)
+	}
+	if c.OptionalJSONNull != "" && c.OptionalJSONNull != GoOptionalJSONNullValue && c.OptionalJSONNull != GoOptionalJSONNullAbsent {
+		return fmt.Errorf("go.optional_json_null is %q: use %q or %q", c.OptionalJSONNull, GoOptionalJSONNullValue, GoOptionalJSONNullAbsent)
 	}
 	if c.EnvNumberScalars != "" && c.EnvNumberScalars != GoEnvParse && c.EnvNumberScalars != GoEnvStrconv {
 		return fmt.Errorf("go.env_number_scalars is %q: use %q or %q", c.EnvNumberScalars, GoEnvParse, GoEnvStrconv)
@@ -251,6 +312,24 @@ func (c GoConfig) WritesLimitConstants() bool { return c.LimitConstants == GoOn 
 
 // KeepsOptionalZero reports whether optional_zero is "keep".
 func (c GoConfig) KeepsOptionalZero() bool { return c.OptionalZero == GoOptionalKeep }
+
+// ValidatesJSONScalars reports whether validate_json_scalars is "on".
+func (c GoConfig) ValidatesJSONScalars() bool { return c.ValidateJSONScalars != GoOff }
+
+// WritesDecodeStateFields reports whether decode_state_fields is "on".
+func (c GoConfig) WritesDecodeStateFields() bool { return c.DecodeStateFields != GoOff }
+
+// KeepsNullJSONListElements reports whether json_list_null_elements is
+// "keep".
+func (c GoConfig) KeepsNullJSONListElements() bool {
+	return c.JSONListNullElements == GoJSONListNullKeep
+}
+
+// ReadsOptionalJSONNullAsAbsent reports whether optional_json_null is
+// "absent".
+func (c GoConfig) ReadsOptionalJSONNullAsAbsent() bool {
+	return c.OptionalJSONNull == GoOptionalJSONNullAbsent
+}
 
 // ParsesEnvNumbersWithStrconv reports whether env_number_scalars is
 // "strconv".

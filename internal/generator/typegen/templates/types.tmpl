@@ -1451,7 +1451,7 @@ type {{.Name}} struct {
 	// to report.
 	jsonObjects *jsonObjectDecode
 {{- end}}
-{{- if .DurationFields}}
+{{- if .RecordedDurationFields}}
 
 	// durations is what UnmarshalJSON found in the text of the duration
 	// fields that their Go values cannot show; Validate reports it. It is
@@ -1848,6 +1848,18 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 	{{end}}
 	{{end}}
 	{{end}}
+	{{end}}
+	{{else if uncheckedJSONObjectField .}}
+	{{if and .Required (not .HasDefault) (not (autoFilledField .))}}
+	// Validate {{.Name}} (required): go.validate_json_scalars = "off" checks
+	// that it holds a value, and none of its scalar's rules.
+	{{if or .IsArray .IsMap}}
+	if t.{{.GoName}} == nil {
+	{{else}}
+	if value := reflect.ValueOf(t.{{.GoName}}); value.Kind() != reflect.Struct && value.IsZero() {
+	{{end}}
+		errors.AddFieldError("{{.Name}}", "required", "required field")
+	}
 	{{end}}
 	{{else if requiredAnyJSONField .}}
 	// Validate {{.Name}} (required): any JSON value but null.
@@ -2324,7 +2336,7 @@ func (t {{.Name}}) MarshalJSON() ([]byte, error) {
 {{- if .JSONObjectFields}}
 		jsonObjects *jsonObjectDecode
 {{- end}}
-{{- if .DurationFields}}
+{{- if .RecordedDurationFields}}
 		durations *durationDecode
 {{- end}}
 {{- if .RequiredStringFields}}
@@ -2971,7 +2983,7 @@ func {{.AccessorName}}() {{.Type}} {
 {{- end}}
 
 {{- define "reportDurations"}}
-{{- with .DurationFields}}
+{{- with .RecordedDurationFields}}
 
 	// Report the duration texts UnmarshalJSON found the scalar's rules refuse.
 {{- range .}}
@@ -2984,9 +2996,15 @@ func {{.AccessorName}}() {{.Type}} {
 {{- with .DurationFields}}
 
 	// Read each duration field's text as every validator reads it.
+{{- if $.NoDecodeState}}
+	// go.decode_state_fields = "off": the struct keeps no record, so the
+	// texts the scalar's rules refuse are dropped here.
+	var durations *durationDecode
+{{- else}}
 	t.durations = nil
+{{- end}}
 {{- range .}}
-	if err := decodeDurationField(&t.durations, "{{.Name}}", aux.{{.GoName}}, &t.{{.GoName}}, check{{scalarSymbol .}}Text); err != nil {
+	if err := decodeDurationField(&{{if $.NoDecodeState}}durations{{else}}t.durations{{end}}, "{{.Name}}", aux.{{.GoName}}, &t.{{.GoName}}, check{{scalarSymbol .}}Text); err != nil {
 		return err
 	}
 {{- end}}

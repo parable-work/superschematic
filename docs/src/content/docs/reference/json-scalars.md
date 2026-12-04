@@ -158,8 +158,11 @@ null when the model was given `None` for it.
 The naming file's
 [`rust.optional_json_null`](/superschematic/reference/naming/#rustoptional_json_null)
 `= "absent"` makes the "Rust types" row read a null as `None`, so the
-struct writes the document back without the key. The other rows stay as
-the table says.
+struct writes the document back without the key, and
+[`go.optional_json_null`](/superschematic/reference/naming/#gooptional_json_null)
+`= "absent"` makes the "Go types, any other type's field" row read it as
+`nil`, which the type leaves out on write. The other rows stay as the
+table says.
 
 The rule covers a single value. An optional `Generic.JSON[]`, list of
 lists or map that is null is absent, as any other list or map is. A

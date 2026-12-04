@@ -1061,6 +1061,159 @@ reads and writes each column into the type's shape, the env loader
 assigns it, and the Go server's `@tableOperation` handlers copy it
 between the API's types and the rows. Any other value fails the load.
 
+### `go.validate_json_scalars`
+
+Default: `on`
+
+Whether a generated Go type's `Validate()` hands the values of a field of
+a JSON-like scalar to the scalar's validators. A JSON-like scalar is one
+whose name's last segment is `JSON`, or whose type mapping in some
+language is a JSON object or a dictionary (`object`, `json`, `jsonb`,
+`dict`, `interface{}`, `Record<...>`). Of those, the Go types hand values only to
+a JSON-object scalar's validators: a scalar whose `json_schema` mapping is
+`object`, with no pattern or length, such as `Generic.StringMap`,
+`Geo.Location` or a scalar library's schema-document scalar. Its Go value
+is the scalar package's own type, which has `Validate` and
+`ValidateRequired`. `Generic.JSON` and the other JSON-like scalars have
+none, under either value.
+
+`on` checks each value of a JSON-object scalar with superscalar, alone, in
+a list, a list of lists or a map: `Validate()` calls the scalar's
+`ValidateRequired` or `Validate` on the Go value, and `UnmarshalJSON`
+checks the value's JSON, which shows what `encoding/json` drops (an
+unknown, missing or repeated key).
+
+`off` checks none of those values, at decode or in `Validate()`, so a
+value the scalar's validator refuses, such as a schema document with no
+types or a `Geo.Location` out of range, decodes and passes. A project
+whose code stores and reads such values, and relies on `Validate()`
+passing, sets it:
+
+```toml
+[go]
+validate_json_scalars = "off"
+```
+
+What `Validate()` still checks of such a field:
+
+- A required field that holds no value is `required`: a nil list, a nil
+  map, or a single value whose Go value is nil (a nil
+  `GenericStringMap`). A single value held as a Go struct, such as a
+  `GeoLocation`, is always present, since its zero value is a value.
+- The field's own `Validate<T, {...}>` list bounds, `listMin` and
+  `listMax`, and an inner list of a list of lists that is null.
+- A null element of a list is refused at decode, as for every list.
+
+The rules copied from the scalar are dropped with its validators. The key
+changes the Go types alone: the Go API router and the Go SDK check an
+operation's own scalar arguments as they did, and the other targets'
+validators are not changed. Any other value fails the load.
+
+### `go.decode_state_fields`
+
+Default: `on`
+
+Whether a generated Go struct carries unexported fields in which its
+`UnmarshalJSON` records what its `Validate()` reports and its Go values
+cannot show. `on` writes, on a type that needs them:
+
+- `jsonObjects`, for a field of a JSON-object scalar: what superscalar
+  refused in the field's JSON, which `encoding/json` dropped, and a
+  required value held as a Go struct (`Geo.Location`) that the JSON left
+  absent or null.
+- `durations`, for a field of a duration scalar (`Temporal.Duration`): a
+  text the scalar's rules refuse but Go's duration parser reads, such as
+  `"+1s"`.
+- `requiredStrings`, for a required builtin `string`: one the JSON left
+  absent or null, which `encoding/json` leaves as `""` like an explicit
+  empty string.
+
+`off` gives each struct exported fields only, so code that walks a struct's
+fields through `reflect` and calls `Interface()` on each does not panic,
+and a decoded value compares equal, with `reflect.DeepEqual`, to the same
+value built in Go:
+
+```toml
+[go]
+decode_state_fields = "off"
+```
+
+`Validate()` then checks the Go values alone, as it checks a value built
+in Go, and gives up what the records showed:
+
+- A JSON-object scalar value whose JSON had a key superscalar refuses
+  passes when its Go value does, and a required `Geo.Location` left absent
+  or null reads as `{"lat":0,"lon":0}`, a value.
+- A duration text the scalar's rules refuse passes when the value Go's
+  parser reads from it does. `UnmarshalJSON` still reads each text as
+  every validator reads it, so a value is the core's.
+- A required `string` left absent or null is `""`, which passes as an
+  explicit `""` does. Its own `Validate<>` rules, such as `minLength`,
+  still apply to `""`.
+
+Encoding, decoding and every field's type are the same under either
+value. Any other value fails the load.
+
+### `go.json_list_null_elements`
+
+Default: `refuse`
+
+What a generated Go type's `UnmarshalJSON` does with a null element of a
+list of `Generic.JSON` (`[]GenericJSON` or `[][]GenericJSON`), or of any
+scalar whose `json_schema` mapping is `any`.
+
+`refuse` is the core's rule: a list element is never null, so the decode
+fails and names the element (`items[1]: null element`).
+
+`keep` decodes a null element as the JSON null token,
+`GenericJSON("null")`, which `Validate()` passes and the list writes back
+as `null`:
+
+```toml
+[go]
+json_list_null_elements = "keep"
+```
+
+A list of any other element type, a JSON-object scalar's included, refuses
+a null element under either value, since its Go value has no null apart
+from its zero value. A null inner list of a list of lists is not an
+element: it decodes to a nil list, which `Validate()` reports. A map's
+values are not checked under either value. Any other value fails the
+load.
+
+### `go.optional_json_null`
+
+Default: `value`
+
+What a generated Go type reads JSON `null` as in an optional single
+`Generic.JSON` field, a `*GenericJSON`.
+
+`value` reads it as a pointer to `GenericJSON("null")`, apart from an
+absent key, which is `nil`
+([Null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)),
+and the type writes it back as `null`.
+
+`absent` reads it as `nil`, as `encoding/json` reads a null into a
+pointer. The field's `omitempty` leaves `nil` out on write, so a document
+with `"body": null` is written back without the key, as
+[`rust.optional_json_null`](#rustoptional_json_null) `= "absent"` does for
+the Rust types:
+
+```toml
+[go]
+optional_json_null = "absent"
+```
+
+The field's type is the same under either value, and so is every other
+shape of `Generic.JSON`: a required value, a list, a map. Under `absent`
+a field with `@writeNull` reads null as `nil` and writes `nil` as `null`.
+An input type's field is an `InputField`, which keeps null apart from absent
+(`IsNull()`) under either value; its `To<Type>` conversion gives the
+output type's field `nil` for null under `absent`. The key changes the
+types module alone: the Go API router's body arguments and the Go SDK
+keep the two apart, as the reference page says. Any other value fails the
+load.
+
 ### `go.env_number_scalars`
 
 Default: `parse`

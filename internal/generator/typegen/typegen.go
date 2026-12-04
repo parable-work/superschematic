@@ -153,6 +153,25 @@ type FieldInfo struct {
 	// decodes its value as the member its sibling names, and Validate
 	// reports "variant" when the value is not that member.
 	Variant *GoVariant
+
+	// UncheckedJSONScalar is set on a field of a JSON-like scalar under
+	// go.validate_json_scalars = "off" (applyGoKeys): no validator of the
+	// scalar checks its values, at decode or in Validate.
+	UncheckedJSONScalar bool
+
+	// NoDecodeState is go.decode_state_fields = "off" (applyGoKeys): the
+	// field's type records nothing at decode for Validate.
+	NoDecodeState bool
+
+	// KeepsNullJSONElements is set on a list of a scalar that holds any JSON
+	// value under go.json_list_null_elements = "keep" (applyGoKeys):
+	// UnmarshalJSON decodes a null element as the JSON null token.
+	KeepsNullJSONElements bool
+
+	// ReadsJSONNullAsAbsent is set on an optional single Generic.JSON
+	// pointer under go.optional_json_null = "absent" (applyGoKeys):
+	// UnmarshalJSON leaves it nil for JSON null.
+	ReadsJSONNullAsAbsent bool
 }
 
 // GoVariant is a variant field as UnmarshalJSON and Validate read it
@@ -192,6 +211,11 @@ type TypeInfo struct {
 	// DefaultLiteral. Templates use this flag to decide whether to emit a
 	// New<Type>() constructor and a defaults-aware UnmarshalJSON.
 	HasDefaults bool
+
+	// NoDecodeState is go.decode_state_fields = "off" (applyGoKeys): the
+	// struct has exported fields only, and UnmarshalJSON records nothing
+	// for Validate.
+	NoDecodeState bool
 }
 
 // HasVariantFields reports whether any field on t has a variant union type
@@ -588,6 +612,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	omitUnsetEnums := opts.Naming.Go.OmitsUnsetRequiredEnums()
 	output.Types = convertTypes(objectTypes, output.Scalars, false, enumLookup, importAliases, unionNames, shapes, omitUnsetEnums)
 	output.Types = append(output.Types, convertTypes(inputTypes, output.Scalars, true, enumLookup, importAliases, unionNames, shapes, omitUnsetEnums)...)
+	applyGoKeys(output.Types, opts.Naming.Go)
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
 		return nil, err
 	}
