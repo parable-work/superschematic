@@ -699,6 +699,27 @@ func TestModelInputSchemaBudgetIsOffByDefaultAndNotNegative(t *testing.T) {
 	}
 }
 
+func TestToolAnyJSONNullIsNullableByDefault(t *testing.T) {
+	if got := Default().ToolAnyJSONNull; got != ToolAnyJSONNullNullable {
+		t.Errorf("default ToolAnyJSONNull = %q", got)
+	}
+	if got := (Naming{}).OrDefault().ToolAnyJSONNull; got != ToolAnyJSONNullNullable {
+		t.Errorf("filled ToolAnyJSONNull = %q", got)
+	}
+	got, err := Parse([]byte("tool_any_json_null = \"always\"\n"), "superschematic.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolAnyJSONNull != ToolAnyJSONNullAlways {
+		t.Errorf("ToolAnyJSONNull = %q, want the file's value", got.ToolAnyJSONNull)
+	}
+	for _, value := range []string{"never", "Always", "on"} {
+		if _, err := Parse([]byte("tool_any_json_null = \""+value+"\"\n"), "superschematic.toml"); err == nil || !strings.Contains(err.Error(), "tool_any_json_null") {
+			t.Errorf("tool_any_json_null = %q: err = %v, want a tool_any_json_null error", value, err)
+		}
+	}
+}
+
 func TestHistoryActorSettingDefaultsAndOverrides(t *testing.T) {
 	if got := Default().HistoryActorSetting; got != "superschematic.history_actor_id" {
 		t.Errorf("default HistoryActorSetting = %q", got)

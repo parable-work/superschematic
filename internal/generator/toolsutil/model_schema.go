@@ -73,6 +73,9 @@ func newModelNode(property JSONSchemaProperty) *modelNode {
 	switch property.Type {
 	case "any":
 		node.keywords["type"] = slices.Clone(jsonValueTypes)
+		if property.anyNull {
+			node.keywords["type"] = append(slices.Clone(jsonValueTypes), "null")
+		}
 	case "":
 	default:
 		node.keywords["type"] = property.Type

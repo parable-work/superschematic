@@ -272,3 +272,89 @@ func TestModelDefinitionFixedCharsCountsTheRenderedDefinition(t *testing.T) {
 		t.Fatalf("fixed chars = %d, want %d", got, want)
 	}
 }
+
+// TestAnyJSONAlwaysNullWritesNullForEveryAnyProperty: under
+// ToolKeys.AnyJSONAlwaysNull a property of the internal any type lists all
+// six JSON types, nullable or not, at any depth, in the parameters and
+// the model-facing schema; the core lists null only for a nullable one.
+func TestAnyJSONAlwaysNullWritesNullForEveryAnyProperty(t *testing.T) {
+	fields := map[string][]apigen.Param{
+		"Input": {
+			{Name: "payload", Type: "Generic.JSON", Required: true},
+			{Name: "extra", Type: "Generic.JSON"},
+			{Name: "items", Type: "Generic.JSON", IsArray: true, Required: true},
+			{Name: "box", Type: "Box", Required: true},
+		},
+		"Box": {{Name: "inner", Type: "Generic.JSON", Required: true}},
+	}
+	scalars := map[string]apigen.ScalarJSONSchemaInfo{
+		"Generic.JSON": {CanonicalName: "Generic.JSON", Type: "any", Description: "Any JSON value."},
+	}
+	build := func(always bool) JSONSchemaObject {
+		keys := apigen.DefaultToolKeys()
+		keys.AnyJSONAlwaysNull = always
+		return BuildParametersSchema(nil, nil, true, "Input", fields, nil, nil, nil, false, scalars,
+			func(name, _ string) string { return name }, keys, nil, nil, nil)
+	}
+	const five = `["object","array","string","number","boolean"]`
+	const six = `["object","array","string","number","boolean","null"]`
+	typesAt := func(t *testing.T, raw []byte, path ...string) string {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range path {
+			value = value.(map[string]any)[key]
+		}
+		encoded, _ := json.Marshal(value.(map[string]any)["type"])
+		return string(encoded)
+	}
+	for _, tc := range []struct {
+		always bool
+		want   map[string]string
+	}{
+		{false, map[string]string{"payload": five, "extra": six, "items.items": five, "box.inner": five}},
+		{true, map[string]string{"payload": six, "extra": six, "items.items": six, "box.inner": six}},
+	} {
+		parameters := build(tc.always)
+		encoded, err := json.Marshal(parameters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model := BuildModelInputSchema(parameters, 0, 1_000_000).Short
+		paths := map[string][]string{
+			"payload":     {"properties", "payload"},
+			"extra":       {"properties", "extra"},
+			"items.items": {"properties", "items", "items"},
+			"box.inner":   {"properties", "box", "properties", "inner"},
+		}
+		for name, want := range tc.want {
+			if got := typesAt(t, encoded, paths[name]...); got != want {
+				t.Errorf("always %t: parameters %s type = %s, want %s", tc.always, name, got, want)
+			}
+		}
+		// The model schema writes Generic.JSON once, as a required property
+		// shows it, and refers to it.
+		modelValue := decodeModelObject(t, model)
+		payload := modelValue["properties"].(map[string]any)["payload"].(map[string]any)
+		if payload["$ref"] != "#/$defs/Generic.JSON" {
+			t.Fatalf("always %t: model payload = %v", tc.always, payload)
+		}
+		if got := typesAt(t, model, "$defs", "Generic.JSON"); got != tc.want["payload"] {
+			t.Errorf("always %t: model Generic.JSON type = %s, want %s", tc.always, got, tc.want["payload"])
+		}
+	}
+
+	// DigestInternalTypes hashes the internal type either way.
+	internal := func(always bool) string {
+		digest, err := build(always).DigestJSON(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(digest)
+	}
+	if internal(false) != internal(true) {
+		t.Error("the internal-type digest form changes with AnyJSONAlwaysNull")
+	}
+}

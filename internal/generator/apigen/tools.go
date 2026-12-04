@@ -78,6 +78,13 @@ type ToolKeys struct {
 	// in that many characters (naming's model_input_schema_budget). 0, the
 	// core's default, writes neither.
 	ModelInputSchemaBudget int
+	// AnyJSONAlwaysNull writes null among the types of every argument
+	// property of the internal `any` type (Generic.JSON), nullable or not,
+	// in the parameters and the model-facing schema (naming's
+	// tool_any_json_null = "always"). The core writes null only for a
+	// nullable one. The input schema digest hashes the documents' list
+	// unless DigestInternalTypes is set.
+	AnyJSONAlwaysNull bool
 }
 
 // ToolKeyValue is one key of ToolKeys.Parameters. Value must encode as
@@ -108,6 +115,7 @@ func ToolKeysForNaming(n naming.Naming) ToolKeys {
 		Guidance:  DefaultToolGuidanceKey,
 
 		ModelInputSchemaBudget: n.ModelInputSchemaBudget,
+		AnyJSONAlwaysNull:      n.ToolAnyJSONNull == naming.ToolAnyJSONNullAlways,
 	}
 }
 

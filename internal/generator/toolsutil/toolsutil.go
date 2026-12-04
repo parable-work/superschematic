@@ -110,6 +110,9 @@ type JSONSchemaProperty struct {
 	// internalAny encodes the internal `any` type as "any", the digest
 	// form DigestJSON asks for.
 	internalAny bool
+	// anyNull writes null among the internal `any` type's types whether
+	// or not the property is nullable (ToolKeys.AnyJSONAlwaysNull).
+	anyNull bool
 	// CanonicalScalar is the scalar's schema name; it is written under
 	// ScalarKey, first, when both are set.
 	CanonicalScalar string `json:"-"`
@@ -168,7 +171,8 @@ func (additional JSONSchemaAdditionalProperties) MarshalJSON() ([]byte, error) {
 // jsonValueTypes is the type a property of the internal `any` type (a
 // scalar whose json_schema type mapping is "any", Generic.JSON) writes:
 // every JSON type but null (D14, amended). A nullable one adds null, as
-// any other nullable type does.
+// any other nullable type does, and so does every one under
+// ToolKeys.AnyJSONAlwaysNull.
 var jsonValueTypes = []string{"object", "array", "string", "number", "boolean"}
 
 // MarshalJSON preserves body-field nullability independently from whether the
@@ -218,7 +222,7 @@ func (property JSONSchemaProperty) marshalShape() ([]byte, error) {
 	}
 	if property.Type == "any" {
 		types := append([]string(nil), jsonValueTypes...)
-		if property.Nullable {
+		if property.Nullable || property.anyNull {
 			types = append(types, "null")
 		}
 		return json.Marshal(struct {
@@ -275,6 +279,7 @@ func prependKey(object []byte, key string, value any) ([]byte, error) {
 // property nested in it.
 func (property JSONSchemaProperty) withVendorKeys(keys apigen.ToolKeys) JSONSchemaProperty {
 	property.ScalarKey, property.ReferenceKey, property.SearchKey, property.SortKey = keys.Scalar, keys.Reference, keys.Search, keys.Sort
+	property.anyNull = keys.AnyJSONAlwaysNull
 	if property.Items != nil {
 		items := property.Items.withVendorKeys(keys)
 		property.Items = &items

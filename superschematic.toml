@@ -88,6 +88,13 @@ history_actor_setting = "superschematic.history_actor_id"
 #
 #   model_input_schema_budget = 7000
 
+# Whether the type list the SDK tool documents write for an argument of
+# the internal any type (Generic.JSON) holds null: "nullable" writes the
+# five other JSON types and null only for a nullable argument; "always"
+# writes all six for every one, in the parameters and the model-facing
+# schema.
+tool_any_json_null = "nullable"
+
 # The auth provider the api generator renders with. The core registers
 # "session"; an extension that registers another provider names it here.
 auth_provider = "session"

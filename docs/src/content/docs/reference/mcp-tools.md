@@ -350,7 +350,11 @@ unless [`model_input_schema_budget`](#the-model-facing-schema) is set),
   is an object whose `additionalProperties` is the value schema (an array
   schema for a map of lists); `Validate<>` bounds carry over. A body field
   that is not required is nullable (`"type": ["string", "null"]`); an
-  optional query parameter is left out instead. A property of a schema
+  optional query parameter is left out instead. A `Generic.JSON` property
+  is `"type": ["object", "array", "string", "number", "boolean"]`, with
+  `"null"` added when it is nullable, or always under
+  [`tool_any_json_null = "always"`](/superschematic/reference/naming/#tool_any_json_null).
+  A property of a schema
   scalar names it under `x-superschematic-scalar`. A property whose value
   refers to an item gives the reference under
   `x-superschematic-reference`, the search argument's property says
@@ -1000,6 +1004,8 @@ SDK language reads what they leave.
 | `Guidance` | `superschematic/operation-guidance` | the `_meta` key of a visible tool's guidance; empty leaves it out |
 | `Parameters` | none | key/value pairs at the root of every argument schema: first in the digest input, after `additionalProperties` in the documents, and as literal types in `tools/index.ts` |
 | `DigestInternalTypes` | `false` | `true` makes the digest input write each `Generic.JSON` property's type as the internal `"type": "any"`, in the place of the property's own keys, where the core writes the type list the documents carry; the documents are the same either way. A distribution sets it when it stores digests that a compiler wrote by that rule, so the digests of its unchanged tools stay the same |
+| `ModelInputSchemaBudget` | `0` | naming's `model_input_schema_budget`: above 0, each visible tool's [model-facing schema](#the-model-facing-schema) |
+| `AnyJSONAlwaysNull` | `false` | naming's `tool_any_json_null = "always"`: each `Generic.JSON` argument property lists `"null"` among its types, nullable or not, in `parameters` and the model-facing schema; the digest hashes that list unless `DigestInternalTypes` is set |
 
 A `Parameters` key may not be empty, repeat, or reuse `type`,
 `additionalProperties`, `properties`, `required`, the scalar key, the

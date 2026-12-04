@@ -386,6 +386,36 @@ model_input_schema_budget = 7000
 The value is a whole number of characters. A negative value fails the
 load; unset or `0` writes neither key.
 
+### `tool_any_json_null`
+
+Default: `"nullable"`
+
+When the type list the SDK tool documents write for an argument property
+of the internal `any` type (`Generic.JSON`) holds `null`. `"nullable"` is
+the core's (D14, amended): the five other JSON types, and `null` only for
+a nullable property, as for any other type:
+
+```json
+"payload": {"x-superschematic-scalar": "Generic.JSON", "type": ["object", "array", "string", "number", "boolean"]}
+```
+
+`"always"` writes all six for every such property, nullable or not, at
+any depth, in `parameters` and in the
+[model-facing schema](/superschematic/reference/mcp-tools/#the-model-facing-schema),
+for a server whose argument checks expect that list:
+
+```toml
+tool_any_json_null = "always"
+```
+
+```json
+"payload": {"x-superschematic-scalar": "Generic.JSON", "type": ["object", "array", "string", "number", "boolean", "null"]}
+```
+
+The input schema digest hashes the list the documents write, unless a
+tool hook sets `ToolKeys.DigestInternalTypes`, whose digest is the same
+under either value. Any other value fails the load.
+
 ### `type_comments`
 
 Default: `attached`

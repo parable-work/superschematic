@@ -193,6 +193,16 @@ type Naming struct {
 	// writes neither key.
 	ModelInputSchemaBudget int `toml:"model_input_schema_budget"`
 
+	// ToolAnyJSONNull is "nullable" (default) or "always": when the type
+	// list the SDK tool documents write for an argument property of the
+	// internal `any` type (Generic.JSON) holds null. "nullable" is the
+	// core's (D14, amended): the five other JSON types, and null only for
+	// a nullable property, as for any other type. "always" writes all six
+	// for every one, nullable or not, in the parameters and the
+	// model-facing schema, for a server whose argument checks expect that
+	// list.
+	ToolAnyJSONNull string `toml:"tool_any_json_null"`
+
 	// AuthoringPackages lists the npm packages whose exports the TypeScript
 	// frontend treats as toolchain: decorators and type wrappers must
 	// resolve from one of them, and the per-kind import rules apply to
@@ -416,6 +426,12 @@ const (
 const (
 	ValuesSchemaWrite = "write"
 	ValuesSchemaSkip  = "skip"
+)
+
+// The values of tool_any_json_null.
+const (
+	ToolAnyJSONNullNullable = "nullable"
+	ToolAnyJSONNullAlways   = "always"
 )
 
 // WritesValuesSchemaWithoutEnvVars reports whether a service that declares
@@ -1136,6 +1152,7 @@ func Default() Naming {
 		PrivateRemarks: PrivateRemarksKeep,
 
 		ValuesSchemaWithoutEnvVars: ValuesSchemaWrite,
+		ToolAnyJSONNull:            ToolAnyJSONNullNullable,
 		SQL: SQLConfig{
 			ColumnChecks:          SQLOn,
 			ColumnDefaults:        SQLOn,
@@ -1215,6 +1232,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.TypeComments, d.TypeComments)
 	fill(&n.PrivateRemarks, d.PrivateRemarks)
 	fill(&n.ValuesSchemaWithoutEnvVars, d.ValuesSchemaWithoutEnvVars)
+	fill(&n.ToolAnyJSONNull, d.ToolAnyJSONNull)
 	fill(&n.SQL.ColumnChecks, d.SQL.ColumnChecks)
 	fill(&n.SQL.ColumnDefaults, d.SQL.ColumnDefaults)
 	fill(&n.SQL.NowDefaults, d.SQL.NowDefaults)
@@ -1619,6 +1637,9 @@ func Parse(data []byte, name string) (Naming, error) {
 	}
 	if n.ScalarJSDocTag != "" && !jsdocTagRE.MatchString(n.ScalarJSDocTag) {
 		return Naming{}, fmt.Errorf("naming: %s: scalar_jsdoc_tag %q is not a JSDoc tag name: use letters, digits and _, not starting with a digit, without the @", name, n.ScalarJSDocTag)
+	}
+	if n.ToolAnyJSONNull != ToolAnyJSONNullNullable && n.ToolAnyJSONNull != ToolAnyJSONNullAlways {
+		return Naming{}, fmt.Errorf("naming: %s: tool_any_json_null is %q: use %q or %q", name, n.ToolAnyJSONNull, ToolAnyJSONNullNullable, ToolAnyJSONNullAlways)
 	}
 	if n.ModelInputSchemaBudget < 0 {
 		return Naming{}, fmt.Errorf("naming: %s: model_input_schema_budget is %d: use a number of characters, or 0 to leave the model schema out", name, n.ModelInputSchemaBudget)
