@@ -7777,6 +7777,166 @@
       ],
       "type": "object"
     },
+    "TaskFamilyAfter": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "default": "",
+          "type": "string"
+        },
+        "family": {
+          "default": "",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
+        "task": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TaskFamilyDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskFamilyAfter"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "hermetic": {
+          "type": "boolean"
+        },
+        "image": {
+          "default": "",
+          "type": "string"
+        },
+        "inputs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskInput"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "outputs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskOutput"
+          },
+          "type": "array"
+        },
+        "over": {
+          "$ref": "#/$defs/TaskFamilyOver"
+        },
+        "platform": {
+          "default": "",
+          "type": "string"
+        },
+        "run": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskService"
+          },
+          "type": "array"
+        },
+        "unitSections": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "uses": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskUse"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "over",
+        "run"
+      ],
+      "type": "object"
+    },
+    "TaskFamilyOver": {
+      "additionalProperties": false,
+      "properties": {
+        "allowEmpty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exclude": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "holds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "spec": {
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "TaskInput": {
       "additionalProperties": false,
       "properties": {
@@ -7839,15 +7999,27 @@
     "TaskUse": {
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "default": "",
+          "type": "string"
+        },
+        "family": {
+          "default": "",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
         "output": {
           "type": "string"
         },
         "task": {
+          "default": "",
           "type": "string"
         }
       },
       "required": [
-        "task",
         "output"
       ],
       "type": "object"
@@ -8182,6 +8354,9 @@
         },
         "task": {
           "$ref": "#/$defs/TaskDecl"
+        },
+        "taskFamily": {
+          "$ref": "#/$defs/TaskFamilyDecl"
         },
         "tasks": {
           "$ref": "#/$defs/TasksDecl"

@@ -1068,6 +1068,40 @@ export interface TaskDecl {
   uses?: TaskUse[];
 }
 
+export interface TaskFamilyAfter {
+  by?: string;
+  family?: string;
+  optional?: boolean;
+  task?: string;
+}
+
+export interface TaskFamilyDecl {
+  after?: TaskFamilyAfter[];
+  env?: { [key: string]: string };
+  hermetic?: boolean;
+  image?: string;
+  inputs?: TaskInput[];
+  name?: string;
+  outputs?: TaskOutput[];
+  over: TaskFamilyOver;
+  platform?: string;
+  run: string[];
+  sections?: { [key: string]: { [key: string]: unknown } };
+  services?: TaskService[];
+  unitSections?: { [key: string]: { [key: string]: { [key: string]: unknown } } };
+  uses?: TaskUse[];
+}
+
+export interface TaskFamilyOver {
+  allowEmpty?: boolean;
+  exclude?: string[];
+  holds?: string[];
+  include?: string[];
+  kind: string;
+  name?: string;
+  spec?: { [key: string]: unknown };
+}
+
 export interface TaskInput {
   kind: string;
   spec?: { [key: string]: unknown };
@@ -1086,8 +1120,11 @@ export interface TaskService {
 }
 
 export interface TaskUse {
+  by?: string;
+  family?: string;
+  optional?: boolean;
   output: string;
-  task: string;
+  task?: string;
 }
 
 export interface TasksDecl {
@@ -1179,6 +1216,7 @@ export interface TypeDef {
   stateMachines?: StateMachine[];
   strictJSON?: boolean;
   task?: TaskDecl;
+  taskFamily?: TaskFamilyDecl;
   tasks?: TasksDecl;
   team?: TeamDef;
   teamMembers?: TeamMembersDef;

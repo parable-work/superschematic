@@ -28,12 +28,15 @@
 package resolvers
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/tasks"
 )
 
 // Name is the extension's name.
@@ -56,10 +59,10 @@ func (Extension) Name() string { return Name }
 // Register implements registry.Extension: one resolver per kind.
 func (Extension) Register(r *registry.Registry) error {
 	for _, spec := range []registry.TaskResolverSpec{
-		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule},
-		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate},
-		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage},
-		{Kind: Image, Spec: imageSpec, Resolve: resolveImage},
+		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule},
+		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate},
+		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage, UnitsSpec: jsUnitsSpec, Units: unitsJSPackage},
+		{Kind: Image, Spec: imageSpec, Resolve: resolveImage, UnitsSpec: imageUnitsSpec, Units: unitsImage},
 	} {
 		spec.Extension = Name
 		if err := r.RegisterTaskResolver(spec); err != nil {
@@ -80,11 +83,66 @@ var dirSpec = []byte(`{
 	}
 }`)
 
+// optDirUnitsSpec is the JSON Schema of the over.spec for a unit kind that
+// takes an optional root directory (`.` by default).
+var optDirUnitsSpec = []byte(`{
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"dir": {"type": "string", "minLength": 1}
+	}
+}`)
+
 // unitSpec is the spec of a unit named by its directory: the directory
 // that holds its manifest, from the repository root, `.` for the root
 // itself.
 type unitSpec struct {
 	Dir string `json:"dir"`
+}
+
+// unmarshalOptSpec decodes an optional JSON spec into dst. An empty or null
+// raw spec leaves dst at its zero value.
+func unmarshalOptSpec(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return json.Unmarshal(trimmed, dst)
+}
+
+// parseOptDir reads an optional `{dir}` spec and normalizes it from the
+// repository root, defaulting to "" (the repository root).
+func parseOptDir(raw json.RawMessage) (string, error) {
+	var spec unitSpec
+	if err := unmarshalOptSpec(raw, &spec); err != nil {
+		return "", err
+	}
+	if spec.Dir == "" {
+		return "", nil
+	}
+	return cleanDir(spec.Dir)
+}
+
+// encodeSpec encodes a discovered unit's input spec as canonical JSON.
+func encodeSpec(v any) (json.RawMessage, error) {
+	data, err := tasks.Canonical(v)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
+// hasSegment reports whether any slash-separated segment of p equals one of
+// names.
+func hasSegment(p string, names ...string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		for _, name := range names {
+			if seg == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // resolution gathers what an input resolves to.
@@ -227,13 +285,14 @@ func within(p string, dirs []string) bool {
 func nested(tree registry.TaskTree, dir, marker string) []string {
 	var out []string
 	for _, entry := range registry.TaskEntriesUnder(tree.Entries(), dir) {
-		if path.Base(entry.Path) != marker {
+		if path.Base(entry.Path) != marker || hasSegment(entry.Path, "node_modules", ".git") {
 			continue
 		}
 		if parent := parentOf(entry.Path); parent != dir {
 			out = append(out, parent)
 		}
 	}
+	sort.Strings(out)
 	return out
 }
 

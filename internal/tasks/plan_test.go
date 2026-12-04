@@ -878,3 +878,55 @@ func TestCommentOnlySchemaMentionDoesNotExpandKeyReach(t *testing.T) {
 	}
 	require.Equal(t, []string{"schema-build", "test"}, changed(t, before, planOf(t, FormatSHA1, editDB, file, nil)))
 }
+
+// TestPlanRegularTaskCoveringFamilyAndEmptyFamily verifies a regular task
+// using a family by:"covering" (wiring only covering members), a regular task
+// following an empty allowEmpty family, and refusal of task/family name collisions.
+func TestPlanRegularTaskCoveringFamilyAndEmptyFamily(t *testing.T) {
+	files := testFiles()
+	files["go.work"] = MemoryFile{Data: []byte("go\nschemas/dist/types/go/shop-api\n")}
+	file := &tasks.File{
+		Version:  tasks.FileVersion,
+		Image:    testImage,
+		Platform: "linux/amd64",
+		Tasks: map[string]tasks.Task{
+			"go-test": {
+				Run:      []string{"go", "test", "./..."},
+				Inputs:   []tasks.Input{{Kind: "manifest", Spec: json.RawMessage(`{"file":"go.work"}`)}},
+				Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+				After:    []string{"empty-fam"},
+				Hermetic: true,
+			},
+		},
+		Families: map[string]tasks.Family{
+			"schema-build": {
+				Over:     tasks.FamilyOver{Kind: tasks.InputSchema, Spec: json.RawMessage(`{"root":"schemas"}`)},
+				Run:      []string{"superschematic", "build", "{unit.dir}"},
+				Outputs:  []tasks.Output{{Name: "generated", Kind: tasks.OutputPaths, Paths: []string{"schemas/dist/types/go/{unit}"}}},
+				Hermetic: true,
+			},
+			"empty-fam": {
+				Over: tasks.FamilyOver{
+					Kind:       tasks.InputPath,
+					Spec:       json.RawMessage(`{"paths":["python/*"],"marker":"pyproject.toml"}`),
+					AllowEmpty: true,
+				},
+				Run:      []string{"pytest", "{unit.dir}"},
+				Hermetic: true,
+			},
+		},
+	}
+
+	plan := planOf(t, FormatSHA1, files, file, nil)
+	require.Equal(t, []tasks.Use{{Task: "schema-build-shop-api", Output: "generated"}}, plan.Tasks["go-test"].Uses)
+	require.Empty(t, plan.Tasks["go-test"].After)
+	require.NotNil(t, plan.Tasks["go-test"].Key)
+
+	// Task and family sharing a name is refused by Plan.
+	colliding := *file
+	colliding.Tasks = map[string]tasks.Task{
+		"schema-build": {Run: []string{"true"}, Hermetic: true},
+	}
+	_, err := Plan(PlanInput{Registry: testRegistry(t), File: &colliding, Tree: MemoryTree(FormatSHA1, files), Format: FormatSHA1, Commit: commitA})
+	require.ErrorContains(t, err, "task file has both a task and a task family named schema-build")
+}

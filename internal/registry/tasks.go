@@ -11,6 +11,7 @@ import (
 	validator "github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/parable-work/superschematic/internal/jsonschemas"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/tasks"
 )
 
@@ -91,6 +92,38 @@ type TaskGeneratedPath struct {
 	From string
 }
 
+// TaskUnitsRequest is what an input resolver's Units function receives when
+// expanding a task family over a commit.
+type TaskUnitsRequest struct {
+	// Tree is the commit.
+	Tree TaskTree
+	// Family is the name of the task family being expanded, for errors.
+	Family string
+	// Spec is the family's over.spec, which has passed the resolver's UnitsSpec.
+	Spec json.RawMessage
+}
+
+// TaskUnit is one discovered unit of a task family.
+type TaskUnit struct {
+	// Name is the resolver-derived name of the unit (such as its manifest name
+	// or directory basename).
+	Name string
+	// Dir is the unit's directory from the repository root ("" for the root).
+	Dir string
+	// File is the unit's manifest or file path from the repository root.
+	File string
+	// FileBased is true when the unit is a single file (such as a Dockerfile)
+	// rather than a directory.
+	FileBased bool
+	// Root is the root directory this unit was discovered under, if any.
+	Root string
+	// Nested lists directories of nested units inside Dir whose files belong
+	// to those nested units rather than this one.
+	Nested []string
+	// Spec is the input spec to pass to the resolver's Resolve for this unit.
+	Spec json.RawMessage
+}
+
 // TaskResolverSpec registers an input resolver: the code that turns one
 // kind of input into tracked files (D203).
 //
@@ -115,11 +148,23 @@ type TaskResolverSpec struct {
 	// tree and one spec give one answer.
 	Resolve func(TaskResolveRequest) (TaskResolution, error)
 
-	compiledSpec *validator.Schema
+	// UnitsSpec is the JSON Schema of a task family's over.spec. nil means
+	// the resolver's Units takes no spec. Setting UnitsSpec without Units
+	// is refused at registration.
+	UnitsSpec json.RawMessage
+
+	// Units discovers the units of a task family from a commit's tree. It
+	// follows the same purity rules as Resolve. nil means the resolver does
+	// not support task family expansion.
+	Units func(TaskUnitsRequest) ([]TaskUnit, error)
+
+	compiledSpec      *validator.Schema
+	compiledUnitsSpec *validator.Schema
 }
 
 // TaskSectionRequest is what a task section's Verify receives: the parts
-// of the section a schema holds, with the names of the schema's tasks.
+// of the section a schema holds, with the names of the schema's tasks and
+// task families, and the assembled Tasks IR.
 type TaskSectionRequest struct {
 	// File is the section's part that belongs to the file, or nil.
 	File json.RawMessage
@@ -128,6 +173,17 @@ type TaskSectionRequest struct {
 	Tasks map[string]json.RawMessage
 	// Names are the names of every task of the schema, sorted.
 	Names []string
+	// Families holds the section's base part of each task family that has
+	// one, by family name.
+	Families map[string]json.RawMessage
+	// UnitSections holds the merged section JSON (family base shallow-merged
+	// with unit override) for each family and unit that declares a unit
+	// override for this section, keyed by family name then unit name.
+	UnitSections map[string]map[string]json.RawMessage
+	// FamilyNames are the names of every task family of the schema, sorted.
+	FamilyNames []string
+	// Decl is the assembled Tasks IR of the schema.
+	Decl *ir.Tasks
 }
 
 // TaskSectionSpec registers a task section: a part of the task file that
@@ -193,6 +249,16 @@ func (r *Registry) RegisterTaskResolver(spec TaskResolverSpec) error {
 		}
 		spec.compiledSpec = compiled
 	}
+	if spec.UnitsSpec != nil && spec.Units == nil {
+		return fmt.Errorf("registry: task resolver %q declares UnitsSpec without a Units function", spec.Kind)
+	}
+	if spec.UnitsSpec != nil {
+		compiled, err := compileSchema(spec.UnitsSpec, "superschematic://tasks/resolvers/"+spec.Kind+"-units.json")
+		if err != nil {
+			return fmt.Errorf("registry: task resolver %q UnitsSpec: %w", spec.Kind, err)
+		}
+		spec.compiledUnitsSpec = compiled
+	}
 	r.tasks.resolvers[spec.Kind] = spec
 	r.noteExtension(spec.Extension)
 	return nil
@@ -206,6 +272,47 @@ func (r *Registry) TaskResolver(kind string) (TaskResolverSpec, bool) {
 
 // TaskResolvers returns the registered input kinds, sorted.
 func (r *Registry) TaskResolvers() []string { return keysOf(r.tasks.resolvers) }
+
+// TaskUnitResolvers returns the registered input kinds whose resolver
+// discovers task family units (Units != nil), sorted.
+func (r *Registry) TaskUnitResolvers() []string {
+	var out []string
+	for kind, spec := range r.tasks.resolvers {
+		if spec.Units != nil {
+			out = append(out, kind)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CheckTaskUnits checks a task family's over.kind and over.spec against its
+// resolver's UnitsSpec schema. It refuses an unregistered kind, a resolver
+// whose Units is nil, a non-empty spec for a resolver whose UnitsSpec is nil,
+// and a spec the UnitsSpec schema refuses.
+func (r *Registry) CheckTaskUnits(kind string, spec json.RawMessage) error {
+	resolver, ok := r.tasks.resolvers[kind]
+	if !ok {
+		return fmt.Errorf("unit kind %q has no resolver (registered for units: %v)", kind, r.TaskUnitResolvers())
+	}
+	if resolver.Units == nil {
+		return fmt.Errorf("resolver %q does not support task family units (supported: %v)", kind, r.TaskUnitResolvers())
+	}
+	trimmed := bytes.TrimSpace(spec)
+	if resolver.compiledUnitsSpec == nil {
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			return fmt.Errorf("unit kind %q takes no spec", kind)
+		}
+		return nil
+	}
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		spec = json.RawMessage("{}")
+	}
+	if err := jsonschemas.Validate(resolver.compiledUnitsSpec, spec); err != nil {
+		return fmt.Errorf("unit kind %q spec: %w", kind, err)
+	}
+	return nil
+}
 
 // CheckTaskInput checks an input's spec against its resolver's schema. It
 // refuses a kind no resolver registers, a spec for a kind that takes none,

@@ -1871,21 +1871,25 @@ when the install path's directory does not exist.
 
 ### `tasks plan <commit> --file <path>`
 
-Print the plan of a commit as JSON: each task with its work hash, its
-input key (or `preKey` and `awaits` when pending) and its edges, and an
-order that runs every task after the tasks it uses and follows
+Print the plan of a commit as JSON: each task (including expanded members
+of any [task families](/superschematic/guides/tasks/#task-families)) with
+its work hash, its input key (or `preKey` and `awaits` when pending) and
+its edges, and an order that runs every task after the tasks it uses and
+follows
 ([The plan and the input key](/superschematic/guides/tasks/#the-plan-and-the-input-key)).
 
 ```
 superschematic tasks plan HEAD --file ci/tasks.json
 superschematic tasks plan "$MERGE_COMMIT" --base origin/main --file ci/tasks.json
 superschematic tasks plan HEAD --file ci/tasks.json --keys >> "$GITHUB_OUTPUT"
-superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys >> "$GITHUB_OUTPUT"
+superschematic tasks plan HEAD --file ci/tasks.json --keys --pre-keys --matrix --max-matrix 256 >> "$GITHUB_OUTPUT"
 ```
 
 It reads the task file the commit holds at `--file` and the commit's
 tree, through git and nothing else: no working tree, no index and no
-generated file. It runs no build tool. A hermetic task that uses a
+generated file. It runs no build tool. Expanded task family members carry
+`family`, `unit`, `unitDir`, optional `unitFile`, `run`, optional `env`,
+optional `outputs` and merged `sections`. A hermetic task that uses a
 `keyBy: "content"` output, or uses by key an output of a pending
 upstream task, emits `preKey` and `awaits` and omits `key`; a runner
 completes its key once those upstream tasks finish. A task that is not
@@ -1898,14 +1902,46 @@ hermetic has the key `null`.
 | `--repo` | `.` | a directory of the repository |
 | `--naming` | built-in names | naming config file |
 | `--sandbox` | false | hold the process to a resolver's rules while it resolves: no program, no socket, and no file opened, created, renamed or removed. A seccomp filter, on Linux on amd64 and arm64; the flag fails anywhere else ([The sandbox](/superschematic/guides/tasks/#the-sandbox)) |
-| `--profile` | false | write what the plan cost to standard error: the time to read the commit, and for each resolver kind the inputs the tasks name, how many differ, the files they hold and the time |
+| `--profile` | false | write what the plan cost to standard error: the time to read the commit, for each resolver kind the inputs the tasks name, how many differ, the files they hold and the time, and family unit discovery timings when task families are present |
 | `--keys` | false | print the ready keys alone and not the plan: a line for each ready hermetic task, as `<task>=<key>`, sorted by task name; pending and non-hermetic tasks are omitted. It is what the `github` renderer's plan job appends to its outputs ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
-| `--pre-keys` | false | print the pending pre-keys alone and not the plan: a line for each pending hermetic task, as `pre_<task>=<preKey>`, sorted by task name; ready and non-hermetic tasks are omitted. Combine with `--keys` in one call to emit all ready `<task>=<key>` lines followed by all pending `pre_<task>=<preKey>` lines ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
+| `--pre-keys` | false | print the pending pre-keys alone and not the plan: a line for each pending hermetic task, as `pre_<task>=<preKey>`, sorted by task name; ready and non-hermetic tasks are omitted. Combine with `--keys` (and `--matrix`) in one call to emit all ready `<task>=<key>` lines, then all pending `pre_<task>=<preKey>` lines, then all `<family>=<json-array>` lines ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
+| `--matrix` | false | print each task family as `<family>=<compact-json-array>`, a line each sorted by family name (empty families print `<family>=[]`), and not the plan. Each element holds `name`, `unit`, `dir`, optional `file`, optional `key` or `preKey`, and optional `sections`, sorted by `unit`. Combine with `--keys` and `--pre-keys` in one invocation to emit all CI plan job outputs together ([Task families](/superschematic/guides/tasks/#expansion-keys-and-inspection)) |
+| `--max-matrix` | `0` (no limit) | fail when any task family expands to more than this many units (`0` disables the limit; the `github` renderer passes `256`) |
 
 It fails when a task names an input kind no resolver of the binary
-resolves, when a path with no wildcard covers no tracked file, and when
-a manifest names a path the commit does not hold and no output the task
-uses covers it.
+resolves, when a path with no wildcard covers no tracked file, when a
+manifest names a path the commit does not hold and no output the task
+uses covers it, when a task family expands to zero units without
+`allowEmpty: true`, or when a `unitSections` key matches no expanded
+unit.
+
+### `tasks units <commit> --file <path> [family]`
+
+List the expanded units of a task file's
+[task families](/superschematic/guides/tasks/#task-families) at a commit,
+or only the named `family`.
+
+```
+superschematic tasks units HEAD --file ci/tasks.json
+superschematic tasks units HEAD --file ci/tasks.json go-test --json
+```
+
+It reads the task file the commit holds at `--file` and the commit's tree
+through git, expands each declared task family (or only `[family]`), and
+prints one tab-separated line per member: `<member>\t<unit>\t<dir-or-file>`
+(the file path for file-based units such as `image`, otherwise the unit's
+directory, `.` for the repository root), sorted by family name and then
+unit name. With `--json`, it prints one JSON object `{ "commit", "families" }`
+mapping each family name to an array of `{ "name", "unit", "dir", "file"? }`
+entries. Naming an unknown `[family]` fails and lists the declared
+families.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--file` | required | the task file's path from the repository root, as the service's `outputs.tasks.install` names it |
+| `--repo` | `.` | a directory of the repository |
+| `--naming` | built-in names | naming config file |
+| `--json` | false | write the expanded units as one JSON document |
 
 ### `tasks inputs <tasks-service-dir>`
 
@@ -1918,12 +1954,13 @@ superschematic build-all ./schemas/services
 superschematic tasks inputs ./schemas/services/repo-tasks
 ```
 
-For each `schema` input of the service's tasks it gathers what the last
-build read: the services the config names, the services its schema
-files reference and the files its documents import, which the build
-records under `<schemas-root>/dist`, and the same of each service those
-reach. It fails with each service or file the input's set at `HEAD`
-lacks.
+For each `schema` input of the service's tasks, and of every expanded
+member of any task family with `schema` inputs (`over.kind: "schema"` or
+a `schema` entry in `inputs`), it gathers what the last build read: the
+services the config names, the services its schema files reference and
+the files its documents import, which the build records under
+`<schemas-root>/dist`, and the same of each service those reach. It
+fails with each service or file the input's set at `HEAD` lacks.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

@@ -389,12 +389,14 @@ type TypeDef struct {
 	Network     *NetworkDecl     `json:"network,omitempty" yaml:"network,omitempty"`
 	Environment *EnvironmentDecl `json:"environment,omitempty" yaml:"environment,omitempty"`
 
-	// Tasks and Task are the declarations of a Tasks schema's classes:
-	// @tasks, the defaults of the schema's tasks, and @task, one unit of
-	// work (D203). Every other type has neither. [TasksOf] assembles them
+	// Tasks, Task and TaskFamily are the declarations of a Tasks schema's
+	// classes: @tasks, the defaults of the schema's tasks; @task, one unit of
+	// work; and @taskFamily, one template expanded over discovered units
+	// (D203, amended). Every other type has none. [TasksOf] assembles them
 	// into the schema's [Tasks].
-	Tasks *TasksDecl `json:"tasks,omitempty" yaml:"tasks,omitempty"`
-	Task  *TaskDecl  `json:"task,omitempty" yaml:"task,omitempty"`
+	Tasks      *TasksDecl      `json:"tasks,omitempty" yaml:"tasks,omitempty"`
+	Task       *TaskDecl       `json:"task,omitempty" yaml:"task,omitempty"`
+	TaskFamily *TaskFamilyDecl `json:"taskFamily,omitempty" yaml:"taskFamily,omitempty"`
 
 	// Extensions holds extension decorator data keyed by extension name; see
 	// [Schema.Extensions].

@@ -61,6 +61,18 @@ const (
 	AwaitByKey     = "key"
 )
 
+// Edge resolution modes for family references (#936).
+const (
+	EdgeByUnit     = "unit"
+	EdgeByCovering = "covering"
+)
+
+// Family unit naming modes (#936).
+const (
+	FamilyNameDir      = "dir"
+	FamilyNameManifest = "manifest"
+)
+
 // File is the task file: a repository's tasks at a commit.
 type File struct {
 	// Version is FileVersion.
@@ -74,6 +86,10 @@ type File struct {
 
 	// Tasks are the tasks by name.
 	Tasks map[string]Task `json:"tasks"`
+
+	// Families are the task families by name, each expanded per unit when
+	// `tasks plan` runs (#936).
+	Families map[string]Family `json:"families,omitempty"`
 
 	// Sections holds, by section name, the part of each section that
 	// belongs to the file. Only the reader that registered a section reads
@@ -129,10 +145,51 @@ type Input struct {
 	Spec json.RawMessage `json:"spec,omitempty"`
 }
 
-// Use is one output of another task.
+// Use is one output of another task or of a task family (#936).
+// Concrete plans always hold Task and Output alone.
 type Use struct {
-	Task   string `json:"task"`
-	Output string `json:"output"`
+	Task     string `json:"task,omitempty"`
+	Family   string `json:"family,omitempty"`
+	Output   string `json:"output"`
+	By       string `json:"by,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+}
+
+// FamilyAfter is one ordering edge of a task family: a task, a whole
+// family, or a family by unit (#936).
+type FamilyAfter struct {
+	Task     string `json:"task,omitempty"`
+	Family   string `json:"family,omitempty"`
+	By       string `json:"by,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+}
+
+// FamilyOver names the resolver and unit set a family expands over (#936).
+type FamilyOver struct {
+	Kind       string          `json:"kind"`
+	Spec       json.RawMessage `json:"spec,omitempty"`
+	Include    []string        `json:"include,omitempty"`
+	Exclude    []string        `json:"exclude,omitempty"`
+	Holds      []string        `json:"holds,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	AllowEmpty bool            `json:"allowEmpty,omitempty"`
+}
+
+// Family declares a task template expanded per unit when `tasks plan` runs (#936).
+type Family struct {
+	Over         FamilyOver                            `json:"over"`
+	Run          []string                              `json:"run"`
+	Inputs       []Input                               `json:"inputs,omitempty"`
+	Uses         []Use                                 `json:"uses,omitempty"`
+	After        []FamilyAfter                         `json:"after,omitempty"`
+	Outputs      []Output                              `json:"outputs,omitempty"`
+	Services     []Service                             `json:"services,omitempty"`
+	Env          map[string]string                     `json:"env,omitempty"`
+	Image        string                                `json:"image,omitempty"`
+	Platform     string                                `json:"platform,omitempty"`
+	Hermetic     bool                                  `json:"hermetic"`
+	Sections     map[string]json.RawMessage            `json:"sections,omitempty"`
+	UnitSections map[string]map[string]json.RawMessage `json:"unitSections,omitempty"`
 }
 
 // Output is one named result: the files at Paths, an image's digest, or a
@@ -191,6 +248,24 @@ func (f *File) PlatformOf(name string) string {
 	return f.Platform
 }
 
+// ImageOfFamily is the image the task family named name runs from: its own,
+// or the file's.
+func (f *File) ImageOfFamily(name string) string {
+	if image := f.Families[name].Image; image != "" {
+		return image
+	}
+	return f.Image
+}
+
+// PlatformOfFamily is the platform the task family named name runs on: its
+// own, or the file's.
+func (f *File) PlatformOfFamily(name string) string {
+	if platform := f.Families[name].Platform; platform != "" {
+		return platform
+	}
+	return f.Platform
+}
+
 // Work returns the work fields of the task named name.
 func (f *File) Work(name string) Work {
 	task := f.Tasks[name]
@@ -232,6 +307,16 @@ func (f *File) Names() []string {
 	return names
 }
 
+// FamilyNames returns the families' names, sorted.
+func (f *File) FamilyNames() []string {
+	names := make([]string, 0, len(f.Families))
+	for name := range f.Families {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // Encode writes the file as it is committed: keys sorted, a two-space
 // indent and a trailing newline. The same file gives the same bytes on
 // every machine.
@@ -251,10 +336,19 @@ func Decode(data []byte) (*File, error) {
 		return nil, fmt.Errorf("task file: %w", err)
 	}
 	if f.Version == 1 {
+		if f.Families != nil {
+			return nil, fmt.Errorf("task file: version 1 does not support families; use version %d", FileVersion)
+		}
 		for _, name := range f.Names() {
-			for _, out := range f.Tasks[name].Outputs {
+			task := f.Tasks[name]
+			for _, out := range task.Outputs {
 				if out.KeyBy != "" {
 					return nil, fmt.Errorf("task file: version 1 does not support keyBy on task %q output %q; use version %d", name, out.Name, FileVersion)
+				}
+			}
+			for _, u := range task.Uses {
+				if u.Family != "" || u.By != "" || u.Optional {
+					return nil, fmt.Errorf("task file: version 1 does not support family uses on task %q; use version %d", name, FileVersion)
 				}
 			}
 		}
@@ -327,6 +421,17 @@ type PlanTask struct {
 	Uses  []Use    `json:"uses,omitempty"`
 	After []string `json:"after,omitempty"`
 
+	// Family, Unit, UnitDir, UnitFile, Run, Env, and Outputs are populated
+	// on tasks expanded from a task family (#936), and omitted on regular
+	// hand-written tasks.
+	Family   string            `json:"family,omitempty"`
+	Unit     string            `json:"unit,omitempty"`
+	UnitDir  string            `json:"unitDir,omitempty"`
+	UnitFile string            `json:"unitFile,omitempty"`
+	Run      []string          `json:"run,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Outputs  []Output          `json:"outputs,omitempty"`
+
 	// Sections is the task's part of each section.
 	Sections map[string]json.RawMessage `json:"sections,omitempty"`
 }
@@ -335,6 +440,9 @@ type PlanTask struct {
 // shapes: ready hermetic (key set), pending hermetic (preKey and awaits
 // set, key omitted), or non-hermetic (key is null).
 func (t PlanTask) MarshalJSON() ([]byte, error) {
+	if (t.Family == "") != (t.Unit == "") {
+		return nil, fmt.Errorf("plan task must set both family and unit or neither")
+	}
 	type alias PlanTask
 	switch {
 	case t.Key != nil && t.PreKey != nil:
@@ -391,6 +499,10 @@ func DecodePlan(data []byte) (*Plan, error) {
 			task := p.Tasks[name]
 			if task.PreKey != nil || len(task.Awaits) > 0 {
 				return nil, fmt.Errorf("plan: version 1 does not support preKey or awaits on task %q; use version %d", name, PlanVersion)
+			}
+			if task.Family != "" || task.Unit != "" || task.UnitDir != "" || task.UnitFile != "" ||
+				task.Run != nil || task.Env != nil || task.Outputs != nil {
+				return nil, fmt.Errorf("plan: version 1 does not support family member fields on task %q; use version %d", name, PlanVersion)
 			}
 		}
 	}

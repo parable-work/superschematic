@@ -15,24 +15,29 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/tasks"
 )
 
 // Register adds the core's two input resolvers to reg: `path`, tracked
 // files by path or glob, and `schema`, a schema service's sources with all
-// it reaches. The resolvers of a Rust crate, a Go module, a JS package and
-// an image are an extension's (D203).
+// it reaches. Both also discover task family units. The resolvers of a Rust
+// crate, a Go module, a JS package and an image are an extension's (D203).
 func Register(reg *registry.Registry) error {
 	if err := reg.RegisterTaskResolver(registry.TaskResolverSpec{
-		Kind:    ir.TaskPathInput,
-		Spec:    registry.PathInputSpec(),
-		Resolve: resolvePath,
+		Kind:      ir.TaskPathInput,
+		Spec:      registry.PathInputSpec(),
+		Resolve:   resolvePath,
+		UnitsSpec: pathUnitsSpec,
+		Units:     unitsPath,
 	}); err != nil {
 		return err
 	}
 	return reg.RegisterTaskResolver(registry.TaskResolverSpec{
-		Kind:    ir.TaskSchemaInput,
-		Spec:    schemaInputSpec,
-		Resolve: resolveSchema,
+		Kind:      ir.TaskSchemaInput,
+		Spec:      schemaInputSpec,
+		Resolve:   resolveSchema,
+		UnitsSpec: schemaUnitsSpec,
+		Units:     unitsSchema,
 	})
 }
 
@@ -72,6 +77,188 @@ func excluded(patterns []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// pathUnitsSpec is the JSON Schema of a path family's over.spec: the paths
+// or globs to scan, the marker filename identifying each unit directory,
+// and optional exclusions.
+var pathUnitsSpec = json.RawMessage(`{
+	"type": "object",
+	"required": ["paths", "marker"],
+	"additionalProperties": false,
+	"properties": {
+		"paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+		"marker": {"type": "string", "minLength": 1},
+		"exclude": {"type": "array", "items": {"type": "string", "minLength": 1}}
+	}
+}`)
+
+type pathUnitsRequestSpec struct {
+	Paths   []string `json:"paths"`
+	Marker  string   `json:"marker"`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+// unitsPath discovers task family units for the `path` resolver: every
+// directory covered by spec.Paths (and not spec.Exclude) holding a tracked
+// file named spec.Marker.
+func unitsPath(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	var spec pathUnitsRequestSpec
+	if err := json.Unmarshal(req.Spec, &spec); err != nil {
+		return nil, err
+	}
+	for _, pattern := range append(append([]string{}, spec.Paths...), spec.Exclude...) {
+		if err := CheckPattern(pattern); err != nil {
+			return nil, fmt.Errorf("path %v", err)
+		}
+	}
+	if spec.Marker == "" || spec.Marker == "." || spec.Marker == ".." || strings.ContainsAny(spec.Marker, `/\`) || hasMagic(spec.Marker) {
+		return nil, fmt.Errorf("path marker %q must be a single file name with no slash or wildcard", spec.Marker)
+	}
+	type foundUnit struct {
+		dir  string
+		file string
+	}
+	var found []foundUnit
+	for _, entry := range req.Tree.Entries() {
+		if entry.Mode == ModeSubmodule {
+			continue
+		}
+		if path.Base(entry.Path) != spec.Marker {
+			continue
+		}
+		unitDir := path.Dir(entry.Path)
+		if unitDir == "." {
+			unitDir = ""
+		}
+		if !coveredByAny(spec.Paths, entry.Path) || excluded(spec.Exclude, entry.Path) {
+			continue
+		}
+		found = append(found, foundUnit{dir: unitDir, file: entry.Path})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].dir < found[j].dir })
+
+	root := ""
+	if len(spec.Paths) == 1 {
+		root = tasks.LiteralPrefix(spec.Paths[0])
+	}
+	units := make([]registry.TaskUnit, 0, len(found))
+	for _, item := range found {
+		var nested []string
+		for _, other := range found {
+			if other.dir == item.dir {
+				continue
+			}
+			if item.dir == "" || strings.HasPrefix(other.dir, item.dir+"/") {
+				nested = append(nested, other.dir)
+			}
+		}
+		var pathSpec registry.TaskPathSpec
+		if item.dir == "" {
+			pathSpec.Paths = []string{"**"}
+		} else {
+			pathSpec.Paths = []string{item.dir}
+		}
+		if len(nested) > 0 {
+			pathSpec.Exclude = nested
+		}
+		rawSpec, err := tasks.Canonical(pathSpec)
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Dir:    item.dir,
+			File:   item.file,
+			Root:   root,
+			Nested: nested,
+			Spec:   rawSpec,
+		})
+	}
+	return units, nil
+}
+
+func coveredByAny(patterns []string, name string) bool {
+	for _, pattern := range patterns {
+		if Covers(pattern, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// schemaUnitsSpec is the JSON Schema of a schema family's over.spec.
+var schemaUnitsSpec = json.RawMessage(`{
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"root": {"type": "string", "minLength": 1}
+	}
+}`)
+
+type schemaUnitsRequestSpec struct {
+	Root string `json:"root,omitempty"`
+}
+
+// unitsSchema discovers task family units for the `schema` resolver: every
+// schema service of the selected schemas root.
+func unitsSchema(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
+	var spec schemaUnitsRequestSpec
+	if trimmed := bytes.TrimSpace(req.Spec); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &spec); err != nil {
+			return nil, err
+		}
+	}
+	roots := SchemaRoots(req.Tree)
+	var chosen SchemaRoot
+	switch {
+	case spec.Root != "":
+		want := strings.TrimSuffix(spec.Root, "/")
+		found := false
+		for _, root := range roots {
+			if root.Dir == want {
+				chosen = root
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("the commit holds no schemas root at %s", spec.Root)
+		}
+	case len(roots) == 0:
+		return nil, fmt.Errorf("the commit holds no schemas root: no tracked services/<name>/schema.config.{ts,json,yaml}")
+	case len(roots) > 1:
+		dirs := make([]string, len(roots))
+		for i, root := range roots {
+			dirs[i] = fmt.Sprintf("%q", root.Dir)
+		}
+		return nil, fmt.Errorf("the commit holds %d schemas roots (%s); name one with root", len(roots), strings.Join(dirs, ", "))
+	default:
+		chosen = roots[0]
+	}
+	units := make([]registry.TaskUnit, 0, len(chosen.Services))
+	for _, svc := range chosen.Services {
+		dir := chosen.ServiceDir(svc)
+		configFile := ""
+		for _, name := range schemaconfig.FileNames {
+			candidate := path.Join(dir, name)
+			if _, ok := req.Tree.Entry(candidate); ok {
+				configFile = candidate
+				break
+			}
+		}
+		rawSpec, err := tasks.Canonical(SchemaSpec{Service: svc, Root: chosen.Dir})
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, registry.TaskUnit{
+			Name: svc,
+			Dir:  dir,
+			File: configFile,
+			Root: chosen.Dir,
+			Spec: rawSpec,
+		})
+	}
+	return units, nil
 }
 
 // schemaInputSpec is the JSON Schema of a schema input's spec.

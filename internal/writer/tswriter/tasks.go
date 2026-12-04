@@ -9,10 +9,15 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// The Tasks kind's declarations (D203): each @tasks and @task class is
-// written with its decorator, the argument the reader evaluates back to
-// the declaration. A task named by an edge is its class. A path input
-// whose spec is one path is written as that path, as the reader takes it.
+// The Tasks kind's declarations (D203, amended): each @tasks, @task and
+// @taskFamily class is written with its decorator, the argument the reader
+// evaluates back to the declaration. A task or task family named by an edge
+// is its class. A path input whose spec is one path is written as that path,
+// as the reader takes it.
+
+func init() {
+	symbolPackages["taskFamily"] = "@superschematic/tasks"
+}
 
 // emitTaskDeclarations renders the declarations def carries.
 func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
@@ -29,85 +34,216 @@ func (e *emitter) emitTaskDeclarations(def *ir.TypeDef) {
 		}
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("tasks"), objectLiteral(parts))
 	}
-	t := def.Task
-	if t == nil {
-		return
-	}
-	var parts []string
-	if t.Name != "" {
-		parts = append(parts, "name: "+quote(t.Name))
-	}
-	parts = append(parts, "run: "+stringListLiteral(t.Run))
-	if len(t.Inputs) > 0 {
-		inputs := make([]string, len(t.Inputs))
-		for i, input := range t.Inputs {
-			inputs[i] = e.taskInputLiteral(input)
+	if t := def.Task; t != nil {
+		var parts []string
+		if t.Name != "" {
+			parts = append(parts, "name: "+quote(t.Name))
 		}
-		parts = append(parts, "inputs: ["+strings.Join(inputs, ", ")+"]")
-	}
-	if len(t.Uses) > 0 {
-		uses := make([]string, len(t.Uses))
-		for i, use := range t.Uses {
-			uses[i] = objectLiteral([]string{"task: " + e.ident(use.Task, "task"), "output: " + quote(use.Output)})
+		parts = append(parts, "run: "+stringListLiteral(t.Run))
+		if len(t.Inputs) > 0 {
+			parts = append(parts, "inputs: "+e.taskInputsLiteral(t.Inputs))
 		}
-		parts = append(parts, "uses: ["+strings.Join(uses, ", ")+"]")
-	}
-	if len(t.After) > 0 {
-		after := make([]string, len(t.After))
-		for i, class := range t.After {
-			after[i] = e.ident(class, "task")
+		if len(t.Uses) > 0 {
+			parts = append(parts, "uses: "+e.taskUsesLiteral(t.Uses))
 		}
-		parts = append(parts, "after: ["+strings.Join(after, ", ")+"]")
-	}
-	if len(t.Outputs) > 0 {
-		outputs := make([]string, len(t.Outputs))
-		for i, out := range t.Outputs {
-			members := []string{"name: " + quote(out.Name)}
-			if out.Kind != "" {
-				members = append(members, "kind: "+quote(string(out.Kind)))
+		if len(t.After) > 0 {
+			after := make([]string, len(t.After))
+			for i, class := range t.After {
+				e.recordHeritageImports(class)
+				after[i] = e.ident(class, "task")
 			}
-			if len(out.Paths) > 0 {
-				members = append(members, "paths: "+stringListLiteral(out.Paths))
+			parts = append(parts, "after: ["+strings.Join(after, ", ")+"]")
+		}
+		if len(t.Outputs) > 0 {
+			parts = append(parts, "outputs: "+taskOutputsLiteral(t.Outputs))
+		}
+		if len(t.Services) > 0 {
+			parts = append(parts, "services: "+taskServicesLiteral(t.Services))
+		}
+		if len(t.Env) > 0 {
+			parts = append(parts, "env: "+taskEnvLiteral(t.Env))
+		}
+		if t.Image != "" {
+			parts = append(parts, "image: "+quote(t.Image))
+		}
+		if t.Platform != "" {
+			parts = append(parts, "platform: "+quote(t.Platform))
+		}
+		if t.Hermetic != nil {
+			parts = append(parts, "hermetic: "+strconv.FormatBool(*t.Hermetic))
+		}
+		if sections := e.sectionsLiteral(t.Sections); sections != "" {
+			parts = append(parts, "sections: "+sections)
+		}
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("task"), objectLiteral(parts))
+	}
+	if f := def.TaskFamily; f != nil {
+		var parts []string
+		if f.Name != "" {
+			parts = append(parts, "name: "+quote(f.Name))
+		}
+		parts = append(parts, "over: "+taskFamilyOverLiteral(f.Over))
+		parts = append(parts, "run: "+stringListLiteral(f.Run))
+		if len(f.Inputs) > 0 {
+			parts = append(parts, "inputs: "+e.taskInputsLiteral(f.Inputs))
+		}
+		if len(f.Uses) > 0 {
+			parts = append(parts, "uses: "+e.taskUsesLiteral(f.Uses))
+		}
+		if len(f.After) > 0 {
+			after := make([]string, len(f.After))
+			for i, item := range f.After {
+				after[i] = e.taskFamilyAfterLiteral(item)
 			}
-			if out.KeyBy != "" {
-				members = append(members, "keyBy: "+quote(string(out.KeyBy)))
-			}
-			outputs[i] = objectLiteral(members)
+			parts = append(parts, "after: ["+strings.Join(after, ", ")+"]")
 		}
-		parts = append(parts, "outputs: ["+strings.Join(outputs, ", ")+"]")
-	}
-	if len(t.Services) > 0 {
-		services := make([]string, len(t.Services))
-		for i, svc := range t.Services {
-			services[i] = objectLiteral([]string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)})
+		if len(f.Outputs) > 0 {
+			parts = append(parts, "outputs: "+taskOutputsLiteral(f.Outputs))
 		}
-		parts = append(parts, "services: ["+strings.Join(services, ", ")+"]")
-	}
-	if len(t.Env) > 0 {
-		names := make([]string, 0, len(t.Env))
-		for name := range t.Env {
-			names = append(names, name)
+		if len(f.Services) > 0 {
+			parts = append(parts, "services: "+taskServicesLiteral(f.Services))
 		}
-		sort.Strings(names)
-		members := make([]string, len(names))
-		for i, name := range names {
-			members[i] = propertyName(name) + ": " + quote(t.Env[name])
+		if len(f.Env) > 0 {
+			parts = append(parts, "env: "+taskEnvLiteral(f.Env))
 		}
-		parts = append(parts, "env: "+objectLiteral(members))
+		if f.Image != "" {
+			parts = append(parts, "image: "+quote(f.Image))
+		}
+		if f.Platform != "" {
+			parts = append(parts, "platform: "+quote(f.Platform))
+		}
+		if f.Hermetic != nil {
+			parts = append(parts, "hermetic: "+strconv.FormatBool(*f.Hermetic))
+		}
+		if sections := e.sectionsLiteral(f.Sections); sections != "" {
+			parts = append(parts, "sections: "+sections)
+		}
+		if unitSections := e.unitSectionsLiteral(f.UnitSections); unitSections != "" {
+			parts = append(parts, "unitSections: "+unitSections)
+		}
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("taskFamily"), objectLiteral(parts))
 	}
-	if t.Image != "" {
-		parts = append(parts, "image: "+quote(t.Image))
+}
+
+func (e *emitter) taskInputsLiteral(inputs []ir.TaskInput) string {
+	out := make([]string, len(inputs))
+	for i, input := range inputs {
+		out[i] = e.taskInputLiteral(input)
 	}
-	if t.Platform != "" {
-		parts = append(parts, "platform: "+quote(t.Platform))
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+func (e *emitter) taskUsesLiteral(uses []ir.TaskUse) string {
+	out := make([]string, len(uses))
+	for i, use := range uses {
+		out[i] = e.taskUseLiteral(use)
 	}
-	if t.Hermetic != nil {
-		parts = append(parts, "hermetic: "+strconv.FormatBool(*t.Hermetic))
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+func (e *emitter) taskUseLiteral(use ir.TaskUse) string {
+	var members []string
+	if use.Task != "" {
+		e.recordHeritageImports(use.Task)
+		members = append(members, "task: "+e.ident(use.Task, "task"))
 	}
-	if sections := e.sectionsLiteral(t.Sections); sections != "" {
-		parts = append(parts, "sections: "+sections)
+	if use.Family != "" {
+		e.recordHeritageImports(use.Family)
+		members = append(members, "family: "+e.ident(use.Family, "task family"))
 	}
-	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("task"), objectLiteral(parts))
+	members = append(members, "output: "+quote(use.Output))
+	if use.By != "" {
+		members = append(members, "by: "+quote(use.By))
+	}
+	if use.Optional {
+		members = append(members, "optional: true")
+	}
+	return objectLiteral(members)
+}
+
+func (e *emitter) taskFamilyAfterLiteral(after ir.TaskFamilyAfter) string {
+	if after.Family == "" && after.By == "" && !after.Optional {
+		e.recordHeritageImports(after.Task)
+		return e.ident(after.Task, "task")
+	}
+	var members []string
+	if after.Task != "" {
+		e.recordHeritageImports(after.Task)
+		members = append(members, "task: "+e.ident(after.Task, "task"))
+	}
+	if after.Family != "" {
+		e.recordHeritageImports(after.Family)
+		members = append(members, "family: "+e.ident(after.Family, "task family"))
+	}
+	if after.By != "" {
+		members = append(members, "by: "+quote(after.By))
+	}
+	if after.Optional {
+		members = append(members, "optional: true")
+	}
+	return objectLiteral(members)
+}
+
+func taskFamilyOverLiteral(over ir.TaskFamilyOver) string {
+	members := []string{"kind: " + quote(over.Kind)}
+	if len(over.Spec) > 0 {
+		members = append(members, "spec: "+valueLiteral(map[string]any(over.Spec)))
+	}
+	if len(over.Include) > 0 {
+		members = append(members, "include: "+stringListLiteral(over.Include))
+	}
+	if len(over.Exclude) > 0 {
+		members = append(members, "exclude: "+stringListLiteral(over.Exclude))
+	}
+	if len(over.Holds) > 0 {
+		members = append(members, "holds: "+stringListLiteral(over.Holds))
+	}
+	if over.Name != "" {
+		members = append(members, "name: "+quote(over.Name))
+	}
+	if over.AllowEmpty {
+		members = append(members, "allowEmpty: true")
+	}
+	return objectLiteral(members)
+}
+
+func taskOutputsLiteral(outputs []ir.TaskOutput) string {
+	out := make([]string, len(outputs))
+	for i, item := range outputs {
+		members := []string{"name: " + quote(item.Name)}
+		if item.Kind != "" {
+			members = append(members, "kind: "+quote(string(item.Kind)))
+		}
+		if len(item.Paths) > 0 {
+			members = append(members, "paths: "+stringListLiteral(item.Paths))
+		}
+		if item.KeyBy != "" {
+			members = append(members, "keyBy: "+quote(string(item.KeyBy)))
+		}
+		out[i] = objectLiteral(members)
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+func taskServicesLiteral(services []ir.TaskService) string {
+	out := make([]string, len(services))
+	for i, svc := range services {
+		out[i] = objectLiteral([]string{"name: " + quote(svc.Name), "image: " + quote(svc.Image)})
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+func taskEnvLiteral(env map[string]string) string {
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	members := make([]string, len(names))
+	for i, name := range names {
+		members[i] = propertyName(name) + ": " + quote(env[name])
+	}
+	return objectLiteral(members)
 }
 
 // taskInputLiteral renders one input: a path input of one path and no
@@ -140,15 +276,55 @@ func (e *emitter) sectionsLiteral(sections map[string]map[string]any) string {
 	return valueLiteral(value)
 }
 
-// taskClassRefs returns the classes def's @task names as values: the
-// tasks whose outputs it uses and the tasks it follows.
-func taskClassRefs(def *ir.TypeDef) []string {
-	if def.Task == nil {
-		return nil
+// unitSectionsLiteral renders a family's unitSections, "" for none.
+func (e *emitter) unitSectionsLiteral(unitSections map[string]map[string]map[string]any) string {
+	if len(unitSections) == 0 {
+		return ""
 	}
-	refs := append([]string{}, def.Task.After...)
-	for _, use := range def.Task.Uses {
-		refs = append(refs, use.Task)
+	value := make(map[string]any, len(unitSections))
+	for unit, secs := range unitSections {
+		secMap := make(map[string]any, len(secs))
+		for secName, part := range secs {
+			secMap[secName] = part
+		}
+		value[unit] = secMap
+	}
+	return valueLiteral(value)
+}
+
+// taskClassRefs returns the classes def's @task or @taskFamily names as
+// values: the tasks and task families whose outputs it uses and those it
+// follows.
+func taskClassRefs(def *ir.TypeDef) []string {
+	var refs []string
+	if def.Task != nil {
+		refs = append(refs, def.Task.After...)
+		for _, use := range def.Task.Uses {
+			if use.Task != "" {
+				refs = append(refs, use.Task)
+			}
+			if use.Family != "" {
+				refs = append(refs, use.Family)
+			}
+		}
+	}
+	if def.TaskFamily != nil {
+		for _, use := range def.TaskFamily.Uses {
+			if use.Task != "" {
+				refs = append(refs, use.Task)
+			}
+			if use.Family != "" {
+				refs = append(refs, use.Family)
+			}
+		}
+		for _, after := range def.TaskFamily.After {
+			if after.Task != "" {
+				refs = append(refs, after.Task)
+			}
+			if after.Family != "" {
+				refs = append(refs, after.Family)
+			}
+		}
 	}
 	return refs
 }

@@ -602,3 +602,211 @@ types:
 	require.NoError(t, err, tsOut)
 	require.Contains(t, tsOut, `{ name: "generated", paths: ["schemas/dist"], keyBy: "content" }`)
 }
+
+// TestTasksFamiliesUnitsMatrixAndInputs verifies end-to-end CLI behavior for
+// task families (#936): rendering families, `tasks units` (text, --json, and
+// filtered by family), `tasks plan --matrix`, `--max-matrix`, `--keys --pre-keys --matrix`,
+// `--profile` unit timings, and `tasks inputs` checking a schema family's members.
+func TestTasksFamiliesUnitsMatrixAndInputs(t *testing.T) {
+	root := prepareTasksRepo(t)
+	services := filepath.Join(root, "schemas", "services")
+	service := filepath.Join(services, "repo-tasks")
+	schemaPath := filepath.Join(service, "src", "tasks.schema.yaml")
+
+	writeTasksFiles(t, root, map[string]string{
+		"python/billing/pyproject.toml": "[project]\nname = \"billing\"\n",
+		"python/billing/test_app.py":    "def test_ok(): assert True\n",
+		"python/orders/pyproject.toml":  "[project]\nname = \"orders\"\n",
+		"python/orders/test_orders.py":  "def test_ok(): assert True\n",
+	})
+
+	familySchema := `name: repo-tasks
+kind: Tasks
+types:
+  Repo:
+    name: Repo
+    role: EmbeddedStruct
+    tasks:
+      image: ` + tasksTestImage + `
+      platform: linux/amd64
+      sections:
+        forge:
+          tiers: [pr, nightly]
+  Lint:
+    name: Lint
+    role: EmbeddedStruct
+    task:
+      run: [golangci-lint, run]
+      inputs:
+        - kind: path
+          spec: { paths: [go] }
+      sections:
+        forge: { tier: pr }
+  SchemaBuild:
+    name: SchemaBuild
+    role: EmbeddedStruct
+    taskFamily:
+      over:
+        kind: schema
+        spec: { root: schemas }
+        exclude: [schemas/services/repo-tasks]
+      run: [superschematic, build, "{unit.dir}"]
+      outputs:
+        - name: generated
+          paths: ["schemas/dist/{unit}"]
+          keyBy: content
+      sections:
+        forge: { tier: pr }
+      unitSections:
+        shop-media:
+          forge: { timeoutSeconds: 600 }
+  PyTest:
+    name: PyTest
+    role: EmbeddedStruct
+    taskFamily:
+      over:
+        kind: path
+        spec:
+          paths: ["python/*"]
+          marker: pyproject.toml
+      run: [pytest, "{unit.dir}"]
+      uses:
+        - family: SchemaBuild
+          output: generated
+      sections:
+        forge: { tier: pr }
+  EmptyFam:
+    name: EmptyFam
+    role: EmbeddedStruct
+    taskFamily:
+      over:
+        kind: path
+        spec:
+          paths: ["ruby/*"]
+          marker: Gemfile
+        allowEmpty: true
+      run: [rspec, "{unit.dir}"]
+      sections:
+        forge: { tier: nightly }
+`
+	require.NoError(t, os.WriteFile(schemaPath, []byte(familySchema), 0o644))
+
+	// Build-all installs ci/tasks.json with families and prepares dist/ for `tasks inputs`.
+	out, err := runTasks(t, "build-all", services, "--cache", "--cache-root", t.TempDir())
+	require.NoError(t, err, out)
+	commit := commitAll(t, root, "task families")
+
+	// `tasks units` lists all expanded family members in text mode.
+	unitsText, err := runTasks(t, "tasks", "units", "HEAD", "--repo", root, "--file", "ci/tasks.json")
+	require.NoError(t, err, unitsText)
+	wantUnitsText := strings.Join([]string{
+		"py-test-billing\tbilling\tpython/billing",
+		"py-test-orders\torders\tpython/orders",
+		"schema-build-shop-extra\tshop-extra\tschemas/services/shop-extra",
+		"schema-build-shop-media\tshop-media\tschemas/services/shop-media",
+	}, "\n") + "\n"
+	require.Equal(t, wantUnitsText, unitsText)
+
+	// `tasks units` filtered to one family + --json.
+	unitsJSON, err := runTasks(t, "tasks", "units", "HEAD", "--repo", root, "--file", "ci/tasks.json", "schema-build", "--json")
+	require.NoError(t, err, unitsJSON)
+	var decodedUnits struct {
+		Commit   string `json:"commit"`
+		Families map[string][]struct {
+			Name string `json:"name"`
+			Unit string `json:"unit"`
+			Dir  string `json:"dir"`
+			File string `json:"file"`
+		} `json:"families"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(unitsJSON), &decodedUnits))
+	require.Equal(t, commit, decodedUnits.Commit)
+	require.Len(t, decodedUnits.Families, 1)
+	require.Len(t, decodedUnits.Families["schema-build"], 2)
+	require.Equal(t, "schema-build-shop-extra", decodedUnits.Families["schema-build"][0].Name)
+	require.Equal(t, "schemas/services/shop-extra/schema.config.yaml", decodedUnits.Families["schema-build"][0].File)
+	require.Equal(t, "schema-build-shop-media", decodedUnits.Families["schema-build"][1].Name)
+
+	// Unknown family filter fails clearly.
+	_, err = runTasks(t, "tasks", "units", "HEAD", "--repo", root, "--file", "ci/tasks.json", "no-such-family")
+	require.ErrorContains(t, err, `holds no task family "no-such-family"`)
+
+	// Full plan decodes against PlanSchema and populates member fields.
+	planOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json")
+	require.NoError(t, err, planOut)
+	plan, err := tasks.DecodePlan([]byte(planOut))
+	require.NoError(t, err, planOut)
+	require.Equal(t, "schema-build", plan.Tasks["schema-build-shop-media"].Family)
+	require.Equal(t, "shop-media", plan.Tasks["schema-build-shop-media"].Unit)
+	require.Equal(t, "schemas/services/shop-media", plan.Tasks["schema-build-shop-media"].UnitDir)
+	require.JSONEq(t, `{"tier":"pr","timeoutSeconds":600}`, string(plan.Tasks["schema-build-shop-media"].Sections["forge"]))
+	require.NotNil(t, plan.Tasks["schema-build-shop-media"].Key)
+	require.Nil(t, plan.Tasks["py-test-billing"].Key)
+	require.NotNil(t, plan.Tasks["py-test-billing"].PreKey)
+
+	// `--matrix` prints one compact JSON array per family (including empty-fam=[]).
+	matrixOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--matrix")
+	require.NoError(t, err, matrixOut)
+	lines := strings.Split(strings.TrimSuffix(matrixOut, "\n"), "\n")
+	require.Len(t, lines, 3)
+	require.Equal(t, "empty-fam=[]", lines[0])
+	require.True(t, strings.HasPrefix(lines[1], "py-test=["), lines[1])
+	require.True(t, strings.HasPrefix(lines[2], "schema-build=["), lines[2])
+
+	var pyMatrix []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(lines[1], "py-test=")), &pyMatrix))
+	require.Len(t, pyMatrix, 2)
+	require.Equal(t, "py-test-billing", pyMatrix[0]["name"])
+	require.Equal(t, "billing", pyMatrix[0]["unit"])
+	require.Equal(t, "python/billing", pyMatrix[0]["dir"])
+	require.Equal(t, "python/billing/pyproject.toml", pyMatrix[0]["file"])
+	require.Equal(t, *plan.Tasks["py-test-billing"].PreKey, pyMatrix[0]["preKey"])
+	_, hasKey := pyMatrix[0]["key"]
+	require.False(t, hasKey)
+
+	var schemaMatrix []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(lines[2], "schema-build=")), &schemaMatrix))
+	require.Len(t, schemaMatrix, 2)
+	require.Equal(t, "schema-build-shop-media", schemaMatrix[1]["name"])
+	require.Equal(t, *plan.Tasks["schema-build-shop-media"].Key, schemaMatrix[1]["key"])
+	_, hasPreKey := schemaMatrix[1]["preKey"]
+	require.False(t, hasPreKey)
+	mediaSecs := schemaMatrix[1]["sections"].(map[string]any)["forge"].(map[string]any)
+	require.Equal(t, float64(600), mediaSecs["timeoutSeconds"])
+
+	// `--max-matrix` passes at limit (2) and fails under limit (1).
+	_, err = runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--matrix", "--max-matrix", "2")
+	require.NoError(t, err)
+	_, err = runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--matrix", "--max-matrix", "1")
+	require.ErrorContains(t, err, "family py-test expanded to 2 units, over --max-matrix 1")
+
+	// `--keys --pre-keys --matrix` composes all three in one invocation.
+	combinedOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--keys", "--pre-keys", "--matrix")
+	require.NoError(t, err, combinedOut)
+	wantCombined := "lint=" + *plan.Tasks["lint"].Key + "\n" +
+		"schema-build-shop-extra=" + *plan.Tasks["schema-build-shop-extra"].Key + "\n" +
+		"schema-build-shop-media=" + *plan.Tasks["schema-build-shop-media"].Key + "\n" +
+		"pre_py-test-billing=" + *plan.Tasks["py-test-billing"].PreKey + "\n" +
+		"pre_py-test-orders=" + *plan.Tasks["py-test-orders"].PreKey + "\n" +
+		matrixOut
+	require.Equal(t, wantCombined, combinedOut)
+
+	// `--profile` prints family unit discovery timings.
+	profileOut, err := runTasks(t, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--keys", "--profile")
+	require.NoError(t, err, profileOut)
+	require.Contains(t, profileOut, "discover family units")
+	require.Contains(t, profileOut, "schema")
+	require.Contains(t, profileOut, "path")
+
+	// `tasks inputs` checks expanded members of the `schema` family.
+	inputsOut, err := runTasks(t, "tasks", "inputs", service)
+	require.NoError(t, err, inputsOut)
+	require.Contains(t, inputsOut, "repo-tasks: 2 schema input(s) hold what the last build read")
+
+	// A build read outside a family member's static set is caught by `tasks inputs`.
+	refs := filepath.Join(root, "schemas", "dist", ".schema-references", "shop-media.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(refs), 0o755))
+	require.NoError(t, os.WriteFile(refs, []byte(`{"references":["shop-extra"]}`), 0o644))
+	_, err = runTasks(t, "tasks", "inputs", service)
+	require.ErrorContains(t, err, "task schema-build-shop-media: schema input shop-media: service shop-extra is outside the set")
+}

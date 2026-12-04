@@ -35,7 +35,7 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		}
 		task := tasks.Task{
 			Run:      append([]string{}, t.Run...),
-			After:    append([]string(nil), t.After...),
+			After:    sortedStrings(t.After),
 			Env:      t.Env,
 			Hermetic: t.Hermetic,
 		}
@@ -45,51 +45,198 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 		if t.OwnPlatform {
 			task.Platform = t.Platform
 		}
-		sort.Strings(task.After)
-		for _, input := range t.Inputs {
-			spec, err := canonicalRaw(input.Spec)
-			if err != nil {
-				return nil, fmt.Errorf("task %s: input of kind %s: %w", t.Name, input.Kind, err)
-			}
-			task.Inputs = append(task.Inputs, tasks.Input{Kind: input.Kind, Spec: spec})
+		if task.Inputs, err = renderInputs(t.Inputs, "task "+t.Name); err != nil {
+			return nil, err
 		}
-		sort.SliceStable(task.Inputs, func(i, j int) bool {
-			a, b := task.Inputs[i], task.Inputs[j]
-			if a.Kind != b.Kind {
-				return a.Kind < b.Kind
-			}
-			return bytes.Compare(a.Spec, b.Spec) < 0
-		})
-		for _, use := range t.Uses {
-			task.Uses = append(task.Uses, tasks.Use{Task: use.Task, Output: use.Output})
-		}
-		sort.Slice(task.Uses, func(i, j int) bool {
-			a, b := task.Uses[i], task.Uses[j]
-			if a.Task != b.Task {
-				return a.Task < b.Task
-			}
-			return a.Output < b.Output
-		})
-		for _, out := range t.Outputs {
-			paths := append([]string(nil), out.Paths...)
-			sort.Strings(paths)
-			rendered := tasks.Output{Name: out.Name, Kind: string(out.OutputKind()), Paths: paths}
-			if out.OutputKeyBy() == ir.TaskOutputKeyByContent {
-				rendered.KeyBy = tasks.OutputKeyByContent
-			}
-			task.Outputs = append(task.Outputs, rendered)
-		}
-		sort.Slice(task.Outputs, func(i, j int) bool { return task.Outputs[i].Name < task.Outputs[j].Name })
-		for _, svc := range t.Services {
-			task.Services = append(task.Services, tasks.Service{Name: svc.Name, Image: svc.Image})
-		}
-		sort.Slice(task.Services, func(i, j int) bool { return task.Services[i].Name < task.Services[j].Name })
+		task.Uses = renderUses(t.Uses)
+		task.Outputs = renderOutputs(t.Outputs)
+		task.Services = renderServices(t.Services)
 		if task.Sections, err = canonicalSections(t.Sections); err != nil {
 			return nil, fmt.Errorf("task %s sections: %w", t.Name, err)
 		}
 		file.Tasks[t.Name] = task
 	}
+	if len(decl.Families) > 0 {
+		file.Families = make(map[string]tasks.Family, len(decl.Families))
+		for _, f := range decl.Families {
+			if _, dup := file.Tasks[f.Name]; dup {
+				return nil, fmt.Errorf("a task and a task family are both named %s", f.Name)
+			}
+			if _, dup := file.Families[f.Name]; dup {
+				return nil, fmt.Errorf("two task families are named %s", f.Name)
+			}
+			overSpec, err := canonicalRaw(f.Over.Spec)
+			if err != nil {
+				return nil, fmt.Errorf("task family %s: over spec of kind %s: %w", f.Name, f.Over.Kind, err)
+			}
+			fam := tasks.Family{
+				Over: tasks.FamilyOver{
+					Kind:       f.Over.Kind,
+					Spec:       overSpec,
+					Include:    sortedStrings(f.Over.Include),
+					Exclude:    sortedStrings(f.Over.Exclude),
+					Holds:      sortedStrings(f.Over.Holds),
+					Name:       f.Over.Name,
+					AllowEmpty: f.Over.AllowEmpty,
+				},
+				Run:      append([]string{}, f.Run...),
+				Env:      f.Env,
+				Hermetic: f.Hermetic,
+			}
+			if f.OwnImage {
+				fam.Image = f.Image
+			}
+			if f.OwnPlatform {
+				fam.Platform = f.Platform
+			}
+			if fam.Inputs, err = renderInputs(f.Inputs, "task family "+f.Name); err != nil {
+				return nil, err
+			}
+			fam.Uses = renderUses(f.Uses)
+			fam.After = renderFamilyAfter(f.After)
+			fam.Outputs = renderOutputs(f.Outputs)
+			fam.Services = renderServices(f.Services)
+			if fam.Sections, err = canonicalSections(f.Sections); err != nil {
+				return nil, fmt.Errorf("task family %s sections: %w", f.Name, err)
+			}
+			if len(f.UnitSections) > 0 {
+				fam.UnitSections = make(map[string]map[string]json.RawMessage, len(f.UnitSections))
+				for unit, secs := range f.UnitSections {
+					rendered, err := canonicalSections(secs)
+					if err != nil {
+						return nil, fmt.Errorf("task family %s unitSections[%q]: %w", f.Name, unit, err)
+					}
+					if len(rendered) > 0 {
+						fam.UnitSections[unit] = rendered
+					}
+				}
+				if len(fam.UnitSections) == 0 {
+					fam.UnitSections = nil
+				}
+			}
+			file.Families[f.Name] = fam
+		}
+	}
 	return file, nil
+}
+
+func sortedStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
+}
+
+func renderInputs(inputs []ir.TaskInput, owner string) ([]tasks.Input, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	out := make([]tasks.Input, 0, len(inputs))
+	for _, input := range inputs {
+		spec, err := canonicalRaw(input.Spec)
+		if err != nil {
+			return nil, fmt.Errorf("%s: input of kind %s: %w", owner, input.Kind, err)
+		}
+		out = append(out, tasks.Input{Kind: input.Kind, Spec: spec})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		return bytes.Compare(a.Spec, b.Spec) < 0
+	})
+	return out, nil
+}
+
+func renderUses(uses []ir.TaskUse) []tasks.Use {
+	if len(uses) == 0 {
+		return nil
+	}
+	out := make([]tasks.Use, 0, len(uses))
+	for _, use := range uses {
+		out = append(out, tasks.Use{
+			Task:     use.Task,
+			Family:   use.Family,
+			Output:   use.Output,
+			By:       use.By,
+			Optional: use.Optional,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Task != b.Task {
+			return a.Task < b.Task
+		}
+		if a.Family != b.Family {
+			return a.Family < b.Family
+		}
+		if a.Output != b.Output {
+			return a.Output < b.Output
+		}
+		return a.By < b.By
+	})
+	return out
+}
+
+func renderFamilyAfter(after []ir.TaskFamilyAfter) []tasks.FamilyAfter {
+	if len(after) == 0 {
+		return nil
+	}
+	out := make([]tasks.FamilyAfter, 0, len(after))
+	for _, edge := range after {
+		out = append(out, tasks.FamilyAfter{
+			Task:     edge.Task,
+			Family:   edge.Family,
+			By:       edge.By,
+			Optional: edge.Optional,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Task != b.Task {
+			return a.Task < b.Task
+		}
+		if a.Family != b.Family {
+			return a.Family < b.Family
+		}
+		return a.By < b.By
+	})
+	return out
+}
+
+func renderOutputs(outputs []ir.TaskOutput) []tasks.Output {
+	if len(outputs) == 0 {
+		return nil
+	}
+	out := make([]tasks.Output, 0, len(outputs))
+	for _, item := range outputs {
+		rendered := tasks.Output{
+			Name:  item.Name,
+			Kind:  string(item.OutputKind()),
+			Paths: sortedStrings(item.Paths),
+		}
+		if item.OutputKeyBy() == ir.TaskOutputKeyByContent {
+			rendered.KeyBy = tasks.OutputKeyByContent
+		}
+		out = append(out, rendered)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func renderServices(services []ir.TaskService) []tasks.Service {
+	if len(services) == 0 {
+		return nil
+	}
+	out := make([]tasks.Service, 0, len(services))
+	for _, svc := range services {
+		out = append(out, tasks.Service{Name: svc.Name, Image: svc.Image})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // RenderBytes is Render, encoded as the file is committed.

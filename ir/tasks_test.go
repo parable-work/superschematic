@@ -111,3 +111,105 @@ func TestTaskOutputKeyBy(t *testing.T) {
 		}
 	}
 }
+
+func TestTasksOfFamilies(t *testing.T) {
+	no := false
+	s := NewSchema("repo-tasks", SchemaKindTasks)
+	s.Types["Repo"] = &TypeDef{Name: "Repo", Tasks: &TasksDecl{
+		Image: "sha256:default", Platform: "linux/amd64",
+	}}
+	s.Types["Lint"] = &TypeDef{Name: "Lint", Task: &TaskDecl{
+		Run:     []string{"lint"},
+		Outputs: []TaskOutput{{Name: "report", Kind: TaskOutputValue}},
+	}}
+	s.Types["SchemaFamily"] = &TypeDef{Name: "SchemaFamily", Owner: "src/tasks.schema.ts", TaskFamily: &TaskFamilyDecl{
+		Over:    TaskFamilyOver{Kind: "schema", Spec: map[string]any{"root": "schemas"}, Include: []string{"schemas/*"}},
+		Run:     []string{"superschematic", "build", "{unit.dir}"},
+		Outputs: []TaskOutput{{Name: "generated", Paths: []string{"dist/{unit}"}, KeyBy: TaskOutputKeyByContent}},
+	}}
+	s.Types["GoTestFamily"] = &TypeDef{Name: "GoTestFamily", TaskFamily: &TaskFamilyDecl{
+		Name:     "go-test",
+		Over:     TaskFamilyOver{Kind: "go-module", Holds: []string{"**/*_test.go"}, Name: "dir", AllowEmpty: true},
+		Run:      []string{"go", "test", "./{unit.dir}/..."},
+		Uses:     []TaskUse{{Task: "Lint", Output: "report"}, {Family: "SchemaFamily", Output: "generated", By: "covering"}, {Family: "SchemaFamily", Output: "generated", By: "unit", Optional: true}},
+		After:    []TaskFamilyAfter{{Task: "Lint"}, {Task: "SchemaFamily"}, {Family: "SchemaFamily", By: "unit", Optional: true}, {Task: "Missing"}},
+		Image:    "sha256:own",
+		Platform: "linux/arm64",
+		Hermetic: &no,
+		UnitSections: map[string]map[string]map[string]any{
+			"shop-api": {"forge": {"tier": "nightly"}},
+		},
+	}}
+	s.Types["Deploy"] = &TypeDef{Name: "Deploy", Task: &TaskDecl{
+		Run:   []string{"deploy.sh"},
+		Uses:  []TaskUse{{Family: "SchemaFamily", Output: "generated", By: "covering"}},
+		After: []string{"GoTestFamily", "Lint"},
+	}}
+
+	got := TasksOf(s)
+	if got == nil {
+		t.Fatal("TasksOf returned nil")
+	}
+	var familyNames []string
+	for _, fam := range got.Families {
+		familyNames = append(familyNames, fam.Name)
+	}
+	if !reflect.DeepEqual(familyNames, []string{"go-test", "schema-family"}) {
+		t.Fatalf("family names = %v", familyNames)
+	}
+	sf := got.Family("schema-family")
+	gt := got.Family("go-test")
+	if sf == nil || gt == nil || got.Family("missing") != nil {
+		t.Fatalf("Family lookup failed: sf=%v gt=%v", sf, gt)
+	}
+	if sf.Class != "SchemaFamily" || sf.File != "src/tasks.schema.ts" || !sf.Hermetic || sf.Image != "sha256:default" || sf.OwnImage || sf.Platform != "linux/amd64" || sf.OwnPlatform {
+		t.Errorf("schema-family defaults: %+v", sf)
+	}
+	if gt.Hermetic || gt.Image != "sha256:own" || !gt.OwnImage || gt.Platform != "linux/arm64" || !gt.OwnPlatform {
+		t.Errorf("go-test overrides: %+v", gt)
+	}
+	if out, ok := sf.Output("generated"); !ok || out.OutputKind() != TaskOutputPaths || out.KeyBy != TaskOutputKeyByContent {
+		t.Errorf("schema-family output: %+v, %v", out, ok)
+	}
+	if _, ok := sf.Output("missing"); ok {
+		t.Error("unexpected missing output on schema-family")
+	}
+	wantFamUses := []TaskUse{
+		{Task: "lint", Output: "report"},
+		{Family: "schema-family", Output: "generated", By: "covering"},
+		{Family: "schema-family", Output: "generated", By: "unit", Optional: true},
+	}
+	if !reflect.DeepEqual(gt.Uses, wantFamUses) {
+		t.Errorf("go-test Uses = %+v, want %+v", gt.Uses, wantFamUses)
+	}
+	wantFamAfter := []TaskFamilyAfter{
+		{Task: "lint"},
+		{Family: "schema-family"},
+		{Family: "schema-family", By: "unit", Optional: true},
+		{Task: "Missing"},
+	}
+	if !reflect.DeepEqual(gt.After, wantFamAfter) {
+		t.Errorf("go-test After = %+v, want %+v", gt.After, wantFamAfter)
+	}
+	deploy := got.Task("deploy")
+	if !reflect.DeepEqual(deploy.Uses, []TaskUse{{Family: "schema-family", Output: "generated", By: "covering"}}) {
+		t.Errorf("deploy Uses = %+v", deploy.Uses)
+	}
+	if !reflect.DeepEqual(deploy.After, []string{"go-test", "lint"}) {
+		t.Errorf("deploy After = %v", deploy.After)
+	}
+
+	// Schema with only a @taskFamily still yields non-nil TasksOf.
+	onlyFam := NewSchema("only-fam", SchemaKindTasks)
+	onlyFam.Types["Checks"] = &TypeDef{Name: "Checks", TaskFamily: &TaskFamilyDecl{
+		Over: TaskFamilyOver{Kind: "go-module"},
+		Run:  []string{"go", "vet", "./{unit.dir}/..."},
+	}}
+	if res := TasksOf(onlyFam); res == nil || len(res.Families) != 1 || res.Families[0].Name != "checks" {
+		t.Fatalf("only-fam TasksOf = %+v", res)
+	}
+	var nilTasks *Tasks
+	if nilTasks.Family("any") != nil {
+		t.Error("nil Tasks.Family must return nil")
+	}
+}

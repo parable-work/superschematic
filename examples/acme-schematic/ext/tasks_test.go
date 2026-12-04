@@ -236,7 +236,11 @@ func (f *forge) runWith(file *tasks.File, plan *tasks.Plan, tier, workDir string
 		}
 		var outputs []string
 		var digests map[string]string
-		for _, out := range file.Tasks[name].Outputs {
+		taskOutputs := planned.Outputs
+		if planned.Family == "" {
+			taskOutputs = file.Tasks[name].Outputs
+		}
+		for _, out := range taskOutputs {
 			outputs = append(outputs, out.Name)
 			if out.OutputKeyBy() == tasks.OutputKeyByContent {
 				if out.Kind != tasks.OutputPaths {
@@ -588,5 +592,660 @@ func TestTheAcmeSectionHoldsEachTaskToATier(t *testing.T) {
 	section.Verify(registryRequest{File: tiers, Names: []string{"vet"}, Tasks: map[string]json.RawMessage{"vet": json.RawMessage(`{"tier":"pr","timeoutSeconds":60}`)}}, &f)
 	if len(f.errs) != 0 {
 		t.Errorf("a task in a declared tier within its budget: %v", f.errs)
+	}
+}
+
+func buildSuperschematicCLI(t *testing.T, repoRoot string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "superschematic")
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Dir = filepath.Join(repoRoot, "cmd", "superschematic")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build cmd/superschematic: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func runCLI(t *testing.T, bin, dir string, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func mustRunCLI(t *testing.T, bin, dir string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := runCLI(t, bin, dir, args...)
+	if err != nil {
+		t.Fatalf("%s %s: %v\nstdout:\n%s\nstderr:\n%s", filepath.Base(bin), strings.Join(args, " "), err, stdout, stderr)
+	}
+	return stdout
+}
+
+func writeRepoFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		target := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTaskFamiliesEndToEnd exercises Task Families (#936) end to end through
+// the miniature forge, the real official resolvers extension (go-module,
+// js-package, rust-crate, image), the core schema and path resolvers, and the
+// CLI commands (check, tasks, tasks units, tasks plan, tasks plan --matrix
+// --max-matrix).
+func TestTaskFamiliesEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := buildSuperschematicCLI(t, repoRoot)
+
+	tasksPkg := filepath.ToSlash(filepath.Join(repoRoot, "packages", "tasks", "src", "index.ts"))
+	configPkg := filepath.ToSlash(filepath.Join(repoRoot, "packages", "schema-config", "src", "index.ts"))
+	tsconfigBase := fmt.Sprintf(`{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": false,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    "paths": {
+      "@superschematic/schema-config": [%q],
+      "@superschematic/tasks": [%q]
+    }
+  }
+}
+`, configPkg, tasksPkg)
+
+	const (
+		acmeFileSchema = `{"type":"object","required":["tiers"],"additionalProperties":false,"properties":{"tiers":{"type":"array","minItems":1,"items":{"type":"object","required":["name","budgetSeconds"],"additionalProperties":false,"properties":{"name":{"type":"string","pattern":"^[a-z][a-z0-9-]*$"},"budgetSeconds":{"type":"integer","minimum":1}}}}}}`
+		acmeTaskSchema = `{"type":"object","required":["tier"],"additionalProperties":false,"properties":{"tier":{"type":"string","minLength":1},"timeoutSeconds":{"type":"integer","minimum":1}}}`
+		testImage      = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918"
+	)
+
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ci"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeRepoFiles(t, root, map[string]string{
+		".gitignore": "schemas/dist/\n",
+		"schemas/superschematic.toml": `[tasks.sections.acme]
+file = "acme/file.schema.json"
+task = "acme/task.schema.json"
+`,
+		"schemas/acme/file.schema.json": acmeFileSchema,
+		"schemas/acme/task.schema.json": acmeTaskSchema,
+		"schemas/tsconfig.base.json":    tsconfigBase,
+
+		"schemas/services/shop-db/tsconfig.json": `{"extends":"../../tsconfig.base.json","include":["schema.config.ts","src/**/*.ts"]}`,
+		"schemas/services/shop-db/schema.config.ts": `import { defineConfig, SchemaKind } from "@superschematic/schema-config";
+export default defineConfig({ name: "shop-db", kind: SchemaKind.Bucket, outputs: {} });
+`,
+		"schemas/services/shop-billing/tsconfig.json": `{"extends":"../../tsconfig.base.json","include":["schema.config.ts","src/**/*.ts"]}`,
+		"schemas/services/shop-billing/schema.config.ts": `import { defineConfig, SchemaKind } from "@superschematic/schema-config";
+export default defineConfig({ name: "shop-billing", kind: SchemaKind.Bucket, outputs: {} });
+`,
+
+		"schemas/services/repo-tasks/tsconfig.json": `{"extends":"../../tsconfig.base.json","include":["schema.config.ts","src/**/*.ts"]}`,
+		"schemas/services/repo-tasks/schema.config.ts": `import { defineConfig, SchemaKind } from "@superschematic/schema-config";
+export default defineConfig({
+  name: "repo-tasks",
+  kind: SchemaKind.Tasks,
+  outputs: { tasks: { install: "ci/tasks.json" } }
+});
+`,
+		"schemas/services/repo-tasks/src/tasks.schema.ts": `import { task, taskFamily, tasks } from "@superschematic/tasks";
+
+@tasks({
+  image: "` + testImage + `",
+  platform: "linux/amd64",
+  sections: {
+    acme: {
+      tiers: [
+        { name: "pr", budgetSeconds: 180 },
+        { name: "nightly", budgetSeconds: 3600 }
+      ]
+    }
+  }
+})
+export abstract class Repo {}
+
+@taskFamily({
+  over: { kind: "schema", spec: { root: "schemas" }, exclude: ["schemas/services/repo-tasks"] },
+  run: ["superschematic", "build", "{unit.dir}"],
+  env: { SCHEMA_UNIT: "{unit}", SCHEMA_DIR: "{unit.dir}" },
+  outputs: [{ name: "generated", paths: ["schemas/dist/{unit}"], keyBy: "content" }],
+  sections: { acme: { tier: "pr" } }
+})
+export abstract class SchemaBuild {}
+
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" }, holds: "**/*_test.go" },
+  run: ["go", "vet", "./..."],
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
+  sections: { acme: { tier: "pr" } }
+})
+export abstract class GoLint {}
+
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" } },
+  run: ["go", "test", "./..."],
+  env: { MODULE_DIR: "{unit.dir}" },
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
+  after: [{ family: GoLint, by: "unit", optional: true }],
+  sections: { acme: { tier: "pr" } },
+  unitSections: {
+    api: { acme: { timeoutSeconds: 120 } }
+  }
+})
+export abstract class GoTest {}
+
+@taskFamily({
+  over: { kind: "js-package", spec: { dir: "web" }, holds: "**/*.ts" },
+  run: ["bun", "test", "{unit.dir}"],
+  sections: { acme: { tier: "pr" } }
+})
+export abstract class JsTest {}
+
+@taskFamily({
+  over: { kind: "rust-crate", spec: { dir: "crates" } },
+  run: ["cargo", "test", "-p", "{unit}"],
+  sections: { acme: { tier: "pr" } }
+})
+export abstract class RustTest {}
+
+@taskFamily({
+  over: { kind: "image", spec: { paths: ["docker/*.Dockerfile"], context: "." } },
+  run: ["docker", "build", "-f", "{unit.file}", "."],
+  outputs: [{ name: "digest", kind: "image" }],
+  sections: { acme: { tier: "nightly" } }
+})
+export abstract class ImageBuild {}
+
+@taskFamily({
+  over: { kind: "path", spec: { paths: ["py/*"], marker: "pyproject.toml" } },
+  run: ["pytest", "{unit.dir}"],
+  outputs: [{ name: "report", kind: "value" }],
+  sections: { acme: { tier: "nightly" } }
+})
+export abstract class PyTest {}
+
+@task({
+  run: ["echo", "release"],
+  uses: [
+    { family: ImageBuild, output: "digest" },
+    { family: PyTest, output: "report" }
+  ],
+  sections: { acme: { tier: "nightly" } }
+})
+export abstract class ReleaseSummary {}
+`,
+
+		"go/api/go.mod": `module example.com/acme/api
+
+go 1.24
+
+require example.com/acme/generated/shop-db v0.0.0
+
+replace example.com/acme/generated/shop-db => ../../schemas/dist/shop-db
+`,
+		"go/api/main.go":     "package main\nfunc main() {}\n",
+		"go/api/api_test.go": "package main\nimport \"testing\"\nfunc TestAPI(t *testing.T) {}\n",
+		"go/worker/go.mod":   "module example.com/acme/worker\n\ngo 1.24\n",
+		"go/worker/main.go":  "package main\nfunc main() {}\n",
+
+		"web/package.json":              `{"name":"acme-web","private":true,"workspaces":["packages/*"]}`,
+		"web/packages/ui/package.json":  `{"name":"@acme/ui","version":"0.1.0"}`,
+		"web/packages/ui/index.ts":      "export const ui = 1;\n",
+		"web/packages/app/package.json": `{"name":"@acme/app","version":"0.1.0","dependencies":{"@acme/ui":"workspace:*"}}`,
+		"web/packages/app/index.ts":     "import { ui } from \"@acme/ui\";\nexport const app = ui;\n",
+
+		"crates/Cargo.toml": "[workspace]\nmembers = [\"core\", \"cli\"]\n",
+		"crates/core/Cargo.toml": `[package]
+name = "acme_core"
+version = "0.1.0"
+edition = "2021"
+`,
+		"crates/core/src/lib.rs": "pub fn version() -> u32 { 1 }\n",
+		"crates/cli/Cargo.toml": `[package]
+name = "acme_cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+acme_core = { path = "../core" }
+`,
+		"crates/cli/src/main.rs": "fn main() {}\n",
+
+		"docker/api.Dockerfile":    "FROM scratch\nCOPY go/api/main.go /app/\n",
+		"docker/worker.Dockerfile": "FROM scratch\nCOPY go/worker/main.go /app/\n",
+
+		"py/billing/pyproject.toml":  "[project]\nname = \"billing\"\n",
+		"py/billing/test_billing.py": "def test_ok():\n    assert True\n",
+	})
+
+	gitIn(t, root, "init", "-q", "-b", "main")
+
+	// 1. Without sections.github, `superschematic check` succeeds even when using
+	//    by:"covering", family keyBy:"content", and family value/image outputs.
+	mustRunCLI(t, bin, root, "check", "schemas/services/repo-tasks")
+
+	// 2. As soon as sections.github (with reuse) is added, `superschematic check`
+	//    refuses every GitHub-matrix-incompatible family feature.
+	t.Run("github check refuses matrix-incompatible family features", func(t *testing.T) {
+		ghRoot := t.TempDir()
+		writeRepoFiles(t, ghRoot, map[string]string{
+			"schemas/tsconfig.base.json":              tsconfigBase,
+			"schemas/services/gh-tasks/tsconfig.json": `{"extends":"../../tsconfig.base.json","include":["schema.config.ts","src/**/*.ts"]}`,
+			"schemas/services/gh-tasks/schema.config.ts": `import { defineConfig, SchemaKind } from "@superschematic/schema-config";
+export default defineConfig({
+  name: "gh-tasks",
+  kind: SchemaKind.Tasks,
+  outputs: { tasks: { install: "ci/tasks.json", ci: { github: {} } } }
+});
+`,
+			"schemas/services/gh-tasks/src/tasks.schema.ts": `import { task, taskFamily, tasks } from "@superschematic/tasks";
+
+@tasks({
+  image: "` + testImage + `",
+  platform: "linux/amd64",
+  sections: {
+    github: {
+      on: { push: { branches: ["main"] } },
+      imageRepository: "ghcr.io/acme/ci",
+      reuse: {}
+    }
+  }
+})
+export abstract class Repo {}
+
+@task({
+  run: ["echo", "seed"],
+  outputs: [{ name: "seed", kind: "value", keyBy: "content" }]
+})
+export abstract class ContentSeed {}
+
+@taskFamily({
+  over: { kind: "schema", spec: { root: "schemas" } },
+  run: ["superschematic", "build", "{unit.dir}"],
+  outputs: [{ name: "generated", paths: ["schemas/dist/{unit}"], keyBy: "content" }]
+})
+export abstract class SchemaBuild {}
+
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "go" } },
+  run: ["go", "test", "./..."],
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
+  unitSections: {
+    api: { github: { if: "github.event_name == 'push'" } }
+  }
+})
+export abstract class GoTest {}
+
+@taskFamily({
+  over: { kind: "path", spec: { paths: ["py/*"], marker: "pyproject.toml" } },
+  run: ["pytest", "{unit.dir}"],
+  uses: [{ task: ContentSeed, output: "seed" }],
+  outputs: [{ name: "artifact", paths: ["dist/{unit}"] }]
+})
+export abstract class PendingFam {}
+
+@task({
+  run: ["echo", "after-pending"],
+  uses: [{ family: PendingFam, output: "artifact" }]
+})
+export abstract class PendingConsumer {}
+
+@taskFamily({
+  over: { kind: "image", spec: { paths: ["docker/*.Dockerfile"], context: "." } },
+  run: ["docker", "build", "-f", "{unit.file}", "."],
+  outputs: [{ name: "digest", kind: "image" }]
+})
+export abstract class ImageBuild {}
+
+@taskFamily({
+  over: { kind: "path", spec: { paths: ["py/*"], marker: "pyproject.toml" } },
+  run: ["pytest", "{unit.dir}"],
+  outputs: [{ name: "report", kind: "value" }]
+})
+export abstract class PyTest {}
+
+@task({
+  run: ["echo", "release"],
+  uses: [
+    { family: ImageBuild, output: "digest" },
+    { family: PyTest, output: "report" }
+  ]
+})
+export abstract class ReleaseSummary {}
+`,
+		})
+		stdout, stderr, err := runCLI(t, bin, ghRoot, "check", "schemas/services/gh-tasks")
+		if err == nil {
+			t.Fatalf("expected `superschematic check` to refuse GitHub-incompatible family features, got success:\n%s\n%s", stdout, stderr)
+		}
+		combined := stdout + "\n" + stderr
+		for _, want := range []string{
+			`task family schema-build: output generated sets keyBy "content" with sections.github.reuse`,
+			`task family go-test: unitSections["api"].github sets "if"`,
+			`task family go-test: uses output generated of task family schema-build with by "covering" under sections.github`,
+			`task pending-consumer: uses output artifact of pending task family pending-fam by key under sections.github.reuse`,
+			`task release-summary: uses image output digest of task family image-build under sections.github`,
+			`task release-summary: uses value output report of task family py-test under sections.github`,
+		} {
+			if !strings.Contains(combined, want) {
+				t.Errorf("check output missing %q\ngot:\n%s", want, combined)
+			}
+		}
+	})
+
+	// 3. Render ci/tasks.json via `tasks` and verify `tasks --check`.
+	mustRunCLI(t, bin, root, "tasks", "schemas/services/repo-tasks")
+	mustRunCLI(t, bin, root, "tasks", "schemas/services/repo-tasks", "--check")
+	firstCommit := commit(t, root, "initial task families")
+
+	taskFileBytes, err := os.ReadFile(filepath.Join(root, "ci", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := tasks.Decode(taskFileBytes)
+	if err != nil {
+		t.Fatalf("decode ci/tasks.json: %v", err)
+	}
+
+	// 4. `tasks units` (text & --json) lists discovered units across all resolvers.
+	unitsText := mustRunCLI(t, bin, root, "tasks", "units", "HEAD", "--repo", root, "--file", "ci/tasks.json")
+	wantUnitsText := strings.Join([]string{
+		"go-lint-api\tapi\tgo/api",
+		"go-test-api\tapi\tgo/api",
+		"go-test-worker\tworker\tgo/worker",
+		"image-build-api\tapi\tdocker/api.Dockerfile",
+		"image-build-worker\tworker\tdocker/worker.Dockerfile",
+		"js-test-app\tapp\tweb/packages/app",
+		"js-test-ui\tui\tweb/packages/ui",
+		"py-test-billing\tbilling\tpy/billing",
+		"rust-test-acme-cli\tacme-cli\tcrates/cli",
+		"rust-test-acme-core\tacme-core\tcrates/core",
+		"schema-build-shop-billing\tshop-billing\tschemas/services/shop-billing",
+		"schema-build-shop-db\tshop-db\tschemas/services/shop-db",
+	}, "\n") + "\n"
+	if unitsText != wantUnitsText {
+		t.Fatalf("tasks units text:\ngot:\n%s\nwant:\n%s", unitsText, wantUnitsText)
+	}
+
+	unitsJSON := mustRunCLI(t, bin, root, "tasks", "units", "HEAD", "--repo", root, "--file", "ci/tasks.json", "go-test", "--json")
+	var decodedUnits struct {
+		Commit   string `json:"commit"`
+		Families map[string][]struct {
+			Name string `json:"name"`
+			Unit string `json:"unit"`
+			Dir  string `json:"dir"`
+			File string `json:"file"`
+		} `json:"families"`
+	}
+	if err := json.Unmarshal([]byte(unitsJSON), &decodedUnits); err != nil {
+		t.Fatalf("decode tasks units --json: %v\n%s", err, unitsJSON)
+	}
+	if decodedUnits.Commit != firstCommit || len(decodedUnits.Families) != 1 || len(decodedUnits.Families["go-test"]) != 2 {
+		t.Fatalf("unexpected tasks units --json: %+v", decodedUnits)
+	}
+	if decodedUnits.Families["go-test"][0].Name != "go-test-api" || decodedUnits.Families["go-test"][0].File != "go/api/go.mod" {
+		t.Fatalf("unexpected go-test[0]: %+v", decodedUnits.Families["go-test"][0])
+	}
+
+	// 5. `tasks plan` expands families, wires by:"covering" to only the matching
+	//    schema member, merges unitSections, and enables content-keyed early
+	//    cutoff in the miniature forge.
+	planFromCLI := func(rev string) *tasks.Plan {
+		t.Helper()
+		raw := mustRunCLI(t, bin, root, "tasks", "plan", rev, "--repo", root, "--file", "ci/tasks.json")
+		p, err := tasks.DecodePlan([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode plan at %s: %v\n%s", rev, err, raw)
+		}
+		return p
+	}
+
+	firstPlan := planFromCLI("HEAD")
+
+	dbBuild := firstPlan.Tasks["schema-build-shop-db"]
+	if dbBuild.Family != "schema-build" || dbBuild.Unit != "shop-db" || dbBuild.UnitDir != "schemas/services/shop-db" {
+		t.Fatalf("unexpected schema-build-shop-db metadata: %+v", dbBuild)
+	}
+	if !reflect.DeepEqual(dbBuild.Run, []string{"superschematic", "build", "schemas/services/shop-db"}) {
+		t.Fatalf("schema-build-shop-db run = %v", dbBuild.Run)
+	}
+	if !reflect.DeepEqual(dbBuild.Env, map[string]string{"SCHEMA_UNIT": "shop-db", "SCHEMA_DIR": "schemas/services/shop-db"}) {
+		t.Fatalf("schema-build-shop-db env = %v", dbBuild.Env)
+	}
+	wantDBOutputs := []tasks.Output{{Name: "generated", Kind: tasks.OutputPaths, Paths: []string{"schemas/dist/shop-db"}, KeyBy: tasks.OutputKeyByContent}}
+	if !reflect.DeepEqual(dbBuild.Outputs, wantDBOutputs) {
+		t.Fatalf("schema-build-shop-db outputs = %+v, want %+v", dbBuild.Outputs, wantDBOutputs)
+	}
+	if dbBuild.Key == nil || dbBuild.PreKey != nil {
+		t.Fatalf("schema-build-shop-db should have a ready key, got %+v", dbBuild)
+	}
+
+	apiTest := firstPlan.Tasks["go-test-api"]
+	if apiTest.Family != "go-test" || apiTest.Unit != "api" || apiTest.UnitDir != "go/api" || apiTest.UnitFile != "go/api/go.mod" {
+		t.Fatalf("unexpected go-test-api metadata: %+v", apiTest)
+	}
+	if !reflect.DeepEqual(apiTest.Run, []string{"go", "test", "./..."}) {
+		t.Fatalf("go-test-api run = %v", apiTest.Run)
+	}
+	if !reflect.DeepEqual(apiTest.Env, map[string]string{"MODULE_DIR": "go/api"}) {
+		t.Fatalf("go-test-api env = %v", apiTest.Env)
+	}
+	var apiPlacement ext.TaskPlacement
+	if err := json.Unmarshal(apiTest.Sections[ext.TaskSection], &apiPlacement); err != nil {
+		t.Fatalf("unmarshal go-test-api acme section: %v", err)
+	}
+	if apiPlacement != (ext.TaskPlacement{Tier: "pr", TimeoutSeconds: 120}) {
+		t.Fatalf("go-test-api merged acme section = %+v, want tier pr + timeoutSeconds 120", apiPlacement)
+	}
+	if !reflect.DeepEqual(apiTest.Uses, []tasks.Use{{Task: "schema-build-shop-db", Output: "generated"}}) {
+		t.Fatalf("go-test-api uses = %+v, want only schema-build-shop-db.generated", apiTest.Uses)
+	}
+	if !reflect.DeepEqual(apiTest.After, []string{"go-lint-api"}) {
+		t.Fatalf("go-test-api after = %v, want [go-lint-api]", apiTest.After)
+	}
+	wantAwaits := []tasks.Await{{Task: "schema-build-shop-db", Output: "generated", By: tasks.AwaitByContent}}
+	if apiTest.Key != nil || apiTest.PreKey == nil || !reflect.DeepEqual(apiTest.Awaits, wantAwaits) {
+		t.Fatalf("go-test-api should be pending on schema-build-shop-db.generated by content, got %+v", apiTest)
+	}
+
+	workerTest := firstPlan.Tasks["go-test-worker"]
+	if len(workerTest.Uses) != 0 || len(workerTest.After) != 0 {
+		t.Fatalf("go-test-worker should have no uses or after edges, got uses=%+v after=%v", workerTest.Uses, workerTest.After)
+	}
+	if workerTest.Key == nil || workerTest.PreKey != nil {
+		t.Fatalf("go-test-worker should have a ready key, got %+v", workerTest)
+	}
+	var workerPlacement ext.TaskPlacement
+	if err := json.Unmarshal(workerTest.Sections[ext.TaskSection], &workerPlacement); err != nil {
+		t.Fatalf("unmarshal go-test-worker acme section: %v", err)
+	}
+	if workerPlacement != (ext.TaskPlacement{Tier: "pr"}) {
+		t.Fatalf("go-test-worker acme section = %+v, want tier pr with no timeoutSeconds", workerPlacement)
+	}
+
+	writeSchemaOutputs := func(workDir, dbContent, billingContent string) func(string) {
+		return func(taskName string) {
+			var rel, content string
+			switch taskName {
+			case "schema-build-shop-db":
+				rel, content = "schemas/dist/shop-db/types.go", dbContent
+			case "schema-build-shop-billing":
+				rel, content = "schemas/dist/shop-billing/types.go", billingContent
+			default:
+				return
+			}
+			outFile := filepath.Join(workDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(outFile, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	allPR := []string{
+		"go-lint-api",
+		"go-test-api",
+		"go-test-worker",
+		"js-test-app",
+		"js-test-ui",
+		"rust-test-acme-cli",
+		"rust-test-acme-core",
+		"schema-build-shop-billing",
+		"schema-build-shop-db",
+	}
+	allNightly := []string{
+		"image-build-api",
+		"image-build-worker",
+		"py-test-billing",
+		"release-summary",
+	}
+
+	f := &forge{t: t}
+	work1 := t.TempDir()
+	ran, reused := f.runWith(file, firstPlan, "pr", work1, writeSchemaOutputs(work1, "package db\nconst V = 1\n", "package billing\nconst V = 1\n"))
+	expect(t, "initial pr family run ran", ran, allPR)
+	expect(t, "initial pr family run reused", reused, nil)
+
+	ran, reused = f.runWith(file, firstPlan, "nightly", work1, nil)
+	expect(t, "initial nightly family run ran", ran, allNightly)
+	expect(t, "initial nightly family run reused", reused, nil)
+
+	// Repeat same commit: every member hits cache.
+	work1b := t.TempDir()
+	ran, reused = f.runWith(file, planFromCLI(firstCommit), "pr", work1b, writeSchemaOutputs(work1b, "package db\nconst V = 1\n", "package billing\nconst V = 1\n"))
+	expect(t, "repeat pr family run ran", ran, nil)
+	expect(t, "repeat pr family run reused", reused, allPR)
+
+	// Edit shop-db with a comment that changes schema-build-shop-db's key while
+	// producing identical generated bytes: go-test-api completes the same key
+	// via tasks.DigestPaths + tasks.CompleteKey and skips (cache hit).
+	appendTo(t, filepath.Join(root, "schemas", "services", "shop-db", "schema.config.ts"), "// comment only\n")
+	secondCommit := commit(t, root, "comment edit in shop-db")
+	secondPlan := planFromCLI(secondCommit)
+	if *secondPlan.Tasks["schema-build-shop-db"].Key == *firstPlan.Tasks["schema-build-shop-db"].Key {
+		t.Fatal("schema-build-shop-db key did not change after editing shop-db")
+	}
+	if *secondPlan.Tasks["schema-build-shop-billing"].Key != *firstPlan.Tasks["schema-build-shop-billing"].Key {
+		t.Fatal("schema-build-shop-billing key changed unexpectedly on a shop-db edit")
+	}
+	if *secondPlan.Tasks["go-test-api"].PreKey != *firstPlan.Tasks["go-test-api"].PreKey {
+		t.Fatal("go-test-api preKey changed unexpectedly on a shop-db-only edit")
+	}
+	work2 := t.TempDir()
+	ran, reused = f.runWith(file, secondPlan, "pr", work2, writeSchemaOutputs(work2, "package db\nconst V = 1\n", "package billing\nconst V = 1\n"))
+	expect(t, "unchanged generated output ran", ran, []string{"schema-build-shop-db"})
+	expect(t, "unchanged generated output reused", reused, []string{
+		"go-lint-api",
+		"go-test-api",
+		"go-test-worker",
+		"js-test-app",
+		"js-test-ui",
+		"rust-test-acme-cli",
+		"rust-test-acme-core",
+		"schema-build-shop-billing",
+	})
+
+	// Edit shop-db again and write different generated bytes: go-lint-api and
+	// go-test-api rerun while go-test-worker and schema-build-shop-billing
+	// remain cached.
+	appendTo(t, filepath.Join(root, "schemas", "services", "shop-db", "schema.config.ts"), "// semantic change\n")
+	thirdCommit := commit(t, root, "semantic edit in shop-db")
+	thirdPlan := planFromCLI(thirdCommit)
+	work3 := t.TempDir()
+	ran, reused = f.runWith(file, thirdPlan, "pr", work3, writeSchemaOutputs(work3, "package db\nconst V = 2\n", "package billing\nconst V = 1\n"))
+	expect(t, "changed generated output ran", ran, []string{"go-lint-api", "go-test-api", "schema-build-shop-db"})
+	expect(t, "changed generated output reused", reused, []string{
+		"go-test-worker",
+		"js-test-app",
+		"js-test-ui",
+		"rust-test-acme-cli",
+		"rust-test-acme-core",
+		"schema-build-shop-billing",
+	})
+
+	// 6. `tasks plan --matrix --max-matrix 256` emits `<family>=<compact-json-array>`
+	//    and `--max-matrix` refuses when exceeded.
+	matrixOut := mustRunCLI(t, bin, root, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--matrix", "--max-matrix", "256")
+	matrixLines := strings.Split(strings.TrimSuffix(matrixOut, "\n"), "\n")
+	if len(matrixLines) != 7 {
+		t.Fatalf("expected 7 matrix lines, got %d:\n%s", len(matrixLines), matrixOut)
+	}
+	matrixByFamily := map[string]string{}
+	for _, line := range matrixLines {
+		fam, payload, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("malformed matrix line %q", line)
+		}
+		matrixByFamily[fam] = payload
+	}
+
+	var goMatrix []struct {
+		Name     string                     `json:"name"`
+		Unit     string                     `json:"unit"`
+		Dir      string                     `json:"dir"`
+		File     string                     `json:"file"`
+		Key      *string                    `json:"key"`
+		PreKey   *string                    `json:"preKey"`
+		Sections map[string]json.RawMessage `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(matrixByFamily["go-test"]), &goMatrix); err != nil {
+		t.Fatalf("decode go-test matrix: %v\n%s", err, matrixByFamily["go-test"])
+	}
+	if len(goMatrix) != 2 {
+		t.Fatalf("go-test matrix has %d entries, want 2", len(goMatrix))
+	}
+	if goMatrix[0].Name != "go-test-api" || goMatrix[0].Unit != "api" || goMatrix[0].Dir != "go/api" ||
+		goMatrix[0].Key != nil || goMatrix[0].PreKey == nil || *goMatrix[0].PreKey != *thirdPlan.Tasks["go-test-api"].PreKey {
+		t.Fatalf("unexpected go-test matrix[0]: %+v", goMatrix[0])
+	}
+	var matrixAPIPlacement ext.TaskPlacement
+	if err := json.Unmarshal(goMatrix[0].Sections[ext.TaskSection], &matrixAPIPlacement); err != nil {
+		t.Fatalf("decode go-test matrix[0] sections: %v", err)
+	}
+	if matrixAPIPlacement != (ext.TaskPlacement{Tier: "pr", TimeoutSeconds: 120}) {
+		t.Fatalf("go-test matrix[0] sections.acme = %+v, want tier pr + timeoutSeconds 120", matrixAPIPlacement)
+	}
+	if goMatrix[1].Name != "go-test-worker" || goMatrix[1].Unit != "worker" || goMatrix[1].Dir != "go/worker" ||
+		goMatrix[1].PreKey != nil || goMatrix[1].Key == nil || *goMatrix[1].Key != *thirdPlan.Tasks["go-test-worker"].Key {
+		t.Fatalf("unexpected go-test matrix[1]: %+v", goMatrix[1])
+	}
+
+	_, stderr, err := runCLI(t, bin, root, "tasks", "plan", "HEAD", "--repo", root, "--file", "ci/tasks.json", "--matrix", "--max-matrix", "1")
+	if err == nil || !strings.Contains(stderr, "expanded to 2 units, over --max-matrix 1") {
+		t.Fatalf("expected --max-matrix 1 failure, got err=%v stderr=%q", err, stderr)
 	}
 }

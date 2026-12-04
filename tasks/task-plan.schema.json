@@ -67,6 +67,25 @@
         "by": { "enum": ["content", "key"] }
       }
     },
+    "output": {
+      "description": "One named result: the files at paths, an image's digest, or a value.",
+      "type": "object",
+      "required": ["name", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "kind": { "enum": ["paths", "image", "value"] },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "keyBy": {
+          "description": "How a downstream task's key reads this output: by the producer's input key (the default) or by the output's content digest.",
+          "enum": ["key", "content"]
+        }
+      }
+    },
     "task": {
       "type": "object",
       "required": ["workHash"],
@@ -124,12 +143,53 @@
           "type": "array",
           "items": { "$ref": "#/$defs/name" }
         },
+        "family": {
+          "description": "The task family this planned task was expanded from.",
+          "$ref": "#/$defs/name"
+        },
+        "unit": {
+          "description": "The unit name within the family for this planned task.",
+          "$ref": "#/$defs/name"
+        },
+        "unitDir": {
+          "description": "The unit's directory relative to the repository root.",
+          "type": "string",
+          "minLength": 1
+        },
+        "unitFile": {
+          "description": "The unit's manifest file relative to the repository root, when the resolver provides one.",
+          "type": "string",
+          "minLength": 1
+        },
+        "run": {
+          "description": "The expanded command for a family member task, an argument list.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "env": {
+          "description": "The expanded environment for a family member task.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "outputs": {
+          "description": "The expanded outputs for a family member task.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/output" }
+        },
         "sections": {
           "description": "The task's part of each section. Open.",
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": true
         }
+      },
+      "dependentRequired": {
+        "family": ["unit", "unitDir", "run"],
+        "unit": ["family"],
+        "unitDir": ["family"],
+        "unitFile": ["family"]
       },
       "oneOf": [
         {

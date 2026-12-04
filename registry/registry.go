@@ -309,17 +309,21 @@ type (
 	APIOutputConfig    = registry.APIOutputConfig
 )
 
-// The Tasks kind's seams (D203). An input resolver (TaskResolverSpec) turns
-// one kind of input into tracked files of a commit, which it reads through
-// a TaskTree: it gets a TaskResolveRequest and returns a TaskResolution,
-// whose TaskGeneratedPaths are the paths a manifest names and the commit
-// does not hold. A task section (TaskSectionSpec) is a part of the task
-// file that one forge owns: the core checks it against the section's
-// schemas, hands its Verify a TaskSectionRequest, and copies it.
+// The Tasks kind's seams (D203, amended). An input resolver (TaskResolverSpec)
+// turns one kind of input into tracked files of a commit, which it reads
+// through a TaskTree: it gets a TaskResolveRequest and returns a
+// TaskResolution, whose TaskGeneratedPaths are the paths a manifest names and
+// the commit does not hold. A resolver that supports task families also
+// provides Units, taking a TaskUnitsRequest and returning TaskUnits. A task
+// section (TaskSectionSpec) is a part of the task file that one forge owns:
+// the core checks it against the section's schemas, hands its Verify a
+// TaskSectionRequest, and copies it.
 type (
 	TaskResolverSpec   = registry.TaskResolverSpec
 	TaskResolveRequest = registry.TaskResolveRequest
 	TaskResolution     = registry.TaskResolution
+	TaskUnitsRequest   = registry.TaskUnitsRequest
+	TaskUnit           = registry.TaskUnit
 	TaskValue          = registry.TaskValue
 	TaskGeneratedPath  = registry.TaskGeneratedPath
 	TaskTree           = registry.TaskTree
