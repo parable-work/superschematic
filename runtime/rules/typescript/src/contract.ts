@@ -69,6 +69,13 @@ export interface Caller {
   readonly channel?: string;
 }
 
+/** Atomic add/remove delta on a list-of-ids field (superschematic_rules::ListOp, #814). */
+export interface ListOp {
+  readonly add?: readonly string[];
+  readonly remove?: readonly string[];
+  readonly max?: number;
+}
+
 /** What a command does (superschematic_rules::Action), tagged by kind. Open: a host matches it with a fallback. */
 export type Action =
   | { readonly kind: 'define' }
@@ -82,7 +89,7 @@ export type Action =
       /** Each use's create parameters, by use id. */
       readonly params?: Readonly<Record<string, unknown>>;
     }
-  | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>>; readonly listOps?: Readonly<Record<string, ListOp>> }
   | { readonly kind: 'delete'; readonly key: string }
   | { readonly kind: 'operation'; readonly key: string; readonly useId: string; readonly operation: string; readonly params?: unknown }
   /** An operation of a use on the table as a whole (D104), one its declaration's scope schema gives: no row, so no key, and no preconditions; it reads rows through the read across a table and writes them only through its calls on each. */

@@ -250,6 +250,12 @@
           "nullable": true,
           "origin": "ChannelIdentity.optedOutAt",
           "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "login_owned",
+          "origin": "ChannelIdentity.loginOwned",
+          "type": "INTEGER"
         }
       ],
       "indexes": [
