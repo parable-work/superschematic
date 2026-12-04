@@ -1001,7 +1001,7 @@ func sqliteTriggerWhen(definition string) string {
 					for k < len(tokens) && tokens[k].kind == tokSpace {
 						k++
 					}
-					if k < len(tokens) && !(tokens[k].kind == tokIdent && strings.EqualFold(tokens[k].text, "NULL")) {
+					if k < len(tokens) && (tokens[k].kind != tokIdent || !strings.EqualFold(tokens[k].text, "NULL")) {
 						b.WriteString("IS DISTINCT FROM")
 						i = j
 						continue

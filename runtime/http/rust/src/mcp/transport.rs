@@ -482,10 +482,7 @@ impl Server<'_> {
             &outcome,
             self.options.confirmations.as_deref(),
         ) {
-            let status = problem
-                .get("status")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let status = problem.get("status").and_then(Value::as_u64).unwrap_or(0);
             if (400..500).contains(&status) || status == 503 {
                 let _ = confirmations.release(token).await;
             }

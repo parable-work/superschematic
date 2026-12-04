@@ -1695,6 +1695,10 @@ fn confirmation_claim_survives_clean_refusal_and_stays_spent_on_500() {
             replay["result"]["structuredContent"]["details"]["refused"], "used",
             "{label} token after 500 must stay spent"
         );
-        assert_eq!(tools.runs.load(Ordering::SeqCst), 1, "{label} did not rerun");
+        assert_eq!(
+            tools.runs.load(Ordering::SeqCst),
+            1,
+            "{label} did not rerun"
+        );
     }
 }
