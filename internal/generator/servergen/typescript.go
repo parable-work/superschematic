@@ -2078,7 +2078,9 @@ func (s *TypeScriptServer) WorkersImports() []string {
 		out = append(out, "installQueueWakes", "queueWakesSettled")
 	}
 	if s.Worker != nil {
-		out = append(out, "scheduleSelfWake")
+		// drain.ts starts its other instances' claim loops (#670) and its
+		// self-wakes through its own wake relay.
+		out = append(out, "fanOutFiring", "scheduleSelfWake")
 	}
 	return out
 }

@@ -2652,8 +2652,12 @@ retention and dead messages are as on gcp
 | `telemetry` | the environment's | `false` or `true`: whether it exports its traces |
 
 `concurrency` is how many messages a firing handles at a time, bound as
-`WORKER_CONCURRENCY`. A worker runs one claim loop per firing, so
-`instances` over one, and `maxInstances`, do not resolve;
+`WORKER_CONCURRENCY`. `instances` is how many claim loops each firing
+runs, up to 25: over one, the version binds `WORKER_INSTANCES` and its own
+wake relay, and each firing starts a run of the worker's Workflow per
+instance past its own, each an invocation with its own CPU time, which
+stops once the queue is quiet. `maxInstances` over `instances` does not
+resolve, since no target scales a worker with its queue's depth yet;
 `enabled: false` leaves the Worker with no Cron Trigger. A Go or Rust
 worker does not resolve on `cloudflare.drainer`.
 `mode: "drain"` ([Drain mode](#drain-mode)) changes nothing here: each
