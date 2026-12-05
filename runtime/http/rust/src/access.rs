@@ -53,6 +53,12 @@ pub enum AccessLogKind {
     OAuthGrant,
     /// An OAuth grant revoked (#695).
     OAuthRevoke,
+    /// An IFC egress block (#924).
+    IfcEgressBlock,
+    /// An approved IFC declassification (#924).
+    IfcDeclassify,
+    /// An IFC audit-only violation or audited sandbox internet opt-in (#924).
+    IfcAudit,
 }
 
 impl AccessLogKind {
@@ -66,6 +72,9 @@ impl AccessLogKind {
             AccessLogKind::OAuthCall => "oauthCall",
             AccessLogKind::OAuthGrant => "oauthGrant",
             AccessLogKind::OAuthRevoke => "oauthRevoke",
+            AccessLogKind::IfcEgressBlock => "ifcEgressBlock",
+            AccessLogKind::IfcDeclassify => "ifcDeclassify",
+            AccessLogKind::IfcAudit => "ifcAudit",
         }
     }
 }
