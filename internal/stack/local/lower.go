@@ -68,9 +68,11 @@ const (
 	// worker's: ready once it starts (D53).
 	ReadinessStarted = "started"
 
-	// ReadinessListening is the readiness of an app's process (D78): ready
-	// once its port accepts a connection. The app is the project's own
-	// program, which answers no readiness path of the entrypoint's.
+	// ReadinessListening is the readiness of an app's process (D78) whose
+	// `@app` declares no readiness path: ready once its port accepts a
+	// connection. The app is the project's own program, which answers no
+	// readiness path of the entrypoint's. An app that declares one is
+	// ready once a GET of that path answers 200, as a server is (#654).
 	ReadinessListening = "listening"
 
 	// WorkerConcurrencyVariable is the environment variable a worker reads
@@ -876,6 +878,8 @@ func appAddress(ctx registry.PlatformContext) any {
 // (lowerProcess): the entrypoint crate the build wrote at
 // `server/<stack>/<app>`, its environment as its API's server's, and the
 // port its settings give it or one derived as a server's is. It is ready
+// once a GET of the readiness path its `@app` declares answers 200 there,
+// as a server is once its /readyz does (#654), or, when it declares none,
 // once it listens there (ReadinessListening). stack dev runs none for an
 // app the environment turns off.
 func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
@@ -893,6 +897,9 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	process := out.Resources[0].Properties
 	process["kind"] = "app"
 	process["readiness"] = ReadinessListening
+	if d.App.Readiness != "" {
+		process["readiness"] = d.App.Readiness
+	}
 	return out, nil
 }
 

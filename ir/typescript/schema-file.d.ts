@@ -58,6 +58,7 @@ export interface App {
   comment?: string;
   extensions?: string[];
   name: string;
+  readiness?: string;
 }
 
 export interface ArgumentDef {

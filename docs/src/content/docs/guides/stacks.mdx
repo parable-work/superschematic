@@ -1132,14 +1132,27 @@ ships beside `superschematic`
 generated CI installs it for a services root with such an app
 ([Generated CI](#generated-ci)).
 
-On `local` the app is a process with a port, built with cargo, and ready
-once it accepts a TCP connection: it serves no `/readyz`, since its
-routes are yours. On gcp it is a Cloud Run service, `gcp.cloudrunapp`,
-with its own account, its API's Cloud SQL and egress, and a TCP startup
-and liveness probe on its port; one not exposed is internal-only, and no
-one reaches it. cloudflare refuses an app the environment runs, since a
-Worker runs TypeScript only, and leaves out one the environment turns
-off.
+Its routes are yours, so the entrypoint serves no `/readyz` beside them.
+`readiness` names a path your program answers with 200 once it is ready
+to take traffic, and with another status, 503 say, until then, after
+whatever it checks first, its database or a warm-up:
+
+```ts
+@app({ extensions: ["topcoat"], readiness: "/readyz" })
+export abstract class Backoffice {}
+```
+
+On `local` the app is a process with a port, built as its API's server
+is, and ready once a GET of its readiness path answers 200, or, with
+none, once it accepts a TCP connection. On gcp it is a Cloud Run
+service, `gcp.cloudrunapp`, with its own account, its API's Cloud SQL
+and egress, a startup probe that GETs the readiness path, or, with
+none, connects to its port, and a TCP liveness probe on its port, so a
+readiness path that answers 503 while the database is down never
+restarts an instance; one not exposed is internal-only, and no one
+reaches it. cloudflare runs it in a container,
+`cloudflare.container-app`, ready once `/healthz` answers below 500; it
+asks no declared readiness path yet.
 
 ## Static sites
 
@@ -1484,7 +1497,7 @@ leaves it and its data, and prints the `docker rm` that removes it.
 | server | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo |
 | job | a Go process per run, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config and no `PORT`; on its schedule while `stack dev` runs, and once with `stack run` |
 | worker | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config, no `PORT` and `WORKER_CONCURRENCY`; one whatever its `instances`, none when it is off. Its exit stops the environment, as a server's does |
-| app | a Rust process, built from its crate with cargo as a Rust server is, with its API's config and `PORT`, started in the wave after its API's servers; ready once it accepts a TCP connection on its port, none when it is off ([Apps](#apps)) |
+| app | a process built as its API's server is, with its API's config and `PORT`, started in the wave after its API's servers; ready once a GET of its `readiness` path answers 200, or, with none, once it accepts a TCP connection on its port; none when it is off ([Apps](#apps)) |
 | database | a database on the checkout's one Postgres container for the environment, `postgres:16-alpine` unless `postgresImage` names another, or `pgvector/pgvector:0.8.7-pg16` when a DB service of the stack has a vector column (D84); for a DB schema that lists `sqlite` first, a SQLite file, `<schemas-root>/.superschematic/local/<stack>/<environment>/databases/<database>.sqlite` |
 | bucket | a bucket on the checkout's one fake-gcs-server container for the environment, `fsouza/fake-gcs-server:1.56.1` unless `storageImage` names another |
 | bucket edge | `SHOP_MEDIA_BUCKET_NAME=shop-media` and `SHOP_MEDIA_BUCKET_ENDPOINT=http://127.0.0.1:<port>`, the emulator's address |
@@ -1878,7 +1891,7 @@ every environment with Cloud Run.
 | schedule | a Cloud Scheduler job, named as the job is, on the job's cron in its time zone, that runs the Cloud Run job through the Cloud Run Admin API as the job's own account, which may run that job and no other. A job whose schedule is off has none, and runs only on demand |
 | worker | a Cloud Run worker pool with its own service account, named after the worker (`shop-orders-fulfil-orders`), with its API's config, secrets and connections and `WORKER_CONCURRENCY`; no port and no URL, scaled by hand to the worker's `instances`, zero when it is off. A `grace` of ten seconds or more is refused, since Cloud Run stops an instance ten seconds after SIGTERM |
 | worker in [drain mode](#drain-mode) | a Cloud Run job in the pool's place, named and configured as the pool would be, of one task with no retries, with `WORKER_MODE`, `WORKER_IDLE_SECONDS` and `WORKER_SLOTS`; a Cloud Scheduler job, named as the worker is, that runs it every `tick` as the worker's own account; and, for each deployable that may enqueue to its queue, `roles/run.invoker` on the job for that deployable's account, whose config holds the job's run method in `QUEUE_WAKES` |
-| app | a Cloud Run service with its own service account, named after the app (`shop-stock-backoffice`), with its API's config, secrets and connections, as a server; a TCP startup probe and a TCP liveness probe on its port, and no HTTP probe. Internal only and reachable by no one unless exposed. When it is off, its account and grants alone, with no service and no image ([Apps](#apps)) |
+| app | a Cloud Run service with its own service account, named after the app (`shop-stock-backoffice`), with its API's config, secrets and connections, as a server; a startup probe that GETs its `readiness` path, or, with none, connects to its port, and a TCP liveness probe on its port. Internal only and reachable by no one unless exposed. When it is off, its account and grants alone, with no service and no image ([Apps](#apps)) |
 | database | a Cloud SQL for Postgres instance (Enterprise edition, IAM database authentication on, connections only through a Cloud SQL connector) and a database per hosted DB schema |
 | bucket | a Cloud Storage bucket `<project>-<stack>-<bucket>` in the region, with uniform bucket-level access and public access prevention enforced |
 | sql edge | `roles/cloudsql.client` and `roles/cloudsql.instanceUser` for the server's or job's account, held to the instance by an IAM condition, and an IAM database user, which the migration job gives read and write privileges on the DB service's tables. The derived value is the Cloud SQL connection, with no password, which a Rust server dials over the socket the service mounts at `/cloudsql` |

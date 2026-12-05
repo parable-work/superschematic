@@ -198,8 +198,9 @@ func (m *Migration) dialect() sqlmigrate.Dialect {
 // (ReadinessStarted); it is built and run as a server in its language is,
 // a Rust one's crate included (D65). So is a deriver's (Kind "deriver",
 // D74). An app's process
-// (Kind "app", D78) is a Rust server's, with a port and a URL, but is
-// ready once it listens on its port (ReadinessListening).
+// (Kind "app", D78) is a server's, with a port and a URL, and is ready
+// once the readiness path its `@app` declares answers 200 (#654), or,
+// when it declares none, once it listens on its port (ReadinessListening).
 type Server struct {
 	ID         string   `json:"id"`
 	Deployable string   `json:"deployable"`

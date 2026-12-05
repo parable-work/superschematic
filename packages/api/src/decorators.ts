@@ -1146,22 +1146,24 @@ export function deriver(_options?: DeriverOptions): ClassDecorator {
   return noopClassDecorator;
 }
 
-/** The options of an app: the extensions its build needs. */
+/** The options of an app: the extensions its build needs, and the path that says it is ready. */
 export type AppOptions = {
   /** The names of the superschematic extensions the app's build needs (`["topcoat"]`). A binary that does not link one refuses to build the app, and resolves and plans the stack as usual. */
   readonly extensions?: readonly string[];
+  /** The path the app's program answers with 200 once it is ready to take traffic, and with another status until then (`"/readyz"`): an absolute path with no query. `stack dev` waits for a GET of it to answer 200, and Cloud Run's startup probe asks it. Without it the app is ready once its port accepts a connection. */
+  readonly readiness?: string;
 };
 
 /**
  * Declares an app of the API service: the project's own HTTP program over
  * the API's Deps, implementations, identity and engine, which the stack
  * runs as a deployable of its own where the API's servers run (D78). The
- * program is a library crate the project writes, exporting `serve(parts)`,
- * and the API is written in Rust. The class's name is the app's, and the
- * class holds nothing:
+ * program is a package the project writes in the API's language, Go,
+ * TypeScript or Rust, exporting `serve` (`Serve` in Go), which takes the
+ * app's parts. The class's name is the app's, and the class holds nothing:
  *
  * ```ts
- * @app({ extensions: ["topcoat"] })
+ * @app({ extensions: ["topcoat"], readiness: "/readyz" })
  * export abstract class Backoffice {}
  * ```
  */

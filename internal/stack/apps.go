@@ -17,13 +17,14 @@ import (
 // deployable runs code (ir.DeployableKind.RunsCode), and as a server
 // where one serves requests, so it is exposed as a server is and binds
 // its API's identity and callers fields. What is its own is decided here:
-// the extensions its build needs, and whether it runs. An app runs in its
-// API's language: Go, TypeScript or Rust.
+// the extensions its build needs, the path its program answers once it is
+// ready (#654), and whether it runs. An app runs in its API's language:
+// Go, TypeScript or Rust.
 
 // Apps returns the apps of in.Stack, which no environment changes: an app
 // per `@app` of every API service the stack reaches, sorted by name. Each
 // has its Name, Services (its API), Calls and Buckets (its API's),
-// Language and App's API, Name and Extensions; the rest is the
+// Language and App's API, Name, Extensions and Readiness; the rest is the
 // environment's to resolve. in.Environment is not read. The error is an
 // *Errors with every failure found among the checks that decide the apps.
 func Apps(in Input) ([]*ir.ResolvedDeployable, error) {
@@ -122,7 +123,7 @@ func (r *resolver) defaultApps() {
 					Name:     appName,
 					Kind:     ir.DeployableApp,
 					Services: []ir.ServiceRef{{Name: svc.Name, Kind: svc.Kind}},
-					App:      &ir.ResolvedApp{API: name, Name: app.Name, Extensions: slices.Clone(app.Extensions)},
+					App:      &ir.ResolvedApp{API: name, Name: app.Name, Extensions: slices.Clone(app.Extensions), Readiness: app.Readiness},
 				},
 				app: app,
 			}

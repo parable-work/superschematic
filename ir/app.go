@@ -21,6 +21,14 @@ type App struct {
 	// not link one resolves, plans and inits the stack as usual, and
 	// refuses to build the app.
 	Extensions []string `json:"extensions,omitempty" yaml:"extensions,omitempty"`
+
+	// Readiness is the path the app's program answers with 200 once it is
+	// ready to take traffic (`"/readyz"`), and with another status until
+	// then (#654). Where it is set, stack dev waits for a GET of it to
+	// answer 200 and Cloud Run's startup probe asks it; where it is empty,
+	// the app is ready once its port accepts a connection, since its
+	// program owns every route and the entrypoint serves none of its own.
+	Readiness string `json:"readiness,omitempty" yaml:"readiness,omitempty"`
 }
 
 // App returns the app named name, or nil.

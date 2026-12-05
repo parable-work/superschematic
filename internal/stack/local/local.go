@@ -196,8 +196,9 @@ const (
 	// module or its crate, or run by Bun. A server's listens on its port
 	// and is ready once its readiness path answers; a worker's and a
 	// deriver's have no port and are ready once they start
-	// (ReadinessStarted, D53, D74); an app's listens on
-	// its port and is ready once it accepts a connection there
+	// (ReadinessStarted, D53, D74); an app's listens on its port and is
+	// ready once the readiness path its `@app` declares answers (#654),
+	// or, when it declares none, once it accepts a connection there
 	// (ReadinessListening, D78).
 	TypeProcess = "local:process/process:Process"
 

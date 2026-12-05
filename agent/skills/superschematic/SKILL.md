@@ -496,7 +496,9 @@ path for when the store is unavailable.
   `build-all`, `stack dev` and deploys, and the generated CI of every
   stack in that services root runs `superschematic-topcoat`. Topcoat's
   `<service>_with_parts` serves the app's pages alone; the JSON API needs
-  `_with_parts_and_api`.
+  `_with_parts_and_api`. Give it `readiness: "/readyz"` and answer that
+  path with 200 once the program is ready, or it counts as ready as
+  soon as its port accepts a connection.
 - **No server at all?** If the data's shape is defined at run time, or
   the need is workflow, comments, revisions, approvals and the like, a
   General schema runs with no generated code: its types compose behaviors

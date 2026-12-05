@@ -2908,11 +2908,27 @@ export abstract class Backoffice {}
   binary that does not link one resolves, plans and inits the stack, and
   refuses every command that builds it: `build-all`, `stack dev`, `stack
   build`, and `stack deploy` and `stack prepare` unless `--no-build`.
-- **Targets.** `local` runs a process with a port, ready once it accepts
-  a TCP connection. gcp runs a Cloud Run service, `gcp.cloudrunapp`,
-  with TCP startup and liveness probes; an app not exposed is
-  internal-only and reachable by no one. cloudflare refuses an app the
-  environment runs.
+- **Readiness.** `readiness` names a path the program answers with 200
+  once it is ready to take traffic, and with another status, 503 say,
+  until then: `@app({ readiness: "/readyz" })`. It is an absolute path
+  with no query, no fragment and no space. The program owns every route
+  and the entrypoint serves none beside it, so the path is the program's
+  to answer, and what it checks, its pools, its caches, a warm-up, is
+  the program's to say. Without it, an app is ready once its port
+  accepts a TCP connection, which passes as soon as the program listens,
+  whatever its pools reach (#654).
+- **Targets.** `local` runs a process with a port, ready once a GET of
+  its readiness path answers 200, as a server's `/readyz` does, or,
+  with none, once it accepts a TCP connection. gcp runs a Cloud Run
+  service, `gcp.cloudrunapp`, whose startup probe is a GET of the
+  readiness path on the server's `/readyz` schedule, or, with none, a
+  TCP connection, and whose liveness probe is a TCP connection either
+  way: the readiness path may answer 503 while a database is down,
+  which is no reason to restart the instance. An app not exposed is
+  internal-only and reachable by no one. cloudflare runs it in a
+  container, `cloudflare.container-app`, whose proxy takes it as ready
+  once `/healthz` answers below 500, and asks no declared readiness
+  path yet.
 
 ### 8.7 Jobs
 
