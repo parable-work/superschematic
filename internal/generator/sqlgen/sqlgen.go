@@ -409,6 +409,10 @@ type DDLOutput struct {
 	// teams (team_members.go, #809).
 	TeamMemberChecks []TeamMemberCheck
 	TeamMemberClears []TeamMemberClear
+
+	// AuditImmutabilities enforce append-only immutability on @auditChain,
+	// chained @accessLog, and decision receipt tables (#925).
+	AuditImmutabilities []AuditImmutability
 	// ReferencesClears clear the references to a deleted row, by target
 	// table, and AttachmentsReleases enqueue the release of a deleted
 	// file's object, by attachments table (rowrefs.go, D154).
@@ -777,6 +781,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	auditImmutabilities, err := buildAuditImmutabilities(tableTypes, tables)
+	if err != nil {
+		return nil, err
+	}
 	referencesClears, attachmentsReleases, err := buildRowFeatures(schema, tableTypes, tables)
 	if err != nil {
 		return nil, err
@@ -859,6 +867,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		AudienceCascades:     audienceCascades,
 		TeamMemberChecks:     teamMemberChecks,
 		TeamMemberClears:     teamMemberClears,
+		AuditImmutabilities:  auditImmutabilities,
 
 		ReferencesClears:    referencesClears,
 		AttachmentsReleases: attachmentsReleases,
@@ -992,6 +1001,14 @@ func convertTypeToTable(
 		}
 		if OrderKeyColumn(schema, typeDef, field) && isTextColumnType(column.Type) {
 			column.Type += " " + OrderKeyCollation
+		}
+		if field.Origin == ir.OriginAudit {
+			switch field.Name {
+			case ir.AuditChainPrevHashField, ir.AuditChainEntryHashField, ir.DecisionReceiptDigestField:
+				column.Type = "CHAR(64)"
+			case ir.AuditChainCreatedAtField:
+				column.DefaultValue = "statement_timestamp()"
+			}
 		}
 
 		if field.Key {

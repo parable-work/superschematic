@@ -290,6 +290,17 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $clear.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .AuditImmutabilities }}
+
+-- Create the functions and triggers that enforce append-only immutability on
+-- @auditChain, chained @accessLog, and decision receipt tables (#925)
+{{- range $imm := .AuditImmutabilities }}
+
+{{ $imm.FunctionSQL }};
+
+{{ $imm.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if or .ReferencesClears .AttachmentsReleases }}
 
 -- Create the functions and triggers of references and attachments: a

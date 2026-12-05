@@ -108,6 +108,14 @@ DROP TRIGGER IF EXISTS {{ quote $check.TriggerName }} ON {{ $check.QuotedTable }
 DROP FUNCTION IF EXISTS {{ quote $check.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .AuditImmutabilities }}
+
+-- Drop the triggers and functions of append-only audit tables (#925)
+{{- range $imm := .AuditImmutabilities }}
+DROP TRIGGER IF EXISTS {{ quote $imm.TriggerName }} ON {{ $imm.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $imm.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if .Fences }}
 
 -- Drop the triggers and functions that hold a @fenced counter

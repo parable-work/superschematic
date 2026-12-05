@@ -601,6 +601,23 @@ type TableModel struct {
 	// true, and empty otherwise.
 	TenantScoped bool
 	TenantColumn string
+
+	// AuditChain is set on @auditChain and chained @accessLog tables (#925).
+	AuditChain *AuditChainModel
+
+	// AppendOnlyAudit is true on @auditChain, chained @accessLog, and
+	// decision receipt tables (#925): repositories omit mutating writes.
+	AppendOnlyAudit bool
+}
+
+// AuditChainModel describes a hash-chained audit table for repository
+// generators (ormgen, tsgen, rustgen) (#925).
+type AuditChainModel struct {
+	ScopeField    string
+	ScopeColumn   string
+	SigningKeyEnv string
+	RetentionDays int
+	IsAccessLog   bool
 }
 
 // ColumnModel is a column of a table.
@@ -939,6 +956,31 @@ func tablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema, first bool)
 			tables[i].Access = AccessTeamMembers
 		case td.UserRole != nil && grants:
 			tables[i].Access = AccessRoles
+		}
+		if td != nil {
+			tables[i].AppendOnlyAudit = td.IsAppendOnlyAudit()
+			if cfg := td.EffectiveAuditChain(); cfg != nil {
+				scopeCol := ""
+				if cfg.ScopeField != "" {
+					if td.TenantScoped && cfg.ScopeField == ir.TenantIDField {
+						scopeCol = ir.TenantIDColumn
+					} else {
+						for _, col := range tables[i].Columns {
+							if col.Field == cfg.ScopeField || (col.Relation != "" && col.Field+"Id" == cfg.ScopeField) {
+								scopeCol = col.Name
+								break
+							}
+						}
+					}
+				}
+				tables[i].AuditChain = &AuditChainModel{
+					ScopeField:    cfg.ScopeField,
+					ScopeColumn:   scopeCol,
+					SigningKeyEnv: cfg.SigningKeyEnv,
+					RetentionDays: cfg.RetentionDays,
+					IsAccessLog:   td.AccessLog != nil && td.AccessLog.Chained,
+				}
+			}
 		}
 	}
 	return tables, refused

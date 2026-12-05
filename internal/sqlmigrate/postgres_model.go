@@ -216,6 +216,14 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
+	for _, imm := range out.AuditImmutabilities {
+		m.Functions = append(m.Functions, &Function{Name: imm.FunctionName, Definition: imm.FunctionSQL(), Origin: imm.Origin})
+		trigger, err := modelTrigger(imm.Trigger(), imm.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
 
 	// References' and attachments' triggers (D154): a target's clear and a
 	// file's release, each function and the statement trigger that runs it.
