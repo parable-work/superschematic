@@ -100,6 +100,12 @@ type APIOutputConfig struct {
 	// during initialize when MCP is enabled. ParseOutputs refuses it without
 	// mcp or when blank.
 	MCPInstructions string `json:"mcpInstructions,omitempty"`
+
+	// ConformanceTrace arms the router's conformance seams (#928): the
+	// trace middleware, the operation markers, the auth gate guards, and
+	// the router's read of SUPERSCHEMATIC_CONFORMANCE_TRACE. Off, the
+	// generated router never references the conformance runtime.
+	ConformanceTrace bool `json:"conformanceTrace,omitempty"`
 }
 
 // SQLOutputConfig configures the DB kind's sql output. The DDL and the ORM
@@ -143,6 +149,13 @@ type SQLOutputConfig struct {
 
 	// Search is the database's search index (#740).
 	Search *SQLSearchConfig `json:"search,omitempty"`
+
+	// ConformanceTrace arms the repositories' conformance seams (#928):
+	// reads of @tenantScoped and @audience tables, and writes of those and
+	// of @stateMachine and @fenced tables, record trace steps when a
+	// conformance sink is installed. The repositories are the DB
+	// service's, which has no outputs.api, so the switch is its own.
+	ConformanceTrace bool `json:"conformanceTrace,omitempty"`
 }
 
 // SQLSearchConfig is outputs.sql.search (#740).
@@ -249,6 +262,17 @@ func (o *Outputs) MCPConfirmationKey() string {
 		return ""
 	}
 	return o.API.MCPConfirmationKey
+}
+
+// APIConformanceTrace is outputs.api.conformanceTrace on an enabled API
+// output (#928).
+func (o *Outputs) APIConformanceTrace() bool {
+	return o != nil && o.API != nil && o.API.Enabled && o.API.ConformanceTrace
+}
+
+// SQLConformanceTrace is outputs.sql.conformanceTrace (#928).
+func (o *Outputs) SQLConformanceTrace() bool {
+	return o != nil && o.SQL != nil && o.SQL.ConformanceTrace
 }
 
 // MCPInstructions is outputs.api.mcpInstructions, or "".

@@ -16,6 +16,10 @@
       "additionalProperties": false,
       "description": "The REST API server. The server imports the service's types in its language, so an enabled API needs that language enabled in types: go for GO (the default), rust for RUST, typescript for TYPESCRIPT.",
       "properties": {
+        "conformanceTrace": {
+          "description": "Arm the router's runtime conformance seams (#928): the trace middleware, each route's operation marker and auth gate guard, and a read of SUPERSCHEMATIC_CONFORMANCE_TRACE when the router is built. With the variable unset, or with no in-memory collector installed, every seam is a no-op that allocates nothing and does no file I/O. No request can turn tracing on. superschematic conformance check replays the trace against the schema. Unset is false.",
+          "type": "boolean"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -339,6 +343,10 @@
       "additionalProperties": false,
       "description": "The DB kind's sql output. The DDL and the ORM are implied by the kind; this block places and owns the generated projection view migrations and lists the dialects the DDL is written for.",
       "properties": {
+        "conformanceTrace": {
+          "description": "Arm the repositories' runtime conformance seams (#928) in the Go, TypeScript and Rust ORMs: reads of tenant-scoped and audience-guarded tables, and writes of those and of state-machine and fenced tables, record trace steps while a conformance sink is installed. Unset is false.",
+          "type": "boolean"
+        },
         "dialects": {
           "description": "The databases the service is built for. With sqlite listed, the build also writes sqlite/create.sql and refuses a schema that uses what SQLite does not support, and migrate plan --dialect sqlite plans for it. The list must hold postgres: the Go ORM the kind always generates runs on Postgres. Unset is [\"postgres\"].",
           "items": {

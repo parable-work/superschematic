@@ -42,6 +42,7 @@ var sqlOutputSchema = json.RawMessage(`{
 			}
 		},
 		"requireUpdatedBy": {"type": "boolean"},
+		"conformanceTrace": {"type": "boolean"},
 		"search": {
 			"type": "object",
 			"additionalProperties": false,

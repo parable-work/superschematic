@@ -120,6 +120,10 @@ export type ApiOutputConfig = {
    * Domain instructions returned to MCP clients on initialize (and server/discover) when mcp is enabled. Use this to give agents a concise primer on units, sign conventions, scopes, entity relationships, privacy/audience rules, and workflows.
    */
   readonly mcpInstructions?: string;
+  /**
+   * Arm the router's runtime conformance seams (#928): the trace middleware, each route's operation marker and auth gate guard, and a read of SUPERSCHEMATIC_CONFORMANCE_TRACE when the router is built. With the variable unset, or with no in-memory collector installed, every seam is a no-op that allocates nothing and does no file I/O. No request can turn tracing on. superschematic conformance check replays the trace against the schema. Unset is false.
+   */
+  readonly conformanceTrace?: boolean;
 };
 
 /**
@@ -185,6 +189,10 @@ export type SqlOutputConfig = {
    * The database's search index (#740): how the words of its @searchable tables are read.
    */
   readonly search?: SqlSearchConfig;
+  /**
+   * Arm the repositories' runtime conformance seams (#928) in the Go, TypeScript and Rust ORMs: reads of tenant-scoped and audience-guarded tables, and writes of those and of state-machine and fenced tables, record trace steps while a conformance sink is installed. Unset is false.
+   */
+  readonly conformanceTrace?: boolean;
 };
 
 /**
