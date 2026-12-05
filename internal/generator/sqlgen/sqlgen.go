@@ -39,6 +39,7 @@ var postgresTypeExtensions = map[string]string{
 	"geography": "postgis",
 	"geometry":  "postgis",
 	"vector":    "vector",
+	"halfvec":   "vector",
 }
 
 // opclassExtensions maps an operator class an @index names (ops) to the

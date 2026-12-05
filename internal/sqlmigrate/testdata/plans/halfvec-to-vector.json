@@ -1,0 +1,58 @@
+{
+  "dialect": "postgres",
+  "from": "9c8f69246cc4ccb086288ed0174930efd10bb1050eb4a7ef36757c5b49ed9da2",
+  "hash": "ca6888324c907d35e842b805c79baae3ad416c027a21b191b4791aa17904e29c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropIndex",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX idx_product_embedding"
+      ],
+      "subject": "table/product/index/idx_product_embedding",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product/column/embedding",
+          "reason": "The change rewrites product and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/product/column/embedding"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/product/column/embedding",
+          "reason": "Product.embedding changes from halfvec(3) to vector(3): servers built from the previous version still read and write halfvec(3).",
+          "subject": "table/product/column/embedding"
+        }
+      ],
+      "index": 2,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product\n  ALTER COLUMN embedding TYPE vector(3) USING embedding::vector(3)"
+      ],
+      "subject": "table/product/column/embedding",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_product_embedding"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_product_embedding ON product USING HNSW (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
+      ],
+      "subject": "table/product/index/idx_product_embedding",
+      "transactional": false
+    }
+  ],
+  "to": "83d513a65f50880a3c1f199b003c73b6513cd66a962548e7a3d9d5976210d97c",
+  "toModel": null,
+  "version": 1
+}

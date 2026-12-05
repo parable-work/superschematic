@@ -55,7 +55,7 @@ The field's type decides its column:
 | `Identity.Name` | `VARCHAR(80)` |
 | `Generic.Int64`, `Finance.Money`, `Finance.SignedMoney` | `BIGINT` |
 | `Generic.Decimal` | `NUMERIC`, or `NUMERIC(p,s)` with `Validate`'s `precision` and `scale` |
-| `Embedding.Vector` with `Validate`'s `dimensions` | pgvector's `vector(n)`, and the DDL enables the `vector` extension |
+| `Embedding.Vector` with `Validate`'s `dimensions` | pgvector's `vector(n)`, or `halfvec(n)` with `@halfvec`, and the DDL enables the `vector` extension |
 | `Temporal.DateTime` | `TIMESTAMPTZ` |
 | `Temporal.Date`, `Temporal.Time` | `DATE`, `TIME` |
 | `Temporal.LocalDateTime` | `TIMESTAMP`, with no zone |
@@ -382,7 +382,8 @@ CREATE INDEX idx_text_embedding_embedding ON text_embedding USING HNSW (embeddin
 | `l2` | Euclidean distance (`<->`) | `vector_l2_ops` |
 | `ip` | the negative inner product, so the largest product is nearest (`<#>`) | `vector_ip_ops` |
 
-A vector index covers one key, a vector column of at most 2000 dimensions,
+A vector index covers one key, a vector column of at most 2000 dimensions
+(4000 at [half precision](#half-precision)),
 with no expression, and is never unique; it names its metric's operator
 class. A table's repository finds the rows nearest a vector, nearest first,
 each with its distance, through the same statement in both ORMs:
@@ -438,6 +439,36 @@ and names changing a vector's dimensions as `destructive` and
 column is cleared or embedded again first. SQLite has no vector type, and
 a SQLite build of a service with one fails, naming the fix:
 `outputs.sql.dialects: ["postgres"]`.
+
+### Half precision
+
+`@halfvec` stores a vector, or a list of vectors, in pgvector's
+`halfvec(n)` (`halfvec(n)[]`) in place of `vector(n)`: two bytes a number
+in place of four, and an index over it takes up to 4000 dimensions where
+a `vector`'s takes 2000, so a 3072-dimension embedding can be indexed. Its
+index names the `halfvec` operator class of its metric,
+`halfvec_cosine_ops`, `halfvec_l2_ops` or `halfvec_ip_ops`:
+
+```ts
+@index<PageEmbedding>(["embedding"], { method: "hnsw", ops: "halfvec_cosine_ops" })
+export abstract class PageEmbedding {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  @halfvec
+  embedding: Validate<Embedding.Vector, { dimensions: 3072 }>;
+}
+```
+
+A half-precision number keeps about three significant digits, so a vector
+reads back rounded (`0.1` as `0.0999755859375`), and Postgres refuses a
+number past ±65504. It crosses, and `nearest` reads it, as a `vector(n)`
+does. A plan that moves a column from `vector(n)` to `halfvec(n)` drops
+its vector index before the change and builds the new one after, and
+names the change `destructive` and `data-dependent`; back to `vector(n)`
+loses nothing. `@halfvec` is refused on a field that is no
+`Embedding.Vector`, on one JSON holds, on a type with no table or queue,
+and on a version graph's content, which is the value as written, unless
+`@conflictUnit("excluded")` leaves it out.
 
 `@table` and `@column` name a table with a vector and the vector's column
 as they name any other, and the index and `nearest` follow them; changing

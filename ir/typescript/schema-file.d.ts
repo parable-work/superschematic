@@ -452,6 +452,7 @@ export interface FieldDef {
   fileDownload?: FileDownloadDef;
   fileUpload?: FileUploadConfig;
   filter?: OperationFilter;
+  halfvec?: boolean;
   hasMany?: boolean;
   hmacVerifiedProvider?: string;
   httpBinaryStream?: HTTPBinaryStreamDef;

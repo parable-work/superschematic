@@ -119,7 +119,7 @@ pub(crate) fn param_text_for(
         Kind::Domain(base) => param_text_for(value, base, false, numeric_field, vector_field),
         _ if *ty == Type::POINT => point_text(value).map(Some),
         _ if *ty == Type::INTERVAL => interval_text(value).map(Some),
-        _ if vector_field || ty.name() == "vector" => vector_text(value).map(Some),
+        _ if vector_field || is_pgvector(ty) => vector_text(value).map(Some),
         _ if numeric_field => decimal_param_text(value).map(Some),
         _ => Ok(Some(scalar_text(value, ty))),
     }
@@ -302,38 +302,80 @@ fn decode_decimal(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
     decode(ty, raw)
 }
 
+/// Whether a column's type is one of pgvector's dense vectors,
+/// `vector(n)` or `halfvec(n)` (`@halfvec`), which cross as the same text,
+/// `[0.5,-1]`.
+pub(crate) fn is_pgvector(ty: &Type) -> bool {
+    matches!(ty.name(), "vector" | "halfvec")
+}
+
 /// A pgvector `vector(n)` in its text form (`[0.5,-1]`) or binary form
 /// (`u16 dim`, `u16 unused == 0`, `dim` big-endian `f32` values) as a JSON
-/// array of finite numbers.
-pub(crate) fn decode_vector(raw: &[u8]) -> Result<Value, BoxError> {
+/// array of finite numbers. With `half`, a `halfvec(n)`, whose binary form
+/// holds big-endian half-precision values (`f16`) in place of the `f32`s.
+pub(crate) fn decode_vector(raw: &[u8], half: bool) -> Result<Value, BoxError> {
+    vector_numbers(raw, half)?
+        .into_iter()
+        .map(float)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+/// The finite numbers of a pgvector value, text or binary; `half` reads
+/// the binary form as a `halfvec`'s.
+pub(crate) fn vector_numbers(raw: &[u8], half: bool) -> Result<Vec<f64>, BoxError> {
     if let Ok(text) = std::str::from_utf8(raw) {
         let trimmed = text.trim();
         if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let inner = inner.trim();
             if inner.is_empty() {
-                return Ok(Value::Array(Vec::new()));
+                return Ok(Vec::new());
             }
             let mut out = Vec::new();
             for part in inner.split(',') {
                 let n: f64 = part.trim().parse()?;
-                out.push(float(n)?);
+                if !n.is_finite() {
+                    return Err(format!("{text:?} is no vector, a list of finite numbers").into());
+                }
+                out.push(n);
             }
-            return Ok(Value::Array(out));
+            return Ok(out);
         }
     }
+    let width = if half { 2 } else { 4 };
     if raw.len() >= 4 {
         let dim = usize::from(u16::from_be_bytes([raw[0], raw[1]]));
         let unused = u16::from_be_bytes([raw[2], raw[3]]);
-        if unused == 0 && raw.len() == 4 + dim * 4 {
+        if unused == 0 && raw.len() == 4 + dim * width {
             let mut out = Vec::with_capacity(dim);
-            for chunk in raw[4..].as_chunks::<4>().0 {
-                let n = f64::from(f32::from_be_bytes(*chunk));
-                out.push(float(n)?);
+            for chunk in raw[4..].chunks_exact(width) {
+                let n = if half {
+                    half_to_f64(u16::from_be_bytes([chunk[0], chunk[1]]))
+                } else {
+                    f64::from(f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                };
+                if !n.is_finite() {
+                    return Err("a pgvector value holding a number that is not finite".into());
+                }
+                out.push(n);
             }
-            return Ok(Value::Array(out));
+            return Ok(out);
         }
     }
-    Err("a column of type vector holding no pgvector value".into())
+    Err("a column of a vector type holding no pgvector value".into())
+}
+
+/// An IEEE 754 half-precision number's bits as the `f64` it is exactly.
+pub(crate) fn half_to_f64(bits: u16) -> f64 {
+    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f64::from(bits & 0x03ff);
+    match exponent {
+        0 => sign * fraction * 2f64.powi(-24),
+        0x1f if fraction == 0.0 => sign * f64::INFINITY,
+        0x1f => f64::NAN,
+        _ => sign * (1.0 + fraction / 1024.0) * 2f64.powi(exponent - 15),
+    }
 }
 
 fn decode(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
@@ -354,8 +396,8 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<Value, BoxError> {
     if ty.name() == "citext" {
         return Ok(Value::from(std::str::from_utf8(raw)?));
     }
-    if ty.name() == "vector" {
-        return decode_vector(raw);
+    if is_pgvector(ty) {
+        return decode_vector(raw, ty.name() == "halfvec");
     }
     if let Some(value) = decode_number(ty, raw)? {
         return Ok(value);
@@ -1097,6 +1139,76 @@ mod tests {
         assert_eq!(
             decode(&vector_array_ty, &array_bytes(&vector_ty, &[])).unwrap(),
             json!([])
+        );
+    }
+
+    /// A halfvec(n)'s binary form: dimensions, an unused u16, then each
+    /// number's half-precision bits, big-endian.
+    fn halfvec_bytes(bits: &[u16]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(4 + bits.len() * 2);
+        raw.extend_from_slice(&u16::try_from(bits.len()).unwrap().to_be_bytes());
+        raw.extend_from_slice(&0_u16.to_be_bytes());
+        for b in bits {
+            raw.extend_from_slice(&b.to_be_bytes());
+        }
+        raw
+    }
+
+    #[test]
+    fn halfvecs_and_halfvec_arrays_encode_and_decode_text_and_binary() {
+        let halfvec_ty = Type::new("halfvec".into(), 99_903, Kind::Simple, "public".into());
+        let halfvec_array_ty = Type::new(
+            "_halfvec".into(),
+            99_904,
+            Kind::Array(halfvec_ty.clone()),
+            "public".into(),
+        );
+
+        // A halfvec's text is a vector's.
+        assert_eq!(
+            param_text(&json!([0.5, -1, 2]), &halfvec_ty, false)
+                .unwrap()
+                .as_deref(),
+            Some("[0.5,-1,2]")
+        );
+        assert_eq!(
+            param_text(&json!([[0.5, -1], [1, 2]]), &halfvec_array_ty, false)
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"[0.5,-1]","[1,2]"}"#)
+        );
+        assert_eq!(
+            decode(&halfvec_ty, b"[0.5,-1,2]").unwrap(),
+            json!([0.5, -1.0, 2.0])
+        );
+
+        // 0.5 is 0x3800, -1 is 0xbc00, 2 is 0x4000, 65504 (the largest)
+        // is 0x7bff, and the smallest subnormal, 2^-24, is 0x0001.
+        assert_eq!(
+            decode(&halfvec_ty, &halfvec_bytes(&[0x3800, 0xbc00, 0x4000])).unwrap(),
+            json!([0.5, -1.0, 2.0])
+        );
+        assert_eq!(
+            decode(&halfvec_ty, &halfvec_bytes(&[0x7bff, 0x0001, 0x0000])).unwrap(),
+            json!([65504.0, 2f64.powi(-24), 0.0])
+        );
+        // Infinity and NaN are no vector's numbers.
+        assert!(decode(&halfvec_ty, &halfvec_bytes(&[0x7c00])).is_err());
+        assert!(decode(&halfvec_ty, &halfvec_bytes(&[0x7e00])).is_err());
+        // A vector's binary form is no halfvec's: its length does not fit.
+        assert!(decode(&halfvec_ty, &vector_bytes(&[0.5, -1.0, 2.0])).is_err());
+
+        let raw_arr = array_bytes(
+            &halfvec_ty,
+            &[
+                Some(halfvec_bytes(&[0x3800, 0xbc00])),
+                None,
+                Some(halfvec_bytes(&[0x3c00, 0x4000])),
+            ],
+        );
+        assert_eq!(
+            decode(&halfvec_array_ty, &raw_arr).unwrap(),
+            json!([[0.5, -1.0], null, [1.0, 2.0]])
         );
     }
 }

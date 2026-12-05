@@ -157,17 +157,8 @@ func convertScalar(f, t pgType) conversion {
 		default:
 			return conversion{kind: convertMayFail}
 		}
-	case f.base == t.base && f.base == "VECTOR" && len(f.mods) == 1 && len(t.mods) == 1:
-		// pgvector casts a vector to another length only when it already
-		// has it (D84): every stored vector fails.
-		if f.array {
-			return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
-				"a stored vector keeps its %d numbers, which vector(%d)[] refuses, so the cast fails on every row that holds a non-empty list; set the column NULL or empty, or embed every row again at %d dimensions, before this step.",
-				f.mods[0], t.mods[0], t.mods[0])}
-		}
-		return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
-			"a stored vector keeps its %d numbers, which vector(%d) refuses, so the cast fails on every row that holds one; set the column NULL, or embed every row again at %d dimensions, before this step.",
-			f.mods[0], t.mods[0], t.mods[0])}
+	case isPGVector(f.base) && isPGVector(t.base) && len(f.mods) == 1 && len(t.mods) == 1:
+		return convertVector(f, t)
 	case f.base == t.base:
 		// Another type whose modifier changes (CHAR(n), TIME(p)): rewrite,
 		// and assume the narrower one loses data.
@@ -231,6 +222,38 @@ func convertScalar(f, t pgType) conversion {
 		return conversion{kind: convertMayFail}
 	}
 	return conversion{kind: convertImpossible}
+}
+
+// isPGVector reports whether base is one of pgvector's dense vectors,
+// vector(n) or halfvec(n) (D84, #662).
+func isPGVector(base string) bool { return base == "VECTOR" || base == "HALFVEC" }
+
+// convertVector classifies a change between pgvector's vector(n) and
+// halfvec(n), alone or in a list, which differ in their dimensions, their
+// type, or both.
+func convertVector(f, t pgType) conversion {
+	to := fmt.Sprintf("%s(%d)", strings.ToLower(t.base), t.mods[0])
+	if f.mods[0] != t.mods[0] {
+		// pgvector casts a vector to another length only when it already
+		// has it (D84): every stored vector fails.
+		if f.array {
+			return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
+				"a stored vector keeps its %d numbers, which %s[] refuses, so the cast fails on every row that holds a non-empty list; set the column NULL or empty, or embed every row again at %d dimensions, before this step.",
+				f.mods[0], to, t.mods[0])}
+		}
+		return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
+			"a stored vector keeps its %d numbers, which %s refuses, so the cast fails on every row that holds one; set the column NULL, or embed every row again at %d dimensions, before this step.",
+			f.mods[0], to, t.mods[0])}
+	}
+	if t.base == "VECTOR" {
+		// A half-precision number is a single-precision one exactly.
+		return conversion{kind: convertRewrite}
+	}
+	// vector to halfvec (#662): each number keeps about three significant
+	// digits, and one past halfvec's range fails the cast.
+	return conversion{kind: convertMayFail, lossy: true, loss: fmt.Sprintf(
+		"each stored number is rounded to half precision, about three significant digits, so a nearest search orders the rows a little otherwise, and the cast fails on every row that holds a number past ±65504, which %s refuses.",
+		to)}
 }
 
 // scaleOf is a NUMERIC's scale: 0 when it gives only a precision.

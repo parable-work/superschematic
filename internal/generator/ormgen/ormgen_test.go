@@ -239,7 +239,7 @@ func TestWriteORMGolden(t *testing.T) {
 		// Tables and columns @table and @column name (D85).
 		{"fixture-naming-db", []string{"queues.go", "repository_category.go", "repository_line_item.go", "repository_note.go", "search.go"}},
 		// Vectors and decimals, and Nearest (D84).
-		{"fixture-vectors-db", []string{"repository_chunk.go", "repository_ledger_line.go", "repository_passage.go", "repository_text_embedding.go", "nearest.go", "encrypted.go"}},
+		{"fixture-vectors-db", []string{"repository_chunk.go", "repository_ledger_line.go", "repository_passage.go", "repository_summary.go", "repository_text_embedding.go", "nearest.go", "encrypted.go"}},
 		// A bank sync's upserts of many rows, only if changed (D89).
 		{"fixture-sync-db", []string{"repository_bank_account.go", "repository_line_item.go", "queues.go"}},
 		// Declared queries (D86): queries.go runs them, a query over the

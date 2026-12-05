@@ -1581,7 +1581,8 @@ export interface EncryptedRepository {
  * cosine similarity; Euclidean (L2) distance; or the inner product,
  * largest first, whose distance is its negative. An hnsw or ivfflat index
  * with the metric's operator class, vector_cosine_ops, vector_l2_ops or
- * vector_ip_ops, serves it.
+ * vector_ip_ops (halfvec_cosine_ops, halfvec_l2_ops or halfvec_ip_ops on a
+ * @halfvec column), serves it.
  */
 export type VectorMetric = 'cosine' | 'l2' | 'ip';
 

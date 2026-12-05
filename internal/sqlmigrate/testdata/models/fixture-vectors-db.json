@@ -204,6 +204,52 @@
         {
           "default": "gen_random_uuid()",
           "name": "id",
+          "origin": "Summary.id",
+          "type": "UUID"
+        },
+        {
+          "name": "text",
+          "origin": "Summary.text",
+          "type": "TEXT"
+        },
+        {
+          "name": "embedding",
+          "origin": "Summary.embedding",
+          "type": "halfvec(3)"
+        },
+        {
+          "name": "chunks",
+          "nullable": true,
+          "origin": "Summary.chunks",
+          "type": "halfvec(3)[]"
+        }
+      ],
+      "comment": "A summary and its embedding stored at half precision (@halfvec, #662):\nhalfvec(3), indexed by cosine distance with the halfvec operator class,\nand a list of its sections' embeddings, halfvec(3)[].",
+      "indexes": [
+        {
+          "columns": [
+            "embedding"
+          ],
+          "method": "HNSW",
+          "name": "idx_summary_embedding",
+          "opclass": "halfvec_cosine_ops"
+        }
+      ],
+      "kind": "entity",
+      "name": "summary",
+      "origin": "Summary",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "summary_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
           "origin": "TextEmbedding.id",
           "type": "UUID"
         },

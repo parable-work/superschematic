@@ -808,7 +808,7 @@ func QueueKindOf(sqlType string) string {
 // messages share.
 func SQLiteQueueRefusal(sqlType string) string {
 	switch base := queueBaseType(sqlType); base {
-	case "POINT", "GEOGRAPHY", "GEOMETRY", "LTREE", "VECTOR":
+	case "POINT", "GEOGRAPHY", "GEOMETRY", "LTREE", "VECTOR", "HALFVEC":
 		return fmt.Sprintf("is a %s column, which SQLite has no storage for", base)
 	case "BYTEA":
 		return "is a BYTEA column, a BLOB on SQLite, which the SQLite queue clients do not hold yet"

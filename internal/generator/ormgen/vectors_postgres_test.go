@@ -96,6 +96,11 @@ func TestVectorsAndDecimalsOnPostgres(t *testing.T) {
 		// named after them.
 		`"chunkVector" vector(3) NOT NULL,`,
 		`CREATE INDEX "idx_NoteChunk_by_vector" ON "NoteChunk" USING HNSW ("chunkVector" vector_l2_ops);`,
+		// @halfvec (#662): halfvec(n), a list of them, and the index by
+		// the halfvec operator class.
+		"embedding halfvec(3) NOT NULL,",
+		"chunks halfvec(3)[]\n",
+		"CREATE INDEX idx_summary_embedding ON summary USING HNSW (embedding halfvec_cosine_ops);",
 	} {
 		if !strings.Contains(string(createSQL), want) {
 			t.Fatalf("create.sql has no %q:\n%s", want, createSQL)
@@ -103,7 +108,7 @@ func TestVectorsAndDecimalsOnPostgres(t *testing.T) {
 	}
 
 	out := runGeneratedORMModule(t, ormDir, filepath.Join(ddlDir, "create.sql"), "vectors_test.go", vectorsORMTest)
-	for _, test := range []string{"TestVectorsOnPostgres", "TestDecimalsOnPostgres", "TestANamedSealedTableOnPostgres", "TestAnIterativeScanOnPostgres"} {
+	for _, test := range []string{"TestVectorsOnPostgres", "TestDecimalsOnPostgres", "TestANamedSealedTableOnPostgres", "TestAnIterativeScanOnPostgres", "TestHalfvecsOnPostgres"} {
 		if !strings.Contains(out, "--- PASS: "+test) {
 			t.Fatalf("the generated ORM module did not run %s", test)
 		}
@@ -425,6 +430,56 @@ func TestANamedSealedTableOnPostgres(t *testing.T) {
 	}
 	if _, err := keyless.Chunk.Nearest(ctx, ChunkVectorEmbedding, query, &ChunkNearestOptions{K: 1, Metric: VectorL2}); err == nil {
 		t.Fatal("Nearest opened a sealed note without the keys")
+	}
+}
+
+// TestHalfvecsOnPostgres: a @halfvec vector and list of vectors (#662)
+// cross as pgvector's text, as a vector(n)'s do: numbers half precision
+// holds exactly read back as written, one it does not reads back rounded,
+// one past its range is refused by Postgres, and Nearest orders the rows
+// through the halfvec index's metric.
+func TestHalfvecsOnPostgres(t *testing.T) {
+	ctx, pool, db := openVectors(t)
+	east, err := db.Summary.CreateOne(ctx, &types.Summary{
+		Text: "east", Embedding: types.EmbeddingVector{1, 0, 0},
+		Chunks: []types.EmbeddingVector{{0.5, -1, 2}, {0.25, 0, -0.125}},
+	})
+	if err != nil {
+		t.Fatalf("CreateOne east: %v", err)
+	}
+	if !reflect.DeepEqual(east.Chunks, []types.EmbeddingVector{{0.5, -1, 2}, {0.25, 0, -0.125}}) {
+		t.Fatalf("CreateOne east = chunks %v", east.Chunks)
+	}
+	var column string
+	if err := pool.QueryRow(ctx, "SELECT pg_typeof(embedding)::text FROM summary WHERE id = $1", east.Id.ToUUID()).Scan(&column); err != nil || column != "halfvec" {
+		t.Fatalf("the embedding's type is %q, %v; want halfvec", column, err)
+	}
+	north, err := db.Summary.CreateOne(ctx, &types.Summary{Text: "north", Embedding: types.EmbeddingVector{0.1, 1, 0}})
+	if err != nil {
+		t.Fatalf("CreateOne north: %v", err)
+	}
+	read, err := db.Summary.GetOne(ctx, *north.Id, nil)
+	if err != nil {
+		t.Fatalf("GetOne: %v", err)
+	}
+	// 0.1 has no half-precision form: it reads back as the nearest one.
+	if read.Embedding[1] != 1 || read.Embedding[0] == 0.1 || math.Abs(float64(read.Embedding[0])-0.1) > 1e-3 || read.Chunks != nil {
+		t.Fatalf("GetOne north = embedding %v chunks %v", read.Embedding, read.Chunks)
+	}
+	if _, err := db.Summary.CreateOne(ctx, &types.Summary{Text: "huge", Embedding: types.EmbeddingVector{70000, 0, 0}}); err == nil {
+		t.Fatal("CreateOne wrote 70000 into a halfvec")
+	}
+	near, err := db.Summary.Nearest(ctx, SummaryVectorEmbedding, types.EmbeddingVector{0, 1, 0}, &SummaryNearestOptions{K: 2})
+	if err != nil || len(near) != 2 || near[0].Row.Text != "north" || near[1].Row.Text != "east" {
+		t.Fatalf("Nearest = %+v, %v", near, err)
+	}
+	l2, err := db.Summary.Nearest(ctx, SummaryVectorEmbedding, types.EmbeddingVector{1, 0, 0}, &SummaryNearestOptions{K: 1, Metric: VectorL2})
+	if err != nil || len(l2) != 1 || l2[0].Row.Text != "east" || l2[0].Distance != 0 {
+		t.Fatalf("Nearest by L2 = %+v, %v", l2, err)
+	}
+	updated, err := db.Summary.UpdateOne(ctx, *north.Id, &SummaryUpdate{Chunks: &[]types.EmbeddingVector{{1, 2, 3}}})
+	if err != nil || !reflect.DeepEqual(updated.Chunks, []types.EmbeddingVector{{1, 2, 3}}) {
+		t.Fatalf("UpdateOne = %+v, %v", updated, err)
 	}
 }
 

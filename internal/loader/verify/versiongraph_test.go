@@ -474,6 +474,21 @@ func TestVersionGraphDeclarations(t *testing.T) {
 			mutate: func(s *ir.Schema) { s.Types["Ingredient"].Fields[3].ConflictUnit = "rows" },
 			want:   `Ingredient.quantity: @conflictUnit "rows" is not a strategy`,
 		},
+		// @halfvec (#662): a rounded vector is no content a graph hashes as
+		// written, unless the field is excluded from it.
+		{
+			name: "a halfvec content field",
+			mutate: func(s *ir.Schema) {
+				addHalfvec(s, "Step", "")
+			},
+			want: `Step.embedding is @halfvec, which rounds each number it stores, and Step is in a version graph`,
+		},
+		{
+			name: "a halfvec field excluded from the content",
+			mutate: func(s *ir.Schema) {
+				addHalfvec(s, "Step", ir.ConflictUnitExcluded)
+			},
+		},
 		{
 			name:   "a conflict unit off a member",
 			mutate: func(s *ir.Schema) { s.Types["Recipe"].Fields[1].ConflictUnit = ir.ConflictUnitAtomic },
@@ -499,3 +514,14 @@ func TestVersionGraphDeclarations(t *testing.T) {
 }
 
 func int64Ptr(n int64) *int64 { return &n }
+
+// addHalfvec gives a type of the graph a @halfvec embedding of 3
+// dimensions, with the conflict unit given.
+func addHalfvec(s *ir.Schema, typeName, unit string) {
+	s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName}
+	dims := 3
+	s.Types[typeName].Fields = append(s.Types[typeName].Fields, &ir.FieldDef{
+		Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Required: true,
+		ValueRules: ir.ValueRules{ValidateDimensions: &dims}, Halfvec: true, ConflictUnit: unit,
+	})
+}

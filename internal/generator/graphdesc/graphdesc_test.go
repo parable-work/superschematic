@@ -640,6 +640,7 @@ func TestValueClassOfEachKindOfField(t *testing.T) {
 		{"Generic.Decimal list of lists", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Generic.Decimal", IsArray: true, IsArrayOfArrays: true}}, graphdesc.ClassDecimal + "[][]"},
 		{"Embedding.Vector(3)", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}}, graphdesc.ClassVector},
 		{"Embedding.Vector(3) list", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Embedding.Vector", IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}}, graphdesc.ClassVector + "[]"},
+		{"Embedding.Vector(3) halfvec", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Embedding.Vector"}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}, Halfvec: true}, graphdesc.ClassVector},
 		{"INTEGER", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Count"}}, graphdesc.ClassInteger},
 		{"SMALLINT", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Rank"}}, graphdesc.ClassInteger},
 		{"REAL", &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "Gauge"}}, graphdesc.ClassNumber},

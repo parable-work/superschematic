@@ -417,6 +417,25 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 	if SQLiteQueueRefusal("vector(3)") == "" || SQLiteQueueRefusal("vector(3)[]") == "" {
 		t.Error("SQLiteQueueRefusal must refuse both vector(3) and vector(3)[]")
 	}
+	// halfvec(n), @halfvec's column (#662), is a vector as vector(n) is,
+	// whose index takes the halfvec operator classes.
+	if !IsVectorType("halfvec(3)") || IsVectorType("halfvec(3)[]") || !IsVectorArrayType("halfvec(3)[]") || IsVectorArrayType("halfvec(3)") {
+		t.Error("IsVectorType and IsVectorArrayType must tell halfvec(3) from halfvec(3)[]")
+	}
+	if !IsHalfvecType("halfvec(3)") || !IsHalfvecType("HALFVEC(3)[]") || IsHalfvecType("vector(3)") || IsVectorType("halfvector(3)") {
+		t.Error("IsHalfvecType must match halfvec(3) and halfvec(3)[] alone")
+	}
+	if VectorDimensions("halfvec(3072)") != 3072 || VectorDimensions("halfvec(4)[]") != 4 || VectorDimensions("TEXT") != 0 {
+		t.Error("VectorDimensions must read a halfvec's dimensions")
+	}
+	for column, want := range map[string]string{"vector(3)": "vector", "halfvec(3)": "halfvec", "halfvec(3)[]": "", "TEXT": ""} {
+		if got := VectorOpclassPrefix(column); got != want {
+			t.Errorf("VectorOpclassPrefix(%q) = %q, want %q", column, got, want)
+		}
+	}
+	if SQLiteQueueRefusal("halfvec(3)") == "" || SQLiteQueueRefusal("halfvec(3)[]") == "" {
+		t.Error("SQLiteQueueRefusal must refuse both halfvec(3) and halfvec(3)[]")
+	}
 
 	dims := 3
 	schema := &ir.Schema{
@@ -432,6 +451,8 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 					{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Key: true, Required: true},
 					{Name: "primary", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
 					{Name: "chunks", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}},
+					{Name: "half", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}, Halfvec: true},
+					{Name: "halves", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: ir.ValueRules{ValidateDimensions: &dims}, Halfvec: true},
 				},
 			},
 		},
@@ -448,8 +469,14 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 	if chunks.Type != "vector(3)[]" || !chunks.Class.Vector || !chunks.IsArray() || chunks.Filter != FilterNone {
 		t.Errorf("chunks column = %+v, want vector(3)[] with Vector=true, IsArray=true, FilterNone", chunks)
 	}
+	if half := doc.Column("half"); half.Type != "halfvec(3)" || !half.Class.Vector || half.IsArray() || half.Filter != FilterNone {
+		t.Errorf("half column = %+v, want halfvec(3) with Vector=true", half)
+	}
+	if halves := doc.Column("halves"); halves.Type != "halfvec(3)[]" || !halves.Class.Vector || !halves.IsArray() {
+		t.Errorf("halves column = %+v, want halfvec(3)[] with Vector=true, IsArray=true", halves)
+	}
 	vectors := doc.VectorColumns()
-	if len(vectors) != 1 || vectors[0].Name != "primary" {
-		t.Errorf("VectorColumns() = %+v, want only primary (excluding vector(n)[])", vectors)
+	if len(vectors) != 2 || vectors[0].Name != "primary" || vectors[1].Name != "half" {
+		t.Errorf("VectorColumns() = %+v, want primary and half (excluding the lists)", vectors)
 	}
 }

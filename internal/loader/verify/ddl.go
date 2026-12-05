@@ -62,18 +62,25 @@ const (
 	vectorIndexMinLists          = 1
 	vectorIndexMaxLists          = 32768
 	vectorIndexMaxDimensions     = 2000
+	halfvecIndexMaxDimensions    = 4000
 )
 
-// VectorOpclasses are the operator classes a vector index takes, one per
-// metric nearest orders by: cosine distance, Euclidean (L2) distance and
-// negative inner product.
+// VectorOpclasses are the operator classes a vector index over a vector(n)
+// column takes, one per metric nearest orders by: cosine distance,
+// Euclidean (L2) distance and negative inner product.
 var VectorOpclasses = []string{"vector_cosine_ops", "vector_l2_ops", "vector_ip_ops"}
+
+// HalfvecOpclasses are the operator classes a vector index over a
+// halfvec(n) column (@halfvec, #662) takes, one per metric as
+// VectorOpclasses.
+var HalfvecOpclasses = []string{"halfvec_cosine_ops", "halfvec_l2_ops", "halfvec_ip_ops"}
 
 // checkVectorIndex holds an @index to what pgvector builds (D84): m and
 // efConstruction on an hnsw index alone and lists on an ivfflat one, each
 // in pgvector's range; and an hnsw or ivfflat index over one key, a vector
-// column of at most 2000 dimensions, with no expression, not unique, and
-// with the operator class of the metric its queries order by.
+// column of at most 2000 dimensions (a halfvec column of at most 4000),
+// with no expression, not unique, and with the operator class of the
+// metric its queries order by, of the column's type.
 func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.TypeDef, idx ir.IndexDef, label string, r *Result) {
 	if (idx.M != nil || idx.EFConstruction != nil) && idx.Method != ir.IndexMethodHNSW {
 		r.errorf(td.Owner, "%s: %s sets m or efConstruction, which are the hnsw method's; set method: \"hnsw\" or leave them out", td.Name, label)
@@ -105,8 +112,16 @@ func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.T
 	case idx.Unique:
 		r.errorf(td.Owner, "%s: %s uses the %s method, which cannot be unique", td.Name, label, idx.Method)
 	}
-	if !slices.Contains(VectorOpclasses, idx.Ops) {
-		r.errorf(td.Owner, "%s: %s uses the %s method, whose ops names the metric its nearest-neighbour queries order by: %s", td.Name, label, idx.Method, strings.Join(VectorOpclasses, ", "))
+	// The operator classes of the key's column type: a halfvec column's
+	// when the key is one, else a vector column's.
+	opclasses, maxDimensions := VectorOpclasses, vectorIndexMaxDimensions
+	for _, key := range idx.Keys {
+		if fd := indexKeyField(td, key); fd != nil && sqlutil.VectorOpclassPrefix(sqlutil.ColumnType(schema, fd, scalarTypes)) == "halfvec" {
+			opclasses, maxDimensions = HalfvecOpclasses, halfvecIndexMaxDimensions
+		}
+	}
+	if !slices.Contains(opclasses, idx.Ops) {
+		r.errorf(td.Owner, "%s: %s uses the %s method, whose ops names the metric its nearest-neighbour queries order by: %s", td.Name, label, idx.Method, strings.Join(opclasses, ", "))
 	}
 	for _, key := range idx.Keys {
 		fd := indexKeyField(td, key)
@@ -117,8 +132,10 @@ func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.T
 		switch {
 		case !isVectorColumn(column):
 			r.errorf(td.Owner, "%s: %s uses the %s method, which indexes a vector column, and %s.%s is %s; a vector column is an Embedding.Vector with dimensions, Validate<Embedding.Vector, { dimensions: 1024 }>", td.Name, label, idx.Method, td.Name, fd.Name, column)
-		case sqlutil.VectorDimensions(column) > vectorIndexMaxDimensions:
-			r.errorf(td.Owner, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions", td.Name, label, idx.Method, td.Name, fd.Name, column, vectorIndexMaxDimensions)
+		case sqlutil.VectorDimensions(column) > maxDimensions && !sqlutil.IsHalfvecType(column) && sqlutil.VectorDimensions(column) <= halfvecIndexMaxDimensions:
+			r.errorf(td.Owner, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions, and half-precision ones of at most %d: store it as halfvec(%d) with @halfvec", td.Name, label, idx.Method, td.Name, fd.Name, column, vectorIndexMaxDimensions, halfvecIndexMaxDimensions, sqlutil.VectorDimensions(column))
+		case sqlutil.VectorDimensions(column) > maxDimensions:
+			r.errorf(td.Owner, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions", td.Name, label, idx.Method, td.Name, fd.Name, column, maxDimensions)
 		}
 	}
 }
@@ -127,7 +144,9 @@ func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.T
 // columns pgvector stores (D84): a single vector with dimensions, vector(n), or
 // a 1D list of vectors with dimensions, vector(n)[]. A vector without
 // dimensions has no column type; JSON holds it as JsonField<T> or in a
-// @jsonField type.
+// @jsonField type. @halfvec (#662) stores such a column as halfvec(n) or
+// halfvec(n)[], and is refused on any other field: one that is no
+// Embedding.Vector, one JSON holds, and one of a type that gets no column.
 func checkVectorColumns(schema *ir.Schema, r *Result) {
 	scalarTypes := sqlutil.ScalarSQLTypes(schema)
 	seen := make(map[string]bool)
@@ -137,6 +156,9 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 		}
 		seen[td.Name] = true
 		for _, fd := range td.Fields {
+			if fd.Halfvec {
+				checkHalfvecField(schema, scalarTypes, td, fd, r)
+			}
 			// An Encrypted<T> vector is refused as one (D85): Encrypted<T>
 			// seals text alone.
 			if fd.TypeRef.Name != ir.VectorScalarName || fd.EncryptedAtRest {
@@ -151,10 +173,44 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 			}
 		}
 	}
+	// @halfvec on a type that gets no column: an API type, a @jsonField
+	// type, a projection. A base class's fields are its tables' columns,
+	// which the loop above holds to it.
+	bases := codegen.BaseTypeNames(schema)
+	for _, name := range sortedTypeNames(schema.Types) {
+		td := schema.Types[name]
+		if seen[td.Name] || bases[td.Name] {
+			continue
+		}
+		for _, fd := range td.Fields {
+			if fd.Halfvec {
+				r.errorf(td.Owner, "%s.%s is @halfvec, which stores a table's or a queue's vector column, and %s gets no column; leave @halfvec out", td.Name, fd.Name, td.Name)
+			}
+		}
+	}
 }
 
-// isVectorColumn reports whether a column type is pgvector's vector(n),
-// which the vector index methods read.
+// checkHalfvecField holds a @halfvec field of a table or queue td to what
+// halfvec(n) stores (#662): an Embedding.Vector, alone or in a list, kept
+// in a column of its own, not JSON and not sealed. A vector without
+// dimensions is checkVectorColumns' to refuse.
+func checkHalfvecField(schema *ir.Schema, scalarTypes map[string]string, td *ir.TypeDef, fd *ir.FieldDef, r *Result) {
+	switch column := sqlutil.ColumnType(schema, fd, scalarTypes); {
+	case fd.TypeRef.Name != ir.VectorScalarName:
+		r.errorf(td.Owner, "%s.%s is @halfvec, which stores an %s, and it is %s; leave @halfvec out", td.Name, fd.Name, ir.VectorScalarName, fd.TypeRef.Name)
+	case fd.EncryptedAtRest:
+		// An Encrypted<T> vector is refused as one (D85).
+	case column == "JSONB":
+		r.errorf(td.Owner, "%s.%s is @halfvec, and JSON holds it, which has no halfvec; leave @halfvec out, or store the vector in a column of its own", td.Name, fd.Name)
+	case (td.VersionGraph != nil || td.GraphMember != nil) && fd.ConflictUnit != ir.ConflictUnitExcluded:
+		// A version graph hashes and merges a value as it was written,
+		// and halfvec(n) keeps a rounded one.
+		r.errorf(td.Owner, "%s.%s is @halfvec, which rounds each number it stores, and %s is in a version graph, whose content is the value as written; leave @halfvec out, or exclude the field with @conflictUnit(\"excluded\")", td.Name, fd.Name, td.Name)
+	}
+}
+
+// isVectorColumn reports whether a column type is pgvector's vector(n) or
+// halfvec(n), which the vector index methods read.
 func isVectorColumn(columnType string) bool {
 	return sqlutil.IsVectorType(columnType)
 }

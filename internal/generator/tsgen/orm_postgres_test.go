@@ -96,6 +96,7 @@ var repositoryCases = []repositoryCase{
 		"a signed amount, a decimal in its column scale and an exact one read back as the wire holds them",
 		"a decimal filter compares numbers, each value bound as its text",
 		"a vector reads and writes as its numbers, and nearest finds the neighbours by each metric",
+		"a @halfvec vector and list of vectors read and write as their numbers, rounded to half precision, and nearest orders by them",
 		"a table @table and @column name, with a sealed note beside its vector: nearest orders by the renamed column and opens each note",
 		"nearest runs the statement sqlutil writes: the filter, the live rows, the vector last, and the order of its distance",
 		"a filtered nearest scans the hnsw index on, with iterativeScan, until it has k rows, where its first candidates hold none",

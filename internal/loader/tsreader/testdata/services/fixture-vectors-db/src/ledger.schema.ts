@@ -1,6 +1,6 @@
 import { Embedding, Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate, display } from "@superschematic/schema";
-import { AutoGenerate, Encrypted, column, index, key, table } from "@superschematic/db";
+import { AutoGenerate, Encrypted, column, halfvec, index, key, table } from "@superschematic/db";
 
 // A line of a ledger: a signed amount in its currency's minor units, a
 // debit negative, and the exchange rate it was booked at, exact.
@@ -77,4 +77,21 @@ export abstract class Chunk {
 
   @column("removedAt")
   deletedAt: Nullable<Temporal.DateTime>;
+}
+
+// A summary and its embedding stored at half precision (@halfvec, #662):
+// halfvec(3), indexed by cosine distance with the halfvec operator class,
+// and a list of its sections' embeddings, halfvec(3)[].
+@index<Summary>(["embedding"], { method: "hnsw", ops: "halfvec_cosine_ops" })
+export abstract class Summary {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  text: string;
+
+  @halfvec
+  embedding: Validate<Embedding.Vector, { dimensions: 3 }>;
+
+  @halfvec
+  chunks: Nullable<Validate<Embedding.Vector, { dimensions: 3 }>[]>;
 }

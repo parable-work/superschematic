@@ -214,6 +214,117 @@ func (s vectorPtrScanner) Scan(src any) error {
 	return nil
 }
 
+// vectorListValue is vs as a statement binds it for a vector(n)[] column: a
+// Postgres array literal of pgvector texts, {"[0.5,-1]","[1,2]"}, or SQL NULL
+// for a nil list.
+func vectorListValue(vs []types.EmbeddingVector) any {
+	if vs == nil {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, v := range vs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		b.WriteString(vectorText(v))
+		b.WriteByte('"')
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
+// parseVectorArrayText reads a 1D Postgres text array of pgvector texts,
+// refusing a NULL element at field[i].
+func parseVectorArrayText(field, text string) ([]types.EmbeddingVector, error) {
+	trimmed := strings.TrimSpace(text)
+	inner, ok := strings.CutPrefix(trimmed, "{")
+	if inner, ok = strings.CutSuffix(inner, "}"); !ok {
+		return nil, fmt.Errorf("%q is no vector array", text)
+	}
+	if inner == "" {
+		return []types.EmbeddingVector{}, nil
+	}
+	var out []types.EmbeddingVector
+	for i := 0; ; {
+		if i >= len(inner) {
+			return nil, fmt.Errorf("%q is no vector array", text)
+		}
+		idx := len(out)
+		var elem string
+		quoted := false
+		if inner[i] == '"' {
+			quoted = true
+			i++
+			var b strings.Builder
+			closed := false
+			for i < len(inner) {
+				if inner[i] == '\\' && i+1 < len(inner) {
+					i++
+					b.WriteByte(inner[i])
+					i++
+					continue
+				}
+				if inner[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				b.WriteByte(inner[i])
+				i++
+			}
+			if !closed {
+				return nil, fmt.Errorf("%q is no vector array", text)
+			}
+			elem = b.String()
+		} else {
+			start := i
+			for i < len(inner) && inner[i] != ',' {
+				i++
+			}
+			elem = inner[start:i]
+		}
+		if !quoted && strings.EqualFold(elem, "NULL") {
+			return nil, fmt.Errorf("%s[%d]: null element", field, idx)
+		}
+		v, err := parseVectorText(elem)
+		if err != nil {
+			return nil, fmt.Errorf("%s[%d]: %w", field, idx, err)
+		}
+		out = append(out, v)
+		if i == len(inner) {
+			break
+		}
+		if inner[i] != ',' {
+			return nil, fmt.Errorf("%q is no vector array", text)
+		}
+		i++
+	}
+	return out, nil
+}
+
+// vectorListScanner scans a vector(n)[] column into a []types.EmbeddingVector
+// field, leaving nil for SQL NULL and refusing a NULL element.
+type vectorListScanner struct {
+	field string
+	dst   *[]types.EmbeddingVector
+}
+
+func (s vectorListScanner) Scan(src any) error {
+	text, ok, err := vectorSource(src)
+	if err != nil || !ok {
+		*s.dst = nil
+		return err
+	}
+	vs, err := parseVectorArrayText(s.field, text)
+	if err != nil {
+		return err
+	}
+	*s.dst = vs
+	return nil
+}
+
 // ChunkVectorField is a vector field of Chunk Nearest orders rows by.
 type ChunkVectorField string
 
@@ -527,6 +638,158 @@ func (r *PassageRepository) Nearest(ctx context.Context, field PassageVectorFiel
 	// its own when none is open (D89).
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]PassageNeighbour, error) {
 		return read(&PassageRepository{tx: tx, txDB: r.database()})
+	})
+}
+
+// SummaryVectorField is a vector field of Summary Nearest orders rows by.
+type SummaryVectorField string
+
+const (
+	SummaryVectorEmbedding SummaryVectorField = "embedding"
+)
+
+// summaryVectorColumns are each vector field's column, qualified, its
+// dimensions, and, for a field that may be null, the condition that keeps
+// the rows that hold a vector, which alone have a distance.
+var summaryVectorColumns = map[SummaryVectorField]struct {
+	sql        string
+	dimensions int
+	present    string
+}{
+	SummaryVectorEmbedding: {`summary.embedding`, 3, ""},
+}
+
+// SummaryNearestOptions are the options of SummaryRepository.Nearest.
+type SummaryNearestOptions struct {
+	// K is the most rows Nearest reads; 10 unless set.
+	K int
+	// Metric orders the rows; VectorCosine unless set.
+	Metric VectorMetric
+	// Filter keeps the rows it finds, as FindMany's does.
+	Filter *SummaryFilter
+	// Fields are the columns read; every one unless set.
+	Fields SummaryFields
+	// ExcludeIDs leaves out the rows of these keys: the row whose vector is
+	// asked for, say (D89).
+	ExcludeIDs []types.IdentityUUID
+	// The settings of the vector index's scan (D89), which Nearest sets for
+	// its transaction, in a transaction of its own when none is open, and
+	// which in a transaction already open hold until it ends, as SET
+	// LOCAL's do; zero leaves one as it is. EfSearch is hnsw's ef_search,
+	// the candidates a scan reads, 1 to 1000 (40 unless set); MaxScanTuples
+	// the tuples an iterative scan reads at most (20000); Probes ivfflat's
+	// lists a scan reads, 1 to 32768 (1); MaxProbes the lists an iterative
+	// one reads at most. IterativeScan sets both indexes' iterative scan,
+	// ivfflat's but to IterativeScanStrict, which it has not.
+	EfSearch      int
+	IterativeScan VectorIterativeScan
+	MaxScanTuples int
+	Probes        int
+	MaxProbes     int
+}
+
+// SummaryNeighbour is a row Nearest read and its distance from the vector,
+// by the metric: the cosine distance, the Euclidean distance or the negative
+// inner product.
+type SummaryNeighbour struct {
+	Row      *types.Summary
+	Distance float64
+}
+
+// Nearest reads the rows the filter keeps whose field is nearest vector, by
+// the metric, nearest first, at most K of them, each with its distance
+// (D84). A vector index on the field with the metric's operator class
+// serves the order; it finds approximate neighbours, and a filter that keeps
+// few rows may leave fewer than K.
+func (r *SummaryRepository) Nearest(ctx context.Context, field SummaryVectorField, vector types.EmbeddingVector, opts *SummaryNearestOptions) ([]SummaryNeighbour, error) {
+	if opts == nil {
+		opts = &SummaryNearestOptions{}
+	}
+	column, ok := summaryVectorColumns[field]
+	if !ok {
+		return nil, fmt.Errorf("orm: Summary has no vector field %q", string(field))
+	}
+	if len(vector) != column.dimensions {
+		return nil, fmt.Errorf("orm: Summary.%s holds vectors of %d dimensions, not %d", string(field), column.dimensions, len(vector))
+	}
+	metric := opts.Metric
+	if metric == "" {
+		metric = VectorCosine
+	}
+	distance, ok := vectorDistances[metric]
+	if !ok {
+		return nil, fmt.Errorf("orm: Nearest orders by %s, %s or %s, not %q", VectorCosine, VectorL2, VectorInnerProduct, string(metric))
+	}
+	if opts.K < 0 {
+		return nil, fmt.Errorf("orm: Nearest reads 1 or more Summary rows, not %d", opts.K)
+	}
+	k := opts.K
+	if k == 0 {
+		k = 10
+	}
+	fields := opts.Fields
+	if fields.IsZero() {
+		fields = (SummaryFields{}).All()
+	}
+	fieldStrings := summaryFieldStrings(fields)
+	if err := validateFields(fieldStrings, SummaryAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "summary")
+
+	settings, settingValues, err := vectorSettings(opts.EfSearch, opts.IterativeScan, opts.MaxScanTuples, opts.Probes, opts.MaxProbes)
+	if err != nil {
+		return nil, err
+	}
+
+	// The filter's conditions, each qualified by the table, then the keys it
+	// leaves out, then a vector
+	// that may be null's presence; the vector is the last parameter.
+	var args []interface{}
+	conditions := opts.Filter.conditions(&args, 0)
+	if len(opts.ExcludeIDs) > 0 {
+		placeholders := make([]string, len(opts.ExcludeIDs))
+		for i, id := range opts.ExcludeIDs {
+			args = append(args, id.ToUUID())
+			placeholders[i] = fmt.Sprintf(`$%d`, len(args))
+		}
+		conditions = append(conditions, fmt.Sprintf(`%s NOT IN (%s)`, `summary.id`, strings.Join(placeholders, ", ")))
+	}
+	if column.present != "" {
+		conditions = append(conditions, column.present)
+	}
+	whereClause := ""
+	if len(conditions) > 0 {
+		whereClause = " WHERE " + strings.Join(conditions, " AND ")
+	}
+	args = append(args, vectorValue(vector))
+	distanceSQL := fmt.Sprintf(distance, column.sql, len(args))
+	query := fmt.Sprintf(`SELECT %s, %s AS _distance FROM summary%s ORDER BY %s LIMIT %d`, selectFields, distanceSQL, whereClause, distanceSQL, k)
+
+	read := func(repo *SummaryRepository) ([]SummaryNeighbour, error) {
+		if settings != "" {
+			if _, err := repo.tx.Exec(ctx, settings, settingValues...); err != nil {
+				return nil, fmt.Errorf("failed to set the vector index's settings: %w", err)
+			}
+		}
+		var distances []float64
+		rows, err := repo.findRows(ctx, "Nearest", query, args, fieldStrings, fields, &distances)
+		if err != nil {
+			return nil, err
+		}
+		neighbours := make([]SummaryNeighbour, len(rows))
+		for i, row := range rows {
+			neighbours[i] = SummaryNeighbour{Row: row, Distance: distances[i]}
+		}
+		return neighbours, nil
+	}
+	if settings == "" {
+		return read(r)
+	}
+	// The index's settings hold for the transaction the read runs in, one of
+	// its own when none is open (D89).
+	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]SummaryNeighbour, error) {
+		return read(&SummaryRepository{tx: tx, txDB: r.database()})
 	})
 }
 

@@ -302,6 +302,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 		},
 	})
 	fieldFlag("sourceMustProject", []string{pkgDB}, func(f *ir.FieldDef) { f.SourceMustProject = true })
+	// @halfvec stores an Embedding.Vector with dimensions as pgvector's
+	// halfvec(n) (#662); verify.checkVectorColumns holds it to one.
+	fieldFlag("halfvec", []string{pkgDB}, func(f *ir.FieldDef) { f.Halfvec = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "conflictUnit", Packages: []string{pkgDB}, Target: TargetField,
 		Apply: func(n Node, args []any, _ Site) error {

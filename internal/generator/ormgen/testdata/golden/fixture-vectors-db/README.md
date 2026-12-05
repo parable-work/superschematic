@@ -14,6 +14,7 @@ Generated at: 2026-01-02T03:04:05Z
 - `repository_chunk.go` -- Chunk repository
 - `repository_ledger_line.go` -- LedgerLine repository
 - `repository_passage.go` -- Passage repository
+- `repository_summary.go` -- Summary repository
 - `repository_text_embedding.go` -- TextEmbedding repository
 
 ## Usage

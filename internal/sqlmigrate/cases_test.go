@@ -207,6 +207,15 @@ func addProductEmbedding(s *ir.Schema, dimensions int) {
 	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"embedding"}, Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
 }
 
+// addProductHalfvecEmbedding is addProductEmbedding stored as
+// halfvec(n) (@halfvec, #662), its HNSW index by the halfvec operator
+// class.
+func addProductHalfvecEmbedding(s *ir.Schema, dimensions int) {
+	addProductEmbedding(s, dimensions)
+	fieldNamed(s, "Product", "embedding").Halfvec = true
+	typeNamed(s, "Product").Indexes[0].Ops = "halfvec_cosine_ops"
+}
+
 // addProductRate gives Product an optional Generic.Decimal of the
 // precision and scale, NUMERIC(p,s), or NUMERIC without them (D84).
 func addProductRate(s *ir.Schema, precision, scale *int) {
@@ -593,6 +602,13 @@ var planCases = []planCase{
 		after: func(s *ir.Schema) { addProductEmbedding(s, 3) }},
 	{name: "change-vector-dimensions", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
 		before: func(s *ir.Schema) { addProductEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductEmbedding(s, 4) }},
+	// @halfvec (#662): a vector stored at half precision is retyped in
+	// place, its HNSW index dropped first and built again with the
+	// halfvec operator class; back to vector(n) loses nothing.
+	{name: "vector-to-halfvec", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+		before: func(s *ir.Schema) { addProductEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductHalfvecEmbedding(s, 3) }},
+	{name: "halfvec-to-vector", noSQLite: "sqlite has no vector type", noConverge: noPgvector,
+		before: func(s *ir.Schema) { addProductHalfvecEmbedding(s, 3) }, after: func(s *ir.Schema) { addProductEmbedding(s, 3) }},
 	// A changed @table and @column on a table's vector rename the table and
 	// the column, with the index named after them, and keep every vector: a
 	// rename, never the dimension change a vector(3) of another name would

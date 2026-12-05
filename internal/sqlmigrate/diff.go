@@ -702,6 +702,17 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 		if regenerated(columns) {
 			continue
 		}
+		if vectorRetyped(ft, tt, idx.Columns, columns) {
+			// Its operator class is the old type's, which Postgres
+			// cannot rebuild the index with once the column is retyped:
+			// drop it before the column changes, and build the new
+			// model's index after (#662).
+			d.add(&change{
+				op: opDropIndex, phase: Expand, subject: indexSubject(tt.Name, idx.Name),
+				table: tt.Name, index: idx,
+			})
+			continue
+		}
 		fromByKey[key(idx, columns)] = idx
 		fromByName[idx.Name] = idx
 	}
@@ -756,6 +767,26 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			table: tt.Name, index: fromByName[name],
 		})
 	}
+}
+
+// vectorRetyped reports whether one of an index's columns, fromColumns in
+// ft and the same columns toColumns in tt, changes from one of pgvector's
+// types to the other, vector(n) to halfvec(n) or back (#662).
+func vectorRetyped(ft, tt *Table, fromColumns, toColumns []string) bool {
+	for i, name := range fromColumns {
+		if i >= len(toColumns) {
+			break
+		}
+		fc, tc := columnNamed(ft, name), columnNamed(tt, toColumns[i])
+		if fc == nil || tc == nil {
+			continue
+		}
+		f, t := parsePGType(fc.Type), parsePGType(tc.Type)
+		if isPGVector(f.base) && isPGVector(t.base) && f.base != t.base {
+			return true
+		}
+	}
+	return false
 }
 
 // queueKeyHazards are the hazards of building a unique index of a queue's

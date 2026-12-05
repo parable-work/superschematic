@@ -649,7 +649,7 @@ pub(crate) mod postgres {
     use crate::error::chain;
     use crate::orm::postgres::{cell_value, failure, Repositories};
     use crate::orm::{row, values, Bound, Dialect, Error, Values};
-    use crate::queue::codec::{numeric, param_text, Text};
+    use crate::queue::codec::{is_pgvector, numeric, param_text, vector_numbers, Text};
 
     struct NumericCell(String);
 
@@ -670,46 +670,14 @@ pub(crate) mod postgres {
 
     impl<'a> FromSql<'a> for VectorCell {
         fn from_sql(
-            _ty: &Type,
+            ty: &Type,
             raw: &'a [u8],
         ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-            if let Ok(text) = std::str::from_utf8(raw) {
-                let trimmed = text.trim();
-                if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                    let inner = inner.trim();
-                    if inner.is_empty() {
-                        return Ok(VectorCell(Vec::new()));
-                    }
-                    let mut out = Vec::new();
-                    for part in inner.split(',') {
-                        let n: f64 = part.trim().parse()?;
-                        if !n.is_finite() {
-                            return Err(format!("{text:?} is no vector").into());
-                        }
-                        out.push(n);
-                    }
-                    return Ok(VectorCell(out));
-                }
-            }
-            if raw.len() >= 4 {
-                let dim = usize::from(u16::from_be_bytes([raw[0], raw[1]]));
-                if raw.len() == 4 + dim * 4 {
-                    let mut out = Vec::with_capacity(dim);
-                    for chunk in raw[4..].as_chunks::<4>().0 {
-                        let n = f64::from(f32::from_be_bytes(*chunk));
-                        if !n.is_finite() {
-                            return Err("vector element is not finite".into());
-                        }
-                        out.push(n);
-                    }
-                    return Ok(VectorCell(out));
-                }
-            }
-            Err("column is no pgvector value".into())
+            vector_numbers(raw, ty.name() == "halfvec").map(VectorCell)
         }
 
         fn accepts(ty: &Type) -> bool {
-            ty.name() == "vector"
+            is_pgvector(ty)
         }
     }
 
@@ -738,7 +706,7 @@ pub(crate) mod postgres {
             }
             return Ok(None);
         }
-        if meta.vector || ty.name() == "vector" {
+        if meta.vector || is_pgvector(ty) {
             return vector_text(&bound.value).map(Some);
         }
         param_text(&bound.value, ty, bound.marks.json)
@@ -750,7 +718,7 @@ pub(crate) mod postgres {
             .get(i)
             .map(tokio_postgres::Column::type_)
             .ok_or_else(|| format!("the statement returned no column {i}"))?;
-        if ty.name() == "vector" || field.vector {
+        if is_pgvector(ty) || field.vector {
             let cell = row
                 .try_get::<_, Option<VectorCell>>(i)
                 .map_err(|err| chain(&err))?;

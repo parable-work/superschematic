@@ -842,6 +842,9 @@ func (e *emitter) fieldDecorators(fd *ir.FieldDef, owner string) []string {
 	if fd.SourceMustProject {
 		out = append(out, e.use("sourceMustProject"))
 	}
+	if fd.Halfvec {
+		out = append(out, e.use("halfvec"))
+	}
 	if fd.TemporalFormat != "" {
 		out = append(out, e.use("temporalFormat")+fmt.Sprintf("(%s)", quote(fd.TemporalFormat)))
 	}
@@ -913,6 +916,7 @@ func (e *emitter) checkStructField(fd *ir.FieldDef, owner string) {
 	rest.Computed = ""
 	rest.UIControl = ""
 	rest.SourceMustProject = false
+	rest.Halfvec = false
 	rest.TemporalFormat = ""
 	rest.WriteNull, rest.OmitEmpty, rest.OrderedKeys = false, false, false
 	rest.ConflictUnit = ""

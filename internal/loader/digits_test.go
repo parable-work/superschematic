@@ -137,6 +137,83 @@ func TestVerifyVectorColumnsJSON(t *testing.T) {
 	}
 }
 
+// TestVerifyHalfvecJSON: @halfvec stores a vector as halfvec(n), whose
+// index takes the halfvec operator classes and up to 4000 dimensions
+// (#662). It is refused on a field that is no Embedding.Vector, on one
+// JSON holds, on a type that gets no column, and on a version graph's
+// content; a vector index names the operator classes of its column's
+// type; and a vector past 2000 dimensions is pointed to @halfvec.
+func TestVerifyHalfvecJSON(t *testing.T) {
+	scalars := `"scalars": {"Embedding.Vector": {"name": "Embedding.Vector", "languagePrimitive": "string"}}`
+	validDir := writeService(t, map[string]string{
+		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
+		"src/doc.schema.json": `{` + scalars + `,
+		"types": {
+			"Doc": {"name": "Doc", "role": "DBTable",
+			"indexes": [{"keys": ["wide"], "method": "hnsw", "ops": "halfvec_cosine_ops"}, {"keys": ["small"], "name": "small_l2", "method": "ivfflat", "ops": "halfvec_l2_ops", "lists": 4}],
+			"fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "wide", "typeRef": {"name": "Embedding.Vector"}, "required": true, "validateDimensions": 3072, "halfvec": true},
+				{"name": "small", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3, "halfvec": true},
+				{"name": "chunks", "typeRef": {"name": "Embedding.Vector", "isArray": true}, "validateDimensions": 3, "halfvec": true}
+			]},
+			"Embed": {"name": "Embed", "role": "EmbeddedStruct", "queue": {}, "fields": [
+				{"name": "vector", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3, "halfvec": true}
+			]}
+		}}`,
+	})
+	schema, err := LoadService(validDir)
+	if err != nil {
+		t.Fatalf("expected @halfvec columns to load, got %v", err)
+	}
+	if wide := fieldNamed(schema.Types["Doc"].Fields, "wide"); wide == nil || !wide.Halfvec {
+		t.Errorf("Doc.wide = %+v, want @halfvec", wide)
+	}
+
+	dir := writeService(t, map[string]string{
+		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
+		"src/doc.schema.json": `{` + scalars + `,
+		"types": {
+			"Doc": {"name": "Doc", "role": "DBTable",
+			"indexes": [
+				{"keys": ["half"], "method": "hnsw", "ops": "vector_cosine_ops"},
+				{"keys": ["full"], "name": "full_half_ops", "method": "hnsw", "ops": "halfvec_cosine_ops"},
+				{"keys": ["wide"], "name": "wide", "method": "hnsw", "ops": "vector_cosine_ops"},
+				{"keys": ["huge"], "name": "huge", "method": "hnsw", "ops": "halfvec_cosine_ops"}
+			],
+			"fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "half", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3, "halfvec": true},
+				{"name": "full", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3},
+				{"name": "wide", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3072},
+				{"name": "huge", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 4096, "halfvec": true},
+				{"name": "label", "typeRef": {"name": "string"}, "halfvec": true},
+				{"name": "loose", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3, "jsonField": true, "halfvec": true}
+			]},
+			"Shape": {"name": "Shape", "role": "EmbeddedStruct", "fields": [
+				{"name": "vector", "typeRef": {"name": "Embedding.Vector"}, "validateDimensions": 3, "halfvec": true}
+			]}
+		}}`,
+	})
+	_, err = LoadService(dir)
+	if err == nil {
+		t.Fatal("expected schema errors")
+	}
+	for _, want := range []string{
+		`Doc: @index(["half"]) uses the hnsw method, whose ops names the metric its nearest-neighbour queries order by: halfvec_cosine_ops, halfvec_l2_ops, halfvec_ip_ops`,
+		`Doc: @index(["full"]) uses the hnsw method, whose ops names the metric its nearest-neighbour queries order by: vector_cosine_ops, vector_l2_ops, vector_ip_ops`,
+		`Doc.wide, a vector(3072); pgvector indexes vectors of at most 2000 dimensions, and half-precision ones of at most 4000: store it as halfvec(3072) with @halfvec`,
+		`Doc.huge, a halfvec(4096); pgvector indexes vectors of at most 4000 dimensions`,
+		`Doc.label is @halfvec, which stores an Embedding.Vector, and it is string; leave @halfvec out`,
+		`Doc.loose is @halfvec, and JSON holds it, which has no halfvec`,
+		`Shape.vector is @halfvec, which stores a table's or a queue's vector column, and Shape gets no column; leave @halfvec out`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q is missing %q", err.Error(), want)
+		}
+	}
+}
+
 // TestLoadVectorsFixture: the fixture's digit rules and vector indexes load
 // as declared.
 func TestLoadVectorsFixture(t *testing.T) {
@@ -167,6 +244,15 @@ func TestLoadVectorsFixture(t *testing.T) {
 	indexes := schema.Types["TextEmbedding"].Indexes
 	if len(indexes) != 1 || indexes[0].Method != "hnsw" || indexes[0].Ops != "vector_cosine_ops" || indexes[0].M == nil || *indexes[0].M != 16 || indexes[0].EFConstruction == nil || *indexes[0].EFConstruction != 64 {
 		t.Errorf("TextEmbedding's indexes = %+v", indexes)
+	}
+	// @halfvec, on a vector and on a list of them (#662).
+	for _, name := range []string{"embedding", "chunks"} {
+		if f := fieldNamed(schema.Types["Summary"].Fields, name); f == nil || !f.Halfvec || f.ValidateDimensions == nil || *f.ValidateDimensions != 3 {
+			t.Errorf("Summary.%s = %+v, want a @halfvec vector of 3 dimensions", name, f)
+		}
+	}
+	if indexes := schema.Types["Summary"].Indexes; len(indexes) != 1 || indexes[0].Ops != "halfvec_cosine_ops" {
+		t.Errorf("Summary's indexes = %+v", indexes)
 	}
 }
 

@@ -468,7 +468,7 @@ var families = map[string]string{
 	"float4": "float", "float8": "float",
 	"numeric": "numeric", "uuid": "uuid", "bool": "bool",
 	"timestamptz": "timestamptz", "timestamp": "timestamp", "date": "date", "time": "time",
-	"json": "json", "jsonb": "json", "vector": "vector", "interval": "interval", "point": "point", "bytea": "bytea",
+	"json": "json", "jsonb": "json", "vector": "vector", "halfvec": "vector", "interval": "interval", "point": "point", "bytea": "bytea",
 }
 
 // declaredNames are the pg_type names of the SQL types the DDL writes.
@@ -478,7 +478,7 @@ var declaredNames = map[string]string{
 	"REAL": "float4", "DOUBLE PRECISION": "float8",
 	"NUMERIC": "numeric", "DECIMAL": "numeric", "UUID": "uuid", "BOOLEAN": "bool",
 	"TIMESTAMPTZ": "timestamptz", "TIMESTAMP WITH TIME ZONE": "timestamptz", "TIMESTAMP": "timestamp", "DATE": "date", "TIME": "time",
-	"JSON": "json", "JSONB": "jsonb", "VECTOR": "vector", "INTERVAL": "interval", "POINT": "point", "BYTEA": "bytea",
+	"JSON": "json", "JSONB": "jsonb", "VECTOR": "vector", "HALFVEC": "halfvec", "INTERVAL": "interval", "POINT": "point", "BYTEA": "bytea",
 }
 
 // baseType is a DDL type without its list suffix and its modifier:
