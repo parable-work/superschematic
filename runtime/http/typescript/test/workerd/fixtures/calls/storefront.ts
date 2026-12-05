@@ -7,7 +7,10 @@
 // binding and the r2_bucket binding by the names those values give, and
 // builds its Hono app once. Its routes:
 //   - /quotes/:sku calls shop-pricing through the binding with a token
-//     signed with the edge's key, which the callee accepts;
+//     signed with the younger of the edge's two rotating key slots, b's,
+//     which rotates later (section 9.2), and the callee accepts;
+//   - /older/:sku calls it with a token signed with a's key, the older
+//     slot's, which the callee accepts too until a rotates;
 //   - /unsigned/:sku calls it through the same binding with no credential,
 //     and /forged/:sku with a token signed by a key the callee does not
 //     know, which the callee refuses;
@@ -67,6 +70,14 @@ const server = perIsolate(async (): Promise<Handle> => {
   const app = new Hono();
   app.get('/healthz', c => c.json({ status: 'ok' }));
   app.get('/quotes/:sku', async c => c.json(await quote(c.req.param('sku'), await bearer(await credential.token(false)))));
+  app.get('/older/:sku', async c => {
+    const older = signedTokenSource(vars.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY ?? '', {
+      issuer: 'shop-storefront',
+      subject: 'shop-storefront',
+      audience: 'shop-pricing',
+    });
+    return c.json(await quote(c.req.param('sku'), await bearer(await older(false))));
+  });
   app.get('/unsigned/:sku', async c => c.json(await quote(c.req.param('sku'), {})));
   app.get('/forged/:sku', async c => {
     const forged = signedTokenSource(await strangerKey(), { issuer: 'shop-storefront', subject: 'shop-storefront', audience: 'shop-pricing' });
@@ -113,6 +124,12 @@ const handler = {
     };
 
     expect('a signed call', await get('/quotes/tea'), {
+      status: 200,
+      body: { sku: 'tea', cents: 250, caller: 'shop-storefront', serves: ['shop-storefront'] },
+    });
+    const signsWith = pricing.credential?.source === 'signed-token' ? pricing.credential.key : undefined;
+    expect("the key the credential signs with is the younger slot's, b's", signsWith === vars.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY, true);
+    expect("a call signed with the older slot's key", await get('/older/tea'), {
       status: 200,
       body: { sku: 'tea', cents: 250, caller: 'shop-storefront', serves: ['shop-storefront'] },
     });

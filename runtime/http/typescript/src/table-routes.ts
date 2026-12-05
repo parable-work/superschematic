@@ -179,6 +179,8 @@ export interface TableOperation {
   readonly transitions?: Readonly<Record<string, (from: never, to: never) => boolean>>;
   /** The ID-list column mutated by an add or remove operation (#814). */
   readonly member?: string;
+  /** Tombstone masking config when the @source table implements Moderation (#931). */
+  readonly tombstone?: { readonly field: string; readonly moderatorPermission: string };
   /** Whose ID an add or remove operates on when not supplied as {member}: 'caller' uses the authenticated caller's subject (#814). */
   readonly of?: 'caller';
   /** Maximum list length enforced by an add operation (#814); defaults to 500 when unset. */
@@ -701,15 +703,32 @@ interface ViewProjectionSpec {
   readonly decrypted?: readonly string[];
   readonly reveal?: Readonly<Record<string, string>>;
   readonly include?: Readonly<Record<string, TableInclude>>;
+  readonly tombstone?: { readonly field: string; readonly moderatorPermission: string };
 }
 
 /**
  * Projects one row (root or nested) onto the view's declared members (D106),
  * recursively projecting included to-one and one-to-many relations (D90, #679)
  * and opening `@decrypted` members while respecting reveal permissions (D156).
+ * A root row a moderator removed (#931) masks the tombstone's field and
+ * moderationRemovedBy for a caller without the moderator permission, and
+ * carries a tombstone.
  */
 function projectView(spec: ViewProjectionSpec, row: Row, ctx?: RequestContext, opened?: OpenedReveal[]): Values {
+  const tombstone = spec.tombstone;
+  const isModeratedRemoved =
+    tombstone !== undefined &&
+    row.moderationRemovedAt !== null &&
+    row.moderationRemovedAt !== undefined &&
+    !ctx?.principal?.permissions.some(granted => covers(granted, tombstone.moderatorPermission));
+
   const view: [string, unknown][] = spec.view.map(member => {
+    if (isModeratedRemoved && member === tombstone!.field) {
+      return [member, null];
+    }
+    if (isModeratedRemoved && member === 'moderationRemovedBy') {
+      return [member, null];
+    }
     const nested = spec.include?.[member];
     if (nested !== undefined) {
       const value = row[member];
@@ -733,7 +752,14 @@ function projectView(spec: ViewProjectionSpec, row: Row, ctx?: RequestContext, o
     }
     return [member, revealed(row[member])];
   });
-  return Object.fromEntries(view);
+  const out = Object.fromEntries(view);
+  if (isModeratedRemoved) {
+    out.tombstone = {
+      removed: true,
+      reason: String(row.moderationTombstoneReason ?? 'removed by moderator'),
+    };
+  }
+  return out;
 }
 
 /** A use's view on a repository, under the use's member (orm.ts's UseView): what a @computed member reads. */

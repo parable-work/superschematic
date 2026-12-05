@@ -294,6 +294,10 @@ func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
 	if schema.UsesNotifications() {
 		add("channel.down", "")
 	}
+	if schema.UsesModeration() {
+		add("moderation.restricted", "")
+		add("moderation.reportResolved", "")
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind

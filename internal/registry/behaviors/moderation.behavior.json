@@ -1,0 +1,339 @@
+{
+  "name": "Moderation",
+  "description": "Composable content moderation on a table's rows (#931): tracks removal state and honest public tombstones (`moderation_removed_at`, `moderation_tombstone_reason`, and internal `moderation_removed_by`), deduplicates open reports per caller without leaking reporter identities on reads, and gates content removal and restoration behind `moderatorPermission`. The behaviors' core alone implements it, on a table.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "authorField": {
+        "description": "The field of the table that holds the author principal subject to timeout or ban actions.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "escalatePermission": {
+        "description": "The permission a caller needs to escalate an item to platform safety; moderatorPermission when absent.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "moderatorPermission": {
+        "description": "The permission a caller needs to remove or restore content and act on moderation reports.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "ownerPermission": {
+        "description": "The permission whose holder may restrict a peer moderator or owner; absent, no moderator may restrict another moderator or owner.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "reasons": {
+        "description": "The abuse-report reasons callers may submit, at least one and unique.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "tombstoneField": {
+        "description": "The own field of the table masked with a sanitized tombstone on removal for non-moderators.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "reasons",
+      "moderatorPermission",
+      "tombstoneField",
+      "authorField"
+    ],
+    "type": "object"
+  },
+  "references": [
+    {
+      "path": "tombstoneField",
+      "kind": "field"
+    }
+  ],
+  "fields": [
+    {
+      "name": "removedAt",
+      "description": "When the row was removed by a moderator, in epoch milliseconds; null when live or restored.",
+      "type": "Temporal.DateTime"
+    },
+    {
+      "name": "tombstoneReason",
+      "description": "Sanitized removal reason shown on public tombstones; null when live or restored.",
+      "type": "string"
+    },
+    {
+      "name": "removedBy",
+      "description": "Internal moderator subject who removed the row; never exposed to non-moderators.",
+      "type": "string"
+    },
+    {
+      "name": "tombstone",
+      "description": "Per-reader tombstone metadata computed at read time: null while the row is live, `{ removed: true, reason }` for non-moderators once removed, and additionally `removedAt` and `removedBy` for callers holding `moderatorPermission`. Never exposes open reports or reporter identities.",
+      "volatile": true,
+      "perReader": true
+    }
+  ],
+  "tables": [
+    {
+      "name": "openReports",
+      "description": "Private open reports on the row, keyed by reporter subject so one caller cannot flood the queue with duplicate open reports. Never exposed on ordinary reads.",
+      "key": "reporter",
+      "fields": [
+        {
+          "name": "reporter",
+          "description": "The subject of the caller who filed the open report.",
+          "type": "string"
+        },
+        {
+          "name": "reason",
+          "description": "The reported reason.",
+          "type": "string"
+        },
+        {
+          "name": "note",
+          "description": "Optional private context from the reporter.",
+          "type": "string"
+        },
+        {
+          "name": "reportedAt",
+          "description": "When the open report was filed, in epoch milliseconds.",
+          "type": "Temporal.DateTime"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "report",
+      "description": "Files an open abuse report on this row as the authenticated caller. Validates the reason against the config's reasons and refuses duplicate open reports from the same caller. Never exposes existing reports.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "description": "Optional private context from the reporter; never exposed on user-readable views.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "reason": {
+            "description": "The abuse reason, one of the config's reasons.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "The accepted reason.",
+            "type": "string"
+          },
+          "reported": {
+            "description": "True when the open report was recorded.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reported",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "remove",
+      "description": "Removes the row, setting its tombstone timestamp, sanitized reason, and internal actor, and clearing open reports on the row. Requires `moderatorPermission`.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Sanitized removal reason shown publicly on the tombstone.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reportIds": {
+            "description": "Optional report ids resolved by this removal.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clearedReports": {
+            "description": "How many open reports on the row were cleared.",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "The sanitized tombstone reason.",
+            "type": "string"
+          },
+          "removed": {
+            "description": "True when the row is now removed.",
+            "type": "boolean"
+          },
+          "removedAt": {
+            "description": "When the row was removed, in epoch milliseconds.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "removed",
+          "removedAt",
+          "reason",
+          "clearedReports"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "moderatorPermission"
+      ]
+    },
+    {
+      "name": "restore",
+      "description": "Restores a previously removed row, clearing its tombstone fields. Requires `moderatorPermission`.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Audit reason for restoring the removed row.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "The audit reason for restoring the row.",
+            "type": "string"
+          },
+          "restored": {
+            "description": "True when the row was restored.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "restored",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "moderatorPermission"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "reported",
+      "description": "Emitted when a caller files an open report on the row.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "The report reason.",
+            "type": "string"
+          },
+          "reportedAt": {
+            "description": "When the report was recorded, in epoch milliseconds.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "reportedAt"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "removed",
+      "description": "Emitted when a moderator removes the row.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "The sanitized tombstone reason.",
+            "type": "string"
+          },
+          "removedAt": {
+            "description": "When the row was removed, in epoch milliseconds.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "removedAt"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "restored",
+      "description": "Emitted when a moderator restores a removed row.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "The audit reason for restoring the row.",
+            "type": "string"
+          },
+          "restoredAt": {
+            "description": "When the row was restored, in epoch milliseconds.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "restoredAt"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "invalid_reason",
+      "description": "report gave a reason that is not in the config's reasons list."
+    },
+    {
+      "code": "duplicate_report",
+      "description": "The caller already has an open report on this row."
+    },
+    {
+      "code": "permission_denied",
+      "description": "The caller lacks moderatorPermission (or is unauthenticated for report)."
+    },
+    {
+      "code": "not_removed",
+      "description": "restore was called on a row that is not currently removed."
+    }
+  ]
+}

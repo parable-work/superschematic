@@ -132,6 +132,24 @@ type GoConfig struct {
 	// adds no condition. SQLite binds each id under either value.
 	ORMUUIDIn string `toml:"orm_uuid_in"`
 
+	// ORMUpserts is "on" (default) or "off": whether the Go ORM's
+	// repositories have upserts. "off" leaves UpsertOne, UpsertOneResult
+	// and UpsertMany out of every table's repository, its interface and
+	// its no-op repository, and the code only they run, so the package
+	// compiles in less time; a project whose Go code calls no upsert, as
+	// one another compiler's output shaped calls none, sets it. The rest
+	// of the ORM is the same under either value.
+	ORMUpserts string `toml:"orm_upserts"`
+
+	// ORMFindPage is "on" (default) or "off": whether the Go ORM's
+	// repositories and projections have FindPage, the keyset page read.
+	// "off" leaves FindPage out of every one, its interface and its no-op
+	// repository, and the code only it runs (the Parse<Type>Sort parser and
+	// the page key's argument), so the package compiles in less time; the
+	// sort, page and page key types stay. FindMany, with its OrderBy,
+	// Limit and Offset, is the same under either value.
+	ORMFindPage string `toml:"orm_find_page"`
+
 	// EnumTextMethods is "off" (default) or "on" (D165). "on" gives a Go
 	// enum whose members' comments carry a `title:` or an `action:` line
 	// the methods Title() and Action(), which return the member's line, or
@@ -300,6 +318,10 @@ const (
 	GoListNullRefuse         = "refuse"
 	GoORMUUIDInPlaceholders  = "placeholders"
 	GoORMUUIDInArray         = "array"
+	GoORMUpsertsOn           = "on"
+	GoORMUpsertsOff          = "off"
+	GoORMFindPageOn          = "on"
+	GoORMFindPageOff         = "off"
 	GoListNullZero           = "zero"
 	GoOptionalJSONNullValue  = "value"
 	GoOptionalJSONNullAbsent = "absent"
@@ -327,6 +349,8 @@ func defaultGoConfig() GoConfig {
 		ORMDefaultSelection:  GoSelectAll,
 		ORMFindTotal:         GoFindTotalUnlessSkipped,
 		ORMUUIDIn:            GoORMUUIDInPlaceholders,
+		ORMUpserts:           GoORMUpsertsOn,
+		ORMFindPage:          GoORMFindPageOn,
 		EnumTextMethods:      GoOff,
 		EnumsPackage:         GoOff,
 		EnumJSON:             GoEnumJSONStrict,
@@ -350,6 +374,8 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.ORMDefaultSelection, d.ORMDefaultSelection)
 	fill(&c.ORMFindTotal, d.ORMFindTotal)
 	fill(&c.ORMUUIDIn, d.ORMUUIDIn)
+	fill(&c.ORMUpserts, d.ORMUpserts)
+	fill(&c.ORMFindPage, d.ORMFindPage)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
 	fill(&c.EnumsPackage, d.EnumsPackage)
 	fill(&c.EnumJSON, d.EnumJSON)
@@ -388,6 +414,12 @@ func (c GoConfig) check() error {
 	}
 	if c.ORMDefaultSelection != "" && c.ORMDefaultSelection != GoSelectAll && c.ORMDefaultSelection != GoSelectOwn {
 		return fmt.Errorf("go.orm_default_selection is %q: use %q or %q", c.ORMDefaultSelection, GoSelectAll, GoSelectOwn)
+	}
+	if c.ORMFindPage != "" && c.ORMFindPage != GoORMFindPageOn && c.ORMFindPage != GoORMFindPageOff {
+		return fmt.Errorf("go.orm_find_page is %q: use %q or %q", c.ORMFindPage, GoORMFindPageOn, GoORMFindPageOff)
+	}
+	if c.ORMUpserts != "" && c.ORMUpserts != GoORMUpsertsOn && c.ORMUpserts != GoORMUpsertsOff {
+		return fmt.Errorf("go.orm_upserts is %q: use %q or %q", c.ORMUpserts, GoORMUpsertsOn, GoORMUpsertsOff)
 	}
 	if c.ORMUUIDIn != "" && c.ORMUUIDIn != GoORMUUIDInPlaceholders && c.ORMUUIDIn != GoORMUUIDInArray {
 		return fmt.Errorf("go.orm_uuid_in is %q: use %q or %q", c.ORMUUIDIn, GoORMUUIDInPlaceholders, GoORMUUIDInArray)
@@ -445,6 +477,12 @@ func (c GoConfig) ValidatesJSONScalars() bool { return c.ValidateJSONScalars != 
 
 // WritesDecodeStateFields reports whether decode_state_fields is "on".
 func (c GoConfig) WritesDecodeStateFields() bool { return c.DecodeStateFields != GoOff }
+
+// OmitsFindPage reports whether orm_find_page is "off".
+func (c GoConfig) OmitsFindPage() bool { return c.ORMFindPage == GoORMFindPageOff }
+
+// OmitsUpserts reports whether orm_upserts is "off".
+func (c GoConfig) OmitsUpserts() bool { return c.ORMUpserts == GoORMUpsertsOff }
 
 // BindsUUIDSetsAsArray reports whether orm_uuid_in is "array".
 func (c GoConfig) BindsUUIDSetsAsArray() bool { return c.ORMUUIDIn == GoORMUUIDInArray }

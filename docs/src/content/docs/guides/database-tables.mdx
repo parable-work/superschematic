@@ -1241,6 +1241,12 @@ The batches run in your transaction, which rolls back those before one
 that fails. A table that composes behaviors upserts a row at a time with
 `upsert_one`.
 
+A Go project that calls no upsert can leave them out of its ORM with
+[`go.orm_upserts = "off"`](/superschematic/reference/naming/#goorm_upserts),
+and one that pages with `FindMany` can leave `FindPage` out with
+[`go.orm_find_page = "off"`](/superschematic/reference/naming/#goorm_find_page),
+so a large schema's package compiles in less time.
+
 ## Soft delete
 
 A table with nullable `deletedAt` and `deletedBy` fields, like `Review`, is

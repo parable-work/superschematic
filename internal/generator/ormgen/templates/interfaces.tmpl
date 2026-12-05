@@ -48,7 +48,9 @@ type ReadOnly{{ .TypeName }}RepositoryInterface interface {
 	{{- end }}
 	FindOne(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) (*types.{{ .TypeName }}, error)
 	FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error)
+	{{- if not .OmitFindPage }}
 	FindPage(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error)
+	{{- end }}
 	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.{{ .TypeName }}, error)
 	{{- if .VectorFields }}
 	Nearest(ctx context.Context, field {{ .TypeName }}VectorField, vector types.EmbeddingVector, opts *{{ .TypeName }}NearestOptions) ([]{{ .TypeName }}Neighbour, error)
@@ -81,7 +83,9 @@ type {{ .TypeName }}RepositoryInterface interface {
 	{{- end }}
 	FindOne(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) (*types.{{ .TypeName }}, error)
 	FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error)
+	{{- if not .OmitFindPage }}
 	FindPage(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error)
+	{{- end }}
 	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.{{ .TypeName }}, error)
 	{{- if not .Released }}
 	CreateOne(ctx context.Context, input *{{ .CreateInput }}{{ if .CreateBehaviors }}, opts ...CreateOptions{{ end }}) (*types.{{ .TypeName }}, error)
@@ -425,9 +429,11 @@ func (r *NoOp{{ .Name }}) FindMany(_ context.Context, _ *{{ .TypeName }}Filter, 
 	return []*types.{{ .TypeName }}{}, 0, nil
 }
 
+{{- if not .OmitFindPage }}
+
 func (r *NoOp{{ .Name }}) FindPage(_ context.Context, _ *{{ .TypeName }}Filter, _ *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
 	return &{{ .TypeName }}Page{Rows: []*types.{{ .TypeName }}{}}, nil
-}
+}{{- end }}
 
 func (r *NoOp{{ .Name }}) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.{{ .TypeName }}, error) {
 	return []*types.{{ .TypeName }}{}, nil
@@ -504,6 +510,8 @@ func (r *NoOp{{ .Name }}) CreateMany(_ context.Context, inputs []*types.{{ .Type
 	return inputs, nil
 }
 
+{{- if not .NoUpsert }}
+
 func (r *NoOp{{ .Name }}) UpsertOne(_ context.Context, input *types.{{ .TypeName }}, _ {{ .TypeName }}UniqueKey, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
 	return input, nil
 }
@@ -519,6 +527,7 @@ func (r *NoOp{{ .Name }}) UpsertMany(_ context.Context, inputs []*types.{{ .Type
 	}
 	return results, nil
 }
+{{- end }}
 {{- end }}
 
 func (r *NoOp{{ .Name }}) UpdateOne(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {

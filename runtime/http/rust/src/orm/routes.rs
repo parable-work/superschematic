@@ -235,6 +235,10 @@ pub struct TableOperation {
     /// defaults to 500 when absent or zero.
     #[serde(default)]
     pub max: Option<usize>,
+    /// Tombstone masking configuration when reading a `@source` table that
+    /// implements `Moderation` (#931).
+    #[serde(default)]
+    pub tombstone: Option<crate::moderation::ModerationTombstone>,
 }
 
 impl TableOperation {
@@ -1033,7 +1037,7 @@ fn view_of(
     principal: Option<&Principal>,
     opened: &mut Vec<OpenedReveal>,
 ) -> Value {
-    project_view_fields(
+    let mut projected = project_view_fields(
         &operation.table,
         operation.key.as_deref(),
         &operation.view,
@@ -1043,7 +1047,27 @@ fn view_of(
         row,
         principal,
         opened,
-    )
+    );
+    // A row a moderator removed (#931) masks the tombstone's field for a
+    // caller without the moderator permission; nested views keep theirs.
+    if let (Some(tombstone), Value::Object(view)) = (&operation.tombstone, &mut projected) {
+        let removed_at = row
+            .get("moderationRemovedAt")
+            .or_else(|| row.get("moderation_removed_at"))
+            .and_then(Value::as_str);
+        let tombstone_reason = row
+            .get("moderationTombstoneReason")
+            .or_else(|| row.get("moderation_tombstone_reason"))
+            .and_then(Value::as_str);
+        crate::moderation::apply_tombstone(
+            view,
+            removed_at,
+            tombstone_reason,
+            principal,
+            tombstone,
+        );
+    }
+    projected
 }
 
 /// The conditions the operation's parents are: the row's member holds the

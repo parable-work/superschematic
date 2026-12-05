@@ -979,10 +979,16 @@ settings: [{ of: FinancesApi, worker: "EmbedLineItems", concurrency: 4, drainSec
 | `cpuMs` | Cloudflare's, 30 seconds | the CPU time a firing may take, up to 300000: a handler's work counts, its waits on the database and on fetches do not |
 | `logs`, `telemetry` | as a job's | Workers Logs, and trace export, a span per message |
 
-`instances` over one, and `maxInstances`, do not resolve: each
-firing runs one claim loop, so a worker grows by its concurrency, within
-the six connections a Worker's invocation may hold open at once, which
-its database's and its fetches share. `enabled: false`, or `instances: 0`,
+A firing runs one claim loop per instance (#670). One instance grows by
+its concurrency, within the six connections a Worker's invocation may hold
+open at once, which its database's and its fetches share. `instances`
+over one, up to 25, has each firing start a run of the worker's Workflow
+for each other instance, through the worker's own wake relay
+(`WORKER_INSTANCES`, `WORKER_SELF_WAKE`): each run is an invocation of its
+own, with its own CPU time and connections, and stops once the queue held
+nothing for a while, so a quiet queue keeps one claim loop, not each.
+`maxInstances` over `instances` does not resolve: no target scales a
+worker with its queue's depth yet. `enabled: false`, or `instances: 0`,
 leaves the Worker with no Cron Trigger. A Go or Rust worker does not
 resolve on `cloudflare.drainer`.
 

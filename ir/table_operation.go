@@ -168,6 +168,10 @@ type TableOperation struct {
 	// loader fills them from result view fields whose type is a @source view
 	// of a to-one or one-to-many relation's target table.
 	Include []TableOperationInclude `json:"include,omitempty" yaml:"include,omitempty"`
+
+	// Tombstone configures tombstone masking on a read or list whose @source
+	// table implements Moderation (#931).
+	Tombstone *ModerationTombstone `json:"tombstone,omitempty" yaml:"tombstone,omitempty" jsonschema:"-"`
 }
 
 // TableOperationInclude is one relation a table operation's result view loads

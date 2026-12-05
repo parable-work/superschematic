@@ -33,6 +33,8 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
+	"github.com/parable-work/superschematic/internal/loader/moderation"
+	"github.com/parable-work/superschematic/internal/loader/moderationops"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
 	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	"github.com/parable-work/superschematic/internal/loader/rowrefs"
@@ -614,6 +616,10 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 			why = "whose @erasureRoot tables its @erasureOperations sets erase"
 			required = true
 		}
+		if set.IsModerationOperations() {
+			why = "whose reportable tables and moderation tables its @moderationOperations set serves"
+			required = true
+		}
 	}
 	if schema.HasTableOperations() {
 		why = "whose tables its @tableOperation operations read and write"
@@ -1070,6 +1076,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	tenancy.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	audit.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	notifications.ExpandExternal(vin.ExternalTypes)
+	moderation.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
 	erasure.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
@@ -1226,6 +1233,21 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// Moderation routes (@moderationOperations, #931) expand before the pass
+	// so OpenAPI and every SDK see them as ordinary operations.
+	if err := verify.CheckModerationOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else {
+		added, err := moderationops.Expand(schema, vin.Database, reg)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A @behaviorWorker runs its table's behavior queues, which the
 	// database's load added (D103): it becomes an ordinary worker of those
 	// queues before the pass, once its checks hold that they are there,
@@ -1273,6 +1295,13 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// notifier's classes and the channel identities join the schema before
 	// the pass, so it reads them as its own.
 	if added := notifications.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
+	// Moderation structural tables (#931): reports, restrictions, audit, and
+	// escalations queue join the schema before the pass.
+	if added := moderation.Expand(schema); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}
