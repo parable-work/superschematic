@@ -502,6 +502,9 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		comparison, direction = "<", "DESC"
 	}
 	var key any
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
 	if opts.After != nil {
 		var err error
 		if key, err = opts.After.arg(); err != nil {
@@ -513,13 +516,15 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
-			after := fmt.Sprintf({{ goRawString .SQL.PageAfter }},
-				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 			if terms[0].nulls {
-				after = fmt.Sprintf({{ goRawString .SQL.PageAfterNulls }},
-					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
+				useNullsUnion = true
+				afterPlaceholder = placeholder
+				afterKeyClause = afterKey
+			} else {
+				after := fmt.Sprintf({{ goRawString .SQL.PageAfter }},
+					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+				conditions = append(conditions, after)
 			}
-			conditions = append(conditions, after)
 		} else {
 			conditions = append(conditions, pageMultiAfter({{ goRawString .QuotedRelation }}, {{ goRawString $pk.SQL.PageKey }}, placeholder, keysetTerms))
 		}
@@ -536,7 +541,16 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, {{ goRawString $pk.SQL.Qualified }})
 	}
-	query := fmt.Sprintf({{ goRawString .SQL.Page }}, {{ goRawString .SQL.QualifiedColumns }}, {{ lowerFirst .TypeName }}Where(conditions), orderByClause, limit+1)
+	var query string
+	if useNullsUnion {
+		baseAnd := ""
+		if len(conditions) > 0 {
+			baseAnd = " AND " + strings.Join(conditions, " AND ")
+		}
+		query = fillPageAfterNulls({{ goRawString .SQL.PageAfterNulls }}, terms[0].key, afterPlaceholder, "", {{ goRawString .SQL.QualifiedColumns }}, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+	} else {
+		query = fmt.Sprintf({{ goRawString .SQL.Page }}, {{ goRawString .SQL.QualifiedColumns }}, {{ lowerFirst .TypeName }}Where(conditions), orderByClause, limit+1)
+	}
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err

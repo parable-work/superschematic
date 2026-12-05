@@ -2341,6 +2341,7 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 	// soft-delete condition, then the keyset's.
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
+	pageKeyTenant := ""
 	if !opts.IncludeDeleted {
 		conditions = append(conditions, `recipe_ref.deleted_at IS NULL`)
 	}
@@ -2349,6 +2350,9 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 		comparison, direction = "<", "DESC"
 	}
 	var key any
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
 	if opts.After != nil {
 		var err error
 		if key, err = opts.After.arg(); err != nil {
@@ -2360,26 +2364,24 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
-			// The key's row gives the sort field's value: no deleted_at
-			// condition and no filter, so a row soft-deleted or changed
-			// since the page before still places this one.
-			after := fmt.Sprintf(`(%s, recipe_ref.id) %s ((SELECT %s FROM recipe_ref AS page_key WHERE page_key.id = %s), %s)`,
-				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 			if terms[0].nulls {
-				// Nulls come last in either direction (D112): after a
-				// null, the nulls past the key; after a value, every null
-				// and the values past it.
-				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM recipe_ref AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
+				// Index-served UNION ALL keyset over a nullable column (D112):
+				// nulls come last in either direction, in key order among
+				// themselves, without a per-row CASE scan.
+				useNullsUnion = true
+				afterPlaceholder = placeholder
+				afterKeyClause = afterKey
+			} else {
+				// The key's row gives the sort field's value: no deleted_at
+				// condition and no filter, so a row soft-deleted or changed
+				// since the page before still places this one.
+				after := fmt.Sprintf(`(%s, recipe_ref.id) %s ((SELECT %s FROM recipe_ref AS page_key WHERE page_key.id = %s), %s)`,
+					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+				conditions = append(conditions, after)
 			}
-			conditions = append(conditions, after)
 		} else {
 			conditions = append(conditions, pageMultiAfter(`recipe_ref`, `page_key.id`, placeholder, keysetTerms))
 		}
-	}
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " AND ")
 	}
 	var orderByClause string
 	if len(terms) == 1 {
@@ -2393,7 +2395,20 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, `recipe_ref.id`)
 	}
-	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
+	var query string
+	if useNullsUnion {
+		baseAnd := ""
+		if len(conditions) > 0 {
+			baseAnd = " AND " + strings.Join(conditions, " AND ")
+		}
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM recipe_ref AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_ref.id AS _page_key FROM recipe_ref WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, recipe_ref.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_ref.id AS _page_key FROM recipe_ref WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_ref.id AS _page_key FROM recipe_ref WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS recipe_ref`, terms[0].key, afterPlaceholder, pageKeyTenant, selectFields, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+	} else {
+		whereClause := ""
+		if len(conditions) > 0 {
+			whereClause = " WHERE " + strings.Join(conditions, " AND ")
+		}
+		query = fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
+	}
 
 	rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields)
 	if err != nil {

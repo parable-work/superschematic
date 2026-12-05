@@ -199,7 +199,7 @@ export const questionTable: TableDefinition = {
     page: "SELECT %s FROM question%s%s LIMIT %d",
     pageAfterKey: "question.id %s %s",
     pageAfter: "(%s, question.id) %s ((SELECT %s FROM question AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM question AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM question AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, question.id AS _page_key FROM question WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, question.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, question.id AS _page_key FROM question WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, question.id AS _page_key FROM question WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS question",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", question.id %s",

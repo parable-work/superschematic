@@ -680,7 +680,15 @@ describe('multi-field findPage on SQLite', () => {
           page: 'SELECT %s FROM task%s%s LIMIT %d',
           pageAfterKey: 'task.id %s %s',
           pageAfter: '(%s, task.id) %s ((SELECT %s FROM task AS page_key WHERE page_key.id = %s), %s)',
-          pageAfterNulls: 'CASE (SELECT %s IS NULL FROM task AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END',
+          pageAfterNulls:
+            'WITH _pk AS (SELECT %s AS _v FROM task AS page_key WHERE page_key.id = %s%s) ' +
+            'SELECT %s FROM (' +
+            'SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, task.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v' +
+            ' UNION ALL ' +
+            'SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1' +
+            ' UNION ALL ' +
+            'SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2' +
+            ' ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS task',
           pageOrder: ' ORDER BY %s %s',
           pageOrderNulls: ' ORDER BY %s %s NULLS LAST',
           pageTiebreak: ', task.id %s',
@@ -763,6 +771,17 @@ describe('multi-field findPage on SQLite', () => {
           1
         )
       ).toEqual([['Epsilon'], ['Beta'], ['Alpha'], ['Delta'], ['Gamma'], ['Zeta']]);
+
+      // Single-column nullable sort uses the UNION ALL keyset (ASC & DESC, nulls last) and rejects missing cursors.
+      expect(await walk([{ field: 'due', desc: false }], 1)).toEqual([['Alpha'], ['Beta'], ['Epsilon'], ['Gamma'], ['Delta'], ['Zeta']]);
+      expect(await walk([{ field: 'due', desc: true }], 1)).toEqual([['Epsilon'], ['Beta'], ['Alpha'], ['Zeta'], ['Delta'], ['Gamma']]);
+      await expect(
+        orm.task.findPage(null, {
+          sort: [{ field: 'due', desc: false }],
+          after: { id: 'missing' },
+          limit: 2,
+        })
+      ).rejects.toThrow(/no Task row has the key/);
 
       // Hard-deleted cursor row triggers PageKeyError under multi-field sort.
       await expect(
