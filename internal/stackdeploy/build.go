@@ -143,11 +143,13 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 		p.images[server] = image
 		delete(p.contexts, server)
 	}
-	if src == nil || s.target.Builder == nil {
+	if src == nil {
 		return p, nil
 	}
 	for _, d := range s.env.Deployables {
-		if !runsImage(d) {
+		// The deployable's target builds its image: a guest provider's
+		// for a deployable of a guest's (D63, issue #643).
+		if !runsImage(d) || s.targetOf(d.Name).Builder == nil {
 			continue
 		}
 		if _, ok := given[d.Name]; ok {
@@ -232,8 +234,13 @@ func writeContextFile(path, root, dockerfile, extend string) (*Context, error) {
 // builder, and records each in the plan.
 func (s *session) runBuilds(ctx context.Context, p *imagePlan) error {
 	for _, b := range p.builds {
+		run, err := s.runOf(ctx, b.server)
+		if err != nil {
+			return err
+		}
+		target := s.targetOf(b.server)
 		req := registry.BuildRequest{
-			Run:           s.run,
+			Run:           run,
 			Deployable:    b.server,
 			Context:       b.archive,
 			ContextDigest: b.context.Digest,
@@ -249,13 +256,13 @@ func (s *session) runBuilds(ctx context.Context, p *imagePlan) error {
 		} else {
 			s.logf("build %s from %s", b.server, b.context.Dockerfile)
 		}
-		image, err := s.target.Builder.Build(ctx, req)
+		image, err := target.Builder.Build(ctx, req)
 		if err != nil {
 			return fmt.Errorf("build the image of %s: %w", b.server, err)
 		}
 		repo, digest, err := SplitImage(image)
 		if err != nil {
-			return fmt.Errorf("the image target %s built for %s: %w", s.target.Name, b.server, err)
+			return fmt.Errorf("the image target %s built for %s: %w", target.Name, b.server, err)
 		}
 		image = repo + "@" + digest
 		s.logf("built %s: %s", b.server, image)
@@ -264,6 +271,34 @@ func (s *session) runBuilds(ctx context.Context, p *imagePlan) error {
 		p.built = append(p.built, b.server)
 	}
 	return nil
+}
+
+// buildsImages reports whether the environment's target, or the target of
+// one of its guest providers (D63, issue #643), builds images.
+func (s *session) buildsImages() bool {
+	if s.target.Builder != nil {
+		return true
+	}
+	for _, g := range s.guests {
+		if g.target.Builder != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// keepsBundles reports whether the environment's target, or the target of
+// one of its guest providers, keeps bundles.
+func (s *session) keepsBundles() bool {
+	if s.target.Bundles != nil {
+		return true
+	}
+	for _, g := range s.guests {
+		if g.target.Bundles != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func shortDigest(digest string) string {
@@ -336,7 +371,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.target.Builder == nil && s.target.Sites == nil && s.target.Bundles == nil {
+	if !s.buildsImages() && s.target.Sites == nil && !s.keepsBundles() {
 		return nil, fmt.Errorf("target %s builds no images; give each server's and job's image with --image", s.target.Name)
 	}
 	if s.target.State == nil {
@@ -357,7 +392,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	}
 	src := o.Sources
 	out := &BuildResult{Run: s.run.Name(), Images: map[string]string{}}
-	if s.target.Builder != nil {
+	if s.buildsImages() {
 		p, err := s.planImages(prev, nil, &src, o.Deployables, o.Force)
 		defer p.cleanup()
 		if err != nil {
@@ -406,7 +441,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	if err := s.checkBundles(); err != nil {
 		return nil, err
 	}
-	if s.target.Bundles != nil {
+	if s.keepsBundles() {
 		// A bundle's files are kept under their digest and run nowhere
 		// until a deploy takes the digest with --bundle, or builds the same
 		// files (D64).

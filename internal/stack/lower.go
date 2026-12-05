@@ -95,6 +95,7 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 	if r.failed() {
 		return
 	}
+	r.resolveGuests(out)
 	r.mergeResources(out)
 }
 
@@ -298,6 +299,13 @@ func (r *resolver) checkGraph(out *ir.ResolvedEnvironment) {
 			}
 		}
 	}
+	for _, g := range out.Guests {
+		for _, c := range g.Credentials {
+			if c != nil && c.Config != "" {
+				declaredConfigs[c.Config] = true
+			}
+		}
+	}
 	for _, res := range graph.Resources {
 		if res.Phase.Rank() < 0 {
 			r.fail(CodeGraph, "resource %s has phase %q (want %s, %s or %s)", res.ID, res.Phase, ir.PhaseInfrastructure, ir.PhaseRollout, ir.PhaseExposure)
@@ -449,16 +457,32 @@ func policyView(out *ir.ResolvedEnvironment) (*ir.ResolvedEnvironment, error) {
 }
 
 // checkPolicies runs the target's policy rules over the resolved
-// environment.
+// environment, and each guest provider's target's rules over that
+// provider's part of it (D63, issue #643): each rule sees its own
+// provider's deployables and nodes, and leaves another provider's alone
+// (providerView).
 func (r *resolver) checkPolicies(out *ir.ResolvedEnvironment) {
-	for _, rule := range r.target.Policies {
-		view, err := policyView(out)
-		if err != nil {
-			r.fail(CodePolicy, "target %s policy %s: %v", r.target.Name, rule.Name, err)
+	run := func(target registry.TargetSpec, provider, subject string) {
+		for _, rule := range target.Policies {
+			view, err := policyView(out)
+			if !rule.Whole {
+				view, err = providerView(out, provider)
+			}
+			if err != nil {
+				r.fail(CodePolicy, "target %s policy %s%s: %v", target.Name, rule.Name, subject, err)
+				continue
+			}
+			for _, msg := range rule.Check(view) {
+				r.fail(CodePolicy, "target %s policy %s%s: %s", target.Name, rule.Name, subject, msg)
+			}
+		}
+	}
+	run(r.target, "", "")
+	for _, g := range out.Guests {
+		target, ok := r.reg.Target(g.Target)
+		if g.Target == "" || !ok {
 			continue
 		}
-		for _, msg := range rule.Check(view) {
-			r.fail(CodePolicy, "target %s policy %s: %s", r.target.Name, rule.Name, msg)
-		}
+		run(target, g.Provider, fmt.Sprintf(" (guest provider %s)", g.Provider))
 	}
 }

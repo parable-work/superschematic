@@ -97,6 +97,16 @@
       }
     ]
   },
+  "guests": [
+    {
+      "provider": "fake",
+      "target": "fake",
+      "deployables": [
+        "shop-pricing",
+        "shop-storefront"
+      ]
+    }
+  ],
   "deployables": [
     {
       "name": "Orders",

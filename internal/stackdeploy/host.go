@@ -287,10 +287,10 @@ func (d *deploy) resolveHostEnv(ctx context.Context, dep *ir.ResolvedDeployable)
 			}
 			env[b.Field] = p
 		case ir.BindingSecret:
-			if d.target.Secrets == nil {
-				return nil, fmt.Errorf("binding %s: target %s has no SecretStore for secret %s", b.Field, d.target.Name, b.Secret)
+			if d.targetOf(dep.Name).Secrets == nil {
+				return nil, fmt.Errorf("binding %s: target %s has no SecretStore for secret %s", b.Field, d.targetOf(dep.Name).Name, b.Secret)
 			}
-			raw, err := d.target.Secrets.Get(ctx, d.env, b.Secret)
+			raw, err := d.targetOf(dep.Name).Secrets.Get(ctx, d.env, b.Secret)
 			if err != nil {
 				return nil, fmt.Errorf("binding %s (secret %s): %w", b.Field, b.Secret, err)
 			}

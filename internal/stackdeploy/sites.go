@@ -275,7 +275,7 @@ func (s *session) fetchSites(ctx context.Context, p *sitePlan) error {
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			return err
 		}
-		files, err := s.fetchArtifact(ctx, s.target.Sites, "site", site, p.digests[site], dest)
+		files, err := s.fetchArtifact(ctx, s.target, s.target.Sites, "site", site, p.digests[site], dest)
 		if err != nil {
 			return err
 		}
@@ -311,6 +311,13 @@ func (s *session) placed(sites *sitePlan, bundles *bundlePlan) map[string]*Artif
 // is built on every deploy, which is quick, and its files uploaded only
 // when their digest is new.
 func (s *session) planSites(ctx context.Context, prev *Manifest, given map[string]string, src *Sources, only []string) (*sitePlan, error) {
+	for _, d := range s.env.Deployables {
+		if g := s.guestOf(d.Name); g != nil && d.Kind == ir.DeployableSite {
+			// A guest's site would publish through its target's site
+			// publisher, which no operation calls yet.
+			return nil, fmt.Errorf("site %s of environment %s is on guest provider %s, and only the sites of target %s publish (#643)", d.Name, s.env.Environment, g.Provider, s.target.Name)
+		}
+	}
 	p := &sitePlan{digests: map[string]string{}, files: map[string]*ArtifactFiles{}}
 	var sites []*ir.ResolvedDeployable
 	for _, d := range s.env.Deployables {

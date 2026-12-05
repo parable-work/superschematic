@@ -299,8 +299,9 @@ func RunJob(ctx context.Context, o RunJobOptions) error {
 		}
 		return fmt.Errorf("environment %s has no job %s (its jobs: %s)", s.env.Environment, o.Job, strings.Join(jobs, ", "))
 	}
-	if s.target.Jobs == nil {
-		return fmt.Errorf("target %s runs no job on demand, so `stack run` does not run job %s of environment %s", s.target.Name, o.Job, s.env.Environment)
+	jobs := s.targetOf(o.Job)
+	if jobs.Jobs == nil {
+		return fmt.Errorf("target %s runs no job on demand, so `stack run` does not run job %s of environment %s", jobs.Name, o.Job, s.env.Environment)
 	}
 	if err := s.requireDeploy(); err != nil {
 		return err
@@ -312,7 +313,11 @@ func RunJob(ctx context.Context, o RunJobOptions) error {
 	if prev == nil {
 		return fmt.Errorf("%s was never deployed; deploy it, then run job %s", s.run.Name(), o.Job)
 	}
-	req := registry.JobRunRequest{Run: s.run, Job: o.Job, Log: s.log}
+	run, err := s.runOf(ctx, o.Job)
+	if err != nil {
+		return err
+	}
+	req := registry.JobRunRequest{Run: run, Job: o.Job, Log: s.log}
 	if s.env.Deployable(o.Job).HasBundle() {
 		// A job whose artifact is a bundle (D64) runs the bundle the last
 		// deploy rolled out.
@@ -326,7 +331,7 @@ func RunJob(ctx context.Context, o RunJobOptions) error {
 		return fmt.Errorf("the last deploy of %s did not roll job %s out; deploy it, then run the job", s.run.Name(), o.Job)
 	}
 	s.logf("run job %s of %s (%s)", o.Job, s.run.Name(), req.Artifact())
-	return s.target.Jobs.RunJob(ctx, req)
+	return jobs.Jobs.RunJob(ctx, req)
 }
 
 // RunQueueOptions is one operation on a queue's dead messages in a
@@ -366,6 +371,9 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 	}
 	if prev == nil {
 		return nil, fmt.Errorf("%s was never deployed, so its database %s holds no queue yet; deploy it first", s.run.Name(), o.Database)
+	}
+	if g := s.guestOf(o.Database); g != nil {
+		return nil, fmt.Errorf("database %s of %s is on guest provider %s, and `stack queue` reaches only the databases of target %s (#643)", o.Database, s.run.Name(), g.Provider, s.target.Name)
 	}
 	req := registry.QueueRequest{Run: s.run, Database: o.Database, Service: o.Service, Document: o.Document, Log: s.log}
 	if err := req.Check(); err != nil {
@@ -626,13 +634,18 @@ func SetSecrets(ctx context.Context, o SecretsOptions) ([]string, error) {
 	if o.Prompter == nil {
 		return nil, fmt.Errorf("no terminal to ask for secret values on")
 	}
-	type entry struct{ id, prompt string }
+	// An application secret goes to the store of each target its readers
+	// are on (D63, issue #643), a credential to the environment's.
+	type entry struct {
+		id, prompt string
+		secret     *ir.StackSecret
+	}
 	var all []entry
 	for _, secret := range s.env.Secrets {
-		all = append(all, entry{secret.ID, secretPrompt(secret)})
+		all = append(all, entry{secret.ID, secretPrompt(secret), secret})
 	}
 	for _, c := range s.credentials() {
-		all = append(all, entry{c.Secret, credentialPrompt(c)})
+		all = append(all, entry{c.Secret, credentialPrompt(c), nil})
 	}
 	var todo []entry
 	if o.Only != "" {
@@ -650,9 +663,15 @@ func SetSecrets(ctx context.Context, o SecretsOptions) ([]string, error) {
 		todo = []entry{all[i]}
 	} else {
 		for _, e := range all {
-			ok, err := s.target.Secrets.Exists(ctx, s.env, e.id)
+			var ok bool
+			var err error
+			if e.secret != nil {
+				ok, err = s.secretExists(ctx, e.secret)
+			} else if ok, err = s.target.Secrets.Exists(ctx, s.env, e.id); err != nil {
+				err = fmt.Errorf("secret %s: %w", e.id, err)
+			}
 			if err != nil {
-				return nil, fmt.Errorf("secret %s: %w", e.id, err)
+				return nil, err
 			}
 			if !ok {
 				todo = append(todo, e)
@@ -664,7 +683,13 @@ func SetSecrets(ctx context.Context, o SecretsOptions) ([]string, error) {
 	}
 	var stored []string
 	for _, e := range todo {
-		if err := promptSecret(ctx, s, o.Prompter, e.id, e.prompt); err != nil {
+		var err error
+		if e.secret != nil {
+			err = promptStackSecret(ctx, s, o.Prompter, e.secret)
+		} else {
+			err = promptSecret(ctx, s, o.Prompter, e.id, e.prompt)
+		}
+		if err != nil {
 			return stored, err
 		}
 		stored = append(stored, e.id)

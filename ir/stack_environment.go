@@ -52,6 +52,15 @@ type ResolvedEnvironment struct {
 	// sorted by name.
 	Networks []*ResolvedNetwork `json:"networks,omitempty"`
 
+	// Guests are the providers other than the target's own that the
+	// environment places a deployable on through a settings platform,
+	// sorted by provider (D63, issue #643): Workers beside Cloud Run. One
+	// program deploys every provider's nodes under the target's state; a
+	// guest's target serves its deployables' builds, secrets, migrations
+	// and policy rules, and its credentials reach the run. Empty for an
+	// environment whose deployables are all on its target's provider.
+	Guests []*GuestProvider `json:"guests,omitempty"`
+
 	// Deployables are sorted by name.
 	Deployables []*ResolvedDeployable `json:"deployables"`
 
@@ -85,6 +94,42 @@ func (e *ResolvedEnvironment) Deployable(name string) *ResolvedDeployable {
 		}
 	}
 	return nil
+}
+
+// Guest returns the guest provider named provider, or nil.
+func (e *ResolvedEnvironment) Guest(provider string) *GuestProvider {
+	for _, g := range e.Guests {
+		if g != nil && g.Provider == provider {
+			return g
+		}
+	}
+	return nil
+}
+
+// GuestProvider is a provider other than the environment's target's own
+// that the environment places deployables on (D63, issue #643).
+type GuestProvider struct {
+	// Provider is the provider (registry.PlatformSpec.Provider).
+	Provider string `json:"provider"`
+
+	// Target is the registered target whose provider it is, whose deploy
+	// seams serve the guest's deployables: its secret store holds the
+	// secrets they read, its builder or bundle store their artifacts, its
+	// migration runner their databases, its job runner their jobs, and its
+	// policy rules judge their nodes. Empty when no linked target has the
+	// provider, which a deploy refuses.
+	Target string `json:"target,omitempty"`
+
+	// Deployables are the deployables placed on the provider's platforms,
+	// sorted.
+	Deployables []string `json:"deployables"`
+
+	// Credentials are the secrets the provider reads when it deploys, as
+	// its platforms name them (registry.PlatformSpec.Credentials), each
+	// secret once, sorted by secret. Their values live in the environment
+	// target's secret store, beside the DNS platform's, and reach the
+	// provisioner and the guest target's seams as environment variables.
+	Credentials []*PlatformCredential `json:"credentials,omitempty"`
 }
 
 // Network returns the resolved network named name, or nil.

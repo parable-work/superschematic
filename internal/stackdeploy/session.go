@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
@@ -54,6 +56,19 @@ type session struct {
 	// installed is set once the operation ran the frozen install of the
 	// Bun workspace that a site's or a bundle's build needs first.
 	installed bool
+
+	// guests holds, by deployable, the target that serves a deployable of
+	// a guest provider (ir.GuestProvider, D63, issue #643), and guestEnvs,
+	// by provider, the credentials its target's seams read, once read.
+	guests    map[string]guest
+	guestEnvs map[string]map[string]string
+}
+
+// guest is a guest provider of the run and the target whose seams serve
+// its deployables.
+type guest struct {
+	provider *ir.GuestProvider
+	target   registry.TargetSpec
 }
 
 // open opens a session over a run, whose parameters it checks.
@@ -90,7 +105,75 @@ func openEnvironment(o Options) (*session, error) {
 		}
 		s.prov = spec.Provisioner
 	}
+	for _, g := range env.Guests {
+		if g == nil || g.Target == "" {
+			// A provider no target serves, such as a private network's
+			// hosts, leans on the environment's target, whose secret
+			// store holds what its deployables read.
+			continue
+		}
+		target, ok := o.Registry.Target(g.Target)
+		if !ok {
+			return nil, fmt.Errorf("environment %s places %s on provider %s, whose target %s this binary does not link (registered targets: %v)", env.Environment, strings.Join(g.Deployables, ", "), g.Provider, g.Target, o.Registry.Targets())
+		}
+		if s.guests == nil {
+			s.guests = map[string]guest{}
+		}
+		for _, name := range g.Deployables {
+			s.guests[name] = guest{provider: g, target: target}
+		}
+	}
 	return s, nil
+}
+
+// targetOf returns the target whose deploy seams serve deployable name:
+// its guest provider's target for a deployable of a guest (D63, issue
+// #643), and the environment's target otherwise.
+func (s *session) targetOf(name string) registry.TargetSpec {
+	if g, ok := s.guests[name]; ok {
+		return g.target
+	}
+	return s.target
+}
+
+// guestOf returns the guest provider of deployable name, or nil for a
+// deployable on the environment's target's own provider.
+func (s *session) guestOf(name string) *ir.GuestProvider {
+	if g, ok := s.guests[name]; ok {
+		return g.provider
+	}
+	return nil
+}
+
+// runOf returns the run a seam of deployable name's target is called
+// with: for a guest's deployable, the run with the guest provider's
+// credentials in Env, read from the environment's secret store once per
+// provider; for any other, the run (D63, issue #643).
+func (s *session) runOf(ctx context.Context, name string) (registry.Run, error) {
+	g := s.guestOf(name)
+	if g == nil {
+		return s.run, nil
+	}
+	env, ok := s.guestEnvs[g.Provider]
+	if !ok {
+		var creds []Credential
+		for _, c := range g.Credentials {
+			if c != nil {
+				creds = append(creds, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
+			}
+		}
+		var err error
+		if env, err = s.envOf(ctx, creds); err != nil {
+			return registry.Run{}, err
+		}
+		if s.guestEnvs == nil {
+			s.guestEnvs = map[string]map[string]string{}
+		}
+		s.guestEnvs[g.Provider] = env
+	}
+	run := s.run
+	run.Env = maps.Clone(env)
+	return run, nil
 }
 
 // requireDeploy refuses a target that does not deploy: one with no
@@ -146,11 +229,12 @@ type Credential = registry.Credential
 
 // CredentialsOf returns the platform credentials a run of env needs, in
 // the order the environment names them: the credentials its DNS platform
-// resolved into environment.json (`dns.credentials`, section 6.9) followed by
-// each private network platform's credentials (`networks[*].credentials`).
+// resolved into environment.json (`dns.credentials`, section 6.9), each
+// private network platform's credentials (`networks[*].credentials`), and
+// each guest provider's (`guests[*].credentials`, D63, issue #643).
 // Bootstrap creates and asks for each, and plan, deploy, destroy and
-// outputs hand each to the provisioner. It is the one place the
-// operations learn of them.
+// outputs hand each to the provisioner, which deploys every provider's
+// nodes in one program. It is the one place the operations learn of them.
 func CredentialsOf(env *ir.ResolvedEnvironment) []Credential {
 	if env == nil {
 		return nil
@@ -168,6 +252,16 @@ func CredentialsOf(env *ir.ResolvedEnvironment) []Credential {
 			continue
 		}
 		for _, c := range net.Credentials {
+			if c != nil {
+				out = append(out, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
+			}
+		}
+	}
+	for _, g := range env.Guests {
+		if g == nil {
+			continue
+		}
+		for _, c := range g.Credentials {
 			if c != nil {
 				out = append(out, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
 			}
@@ -192,8 +286,14 @@ func (s *session) credentials() []Credential {
 // credentialEnv reads each credential whose provider reads it from an
 // environment variable, with the run's account.
 func (s *session) credentialEnv(ctx context.Context) (map[string]string, error) {
+	return s.envOf(ctx, s.credentials())
+}
+
+// envOf reads each of creds whose provider reads it from an environment
+// variable from the environment's target's secret store.
+func (s *session) envOf(ctx context.Context, creds []Credential) (map[string]string, error) {
 	var out map[string]string
-	for _, c := range s.credentials() {
+	for _, c := range creds {
 		if c.Env == "" {
 			continue
 		}
@@ -212,19 +312,82 @@ func (s *session) credentialEnv(ctx context.Context) (map[string]string, error) 
 	return out, nil
 }
 
-// missingSecrets returns the environment's secrets that have no value.
+// secretStore is a target's secret store, named for messages.
+type secretStore struct {
+	target string
+	store  registry.SecretStore
+}
+
+// storesOf returns the secret stores that hold secret: the store of each
+// target that serves one of its readers, the environment's own first and
+// then each guest's by target name (D63, issue #643). A Workers reader
+// reads it from the guest target's store, a Cloud Run reader from the
+// environment's. It refuses a reader whose target stores no secrets.
+func (s *session) storesOf(secret *ir.StackSecret) ([]secretStore, error) {
+	var out []secretStore
+	seen := map[string]bool{}
+	readers := secret.Readers
+	if len(readers) == 0 {
+		readers = []string{""}
+	}
+	for _, reader := range readers {
+		target := s.target
+		if reader != "" {
+			target = s.targetOf(reader)
+		}
+		if seen[target.Name] {
+			continue
+		}
+		seen[target.Name] = true
+		if target.Secrets == nil {
+			return nil, fmt.Errorf("environment %s has secret %s, read by %s, and target %s stores no secrets", s.env.Environment, secret.ID, strings.Join(secret.Readers, ", "), target.Name)
+		}
+		out = append(out, secretStore{target: target.Name, store: target.Secrets})
+	}
+	slices.SortStableFunc(out, func(a, b secretStore) int {
+		switch {
+		case a.target == b.target:
+			return 0
+		case a.target == s.target.Name:
+			return -1
+		case b.target == s.target.Name:
+			return 1
+		}
+		return strings.Compare(a.target, b.target)
+	})
+	return out, nil
+}
+
+// secretExists reports whether every store that holds secret has a value
+// of it.
+func (s *session) secretExists(ctx context.Context, secret *ir.StackSecret) (bool, error) {
+	stores, err := s.storesOf(secret)
+	if err != nil {
+		return false, err
+	}
+	for _, st := range stores {
+		ok, err := st.store.Exists(ctx, s.env, secret.ID)
+		if err != nil {
+			return false, fmt.Errorf("secret %s in target %s: %w", secret.ID, st.target, err)
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// missingSecrets returns the environment's secrets that have no value in
+// a store that holds them.
 func (s *session) missingSecrets(ctx context.Context) ([]*ir.StackSecret, error) {
 	if len(s.env.Secrets) == 0 {
 		return nil, nil
 	}
-	if s.target.Secrets == nil {
-		return nil, fmt.Errorf("environment %s has secrets, and target %s stores none", s.env.Environment, s.target.Name)
-	}
 	var missing []*ir.StackSecret
 	for _, secret := range s.env.Secrets {
-		ok, err := s.target.Secrets.Exists(ctx, s.env, secret.ID)
+		ok, err := s.secretExists(ctx, secret)
 		if err != nil {
-			return nil, fmt.Errorf("secret %s: %w", secret.ID, err)
+			return nil, err
 		}
 		if !ok {
 			missing = append(missing, secret)

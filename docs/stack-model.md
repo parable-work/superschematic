@@ -947,30 +947,81 @@ generic one never serves a local edge, and its own key pairs, whose
 directory, stay the local ones. They have the same two slots per edge,
 which the provisioner rotates itself (section 9.2).
 
-One environment still has one target and one provisioner, and the deploy
-seams follow the environment's target (`internal/stackdeploy`): its state,
-secrets, builder, migration runner, jobs runner and site publisher. A
-mixed environment resolves and renders offline, as `extensions/gcp`'s
-`MixedShop` goldens and the Pulumi render golden `gcp-mixedshop-staging`
-show with the fake target's edge platform beside Cloud Run. A real mixed
-deploy, for Cloudflare Workers beside gcp, will also need:
+#### A deploy across providers (D63, issue #643)
 
-- the credentials of each provider the environment places a deployable
-  on, not only the DNS platform's: `stackdeploy.CredentialsOf` returns
-  `dns.credentials` alone, so a Workers platform's API token and account
-  would come from a platform's credentials, resolved into
-  `environment.json` as a DNS platform's are, and handed to the run in
-  `ProvisionRequest.Env`;
-- a build per platform: the deploy's `Builder` is the target's and builds
-  container images, and `--image` and the manifest pin a server's
-  repository by digest, while a Worker is a script bundle, which would be
-  built and pinned by its digest as a site's files are (D55);
-- each platform's own secret store for `Secret<T>` fields, which the
-  target's `Secrets` seam holds today, and the Workers platform's lowering
-  of a secret member to a Workers secret from the key node's output;
-- a migration runner per database platform, for D1 beside Cloud SQL;
-- the target's policy rules over nodes of another provider, which they
-  must leave alone by type, as gcp's do.
+An environment that mixes providers deploys as one program under its
+target's state, not as one stack per platform. The generic connector's key
+node is one node whose outputs reach both sides of an edge: the caller's
+secret version and the callee's callers field (above). In one program
+those are output references the provisioner orders; in a stack per
+platform, each would be a cross-stack reference that exports a private
+key as a stack output, which D63 refused ("the Pulumi program exports no
+output a secret member references"). The deploy order is already one
+graph's waves, callees first, across every deployable; per-platform
+stacks would interleave updates of several stacks within a wave, with no
+one state to record a failed step in. So the environment's target keeps
+what a run has one of: the provisioner, the state, the deploy lock and
+the manifest. What is a provider's own follows the provider.
+
+- **Guests.** Resolution records each provider other than the target's
+  own that a settings platform places a deployable on as a guest
+  (`ir.GuestProvider`, `environment.json`'s `guests`): the provider, its
+  deployables, and the registered target whose provider it is
+  (`registry.Registry.ProviderTarget`; a target's provider is the one its
+  default platforms share, `TargetProvider`). A provider no target has,
+  such as a private network's hosts, leans on the environment's target.
+- **Credentials.** A platform names the secrets its provider reads when it
+  is a guest (`PlatformSpec.Credentials`); a target's own platforms sign in
+  as the target's CI identity and name none. Resolution checks them as a
+  DNS platform's are, and refuses a variable two secrets would set.
+  `CredentialsOf` returns them after the DNS platform's and the networks',
+  so bootstrap creates and asks for each in the environment's target's
+  secret store, and plan, deploy, destroy and outputs hand each to the one
+  program. A call of a guest target's seam carries its provider's
+  credentials in `registry.Run.Env`, since the deploying process signs in
+  to the environment's target.
+- **Builds and pins.** A guest's deployable is built, published and fetched
+  through its guest target's seams: its image through that target's
+  builder, its bundle through that target's bundle store. Pins are the
+  environment's, as before.
+- **Secrets.** A `Secret<T>` field's value goes to the store of each target
+  its readers are on: `stack secrets set`, the deploy's prompt and its
+  check that every secret has a value all reach each store. A credential's
+  value stays in the environment's target's store.
+- **Migrations.** A database migrates through the runner of the target
+  that serves it, readied once per target (`MigrationPreparer`), so a D1
+  database migrates through the cloudflare target's runner beside a Cloud
+  SQL one through gcp's. A job runs through its target's job runner.
+- **Policy rules.** Each rule sees its own provider's part of the
+  environment: the target's rules leave a guest's deployables and the
+  nodes they own alone, and each guest target's rules run over its guest's
+  part alone. A node two providers' deployables own, such as an edge's
+  key, is in both parts. A rule that judges the whole environment, such as
+  the embedded target's one-binary rule, which refuses a deployable placed
+  on another provider, sets `PolicyRule.Whole`.
+
+`stack/stacktest`'s `GuestExtension` is a second fake provider with a
+target of its own, and `GuestShop` is MixedShop's shape on the fake target:
+shop-storefront and shop-pricing on the guest's bundle platform, and
+shop-pricing's SQLite database on its database platform.
+`internal/stackdeploy`'s `TestDeployDrivesEachProvidersSeams` deploys it
+through both targets' fakes.
+
+Not built yet, each refused or left as it was:
+
+- a guest's values: an environment enters only its target's values, so a
+  guest platform that needs its own, such as Workers' `accountId`, cannot
+  take them yet, and the cloudflare platforms name no credentials;
+- a guest's bootstrap, which a guest target whose seams need cloud storage
+  first, as the cloudflare target's bundle store does, would run beside
+  the environment's target's;
+- a guest's site, which a deploy refuses rather than publish through the
+  environment's target's site publisher, and `stack queue` on a guest's
+  database, which it refuses;
+- a guest's `PreDestroy`, and its CI identity in the generated workflow,
+  which signs in to the environment's target alone;
+- reading `Run.Env` in the cloudflare target's seams, which read the
+  process's environment.
 
 ### 6.3 Target
 
@@ -1013,9 +1064,9 @@ platforms of two providers that none serves resolves through the generic
 connector (section 6.2, D63); any other edge is a resolve error that names
 the pair: "no connector from fake.run to fake.edge over http". The
 provisioner already runs several providers in one program, so mixing
-changed connectors and the runtimes' key formats, not the IR or the
-provisioner. The deploy seams are still the environment's target's
-(section 6.2 lists what a real mixed deploy will need).
+changed connectors and the runtimes' key formats, not the provisioner.
+The deploy seams of a guest provider's deployables are its own target's
+(section 6.2, D63, issue #643).
 
 ### 6.4 Resource graph
 
@@ -6804,7 +6855,8 @@ runtime tests run fixture bundles under the `workerd` binary.
   person's own, and so is its Hyperdrive config (section 18.6, D92). A
   site's Worker forwards an API of its origin on another provider to its
   public address (D91), which resolves and renders, but no environment
-  gives two targets' values, and a mixed deploy is D63's to build.
+  gives two targets' values, which a mixed deploy still needs (section
+  6.2).
 - A Hyperdrive deploy that has reached Cloudflare: the platform, the
   drainer, the runner's origin check and the CI secret are proven against
   the pins, a fake account and a stand-in `superschematic-migrate`, and

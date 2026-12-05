@@ -238,7 +238,7 @@ func (Extension) Register(r *registry.Registry) error {
 		Policies: []registry.PolicyRule{
 			{Name: PolicyNoDomain, Check: checkNoDomain},
 			{Name: PolicyNoParameters, Check: checkNoParameters},
-			{Name: PolicyOneBinary, Check: checkOneBinary},
+			{Name: PolicyOneBinary, Check: checkOneBinary, Whole: true},
 			{Name: PolicyOneInstance, Check: checkOneInstance},
 			{Name: PolicyOneSite, Check: checkOneSite},
 		},

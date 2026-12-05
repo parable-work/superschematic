@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -161,16 +162,14 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if err := checkExpected(plans, o.Expected); err != nil {
 		return nil, err
 	}
-	if s.target.Migrations == nil && (len(pending) > 0 || hasSteps(plans)) {
-		return nil, fmt.Errorf("environment %s has migrations to run, and target %s has no migration runner", s.env.Environment, s.target.Name)
+	if err := s.checkMigrationRunners(plans, pending); err != nil {
+		return nil, err
 	}
 	if err := s.checkDeployJobs(); err != nil {
 		return nil, err
 	}
-	if p, ok := s.target.Migrations.(registry.MigrationPreparer); ok && preparesMigrations(s.target.Migrations, s.env, prev, plans, pending) {
-		if err := p.PrepareMigrations(ctx, s.run, s.log); err != nil {
-			return nil, fmt.Errorf("the migration runner of target %s: %w", s.target.Name, err)
-		}
+	if err := s.prepareMigrations(ctx, prev, plans, pending); err != nil {
+		return nil, err
 	}
 
 	sites, err := s.planSitesFor(ctx, prev, o.Sites, o.Sources)
@@ -315,6 +314,93 @@ func preparesMigrations(runner registry.MigrationRunner, env *ir.ResolvedEnviron
 	return hasSteps(plans)
 }
 
+// checkMigrationRunners refuses, before any step, a deploy with a
+// migration to run on a database whose target has no migration runner:
+// the environment's target for a database of its own provider, the guest
+// provider's target for one of a guest's (D63, issue #643), so a D1
+// database migrates through the cloudflare target's runner beside a Cloud
+// SQL one through gcp's.
+func (s *session) checkMigrationRunners(plans []*DatabasePlan, pending map[string][]*PendingMigration) error {
+	for _, database := range migratingDatabases(plans, pending) {
+		if t := s.targetOf(database); t.Migrations == nil {
+			if t.Name == s.target.Name {
+				return fmt.Errorf("environment %s has migrations to run, and target %s has no migration runner", s.env.Environment, t.Name)
+			}
+			return fmt.Errorf("environment %s has migrations to run on database %s of guest provider %s, and its target %s has no migration runner", s.env.Environment, database, s.guestOf(database).Provider, t.Name)
+		}
+	}
+	return nil
+}
+
+// migratingDatabases returns the databases with a pending phase or a plan
+// with steps, sorted.
+func migratingDatabases(plans []*DatabasePlan, pending map[string][]*PendingMigration) []string {
+	var out []string
+	for database, p := range pending {
+		if len(p) > 0 && !slices.Contains(out, database) {
+			out = append(out, database)
+		}
+	}
+	for _, plan := range plans {
+		if plan.ExpandSteps+plan.ContractSteps > 0 && !slices.Contains(out, plan.Database) {
+			out = append(out, plan.Database)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// prepareMigrations has each migration runner that is a
+// registry.MigrationPreparer ready what the deploy's phases on its
+// databases need, once per target, the environment's first: each runner
+// sees only the plans of the databases its target serves (D63, issue
+// #643).
+func (s *session) prepareMigrations(ctx context.Context, prev *Manifest, plans []*DatabasePlan, pending map[string][]*PendingMigration) error {
+	type byTarget struct {
+		target   registry.TargetSpec
+		database string
+		plans    []*DatabasePlan
+		pending  map[string][]*PendingMigration
+	}
+	var targets []*byTarget
+	of := func(database string) *byTarget {
+		t := s.targetOf(database)
+		for _, b := range targets {
+			if b.target.Name == t.Name {
+				return b
+			}
+		}
+		b := &byTarget{target: t, database: database, pending: map[string][]*PendingMigration{}}
+		targets = append(targets, b)
+		return b
+	}
+	of("") // the environment's target, first, as before guests
+	for _, plan := range plans {
+		b := of(plan.Database)
+		b.plans = append(b.plans, plan)
+	}
+	for _, database := range slices.Sorted(maps.Keys(pending)) {
+		of(database).pending[database] = pending[database]
+	}
+	for _, b := range targets {
+		p, ok := b.target.Migrations.(registry.MigrationPreparer)
+		if !ok || !preparesMigrations(b.target.Migrations, s.env, prev, b.plans, b.pending) {
+			continue
+		}
+		run := s.run
+		if b.target.Name != s.target.Name {
+			var err error
+			if run, err = s.runOf(ctx, b.database); err != nil {
+				return err
+			}
+		}
+		if err := p.PrepareMigrations(ctx, run, s.log); err != nil {
+			return fmt.Errorf("the migration runner of target %s: %w", b.target.Name, err)
+		}
+	}
+	return nil
+}
+
 // step runs one step of the deploy order.
 func (d *deploy) step(ctx context.Context, step *ir.DeployStep) error {
 	switch step.Step {
@@ -375,14 +461,18 @@ func (d *deploy) step(ctx context.Context, step *ir.DeployStep) error {
 		// each with the image or the bundle the rollout gave it: the one the
 		// manifest now records.
 		for _, name := range step.Deployables {
-			req := registry.JobRunRequest{Run: d.run, Job: name, Log: d.log}
+			run, err := d.runOf(ctx, name)
+			if err != nil {
+				return err
+			}
+			req := registry.JobRunRequest{Run: run, Job: name, Log: d.log}
 			if dep := d.env.Deployable(name); dep != nil && dep.HasBundle() {
 				req.Bundle = d.bundles[name].Digest
 			} else {
 				req.Image = d.images[name]
 			}
 			d.logf("  run job %s (%s) and wait for it to end", name, req.Artifact())
-			if err := d.target.Jobs.RunJob(ctx, req); err != nil {
+			if err := d.targetOf(name).Jobs.RunJob(ctx, req); err != nil {
 				return fmt.Errorf("job %s: %w", name, err)
 			}
 		}
@@ -405,8 +495,8 @@ func (s *session) checkDeployJobs() error {
 			switch {
 			case d == nil || d.Kind != ir.DeployableJob:
 				return fmt.Errorf("the deploy order runs %s on each deploy, which is no job of environment %s", name, s.env.Environment)
-			case s.target.Jobs == nil:
-				return fmt.Errorf("environment %s runs job %s on each deploy, and target %s runs no job on demand; turn its onDeploy off", s.env.Environment, name, s.target.Name)
+			case s.targetOf(name).Jobs == nil:
+				return fmt.Errorf("environment %s runs job %s on each deploy, and target %s runs no job on demand; turn its onDeploy off", s.env.Environment, name, s.targetOf(name).Name)
 			case !d.HasImage() && !d.HasBundle():
 				return fmt.Errorf("environment %s runs job %s on each deploy, and its platform %s runs neither an image nor a bundle, which a job runner runs; turn its onDeploy off", s.env.Environment, name, d.Platform)
 			}
@@ -462,7 +552,7 @@ func (d *deploy) migrate(ctx context.Context, database string, phase ir.Migratio
 		if prev := d.manifest.applied(database, plan.Service); prev != nil {
 			servers = prev.Servers
 		}
-		changed := d.target.Migrations != nil && phase == ir.MigrationExpand &&
+		changed := d.targetOf(database).Migrations != nil && phase == ir.MigrationExpand &&
 			!slices.Equal(servers, connecting(d.env, database, plan.Service))
 		if plan.Steps(phase) == 0 && !changed {
 			// Nothing to run: the database holds what the phase would
@@ -545,7 +635,11 @@ func (d *deploy) runPhase(ctx context.Context, database string, phase ir.Migrati
 }
 
 func (d *deploy) runPhaseBatch(ctx context.Context, database string, phase, reqPhase ir.MigrationPhase, plans []*DatabasePlan) error {
-	req := registry.MigrationRequest{Run: d.run, Database: database, Phase: reqPhase, Log: d.log, Outputs: d.outputs}
+	run, err := d.runOf(ctx, database)
+	if err != nil {
+		return err
+	}
+	req := registry.MigrationRequest{Run: run, Database: database, Phase: reqPhase, Log: d.log, Outputs: d.outputs}
 	var names []string
 	for _, plan := range plans {
 		req.Plans = append(req.Plans, registry.MigrationPlan{
@@ -561,7 +655,7 @@ func (d *deploy) runPhaseBatch(ctx context.Context, database string, phase, reqP
 	} else {
 		d.logf("  migrate %s: %s phase of %s", database, phase, strings.Join(names, ", "))
 	}
-	if err := d.target.Migrations.Migrate(ctx, req); err != nil {
+	if err := d.targetOf(database).Migrations.Migrate(ctx, req); err != nil {
 		for _, plan := range plans {
 			applied := d.manifest.applied(database, plan.Service)
 			if applied == nil {
@@ -613,7 +707,7 @@ func (d *deploy) ensureSecrets(ctx context.Context) error {
 		return fmt.Errorf("secret %s has no value: run `stack secrets set %s`, then deploy again", strings.Join(ids, ", "), d.env.Environment)
 	}
 	for _, secret := range missing {
-		if err := promptSecret(ctx, d.session, d.opts.Prompter, secret.ID, secretPrompt(secret)); err != nil {
+		if err := promptStackSecret(ctx, d.session, d.opts.Prompter, secret); err != nil {
 			return err
 		}
 	}

@@ -261,6 +261,15 @@ type PlatformSpec struct {
 	// static secrets. Pure; nil when the platform exposes no native OIDC identity.
 	WorkloadIdentity func(PlatformContext) *OIDCIdentity
 
+	// Credentials returns the secrets the platform's provider reads when
+	// the platform is a guest: placed by a settings platform in an
+	// environment whose target is another provider's (D63, issue #643).
+	// A target's own platforms sign in as the target's CI identity and
+	// name none. Resolution records a guest's credentials in the
+	// environment's guests (ir.GuestProvider), where the deploy reads them
+	// as it reads a DNS platform's. Pure; nil names none.
+	Credentials func(PlatformContext) []ir.PlatformCredential
+
 	compiledSettings *validator.Schema
 }
 
@@ -384,6 +393,14 @@ type PolicyRule struct {
 
 	// Check returns one message per violation.
 	Check func(env *ir.ResolvedEnvironment) []string
+
+	// Whole has the rule judge the whole environment, every provider's
+	// deployables and nodes, as a rule that refuses a deployable placed on
+	// another provider does. Otherwise a rule sees its own provider's part
+	// of an environment that mixes providers: a rule of the environment's
+	// target leaves a guest provider's deployables and nodes alone, and a
+	// guest target's rule sees only its guest's (D63, issue #643).
+	Whole bool
 }
 
 // TargetSpec is a named bundle of a platform per deployable kind, the
@@ -1453,6 +1470,48 @@ func (r *Registry) Target(name string) (TargetSpec, bool) {
 
 // Targets returns the registered target names, sorted.
 func (r *Registry) Targets() []string { return keysOf(r.stack.targets) }
+
+// TargetProvider returns the provider of a target: the provider every
+// platform its Platforms and DatabasePlatforms name runs on. It is ""
+// when the target names no registered platform, or names platforms of two
+// providers, which no registered target does.
+func (r *Registry) TargetProvider(spec TargetSpec) string {
+	provider := ""
+	for _, names := range [][]string{slices.Collect(maps.Values(spec.Platforms)), slices.Collect(maps.Values(spec.DatabasePlatforms))} {
+		for _, name := range names {
+			p, ok := r.stack.platforms[name]
+			if !ok {
+				continue
+			}
+			switch {
+			case provider == "":
+				provider = p.Provider
+			case provider != p.Provider:
+				return ""
+			}
+		}
+	}
+	return provider
+}
+
+// ProviderTarget returns the target whose provider is provider
+// (TargetProvider): the one whose deploy seams (its secret store, builder,
+// bundle store, migration, job and site runners) serve that provider's
+// platforms when they are guests in an environment of another target
+// (D63, issue #643). It reports false when no registered target, or more
+// than one, has that provider.
+func (r *Registry) ProviderTarget(provider string) (TargetSpec, bool) {
+	var found []TargetSpec
+	for _, name := range keysOf(r.stack.targets) {
+		if spec := r.stack.targets[name]; provider != "" && r.TargetProvider(spec) == provider {
+			found = append(found, spec)
+		}
+	}
+	if len(found) != 1 {
+		return TargetSpec{}, false
+	}
+	return found[0], true
+}
 
 // DNSPlatform returns the DNS platform registered under name.
 func (r *Registry) DNSPlatform(name string) (DNSPlatformSpec, bool) {

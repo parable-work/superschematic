@@ -31,6 +31,16 @@ type Run struct {
 
 	// Parameters hold a value for each of the environment's parameters.
 	Parameters map[string]string
+
+	// Env holds the credentials of the environment's guest providers
+	// (ir.GuestProvider), by the environment variable each provider reads,
+	// when the core calls a seam of a guest's target: that provider's
+	// credentials are not the deploying process's own, which sign in to
+	// the environment's target (D63, issue #643). A seam of a guest's
+	// target reads its provider's credentials here before the process's
+	// environment. Empty for a seam of the environment's own target. It
+	// holds secret values: a seam never logs it.
+	Env map[string]string
 }
 
 // runValuePattern is the shape of a parameter's value in a run: what a

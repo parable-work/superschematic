@@ -138,14 +138,12 @@ func (p *bundlePlan) pins() map[string]Bundle {
 }
 
 // checkBundles refuses an environment with a deployable that runs a bundle
-// on a target that keeps none.
+// on a target that keeps none: the environment's target, or for a
+// deployable of a guest provider that provider's target (D63, issue #643).
 func (s *session) checkBundles() error {
-	if s.target.Bundles != nil {
-		return nil
-	}
 	for _, d := range s.env.Deployables {
-		if d.HasBundle() {
-			return fmt.Errorf("%s runs a bundle, as platform %s builds one, and target %s keeps no bundles", kindOf(s.env, d.Name), d.Platform, s.target.Name)
+		if t := s.targetOf(d.Name); d.HasBundle() && t.Bundles == nil {
+			return fmt.Errorf("%s runs a bundle, as platform %s builds one, and target %s keeps no bundles", kindOf(s.env, d.Name), d.Platform, t.Name)
 		}
 	}
 	return nil
@@ -179,11 +177,11 @@ func (s *session) planBundles(ctx context.Context, prev *Manifest, given map[str
 		}
 	}
 	maps.Copy(p.digests, given)
-	if src == nil || s.target.Bundles == nil {
+	if src == nil {
 		return p, nil
 	}
 	for _, d := range bundled {
-		if _, ok := given[d.Name]; ok || (len(only) > 0 && !slices.Contains(only, d.Name)) {
+		if _, ok := given[d.Name]; ok || (len(only) > 0 && !slices.Contains(only, d.Name)) || s.targetOf(d.Name).Bundles == nil {
 			continue
 		}
 		what := kindOf(s.env, d.Name)
@@ -298,7 +296,11 @@ func (s *session) publishBundles(ctx context.Context, p *bundlePlan, force bool)
 	for _, name := range names {
 		files := p.files[name]
 		s.logf("publish the bundle of %s: %s", kindOf(s.env, name), shortDigest(files.Digest))
-		if err := s.target.Bundles.Publish(ctx, s.run, name, files.Dir, files.Digest); err != nil {
+		run, err := s.runOf(ctx, name)
+		if err != nil {
+			return err
+		}
+		if err := s.targetOf(name).Bundles.Publish(ctx, run, name, files.Dir, files.Digest); err != nil {
 			return fmt.Errorf("publish the bundle of %s: %w", kindOf(s.env, name), err)
 		}
 	}
@@ -320,7 +322,7 @@ func (s *session) fetchBundles(ctx context.Context, p *bundlePlan) error {
 		if err != nil {
 			return err
 		}
-		files, err := s.fetchArtifact(ctx, s.target.Bundles, "bundle", name, p.digests[name], dest)
+		files, err := s.fetchArtifact(ctx, s.targetOf(name), s.targetOf(name).Bundles, "bundle", name, p.digests[name], dest)
 		if err != nil {
 			return err
 		}
@@ -331,13 +333,17 @@ func (s *session) fetchBundles(ctx context.Context, p *bundlePlan) error {
 
 // fetchArtifact fetches the files store keeps for a bundle or a site, what,
 // of deployable under digest into dest, and checks they are those files.
-func (s *session) fetchArtifact(ctx context.Context, store any, what, deployable, digest, dest string) (*ArtifactFiles, error) {
+func (s *session) fetchArtifact(ctx context.Context, target registry.TargetSpec, store any, what, deployable, digest, dest string) (*ArtifactFiles, error) {
 	fetcher, ok := store.(registry.ArtifactFetcher)
 	if !ok {
-		return nil, fmt.Errorf("the %s of %s is %s, which target %s cannot fetch to place beside the program: its store is no registry.ArtifactFetcher", what, kindOf(s.env, deployable), shortDigest(digest), s.target.Name)
+		return nil, fmt.Errorf("the %s of %s is %s, which target %s cannot fetch to place beside the program: its store is no registry.ArtifactFetcher", what, kindOf(s.env, deployable), shortDigest(digest), target.Name)
+	}
+	run, err := s.runOf(ctx, deployable)
+	if err != nil {
+		return nil, err
 	}
 	s.logf("fetch the %s of %s: %s", what, kindOf(s.env, deployable), shortDigest(digest))
-	if err := fetcher.Fetch(ctx, s.run, deployable, digest, dest); err != nil {
+	if err := fetcher.Fetch(ctx, run, deployable, digest, dest); err != nil {
 		return nil, fmt.Errorf("fetch the %s of %s at %s: %w", what, kindOf(s.env, deployable), digest, err)
 	}
 	files, err := digestFiles(dest, what)
