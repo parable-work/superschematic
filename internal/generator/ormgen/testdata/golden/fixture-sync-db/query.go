@@ -322,6 +322,19 @@ func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *i
 	return append(conditions, fmt.Sprintf(sql, strings.Join(placeholders, ", ")))
 }
 
+// appendFilterInText is appendFilterIn binding each value's text, as a
+// state enum's In does.
+func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	text := make([]string, len(values))
+	for i, value := range values {
+		text[i] = string(value)
+	}
+	return appendFilterIn(conditions, args, paramNum, sql, text)
+}
+
 // appendFilterBetween appends Between's two conditions, low's then high's.
 func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
 	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)

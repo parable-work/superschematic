@@ -361,6 +361,19 @@ func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *i
 	return append(conditions, fmt.Sprintf(sql, strings.Join(placeholders, ", ")))
 }
 
+// appendFilterInText is appendFilterIn binding each value's text, as a
+// state enum's In does.
+func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	text := make([]string, len(values))
+	for i, value := range values {
+		text[i] = string(value)
+	}
+	return appendFilterIn(conditions, args, paramNum, sql, text)
+}
+
 // appendFilterBetween appends Between's two conditions, low's then high's.
 func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
 	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)
@@ -777,6 +790,8 @@ type {{ $typeName }}Sort struct {
 	Then []{{ $typeName }}Sort
 }
 
+{{- if not $.OmitFindPage }}
+
 // Parse{{ $typeName }}Sort reads a sort as a page request writes it, "{{ .SortExample }}",
 // "-{{ .SortExample }}", or comma-separated terms: an error for empty segments,
 // duplicate fields, or any field {{ $typeName }} cannot be sorted by.
@@ -805,7 +820,7 @@ func Parse{{ $typeName }}Sort(text string) ({{ $typeName }}Sort, error) {
 		first.Then = terms[1:]
 	}
 	return first, nil
-}
+}{{- end }}
 {{- if not .Released }}
 
 // {{ $typeName }}UniqueKey names a unique key of {{ $typeName }} that UpsertOne and
@@ -828,6 +843,8 @@ type {{ $typeName }}PageKey struct {
 	{{ toGoName $pk.Name }} {{ $pk.GoType }} `json:"{{ $pk.Name }}"`
 }
 
+{{- if not $.OmitFindPage }}
+
 // arg is the key's {{ $pk.Name }} as the repository writes its column. A key without
 // one is ErrPageKey.
 func (k *{{ $typeName }}PageKey) arg() (any, error) {
@@ -836,7 +853,9 @@ func (k *{{ $typeName }}PageKey) arg() (any, error) {
 		return nil, fmt.Errorf("%w: the {{ $typeName }} key holds no {{ $pk.Name }}", ErrPageKey)
 	}
 	return {{ $pk.KeyArg (printf "k.%s" (toGoName $pk.Name)) }}, nil
-}
+}{{- end }}
+
+{{- if not $.OmitFindPage }}
 
 // {{ lowerFirst $typeName }}PageKeyOf is row's key: its {{ $pk.Name }}.
 func {{ lowerFirst $typeName }}PageKeyOf(row *types.{{ $typeName }}) *{{ $typeName }}PageKey {
@@ -849,7 +868,7 @@ func {{ lowerFirst $typeName }}PageKeyOf(row *types.{{ $typeName }}) *{{ $typeNa
 	key.{{ toGoName $pk.Name }} = row.{{ toGoName $pk.Name }}
 	{{- end }}
 	return key
-}
+}{{- end }}
 
 // {{ $typeName }}PageOptions are FindPage's options.
 type {{ $typeName }}PageOptions struct {
@@ -1411,6 +1430,8 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 {{- if eq .Op "in" }}
 {{- if .ValueIsElement }}
 		conditions = appendFilterIn(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else if .ValueIsText }}
+		conditions = appendFilterInText(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
 {{- else }}
 		if len({{ .Field }}.{{ .Member }}) > 0 {
 			placeholders := make([]string, len({{ .Field }}.{{ .Member }}))

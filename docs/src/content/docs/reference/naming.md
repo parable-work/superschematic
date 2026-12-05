@@ -1416,6 +1416,33 @@ Every other method, `CreateOne`, `CreateMany` and the updates among them,
 is the same under either value. Code that calls an upsert fails to compile
 under `off`. Any other value fails the load.
 
+### `go.orm_find_page`
+
+Default: `on`
+
+Whether the Go ORM's repositories and projections have `FindPage`, the
+read of a page after a key in a sort order. `on` gives each one, its
+interface and its no-op repository `FindPage`, with
+`Parse<Type>Sort`, which reads a sort as a page request writes it.
+
+`off` leaves `FindPage` and `Parse<Type>Sort` out of every repository and
+projection, on Postgres and SQLite, with the code only they run, so a big
+schema's ORM package compiles in less time. The `<Type>Sort`,
+`<Type>PageOptions`, `<Type>Page` and `<Type>PageKey` types stay, and
+`FindMany`, with its `OrderBy`, `Limit` and `Offset`, is the same under
+either value. A project whose Go code pages with `FindMany`, such as one
+whose code another compiler's output shaped, sets it with
+[`go.orm_upserts`](#goorm_upserts):
+
+```toml
+[go]
+orm_upserts = "off"
+orm_find_page = "off"
+```
+
+Code that calls `FindPage` fails to compile under `off`. Any other value
+fails the load.
+
 ### `go.enum_text_methods`
 
 Default: `off`

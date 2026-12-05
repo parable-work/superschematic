@@ -332,6 +332,19 @@ func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *i
 	return append(conditions, fmt.Sprintf(sql, strings.Join(placeholders, ", ")))
 }
 
+// appendFilterInText is appendFilterIn binding each value's text, as a
+// state enum's In does.
+func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	text := make([]string, len(values))
+	for i, value := range values {
+		text[i] = string(value)
+	}
+	return appendFilterIn(conditions, args, paramNum, sql, text)
+}
+
 // appendFilterBetween appends Between's two conditions, low's then high's.
 func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
 	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)
@@ -1084,24 +1097,8 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		if f.Status.Ne != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `"order".status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
 		}
-		if len(f.Status.In) > 0 {
-			placeholders := make([]string, len(f.Status.In))
-			for i, value := range f.Status.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".status IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Status.NotIn) > 0 {
-			placeholders := make([]string, len(f.Status.NotIn))
-			for i, value := range f.Status.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `"order".status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `("order".status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
 		if f.Status.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `"order".status ILIKE $%d`, "%"+*f.Status.ILike+"%")
 		}
@@ -1332,24 +1329,8 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		if f.Status.Ne != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `shipment.status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
 		}
-		if len(f.Status.In) > 0 {
-			placeholders := make([]string, len(f.Status.In))
-			for i, value := range f.Status.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`shipment.status IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Status.NotIn) > 0 {
-			placeholders := make([]string, len(f.Status.NotIn))
-			for i, value := range f.Status.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`(shipment.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `shipment.status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(shipment.status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
 		if f.Status.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `shipment.status ILIKE $%d`, "%"+*f.Status.ILike+"%")
 		}
@@ -1376,24 +1357,8 @@ func (f *ShipmentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 		if f.PaymentStatus.Ne != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `shipment.payment_status IS DISTINCT FROM $%d`, string(*f.PaymentStatus.Ne))
 		}
-		if len(f.PaymentStatus.In) > 0 {
-			placeholders := make([]string, len(f.PaymentStatus.In))
-			for i, value := range f.PaymentStatus.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentStatus.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentStatus.NotIn))
-			for i, value := range f.PaymentStatus.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`(shipment.payment_status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `shipment.payment_status IN (%s)`, f.PaymentStatus.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(shipment.payment_status IN (%s)) IS NOT TRUE`, f.PaymentStatus.NotIn)
 		if f.PaymentStatus.ILike != nil {
 			conditions = appendFilterArg(conditions, args, &paramNum, `shipment.payment_status ILIKE $%d`, "%"+*f.PaymentStatus.ILike+"%")
 		}

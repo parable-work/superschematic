@@ -463,6 +463,27 @@ func TestTheGoTaggedUnionDecodeKey(t *testing.T) {
 	}
 }
 
+// TestTheGoORMFindPageKey: go.orm_find_page is "on" unless the file sets
+// "off", and refuses any other value.
+func TestTheGoORMFindPageKey(t *testing.T) {
+	for file, want := range map[string]string{
+		"npm_scope = \"@x\"\n":            GoORMFindPageOn,
+		"[go]\norm_find_page = \"on\"\n":  GoORMFindPageOn,
+		"[go]\norm_find_page = \"off\"\n": GoORMFindPageOff,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.ORMFindPage != want || n.Go.OmitsFindPage() != (want == GoORMFindPageOff) {
+			t.Errorf("%q: orm_find_page = %q, OmitsFindPage() %t; want %q", file, n.Go.ORMFindPage, n.Go.OmitsFindPage(), want)
+		}
+	}
+	if _, err := Parse([]byte("[go]\norm_find_page = \"no\"\n"), "test"); err == nil || !strings.Contains(err.Error(), `go.orm_find_page is "no": use "on" or "off"`) {
+		t.Errorf("orm_find_page = \"no\": err = %v", err)
+	}
+}
+
 // TestTheGoORMUpsertsKey: go.orm_upserts is "on" unless the file sets
 // "off", and refuses any other value.
 func TestTheGoORMUpsertsKey(t *testing.T) {

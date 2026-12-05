@@ -3101,6 +3101,8 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 }
 {{- end }}
 
+{{- if not .OmitFindPage }}
+
 // FindPage reads a page of the {{ .TypeName }} rows filter finds (D60, amended), in
 // opts.Sort's order, ties broken by {{ .PrimaryKeySortField.Name }} in the same direction: up to
 // opts.Limit rows after opts.After, and Next when more follow. It runs one
@@ -3292,7 +3294,9 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		page.Next = {{ lowerFirst .TypeName }}PageKeyOf(page.Rows[limit-1])
 	}
 	return page, nil
-}
+}{{- end }}
+
+{{- if not .OmitFindPage }}
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
 // soft-deleted or not, and ErrPageKey when it holds none.
@@ -3331,7 +3335,7 @@ func (r *{{ .Name }}) pageKeyExists(ctx context.Context, key any) error {
 		return fmt.Errorf("%w: no {{ .TypeName }} row has the key's {{ .PrimaryKeySortField.Name }}", ErrPageKey)
 	}
 	return nil
-}
+}{{- end }}
 
 {{- /*
 A read-only repository (D139) ends here, but for database, which its

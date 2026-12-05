@@ -234,7 +234,7 @@ projection_timestamptz = "utc"
 # ids.
 # orm_upserts = "off" leaves UpsertOne, UpsertOneResult and UpsertMany out
 # of the Go ORM's repositories, so a package whose code calls none compiles
-# in less time.
+# in less time; orm_find_page = "off" does so for FindPage.
 # union_member_pick is how a union with no discriminator picks among the
 # members the payload's keys and tags allow: "read" takes the first the
 # payload reads under, its required fields present; "decode" takes the
@@ -270,6 +270,7 @@ orm_default_selection = "all"
 orm_find_total = "unless_skipped"
 orm_uuid_in = "placeholders"
 orm_upserts = "on"
+orm_find_page = "on"
 enum_text_methods = "off"
 enums_package = "off"
 enum_json = "strict"

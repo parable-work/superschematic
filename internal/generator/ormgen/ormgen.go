@@ -107,12 +107,15 @@ type ORMOutput struct {
 	// NUMERIC column, whose filter is a DecimalFilter. NearestMetrics are the
 	// metrics Nearest orders by, sqlutil's, and DefaultNearestK the rows it
 	// reads unless told.
-	HasVectors         bool
-	HasNearest         bool
-	HasVectorLists     bool
-	HasVectorHistory   bool
-	HasDecimalHistory  bool
-	HasDecimalFilters  bool
+	HasVectors        bool
+	HasNearest        bool
+	HasVectorLists    bool
+	HasVectorHistory  bool
+	HasDecimalHistory bool
+	HasDecimalFilters bool
+	// OmitFindPage is go.orm_find_page = "off": no repository or projection
+	// has FindPage (Repository.OmitFindPage).
+	OmitFindPage       bool
 	HasUUIDListFilters bool
 	// HasSeats is true when a repository's table implements Seats (D104,
 	// D108): query.go then emits the internal seatOccupantFilter and
@@ -585,6 +588,11 @@ type Repository struct {
 	// interface and the no-op repository.
 	OmitUpserts bool
 
+	// OmitFindPage leaves FindPage out under go.orm_find_page = "off": the
+	// method, its interface's and its no-op repository's, and the code only
+	// it runs, the sort parser and the page key's argument among them.
+	OmitFindPage bool
+
 	// Deadline is how RunDeadline reads a message of DeadlineQueue; nil
 	// for a table without one.
 	Deadline *DeadlineMessage
@@ -923,6 +931,12 @@ type FilterCondition struct {
 // as it is, *f.X.Member, which appendFilterValue binds when it is set.
 func (c FilterCondition) ValueIsDeref() bool {
 	return c.Value == "*"+c.Field+"."+c.Member
+}
+
+// ValueIsText reports whether an In's condition binds each element as its
+// text, string(value), which appendFilterInText binds: a state enum's.
+func (c FilterCondition) ValueIsText() bool {
+	return c.Op == sqlutil.FilterIn && c.Loop != "" && c.Value == "string("+c.Loop+")"
 }
 
 // ValueIsElement reports whether an In's condition binds each element as it
@@ -1554,6 +1568,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		if opts.Naming.Go.OmitsUpserts() {
 			repo.NoUpsert, repo.OmitUpserts = true, true
 		}
+		repo.OmitFindPage = opts.Naming.Go.OmitsFindPage()
 		repo.ConformanceTrace = opts.ConformanceTrace
 		repo.HasAudience = typeDef.Audience != nil
 		if opts.ConformanceTrace && len(typeDef.StateMachines) > 0 {
@@ -1835,6 +1850,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
 		HasUUIDListFilters:       hasUUIDListFilters || hasUUIDArrayIn,
+		OmitFindPage:             opts.Naming.Go.OmitsFindPage(),
 		HasSeats:                 slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Seats != nil }),
 		NearestMetrics:           sqlutil.NearestMetrics(),
 		DefaultNearestK:          sqlutil.DefaultNearestK,

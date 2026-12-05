@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/registry"
@@ -33,7 +35,7 @@ func loadWithRegistry(t *testing.T, fixture string) (*ir.Schema, *registry.Regis
 func ormFilesOf(t *testing.T, fixture string, configure func(*Options)) map[string]string {
 	t.Helper()
 	schema, reg := loadWithRegistry(t, fixture)
-	opts := Options{SchemaName: fixture, ModulePath: "example.com/schemas/orm/" + fixture, TypesModule: "example.com/schemas/types/go/" + fixture, Registry: reg}
+	opts := Options{SchemaName: fixture, ModulePath: "example.com/schemas/orm/" + fixture, TypesModule: "example.com/schemas/types/go/" + fixture, Registry: reg, Clock: codegen.FixedClock(time.Unix(0, 0).UTC())}
 	configure(&opts)
 	output, err := Generate(schema, opts)
 	if err != nil {
@@ -118,6 +120,65 @@ func TestORMUpsertsOff(t *testing.T) {
 				sqlite(o)
 				o.Registry = reg
 				o.Naming = upsertsOff
+			})
+			tidyGeneratedModule(t, ormDir)
+			for _, args := range [][]string{{"build", "./..."}, {"vet", "./..."}} {
+				cmd := exec.Command("go", args...)
+				cmd.Dir = ormDir
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("go %s in the generated ORM module: %v\n%s", strings.Join(args, " "), err, out)
+				}
+			}
+		})
+	}
+}
+
+// TestORMFindPageOff: with go.orm_find_page left out, or "on" written out,
+// the ORM is the core's; under "off", with go.orm_upserts = "off" too, no
+// repository, projection, interface or no-op repository has FindPage, nor
+// the sort parser, page key argument or page key read only it runs, and
+// the sort and page types stay. Outside -short, each fixture's module
+// builds and vets: fixture-queries-db holds projections.
+func TestORMFindPageOff(t *testing.T) {
+	both := naming.Naming{Go: naming.GoConfig{ORMUpserts: naming.GoORMUpsertsOff, ORMFindPage: naming.GoORMFindPageOff}}
+	for _, fixture := range []string{"fixture-db", "fixture-workflow-db", "fixture-queries-db"} {
+		t.Run(fixture, func(t *testing.T) {
+			sqlite := func(o *Options) { o.SQLite = true }
+			core := ormFilesOf(t, fixture, sqlite)
+			on := ormFilesOf(t, fixture, func(o *Options) {
+				sqlite(o)
+				o.Naming = naming.Naming{Go: naming.GoConfig{ORMFindPage: naming.GoORMFindPageOn}}
+			})
+			for name, text := range core {
+				if on[name] != text {
+					t.Errorf(`go.orm_find_page = "on" written out changes %s`, name)
+				}
+			}
+			off := ormFilesOf(t, fixture, func(o *Options) {
+				sqlite(o)
+				o.Naming = both
+			})
+			for name, text := range off {
+				for _, gone := range []string{") FindPage(", "\tFindPage(ctx", "PageKey) arg(", ") pageKeyExists(", "PageKeyOf("} {
+					if strings.Contains(text, gone) {
+						t.Errorf(`go.orm_find_page = "off": %s holds %q`, name, gone)
+					}
+				}
+				if strings.Contains(text, "\nfunc Parse") && strings.Contains(text, "Sort(text string)") {
+					t.Errorf(`go.orm_find_page = "off": %s declares a sort parser`, name)
+				}
+			}
+			if !strings.Contains(off["query.go"], "PageOptions struct") || !strings.Contains(off["interfaces.go"], "FindMany(ctx") {
+				t.Error(`go.orm_find_page = "off" drops more than FindPage`)
+			}
+			if testing.Short() {
+				return
+			}
+			schema, reg := loadWithRegistry(t, fixture)
+			ormDir := generateORMModuleOf(t, schema, fixture, func(o *Options) {
+				sqlite(o)
+				o.Registry = reg
+				o.Naming = both
 			})
 			tidyGeneratedModule(t, ormDir)
 			for _, args := range [][]string{{"build", "./..."}, {"vet", "./..."}} {

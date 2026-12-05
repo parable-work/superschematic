@@ -1243,6 +1243,8 @@ that fails. A table that composes behaviors upserts a row at a time with
 
 A Go project that calls no upsert can leave them out of its ORM with
 [`go.orm_upserts = "off"`](/superschematic/reference/naming/#goorm_upserts),
+and one that pages with `FindMany` can leave `FindPage` out with
+[`go.orm_find_page = "off"`](/superschematic/reference/naming/#goorm_find_page),
 so a large schema's package compiles in less time.
 
 ## Soft delete
