@@ -839,6 +839,7 @@ export type {
   PointFilter,
   ManyIncludeOptions,
   ReadOptions,
+  RelationOrderPaths,
   AuditChainDefinition,
   AuditChainRepository,
   AuditExportOptions,

@@ -1344,9 +1344,25 @@ impl<'a> Plan<'a> {
     /// The WHERE of a filter, then the soft-delete condition unless
     /// deleted rows are asked for, as Go's FindMany writes it.
     fn live_where(&self, where_: String, include_deleted: bool) -> String {
+        self.live_where_qualified(where_, include_deleted, false)
+    }
+
+    fn live_where_qualified(
+        &self,
+        where_: String,
+        include_deleted: bool,
+        qualified: bool,
+    ) -> String {
         let s = &self.table.statements;
         if !self.table.soft_delete || include_deleted {
             where_
+        } else if qualified {
+            let c = &self.definition.clauses;
+            if where_.is_empty() {
+                format!("{}{}", c.where_, s.live_condition)
+            } else {
+                format!("{where_}{}{}", c.and, s.live_condition)
+            }
         } else if where_.is_empty() {
             s.live_where.clone()
         } else {
@@ -1354,27 +1370,107 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn order_by(&self, order_by: &[OrderBy]) -> Result<String, Error> {
+    fn order_by_plan(&self, order_by: &[OrderBy]) -> Result<(String, String), Error> {
         if order_by.is_empty() {
-            return Ok(String::new());
+            return Ok((String::new(), String::new()));
         }
         let c = &self.definition.clauses;
+        let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+        let mut joins: Vec<String> = Vec::new();
         let mut terms = Vec::with_capacity(order_by.len());
         for order in order_by {
-            let column = self
-                .table
-                .column(&order.field)
-                .filter(|column| column.relation.is_none())
+            let direction = if order.desc { "DESC" } else { "ASC" };
+            if !order.field.contains('.') {
+                let column = self
+                    .table
+                    .column(&order.field)
+                    .filter(|column| column.relation.is_none() && !column.encrypted)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "{} orders by its columns, not {}",
+                            self.table.name, order.field
+                        ))
+                    })?;
+                terms.push(fill(&c.order_term, &[&column.qualified, &direction])?);
+                continue;
+            }
+            let parts: Vec<&str> = order.field.split('.').collect();
+            let mut cur = self.table;
+            let mut parent_alias = cur.table.clone();
+            let mut path = String::new();
+            for (i, seg) in parts[..parts.len() - 1].iter().enumerate() {
+                let relation = cur
+                    .relations
+                    .iter()
+                    .find(|rel| rel.field == *seg)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "{} has no to-one relation {} in order_by {}",
+                            cur.name, seg, order.field
+                        ))
+                    })?;
+                let fk_col = cur
+                    .columns
+                    .iter()
+                    .find(|col| col.field == relation.field && col.relation.is_some())
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "{} has no foreign key column for relation {}",
+                            cur.name, relation.field
+                        ))
+                    })?;
+                let target = self.definition.table(&relation.target)?;
+                if path.is_empty() {
+                    path.push_str(seg);
+                } else {
+                    path.push('.');
+                    path.push_str(seg);
+                }
+                let alias = if let Some(existing) = aliases.get(&path) {
+                    existing.clone()
+                } else {
+                    let alias = format!("_ord_{}", joins.len());
+                    aliases.insert(path.clone(), alias.clone());
+                    let target_key = target.key_column().column.trim_matches('"');
+                    let left_ref = if i == 0 {
+                        fk_col.qualified.clone()
+                    } else {
+                        format!("{parent_alias}.\"{}\"", fk_col.column.trim_matches('"'))
+                    };
+                    let mut on = format!("{left_ref} = {alias}.\"{target_key}\"");
+                    if target.soft_delete {
+                        if let Some(del) = target.audit("deletedAt") {
+                            let del_col = del.column.trim_matches('"');
+                            on.push_str(&format!(" AND {alias}.\"{del_col}\" IS NULL"));
+                        }
+                    }
+                    joins.push(format!(" LEFT JOIN {} AS {alias} ON {on}", target.table));
+                    alias
+                };
+                cur = target;
+                parent_alias = alias;
+            }
+            let leaf_name = parts[parts.len() - 1];
+            let leaf = cur
+                .column(leaf_name)
+                .filter(|col| col.relation.is_none() && !col.encrypted)
                 .ok_or_else(|| {
                     invalid(format!(
                         "{} orders by its columns, not {}",
-                        self.table.name, order.field
+                        cur.name, order.field
                     ))
                 })?;
-            let direction = if order.desc { "DESC" } else { "ASC" };
-            terms.push(fill(&c.order_term, &[&column.qualified, &direction])?);
+            let leaf_ref = format!("{parent_alias}.\"{}\"", leaf.column.trim_matches('"'));
+            terms.push(fill(&c.order_term, &[&leaf_ref, &direction])?);
         }
-        Ok(format!("{}{}", c.order_by, terms.join(", ")))
+        Ok((
+            joins.concat(),
+            format!("{}{}", c.order_by, terms.join(", ")),
+        ))
+    }
+
+    fn order_by(&self, order_by: &[OrderBy]) -> Result<String, Error> {
+        Ok(self.order_by_plan(order_by)?.1)
     }
 
     pub(crate) fn find_one(
@@ -1384,12 +1480,21 @@ impl<'a> Plan<'a> {
     ) -> Result<Statement, Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
-        let where_ = self.live_where(self.where_of(&conditions), options.include_deleted);
+        let (joins, order) = self.order_by_plan(&options.order_by)?;
+        let has_joins = !joins.is_empty();
+        let where_ = self.live_where_qualified(
+            self.where_of(&conditions),
+            options.include_deleted,
+            has_joins,
+        );
         let s = &self.table.statements;
-        let sql = fill(
-            &s.find_one,
-            &[&s.columns, &where_, &self.order_by(&options.order_by)?],
-        )?;
+        let columns = if has_joins {
+            &s.qualified_columns
+        } else {
+            &s.columns
+        };
+        let from_tail = format!("{joins}{where_}");
+        let sql = fill(&s.find_one, &[columns, &from_tail, &order])?;
         Ok(Statement { sql, args })
     }
 
@@ -1402,7 +1507,13 @@ impl<'a> Plan<'a> {
     ) -> Result<(Option<Statement>, Statement), Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
-        let where_ = self.live_where(self.where_of(&conditions), options.include_deleted);
+        let (joins, order) = self.order_by_plan(&options.order_by)?;
+        let has_joins = !joins.is_empty();
+        let where_ = self.live_where_qualified(
+            self.where_of(&conditions),
+            options.include_deleted,
+            has_joins,
+        );
         let c = &self.definition.clauses;
         let limit = options
             .limit
@@ -1421,14 +1532,10 @@ impl<'a> Plan<'a> {
                 args: args.clone(),
             })
         };
+        let from_tail = format!("{joins}{where_}");
         let sql = fill(
             &s.find_many,
-            &[
-                &s.qualified_columns,
-                &where_,
-                &self.order_by(&options.order_by)?,
-                &limit_offset,
-            ],
+            &[&s.qualified_columns, &from_tail, &order, &limit_offset],
         )?;
         Ok((count, Statement { sql, args }))
     }
@@ -5275,5 +5382,146 @@ mod tests {
             plan.core_update(&Value::from("i1"), &bad, &WriteOptions::default()),
             Err(Error::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn order_by_through_to_one_relations_deduplicates_joins_and_qualifies_live() {
+        let def_json = serde_json::json!({
+            "dialect": "postgres",
+            "defaultLimit": 100,
+            "historyActorCTE": "",
+            "clearHistoryActor": "",
+            "clauses": {
+                "eq": "%s = $%d",
+                "ne": "%s IS DISTINCT FROM $%d",
+                "gt": "%s > $%d",
+                "gte": "%s >= $%d",
+                "lt": "%s < $%d",
+                "lte": "%s <= $%d",
+                "ilike": "%s ILIKE $%d",
+                "in": "%s IN (%s)",
+                "noneOf": "(%s IN (%s)) IS NOT TRUE",
+                "isNull": "%s IS NULL",
+                "isNotNull": "%s IS NOT NULL",
+                "search": "%s ILIKE $%d",
+                "exists": "EXISTS (%s)",
+                "notExists": "NOT EXISTS (%s)",
+                "set": "%s = $%d",
+                "setNull": "%s = NULL",
+                "pageKey": "page_key.%s",
+                "placeholder": "$%d",
+                "default": "DEFAULT",
+                "or": " OR ",
+                "group": "(%s)",
+                "where": " WHERE ",
+                "and": " AND ",
+                "orderBy": " ORDER BY ",
+                "orderTerm": "%s %s",
+                "limit": " LIMIT %d",
+                "offset": " OFFSET %d",
+                "setExcluded": "%s = EXCLUDED.%s",
+                "excluded": "EXCLUDED.%s",
+                "changed": "(%s) IS DISTINCT FROM (%s)",
+                "never": "FALSE",
+                "null": "NULL",
+                "notIn": "%s NOT IN (%s)"
+            },
+            "tables": [
+                {
+                    "name": "Category",
+                    "table": "category",
+                    "key": "id",
+                    "softDelete": true,
+                    "columns": [
+                        { "name": "id", "column": "id", "field": "id", "qualified": "category.id", "key": true, "required": true },
+                        { "name": "name", "column": "name", "field": "name", "qualified": "category.name", "required": true },
+                        { "name": "color", "column": "color", "field": "color", "qualified": "category.color", "required": true },
+                        { "name": "parentId", "column": "parent_id", "field": "parent", "qualified": "category.parent_id", "relation": "Category" },
+                        { "name": "deletedAt", "column": "deleted_at", "field": "deletedAt", "qualified": "category.deleted_at", "audit": "deletedAt" }
+                    ],
+                    "relations": [
+                        { "field": "parent", "target": "Category", "probe": "category.parent_id IN (SELECT category.id FROM category%s)" }
+                    ],
+                    "statements": {
+                        "columns": "id, name, color, parent_id, deleted_at",
+                        "qualifiedColumns": "category.id, category.name, category.color, category.parent_id, category.deleted_at",
+                        "live": " AND deleted_at IS NULL",
+                        "liveWhere": " WHERE deleted_at IS NULL",
+                        "liveCondition": "category.deleted_at IS NULL",
+                        "findOne": "SELECT %s FROM category%s%s LIMIT 1",
+                        "findMany": "SELECT %s FROM category%s%s%s",
+                        "count": "SELECT COUNT(*) FROM category%s"
+                    }
+                },
+                {
+                    "name": "LineItem",
+                    "table": "line_item",
+                    "key": "id",
+                    "softDelete": true,
+                    "columns": [
+                        { "name": "id", "column": "id", "field": "id", "qualified": "line_item.id", "key": true, "required": true },
+                        { "name": "title", "column": "title", "field": "title", "qualified": "line_item.title", "required": true },
+                        { "name": "categoryId", "column": "category_id", "field": "category", "qualified": "line_item.category_id", "relation": "Category" },
+                        { "name": "deletedAt", "column": "deleted_at", "field": "deletedAt", "qualified": "line_item.deleted_at", "audit": "deletedAt" }
+                    ],
+                    "relations": [
+                        { "field": "category", "target": "Category", "probe": "line_item.category_id IN (SELECT category.id FROM category%s)" }
+                    ],
+                    "statements": {
+                        "columns": "id, title, category_id, deleted_at",
+                        "qualifiedColumns": "line_item.id, line_item.title, line_item.category_id, line_item.deleted_at",
+                        "live": " AND deleted_at IS NULL",
+                        "liveWhere": " WHERE deleted_at IS NULL",
+                        "liveCondition": "line_item.deleted_at IS NULL",
+                        "findOne": "SELECT %s FROM line_item%s%s LIMIT 1",
+                        "findMany": "SELECT %s FROM line_item%s%s%s",
+                        "count": "SELECT COUNT(*) FROM line_item%s"
+                    }
+                }
+            ]
+        });
+        let def = Definition::parse(&def_json.to_string()).unwrap();
+        let table = def.table("LineItem").unwrap();
+        let session = Session::default();
+        let plan = Plan::new(&def, table, &session).unwrap();
+
+        let opts = FindOptions {
+            order_by: vec![
+                OrderBy::asc("category.name"),
+                OrderBy::desc("category.color"),
+                OrderBy::asc("category.parent.name"),
+            ],
+            ..FindOptions::default()
+        };
+        let (count, query) = plan.find_many(None, &opts).unwrap();
+        let count_sql = count.expect("expected count statement").sql;
+        assert!(
+            !count_sql.contains("LEFT JOIN"),
+            "count must not join: {count_sql}"
+        );
+        assert_eq!(
+            query.sql.matches("LEFT JOIN").count(),
+            2,
+            "dedupe shared prefix: {}",
+            query.sql
+        );
+        assert!(query.sql.contains("LEFT JOIN category AS _ord_0 ON line_item.category_id = _ord_0.\"id\" AND _ord_0.\"deleted_at\" IS NULL"));
+        assert!(query.sql.contains("LEFT JOIN category AS _ord_1 ON _ord_0.\"parent_id\" = _ord_1.\"id\" AND _ord_1.\"deleted_at\" IS NULL"));
+        assert!(query.sql.contains(" WHERE line_item.deleted_at IS NULL"));
+        assert!(query
+            .sql
+            .contains(" ORDER BY _ord_0.\"name\" ASC, _ord_0.\"color\" DESC, _ord_1.\"name\" ASC"));
+
+        // find_one switches to qualifiedColumns and qualified liveCondition when joins are present.
+        let one = plan.find_one(None, &opts).unwrap();
+        assert!(one.sql.starts_with("SELECT line_item.id, line_item.title, line_item.category_id, line_item.deleted_at FROM line_item LEFT JOIN"));
+        assert!(one.sql.contains(" WHERE line_item.deleted_at IS NULL"));
+
+        // Invalid relation segment rejected.
+        let bad = FindOptions {
+            order_by: vec![OrderBy::asc("bogus.name")],
+            ..FindOptions::default()
+        };
+        assert!(matches!(plan.find_many(None, &bad), Err(Error::Invalid(_))));
     }
 }

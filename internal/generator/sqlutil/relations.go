@@ -50,6 +50,14 @@ type ToOne struct {
 	// TargetLive leaves the target's deleted rows out of the probe: the
 	// target's LiveCondition, empty for a target without deletedAt.
 	TargetLive string
+
+	// QuotedColumn is Column quoted for SQL, and TargetTable, TargetKey and
+	// TargetDeletedAt are the target's quoted SQL identifiers used when
+	// LEFT JOINing through the relation for ORDER BY (#664).
+	QuotedColumn    string
+	TargetTable     string
+	TargetKey       string
+	TargetDeletedAt string
 }
 
 // JoinTable describes the join table backing a @manyToMany relation, as
@@ -113,15 +121,19 @@ func attachRelations(tables []TableModel) {
 				continue
 			}
 			rel := ToOne{
-				Field:    c.Field,
-				Column:   c.Name,
-				Target:   target.Type,
-				Nullable: !c.Required,
-				Optional: !c.Required || target.SoftDelete,
-				Probe:    c.Qualified + " IN (SELECT " + Qualify(target.Name, target.Key) + " FROM " + target.Quoted + "%s)",
+				Field:        c.Field,
+				Column:       c.Name,
+				Target:       target.Type,
+				Nullable:     !c.Required,
+				Optional:     !c.Required || target.SoftDelete,
+				Probe:        c.Qualified + " IN (SELECT " + Qualify(target.Name, target.Key) + " FROM " + target.Quoted + "%s)",
+				QuotedColumn: c.Quoted,
+				TargetTable:  target.Quoted,
+				TargetKey:    QuoteIdentifier(target.Key),
 			}
 			if target.SoftDelete {
 				rel.TargetLive = target.Quoted + "." + target.AuditQuoted(AuditDeletedAt) + " IS NULL"
+				rel.TargetDeletedAt = target.AuditQuoted(AuditDeletedAt)
 			}
 			table.ToOne = append(table.ToOne, rel)
 		}

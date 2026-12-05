@@ -140,6 +140,17 @@ export async function dashboard(): Promise<void> {
   await orm.lineItem.findMany(null, { include: { category: { limit: 1 } } });
   // @ts-expect-error To-one include does not accept orderBy.
   await orm.lineItem.findMany(null, { include: { category: { orderBy: [{ field: 'name' }] } } });
+
+  // #664: sort through to-one relations (1-hop and 2-hop).
+  await orm.lineItem.findMany(null, {
+    orderBy: [{ field: 'category.name' }, { field: 'category.parent.name', desc: true }, { field: 'amount', desc: true }],
+    count: false,
+  });
+  await orm.lineItem.findOne(null, { orderBy: [{ field: 'account.provider.name' }] });
+  // @ts-expect-error Unknown leaf column on relation order path.
+  await orm.lineItem.findMany(null, { orderBy: [{ field: 'category.bogus' }] });
+  // @ts-expect-error Cannot sort through a one-to-many relation.
+  await orm.lineItem.findMany(null, { orderBy: [{ field: 'notes.content' }] });
   const searched = await orm.transactionListRow.findMany(
     { searchText: 'coffee', allOf: [{ anyOf: [{ categoryId: { in: ids as never } }, { parentCategoryId: { in: ids as never } }] }, { amount: { lt: '0' as never } }] },
     { select: ['id', 'name'] }

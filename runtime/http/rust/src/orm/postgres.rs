@@ -622,9 +622,14 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
             )));
         }
         self.client
-            .execute(sql.as_str(), &[])
-            .await
-            .map_err(|err| failure(&self.table.name, &err))?;
+            .execute(
+                self.table,
+                &Statement {
+                    sql: sql.clone(),
+                    args: Vec::new(),
+                },
+            )
+            .await?;
         Ok(())
     }
 

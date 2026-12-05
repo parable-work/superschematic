@@ -1668,3 +1668,163 @@ describe('TypeScript nearest select and include (#664)', () => {
     ]);
   });
 });
+
+describe('sort through to-one relations (#664)', () => {
+  test('joins 1-hop and 2-hop to-one paths with LEFT JOIN deduplication, soft-deleted targets, and qualified liveCondition on SQLite', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      db.exec('CREATE TABLE grp (id TEXT PRIMARY KEY, label TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE parent (id TEXT PRIMARY KEY, grp_id TEXT, name TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE item (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT NOT NULL, deleted_at TEXT);');
+      db.exec("INSERT INTO grp (id, label, deleted_at) VALUES ('g1', 'Alpha', NULL), ('g2', 'Zulu', NULL);");
+      db.exec("INSERT INTO parent (id, grp_id, name, deleted_at) VALUES ('p1', 'g2', 'Books', NULL), ('p2', 'g1', 'Dining', NULL), ('p3', 'g1', 'AaaDeleted', '2026-01-01T00:00:00Z');");
+      db.exec("INSERT INTO item (id, parent_id, title, deleted_at) VALUES ('i1', 'p2', 'Lunch', NULL), ('i2', 'p1', 'Novel', NULL), ('i3', 'p3', 'Orphan', NULL), ('i4', 'p1', 'Withdrawn', '2026-01-01T00:00:00Z');");
+
+      const sqliteClauses: Clauses = {
+        eq: '%s = ?',
+        gt: '%s > ?',
+        gte: '%s >= ?',
+        lt: '%s < ?',
+        lte: '%s <= ?',
+        ilike: '%s LIKE ?',
+        in: '%s IN (%s)',
+        isNull: '%s IS NULL',
+        isNotNull: '%s IS NOT NULL',
+        search: "%s LIKE ? ESCAPE '\\'",
+        exists: 'EXISTS (%s)',
+        notExists: 'NOT EXISTS (%s)',
+        set: '%s = ?',
+        setNull: '%s = NULL',
+        pageKey: 'page_key.%s',
+        placeholder: '?',
+        default: 'DEFAULT',
+        where: ' WHERE ',
+        and: ' AND ',
+        orderBy: ' ORDER BY ',
+        orderTerm: '%s %s',
+        limit: ' LIMIT %d',
+        offset: ' OFFSET %d',
+        setExcluded: '%s = excluded.%s',
+        excluded: 'excluded.%s',
+        changed: '(%s) IS NOT (%s)',
+        never: '0',
+        null: 'NULL',
+        notIn: '%s NOT IN (%s)',
+        or: ' OR ',
+        group: '(%s)',
+      };
+      const def: OrmDefinition = {
+        dialect: 'sqlite',
+        clauses: sqliteClauses,
+        defaultLimit: 100,
+        historyActorCTE: '',
+        clearHistoryActor: '',
+        tables: {
+          grp: {
+            name: 'Grp',
+            table: '"grp"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"grp"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'label', column: 'label', field: 'label', qualified: '"grp"."label"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"grp"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "label", "deleted_at"',
+              qualifiedColumns: '"grp"."id", "grp"."label", "grp"."deleted_at"',
+              selectColumn: '"grp"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"grp"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "grp"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "grp"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "grp"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+          },
+          parent: {
+            name: 'Parent',
+            table: '"parent"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"parent"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'grpId', column: 'grp_id', field: 'grp', qualified: '"parent"."grp_id"', relation: 'grp', filter: ['eq', 'in'] },
+              { name: 'name', column: 'name', field: 'name', qualified: '"parent"."name"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"parent"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "grp_id", "name", "deleted_at"',
+              qualifiedColumns: '"parent"."id", "parent"."grp_id", "parent"."name", "parent"."deleted_at"',
+              selectColumn: '"parent"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"parent"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "parent"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "parent"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "parent"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'grp', column: 'grpId', target: 'grp', probe: '' }],
+          },
+          item: {
+            name: 'Item',
+            table: '"item"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"item"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'parentId', column: 'parent_id', field: 'parent', qualified: '"item"."parent_id"', relation: 'parent', filter: ['eq', 'in'] },
+              { name: 'title', column: 'title', field: 'title', qualified: '"item"."title"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"item"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "parent_id", "title", "deleted_at"',
+              qualifiedColumns: '"item"."id", "item"."parent_id", "item"."title", "item"."deleted_at"',
+              selectColumn: '"item"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"item"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "item"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "item"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "item"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'parent', column: 'parentId', target: 'parent', probe: '' }],
+          },
+        },
+      };
+      const orm = sqliteOrm<{
+        item: {
+          findOne(filter: null, opts?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+          findMany(filter: null, opts?: Record<string, unknown>): Promise<{ rows: Record<string, unknown>[]; total: number }>;
+        };
+      }>(db, def);
+
+      // 1-hop DESC: Dining (p2) > Books (p1) > NULL (p3 soft-deleted). Soft-deleted i4 excluded via qualified liveCondition!
+      const byParentDesc = await orm.item.findMany(null, {
+        orderBy: [{ field: 'parent.name', desc: true }],
+      });
+      expect(byParentDesc.total).toBe(3);
+      expect(byParentDesc.rows.map(r => r.title)).toEqual(['Lunch', 'Novel', 'Orphan']);
+
+      // 2-hop DESC: Zulu (p1 -> Novel) > Alpha (p2 -> Lunch) > NULL (p3 -> Orphan).
+      const byGrpDesc = await orm.item.findMany(null, {
+        orderBy: [{ field: 'parent.grp.label', desc: true }],
+      });
+      expect(byGrpDesc.rows.map(r => r.title)).toEqual(['Novel', 'Lunch', 'Orphan']);
+
+      // findOne with 2-hop sort uses qualified columns + qualified liveCondition (no ambiguous deleted_at/id).
+      const top = await orm.item.findOne(null, {
+        orderBy: [{ field: 'parent.grp.label', desc: true }],
+      });
+      expect(top!.title).toBe('Novel');
+
+      // Invalid relation path rejects cleanly.
+      await expect(orm.item.findMany(null, { orderBy: [{ field: 'bogus.name' }] })).rejects.toThrow(/has no to-one relation/);
+    } finally {
+      db.close();
+    }
+  });
+});

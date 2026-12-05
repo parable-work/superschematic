@@ -659,10 +659,15 @@ const (
 	{{- end }}
 )
 
-// {{ $typeName }}OrderBy specifies ordering for {{ $typeName }} queries
+// {{ $typeName }}OrderBy specifies ordering for {{ $typeName }} queries.
+// Set Field to order by a column of {{ $typeName }}, or set a to-one relation
+// field to order through that relation (#664).
 type {{ $typeName }}OrderBy struct {
 	Field {{ $typeName }}OrderByField
 	Desc  bool
+	{{- range .PathRelations }}
+	{{ .OrderGoField }} *{{ .Target }}OrderBy
+	{{- end }}
 }
 
 // {{ $typeName }}GetOptions contains options for {{ $typeName }} GetOne operations

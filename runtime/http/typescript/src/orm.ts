@@ -1311,10 +1311,22 @@ export interface ReadOptions<Row = unknown, R = unknown> {
   readonly includeDeleted?: boolean;
 }
 
+/**
+ * Dotted to-one relation sort paths up to 2 hops (e.g. 'category.name',
+ * 'category.parent.name'), bounded to terminate on self-referential relations (#664).
+ */
+export type RelationOrderPaths<R, Depth extends readonly unknown[] = [unknown, unknown]> = Depth extends readonly [unknown, ...infer Rest]
+  ? {
+      [K in keyof R & string]: R[K] extends Related<infer Row, infer Nested, 'one' | 'optional'>
+        ? `${K}.${keyof Row & string}` | `${K}.${RelationOrderPaths<Nested, Rest>}`
+        : never;
+    }[keyof R & string]
+  : never;
+
 /** Options for including a one-to-many relation: select, nested include, includeDeleted, orderBy, and per-parent limit (#664). */
 export interface ManyIncludeOptions<Row = unknown, R = unknown> extends ReadOptions<Row, R> {
-  /** Order of the related rows for each parent (#664). */
-  readonly orderBy?: readonly OrderBy<keyof Row & string>[];
+  /** Order of the related rows for each parent, by own column or to-one relation path (#664). */
+  readonly orderBy?: readonly OrderBy<(keyof Row & string) | RelationOrderPaths<R>>[];
   /** Maximum number of related rows returned per parent (#664). */
   readonly limit?: number;
 }
@@ -1368,8 +1380,8 @@ export interface OrderBy<F extends string> {
 
 /** The options of findOne and findMany. */
 export interface FindOptions<F extends string, Row = unknown, R = unknown> extends ReadOptions<Row, R> {
-  /** The order, by each column in turn. */
-  readonly orderBy?: readonly OrderBy<F>[];
+  /** The order, by each column or to-one relation path in turn (#664). */
+  readonly orderBy?: readonly OrderBy<F | RelationOrderPaths<R>>[];
   /** At most this many rows, 100 unless set; findMany alone. */
   readonly limit?: number;
   /** Skips this many rows first; findMany alone. */
@@ -2600,8 +2612,8 @@ class TableRepository implements PlainRepository<Values> {
   ): Promise<{ rows: Values[]; selection: Selection }> {
     const selection = this.selection(spec, need, false);
     const args: unknown[] = [];
-    const where = this.liveWhere(this.whereOf(this.conditions(filter, args, 0)), spec.includeDeleted);
     const order = this.orderBy(spec.orderBy);
+    const where = this.liveWhere(this.whereOf(this.conditions(filter, args, 0)), spec.includeDeleted, order.joins !== '');
     const s = this.def.statements;
     let rows: Record<string, unknown>[];
     if (partitionBy !== undefined && spec.limit !== undefined) {
@@ -2612,14 +2624,14 @@ class TableRepository implements PlainRepository<Values> {
         return { rows: [], selection };
       }
       const fkCol = this.column(partitionBy);
-      const windowOrder = order !== '' ? order : this.clauses.orderBy + fill(this.clauses.orderTerm, this.keyColumn().qualified, 'ASC');
+      const windowOrder = order.clause !== '' ? order.clause : this.clauses.orderBy + fill(this.clauses.orderTerm, this.keyColumn().qualified, 'ASC');
       const innerSelect = `${this.selectText(selection)}, ROW_NUMBER() OVER (PARTITION BY ${fkCol.qualified}${windowOrder}) AS _rn`;
-      const innerSql = fill(s.findMany, innerSelect, where, '', '');
+      const innerSql = fill(s.findMany, innerSelect, order.joins + where, '', '');
       const outerCols = selection.columns.map(c => `_w."${columnKey(c.column)}"`).join(', ');
       const sql = `SELECT ${outerCols} FROM (${innerSql}) AS _w WHERE _w._rn <= ${spec.limit} ORDER BY _w._rn ASC`;
       ({ rows } = await run(this.runner, sql, args));
     } else {
-      ({ rows } = await run(this.runner, fill(s.findMany, this.selectText(selection), where, order, fill(this.clauses.limit, limit)), args));
+      ({ rows } = await run(this.runner, fill(s.findMany, this.selectText(selection), order.joins + where, order.clause, fill(this.clauses.limit, limit)), args));
     }
     const decoded = await Promise.all(rows.map(row => this.decode(row)));
     await this.hydrate(decoded, spec.include);
@@ -3160,19 +3172,61 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** The WHERE of a filter, then the soft-delete condition unless deleted rows are asked for, as Go's FindMany writes it. */
-  private liveWhere(where: string, includeDeleted: boolean | undefined): string {
+  private liveWhere(where: string, includeDeleted: boolean | undefined, qualified = false): string {
     if (!this.def.softDelete || includeDeleted) return where;
+    if (qualified) {
+      const cond = this.def.statements.liveCondition;
+      return where === '' ? this.clauses.where + cond : where + this.clauses.and + cond;
+    }
     return where === '' ? this.def.statements.liveWhere : where + this.def.statements.live;
   }
 
-  private orderBy(orderBy: readonly OrderBy<string>[] | undefined): string {
-    if (!orderBy || orderBy.length === 0) return '';
+  private orderBy(orderBy: readonly OrderBy<string>[] | undefined): { joins: string; clause: string } {
+    if (!orderBy || orderBy.length === 0) return { joins: '', clause: '' };
+    const aliases = new Map<string, string>();
+    const joins: string[] = [];
     const terms = orderBy.map(o => {
-      const column = this.column(o.field);
-      if (column.relation) throw new Error(`orm: ${this.def.name} orders by its columns, not the relation ${o.field}`);
-      return fill(this.clauses.orderTerm, column.qualified, o.desc ? 'DESC' : 'ASC');
+      const dir = o.desc ? 'DESC' : 'ASC';
+      if (!o.field.includes('.')) {
+        const column = this.column(o.field);
+        if (column.relation) throw new Error(`orm: ${this.def.name} orders by its columns, not the relation ${o.field}`);
+        if (column.encrypted) throw new Error(`orm: ${this.def.name} cannot order by encrypted column ${o.field}`);
+        return fill(this.clauses.orderTerm, column.qualified, dir);
+      }
+      const parts = o.field.split('.');
+      let cur: TableRepository = this;
+      let parentAlias = cur.def.table;
+      let path = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        const seg = parts[i]!;
+        const rel = (cur.def.relations ?? []).find(r => r.field === seg);
+        if (!rel) throw new Error(`orm: ${cur.def.name} has no to-one relation ${JSON.stringify(seg)} in orderBy ${JSON.stringify(o.field)}`);
+        const fkCol = cur.column(rel.column);
+        const target = cur.peer(rel.target);
+        path = path === '' ? seg : `${path}.${seg}`;
+        let alias = aliases.get(path);
+        if (!alias) {
+          alias = `_ord_${joins.length}`;
+          aliases.set(path, alias);
+          const targetKey = target.keyColumn();
+          const leftRef = i === 0 ? fkCol.qualified : `${parentAlias}."${columnKey(fkCol.column)}"`;
+          let on = `${leftRef} = ${alias}."${columnKey(targetKey.column)}"`;
+          if (target.def.softDelete) {
+            const del = target.audit('deletedAt');
+            if (del) on += ` AND ${alias}."${columnKey(del.column)}" IS NULL`;
+          }
+          joins.push(` LEFT JOIN ${target.def.table} AS ${alias} ON ${on}`);
+        }
+        cur = target;
+        parentAlias = alias;
+      }
+      const leafName = parts[parts.length - 1]!;
+      const leaf = cur.column(leafName);
+      if (leaf.relation) throw new Error(`orm: ${cur.def.name} orders by its columns, not the relation ${o.field}`);
+      if (leaf.encrypted) throw new Error(`orm: ${cur.def.name} cannot order by encrypted column ${o.field}`);
+      return fill(this.clauses.orderTerm, `${parentAlias}."${columnKey(leaf.column)}"`, dir);
     });
-    return this.clauses.orderBy + terms.join(', ');
+    return { joins: joins.join(''), clause: this.clauses.orderBy + terms.join(', ') };
   }
 
   async getOne(id: unknown, options: ReadSpec = {}): Promise<Values> {
@@ -3254,10 +3308,11 @@ class TableRepository implements PlainRepository<Values> {
       // field selection does; one that does neither selects every column.
       const selection = TableRepository.selects(options) ? repo.selection(options, [], false) : undefined;
       const args: unknown[] = [];
-      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted);
+      const order = repo.orderBy(options.orderBy);
+      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted, order.joins !== '');
       const s = repo.def.statements;
-      const columns = selection ? repo.selectText(selection) : s.columns;
-      const { rows } = await run(repo.runner, fill(s.findOne, columns, where, repo.orderBy(options.orderBy)), args);
+      const columns = selection ? repo.selectText(selection) : order.joins !== '' ? s.qualifiedColumns : s.columns;
+      const { rows } = await run(repo.runner, fill(s.findOne, columns, order.joins + where, order.clause), args);
       const result = rows.length === 0 ? null : (await repo.loaded(rows, options, selection))[0]!;
       recordConformanceRead(repo.def, result ? [result] : [], tenant);
       return result;
@@ -3269,7 +3324,8 @@ class TableRepository implements PlainRepository<Values> {
     return this.withTenantTransaction(async repo => {
       const selection = TableRepository.selects(options) ? repo.selection(options, [], false) : undefined;
       const args: unknown[] = [];
-      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted);
+      const order = repo.orderBy(options.orderBy);
+      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted, order.joins !== '');
       const c = repo.clauses;
       const limit = options.limit !== undefined && options.limit > 0 ? options.limit : repo.orm.defaultLimit;
       let limitOffset = fill(c.limit, limit);
@@ -3283,7 +3339,7 @@ class TableRepository implements PlainRepository<Values> {
         total = Number(firstValue(counted.rows[0]) ?? 0);
       }
       const columns = selection ? repo.selectText(selection) : s.qualifiedColumns;
-      const { rows } = await run(repo.runner, fill(s.findMany, columns, where, repo.orderBy(options.orderBy), limitOffset), args);
+      const { rows } = await run(repo.runner, fill(s.findMany, columns, order.joins + where, order.clause, limitOffset), args);
       const loaded = await repo.loaded(rows, options, selection);
       recordConformanceRead(repo.def, loaded, tenant);
       return { rows: loaded, total };

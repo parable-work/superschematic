@@ -634,7 +634,8 @@ type Repository struct {
 // in PascalCase, then go.orm_relation_filter_suffix (D163).
 type PathRelation struct {
 	sqlutil.ToOne
-	GoField string
+	GoField      string
+	OrderGoField string
 }
 
 // ManyRelation is a one-to-many relation a filter reaches through (D108,
@@ -2727,7 +2728,16 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.SortFields = sortFields(repo.Fields)
 	repo.SearchCondition = sqlutil.SearchConditionOf(table)
 	for _, rel := range table.ToOne {
-		repo.PathRelations = append(repo.PathRelations, PathRelation{ToOne: rel, GoField: codegen.ToPascalCase(rel.Field)})
+		goField := codegen.ToPascalCase(rel.Field)
+		orderGoField := goField
+		if orderGoField == "Field" || orderGoField == "Desc" {
+			orderGoField += "Relation"
+		}
+		repo.PathRelations = append(repo.PathRelations, PathRelation{
+			ToOne:        rel,
+			GoField:      goField,
+			OrderGoField: orderGoField,
+		})
 	}
 	for _, c := range table.Columns {
 		if c.IsIDList() {

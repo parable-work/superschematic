@@ -787,19 +787,15 @@ var {{ lowerFirst .TypeName }}SortColumns = map[{{ .TypeName }}SortField]struct 
 	{{- end }}
 }
 
-// build{{ .TypeName }}OrderByClause builds an ORDER BY clause for {{ .TypeName }}.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func build{{ .TypeName }}OrderByClause(orderBy []{{ .TypeName }}OrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolve{{ .TypeName }}OrderBy resolves a single {{ .TypeName }}OrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolve{{ .TypeName }}OrderBy(order {{ .TypeName }}OrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -807,14 +803,46 @@ func build{{ .TypeName }}OrderByClause(orderBy []{{ .TypeName }}OrderBy, quotedT
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	{{- range .PathRelations }}
+	if order.{{ .OrderGoField }} != nil {
+		nextPath := {{ printf "%q" .Field }}
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, {{ goRawString .QuotedColumn }}, {{ goRawString .TargetTable }}, {{ goRawString .TargetKey }}, {{ goRawString .TargetDeletedAt }})
+		return resolve{{ .Target }}OrderBy(*order.{{ .OrderGoField }}, alias, nextPath, desc, state)
+	}
+	{{- end }}
+	return "", false
+}
 
+// build{{ .TypeName }}OrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for {{ .TypeName }} (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func build{{ .TypeName }}OrderByPlan(orderBy []{{ .TypeName }}OrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolve{{ .TypeName }}OrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// build{{ .TypeName }}OrderByClause builds an ORDER BY clause for {{ .TypeName }}.
+func build{{ .TypeName }}OrderByClause(orderBy []{{ .TypeName }}OrderBy, quotedTable string) string {
+	_, clause := build{{ .TypeName }}OrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func {{ lowerFirst .TypeName }}UUIDValue(value any) ({{ $.UUIDGoType }}, bool) {
@@ -2171,10 +2199,22 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	}
 	{{- end }}
 
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = {{ goRawString .SQL.QualifiedColumns }}
+	}
+
 	{{- if .ReadsLive }}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
+		if orderJoins != "" {
+			if whereClause == "" {
+				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
+			} else {
+				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
+			}
+		} else if whereClause == "" {
 			whereClause = {{ printf "%q" .SQL.LiveWhere }}
 		} else {
 			whereClause += {{ printf "%q" .SQL.Live }}
@@ -2182,11 +2222,8 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	}
 	{{- end }}
 
-	// Build ORDER BY clause
-	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
-
 	// Build query
-	query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -2424,19 +2461,25 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
+
 	{{- if .ReadsLive }}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
+		if orderJoins != "" {
+			if whereClause == "" {
+				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
+			} else {
+				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
+			}
+		} else if whereClause == "" {
 			whereClause = {{ printf "%q" .SQL.LiveWhere }}
 		} else {
 			whereClause += {{ printf "%q" .SQL.Live }}
 		}
 	}
 	{{- end }}
-
-	// Build ORDER BY clause
-	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .FindWithTotal }}
 
 	// Build LIMIT/OFFSET clause. A read with no Limit and no total reads one
@@ -2456,7 +2499,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	limitOffsetClause := buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Count all matching rows only when the caller reads the total.
 	totalCount := 0
@@ -2488,7 +2531,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -2557,18 +2600,24 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 		}
 	}
 	{{- end }}
+	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .ReadsLive }}
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
+		if orderJoins != "" {
+			if whereClause == "" {
+				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
+			} else {
+				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
+			}
+		} else if whereClause == "" {
 			whereClause = {{ printf "%q" .SQL.LiveWhere }}
 		} else {
 			whereClause += {{ printf "%q" .SQL.Live }}
 		}
 	}
 	{{- end }}
-	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
 }
 
@@ -2618,21 +2667,27 @@ func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy stri
 		}
 	}
 	{{- end }}
+	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .ReadsLive }}
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
+		if orderJoins != "" {
+			if whereClause == "" {
+				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
+			} else {
+				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
+			}
+		} else if whereClause == "" {
 			whereClause = {{ printf "%q" .SQL.LiveWhere }}
 		} else {
 			whereClause += {{ printf "%q" .SQL.Live }}
 		}
 	}
 	{{- end }}
-	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
 	if orderByClause == "" {
 		orderByClause = " ORDER BY " + {{ goRawString .PrimaryKeySortField.SQL.Qualified }} + " ASC"
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
-	innerQuery := fmt.Sprintf({{ goRawString .SQL.FindMany }}, innerSelect, whereClause, "", "")
+	innerQuery := fmt.Sprintf({{ goRawString .SQL.FindMany }}, innerSelect, orderJoins+whereClause, "", "")
 	outerCols := make([]string, len(fieldStrings))
 	for i, col := range fieldStrings {
 		outerCols[i] = `_w."` + col + `"`
