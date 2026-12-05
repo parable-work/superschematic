@@ -203,6 +203,12 @@ func (r *{{ .Name }}) blindIndexFieldValue(field, typeTag string, value any) (st
 // (a create must set it){{ end }}, and each encrypted field's sealed envelope
 // and optional blind-index token.
 func (r *{{ .Name }}) sealValues(input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, {{ $lower }}SealedValues, error) {
+	return seal{{ .TypeName }}Values(r.keyring(), input)
+}
+
+// seal{{ .TypeName }}Values is sealValues under keys, which the repositories on
+// Postgres and on SQLite seal a create with.
+func seal{{ .TypeName }}Values(keys *fieldcrypt.Keyring, input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, {{ $lower }}SealedValues, error) {
 	var vals {{ $lower }}SealedValues
 	if input == nil {
 		return nil, vals, nil
@@ -215,7 +221,6 @@ func (r *{{ .Name }}) sealValues(input *types.{{ .TypeName }}) (*types.{{ .TypeN
 	}
 	{{- end }}
 	row, hasKey := {{ $lower }}KeyText(sealed.{{ toGoName .PrimaryKeyField }})
-	keys := r.keyring()
 	{{- range .EncryptedFields }}
 	{{- if .DerefValue }}
 	if sealed.{{ toGoName .Name }} != nil {
@@ -272,6 +277,12 @@ func (r *{{ .Name }}) sealValues(input *types.{{ .TypeName }}) (*types.{{ .TypeN
 // sealUpdateValues returns the sealed envelopes and blind-index tokens for each
 // encrypted field update sets, bound to the row whose key is id.
 func (r *{{ .Name }}) sealUpdateValues(id any, update *{{ .TypeName }}Update) ({{ $lower }}SealedValues, error) {
+	return seal{{ .TypeName }}UpdateValues(r.keyring(), id, update)
+}
+
+// seal{{ .TypeName }}UpdateValues is sealUpdateValues under keys, which the
+// repositories on Postgres and on SQLite seal an update with.
+func seal{{ .TypeName }}UpdateValues(keys *fieldcrypt.Keyring, id any, update *{{ .TypeName }}Update) ({{ $lower }}SealedValues, error) {
 	var vals {{ $lower }}SealedValues
 	if update == nil || {{ $lower }}SetsEncrypted(update) == "" {
 		return vals, nil
@@ -280,7 +291,6 @@ func (r *{{ .Name }}) sealUpdateValues(id any, update *{{ .TypeName }}Update) ({
 	if !ok {
 		return vals, fmt.Errorf("{{ .TypeName }}: an update of an encrypted field names no row's {{ .PrimaryKeyField }}")
 	}
-	keys := r.keyring()
 	{{- range .EncryptedFields }}
 	if update.{{ toGoName .Name }} != nil {
 		{{- if .IsTypedEncrypted }}

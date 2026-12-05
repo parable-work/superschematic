@@ -179,8 +179,9 @@ func generateFixture(t *testing.T, svc string, configure ...func(*Options)) *ORM
 		// fixture-queue-db lists the sqlite dialect, whose queues the ORM
 		// claims on SQLite too; it, fixture-ledger-db, the tables both
 		// ORMs are held to, and fixture-workflow-db, whose writes run
-		// through the behaviors' core, have repositories on SQLite (D116).
-		SQLite:   svc == queueFixture || svc == tableParityFixture || svc == workflowFixture || svc == sqliteReferencesFixture,
+		// through the behaviors' core, have repositories on SQLite (D116),
+		// and so do fixture-vault-db's Encrypted<T> fields (D85, D180).
+		SQLite:   svc == queueFixture || svc == tableParityFixture || svc == workflowFixture || svc == sqliteReferencesFixture || svc == encryptedFixture,
 		Registry: reg,
 		Clock:    codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 	}
@@ -234,8 +235,9 @@ func TestWriteORMGolden(t *testing.T) {
 		{"fixture-queue-db", []string{"repository_order.go", "repository_order_line.go", "repository_product.go", "queues.go", "queues_sqlite.go", "sqlite.go", "sqlite_order.go", "sqlite_order_line.go", "sqlite_product.go"}},
 		// The tables both ORMs are held to (D79).
 		{"fixture-ledger-db", []string{"repository_account.go", "repository_entry.go", "queues.go", "search.go", "queues_sqlite.go", "sqlite.go", "sqlite_account.go", "sqlite_entry.go"}},
-		// Encrypted<T> fields (D85): encrypted.go seals and opens them.
-		{"fixture-vault-db", []string{"repository_api_credential.go", "repository_plaid_item.go", "encrypted.go", "search.go"}},
+		// Encrypted<T> fields (D85): encrypted.go seals and opens them, on
+		// Postgres and, through sqlite.go, on SQLite (D180).
+		{"fixture-vault-db", []string{"repository_api_credential.go", "repository_plaid_item.go", "encrypted.go", "search.go", "sqlite.go", "sqlite_api_credential.go", "sqlite_plaid_item.go"}},
 		// Tables and columns @table and @column name (D85).
 		{"fixture-naming-db", []string{"queues.go", "repository_category.go", "repository_line_item.go", "repository_note.go", "search.go"}},
 		// Vectors and decimals, and Nearest (D84).

@@ -24,7 +24,47 @@ import (
 func TestTypedEncryptedAndBlindIndexORMCompileAndRuntime(t *testing.T) {
 	paths := testpaths.Local(t)
 	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	schema := typedVaultSchema(t)
 
+	typesModule := "example.com/schemas/types/go/typed-vault-db"
+	root := t.TempDir()
+	typesDir := filepath.Join(root, "types", "go", "typed-vault-db")
+	ormDir := filepath.Join(root, "orm", "typed-vault-db")
+
+	typesOutput, err := typegen.Generate(schema, typegen.Options{SchemaName: "typed-vault-db", ModulePath: typesModule, Clock: clock})
+	if err != nil {
+		t.Fatalf("typegen.Generate: %v", err)
+	}
+	if err := typegen.SetReplacePaths(typesOutput, paths, typesDir); err != nil {
+		t.Fatalf("typegen.SetReplacePaths: %v", err)
+	}
+	if err := typegen.WriteTypes(typesOutput, typesDir); err != nil {
+		t.Fatalf("typegen.WriteTypes: %v", err)
+	}
+
+	output, err := Generate(schema, Options{
+		SchemaName:  "typed-vault-db",
+		ModulePath:  "example.com/schemas/orm/typed-vault-db",
+		TypesModule: typesModule,
+		Clock:       clock,
+	})
+	if err != nil {
+		t.Fatalf("ormgen.Generate: %v", err)
+	}
+	if err := SetReplacePaths(output, paths, ormDir); err != nil {
+		t.Fatalf("SetReplacePaths: %v", err)
+	}
+	if err := WriteORM(output, ormDir); err != nil {
+		t.Fatalf("WriteORM: %v", err)
+	}
+	typedVaultRuntimeTest(t, ormDir)
+}
+
+// typedVaultSchema is typed-vault-db: VaultRecord's typed Encrypted<T>
+// fields, three of them @blindIndex, and AuditNote, whose relation to it a
+// filter reads through (#661).
+func typedVaultSchema(t *testing.T) *ir.Schema {
+	t.Helper()
 	base, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-vault-db"))
 	if err != nil {
 		t.Fatalf("load fixture-vault-db: %v", err)
@@ -65,39 +105,13 @@ func TestTypedEncryptedAndBlindIndexORMCompileAndRuntime(t *testing.T) {
 			{Name: "memo", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 		},
 	}
+	return schema
+}
 
-	typesModule := "example.com/schemas/types/go/typed-vault-db"
-	root := t.TempDir()
-	typesDir := filepath.Join(root, "types", "go", "typed-vault-db")
-	ormDir := filepath.Join(root, "orm", "typed-vault-db")
-
-	typesOutput, err := typegen.Generate(schema, typegen.Options{SchemaName: "typed-vault-db", ModulePath: typesModule, Clock: clock})
-	if err != nil {
-		t.Fatalf("typegen.Generate: %v", err)
-	}
-	if err := typegen.SetReplacePaths(typesOutput, paths, typesDir); err != nil {
-		t.Fatalf("typegen.SetReplacePaths: %v", err)
-	}
-	if err := typegen.WriteTypes(typesOutput, typesDir); err != nil {
-		t.Fatalf("typegen.WriteTypes: %v", err)
-	}
-
-	output, err := Generate(schema, Options{
-		SchemaName:  "typed-vault-db",
-		ModulePath:  "example.com/schemas/orm/typed-vault-db",
-		TypesModule: typesModule,
-		Clock:       clock,
-	})
-	if err != nil {
-		t.Fatalf("ormgen.Generate: %v", err)
-	}
-	if err := SetReplacePaths(output, paths, ormDir); err != nil {
-		t.Fatalf("SetReplacePaths: %v", err)
-	}
-	if err := WriteORM(output, ormDir); err != nil {
-		t.Fatalf("WriteORM: %v", err)
-	}
-
+// typedVaultRuntimeTest runs the unit tests of typed-vault-db's generated
+// Postgres repositories inside ormDir, its module.
+func typedVaultRuntimeTest(t *testing.T, ormDir string) {
+	t.Helper()
 	const runtimeTest = `package orm
 
 import (

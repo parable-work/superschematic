@@ -474,6 +474,14 @@ type sqliteColumn struct {
 {{- if .HasTenancy }}
 	refTenantScoped bool
 {{- end }}
+{{- if .HasEncryptedFields }}
+	// encrypted is an Encrypted<T> field's column, which holds its
+	// envelope's text (D85): typeTag is its v2 type tag, "" for a
+	// string's v1 one, and bidx its @blindIndex companion column, quoted,
+	// or "" (#661).
+	encrypted     bool
+	typeTag, bidx string
+{{- end }}
 }
 
 // sqliteStatements are a table's statements on SQLite (sqlutil). updatedAt
@@ -921,6 +929,16 @@ func (t *sqliteTable) cellsOf(record sqliteRecord) ([]string, []any, error) {
 		}
 		columns = append(columns, c.quoted)
 		values = append(values, value)
+		{{- if .HasBlindIndexFields }}
+		if token, ok := record[sqliteBlindIndexMember(c.member)]; ok && c.bidx != "" {
+			value, err := sqliteCellOf(token, c)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s.%s: %w", t.typeName, c.member, err)
+			}
+			columns = append(columns, c.bidx)
+			values = append(values, value)
+		}
+		{{- end }}
 	}
 	return columns, values, nil
 }
@@ -1040,6 +1058,256 @@ func (t *sqliteTable) recordOf(cells []any) (sqliteRecord, error) {
 	}
 	return record, nil
 }
+{{- if .HasEncryptedFields }}
+{{- if or .HasTypedEncryptedFields .HasBlindIndexFields }}
+
+// sqliteTextMember is text as a record's member.
+func sqliteTextMember(text string) json.RawMessage {
+	raw, _ := json.Marshal(text)
+	return raw
+}
+{{- end }}
+{{- if .HasTypedEncryptedFields }}
+
+// sqliteTakeText takes member, a typed Encrypted<T> field's envelope, out
+// of record before the row is read from it: the envelope is text, no value
+// of T, and open<Type> decodes the value it seals (#661). It answers nil
+// when the record holds none.
+func sqliteTakeText(record sqliteRecord, member string) (*string, error) {
+	raw, ok := record[member]
+	delete(record, member)
+	if !ok || sqliteIsNull(raw) {
+		return nil, nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, fmt.Errorf("%s holds no envelope: %w", member, err)
+	}
+	return &text, nil
+}
+{{- end }}
+{{- if .HasBlindIndexFields }}
+
+// sqliteBlindIndexMember is the member of a record a create writes beside
+// an encrypted member, its @blindIndex token, which cellsOf writes to the
+// member's companion column (#661): no field of a type is named so.
+func sqliteBlindIndexMember(member string) string {
+	return "#bidx:" + member
+}
+
+// sqliteBlindIndexIn is the condition that a @blindIndex companion column,
+// qualified, holds the token of one of values under a key of keys, so a
+// lookup finds a row a rotation has not resealed yet, each token appended
+// to args (#661). It is FALSE, with the failure in *keyErr, when it cannot
+// compute one: no keys, or a value with no canonical JSON.
+func sqliteBlindIndexIn(keys *fieldcrypt.Keyring, keyErr *error, table, field, typeTag, qualified string, values []any, args *[]any) string {
+	fail := func(err error) string {
+		if keyErr != nil && *keyErr == nil {
+			*keyErr = err
+		}
+		return "FALSE"
+	}
+	if keys == nil {
+		return fail(&fieldcrypt.Error{Table: table, Field: field, Err: fieldcrypt.ErrNoKeys})
+	}
+	var placeholders []string
+	for _, value := range values {
+		var tokens []string
+		var err error
+		if typeTag == "" {
+			text, _ := value.(string)
+			tokens, err = keys.BlindIndexAll(table, field, text)
+		} else {
+			canon, canonErr := fieldcrypt.CanonicalJSON(value)
+			if canonErr != nil {
+				return fail(canonErr)
+			}
+			tokens, err = keys.BlindIndexValueAll(table, field, typeTag, canon)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		for _, token := range tokens {
+			*args = append(*args, token)
+			placeholders = append(placeholders, "?"+strconv.Itoa(len(*args)))
+		}
+	}
+	return qualified + " IN (" + strings.Join(placeholders, ", ") + ")"
+}
+{{- end }}
+
+// sqliteStale is a row Reencrypt reads: its key as its column holds it,
+// each encrypted column's envelope, and each @blindIndex companion's token,
+// nil for NULL.
+type sqliteStale struct {
+	key    any
+	held   []*string
+	tokens []*string
+}
+
+// sqliteText is a cell that holds text, or nil for NULL.
+func sqliteText(cell any) *string {
+	switch v := cell.(type) {
+	case nil:
+		return nil
+	case []byte:
+		text := string(v)
+		return &text
+	case string:
+		return &v
+	}
+	text := fmt.Sprint(cell)
+	return &text
+}
+
+// sqliteTextArg is text as a statement binds it, NULL for nil.
+func sqliteTextArg(text *string) any {
+	if text == nil {
+		return nil
+	}
+	return *text
+}
+
+// reencrypt is Reencrypt on q (D85, #661): it reads the rows stale finds,
+// batch at a time, whose envelope or @blindIndex token another key of keys
+// made, with staleArgs after the current key's prefix and the batch, and
+// reseals each under the current key by t.st.reseal, which sets each
+// encrypted column and companion when each column still holds what it
+// read, so a row a write changed in between keeps the write's envelope. It
+// answers how many rows it resealed.
+func (t *sqliteTable) reencrypt(ctx context.Context, q sqliteQuerier, keys *fieldcrypt.Keyring, stale string, batch int, staleArgs ...any) (int, error) {
+	var encrypted []*sqliteColumn
+	companions := 0
+	for i := range t.columns {
+		if c := &t.columns[i]; c.encrypted {
+			encrypted = append(encrypted, c)
+			if c.bidx != "" {
+				companions++
+			}
+		}
+	}
+	if len(encrypted) == 0 {
+		return 0, nil
+	}
+	if keys == nil {
+		return 0, &fieldcrypt.Error{Table: t.typeName, Field: encrypted[0].member, Err: fieldcrypt.ErrNoKeys}
+	}
+	resealed := 0
+	for {
+		found, err := t.stale(ctx, q, stale, len(encrypted), companions, append([]any{keys.CurrentPrefix(), batch}, staleArgs...))
+		if err != nil {
+			return resealed, err
+		}
+		if len(found) == 0 {
+			return resealed, nil
+		}
+		for _, s := range found {
+			row := fmt.Sprint(s.key)
+			args := make([]any, 0, 2*len(encrypted)+companions+1)
+			var tokens []any
+			at := 0
+			for i, c := range encrypted {
+				held := s.held[i]
+				var heldToken *string
+				if c.bidx != "" {
+					heldToken = s.tokens[at]
+					at++
+				}
+				if held == nil {
+					args = append(args, nil)
+					if c.bidx != "" {
+						tokens = append(tokens, nil)
+					}
+					continue
+				}
+				sealAgain := !keys.Current(*held)
+				indexAgain := c.bidx != "" && (heldToken == nil || !keys.IsCurrentBlindIndex(*heldToken))
+				if !sealAgain && !indexAgain {
+					args = append(args, *held)
+					if c.bidx != "" {
+						tokens = append(tokens, sqliteTextArg(heldToken))
+					}
+					continue
+				}
+				cell := fieldcrypt.Cell{Table: t.typeName, Field: c.member, Row: row}
+				payload, typeTag, err := keys.OpenAny(cell, *held)
+				if err != nil {
+					return resealed, err
+				}
+				envelope := *held
+				if sealAgain {
+					if typeTag != "" {
+						envelope, err = keys.SealValue(cell, typeTag, payload)
+					} else {
+						envelope, err = keys.Seal(cell, payload)
+					}
+					if err != nil {
+						return resealed, err
+					}
+				}
+				args = append(args, envelope)
+				if c.bidx != "" {
+					var token string
+					if typeTag != "" {
+						token, err = keys.BlindIndexValue(t.typeName, c.member, typeTag, payload)
+					} else {
+						token, err = keys.BlindIndex(t.typeName, c.member, payload)
+					}
+					if err != nil {
+						return resealed, err
+					}
+					tokens = append(tokens, token)
+				}
+			}
+			args = append(append(args, tokens...), s.key)
+			for _, held := range s.held {
+				args = append(args, sqliteTextArg(held))
+			}
+			n, err := t.exec(ctx, q, t.st.reseal, args...)
+			if err != nil {
+				return resealed, fmt.Errorf("failed to reseal a row: %w", err)
+			}
+			resealed += n
+		}
+	}
+}
+
+// stale reads the rows query finds with args, each its key, its
+// encrypted columns' envelopes, then its companions' tokens.
+func (t *sqliteTable) stale(ctx context.Context, q sqliteQuerier, query string, encrypted, companions int, args []any) ([]sqliteStale, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the stale rows: %w", sqliteFailure(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var found []sqliteStale
+	for rows.Next() {
+		cells := make([]any, 1+encrypted+companions)
+		targets := make([]any, len(cells))
+		for i := range cells {
+			targets[i] = &cells[i]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, fmt.Errorf("failed to scan a stale row: %w", sqliteFailure(err))
+		}
+		s := sqliteStale{key: cells[0]}
+		if raw, ok := s.key.([]byte); ok {
+			s.key = string(raw)
+		}
+		for _, cell := range cells[1 : 1+encrypted] {
+			s.held = append(s.held, sqliteText(cell))
+		}
+		for _, cell := range cells[1+encrypted:] {
+			s.tokens = append(s.tokens, sqliteText(cell))
+		}
+		found = append(found, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqliteFailure(err)
+	}
+	return found, nil
+}
+{{- end }}
 
 // query runs a read of whole rows, every column in order, and answers
 // their members.

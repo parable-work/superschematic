@@ -62,6 +62,29 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 	{{- end }}
 	}
 	{{- end }}
+	{{- range .SQLite.BlindIndexes }}
+	// A @blindIndex field's eq and in compare its companion column's
+	// tokens under every key of the keyring (#661).
+	if f.{{ .GoField }} != nil {
+		if f.{{ .GoField }}.Eq != nil {
+			conditions = append(conditions, sqliteBlindIndexIn(f.fieldKeys, f.fieldKeyErr, {{ printf "%q" $.TypeName }}, {{ printf "%q" .Field }}, {{ printf "%q" .TypeTag }}, {{ goRawString .Qualified }}, []any{*f.{{ .GoField }}.Eq}, args))
+		}
+		if len(f.{{ .GoField }}.In) > 0 {
+			values := make([]any, len(f.{{ .GoField }}.In))
+			for i, value := range f.{{ .GoField }}.In {
+				values[i] = value
+			}
+			conditions = append(conditions, sqliteBlindIndexIn(f.fieldKeys, f.fieldKeyErr, {{ printf "%q" $.TypeName }}, {{ printf "%q" .Field }}, {{ printf "%q" .TypeTag }}, {{ goRawString .Qualified }}, values, args))
+		}
+		if f.{{ .GoField }}.IsNull != nil {
+			if *f.{{ .GoField }}.IsNull {
+				conditions = append(conditions, {{ goRawString .IsNull }})
+			} else {
+				conditions = append(conditions, {{ goRawString .IsNotNull }})
+			}
+		}
+	}
+	{{- end }}
 	{{- range .IDLists }}
 	if f.holds{{ .GoField }} != nil {
 		*args = append(*args, sqliteUUIDText(*f.holds{{ .GoField }}))
@@ -72,6 +95,9 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 	if f.{{ .GoField }} != nil {
 		{{- if $.HeldByAccess }}
 		f.{{ .GoField }}.scope = f.scope
+		{{- end }}
+		{{- if $.SchemaHasBlindIndexFields }}
+		f.{{ .GoField }}.fieldKeys, f.{{ .GoField }}.fieldKeyErr = f.fieldKeys, f.fieldKeyErr
 		{{- end }}
 		through := f.{{ .GoField }}.sqliteConditions(args)
 		{{- if .TargetLive }}
@@ -92,6 +118,9 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 	if f.{{ .GoField }} != nil {
 		{{- if $.HeldByAccess }}
 		f.{{ .GoField }}.scope = f.scope
+		{{- end }}
+		{{- if and $.SchemaHasBlindIndexFields (not .Internal) }}
+		f.{{ .GoField }}.fieldKeys, f.{{ .GoField }}.fieldKeyErr = f.fieldKeys, f.fieldKeyErr
 		{{- end }}
 		through := f.{{ .GoField }}.sqliteConditions(args)
 		{{- if .SourceLive }}
@@ -136,6 +165,9 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 		{{- if $.HeldByAccess }}
 		f.Not.scope = f.scope
 		{{- end }}
+		{{- if $.SchemaHasBlindIndexFields }}
+		f.Not.fieldKeys, f.Not.fieldKeyErr = f.fieldKeys, f.fieldKeyErr
+		{{- end }}
 		inner := f.Not.sqliteConditions(args)
 		if len(inner) == 0 {
 			conditions = append(conditions, "FALSE")
@@ -148,6 +180,9 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 		{{- if $.HeldByAccess }}
 		f.AllOf[i].scope = f.scope
 		{{- end }}
+		{{- if $.SchemaHasBlindIndexFields }}
+		f.AllOf[i].fieldKeys, f.AllOf[i].fieldKeyErr = f.fieldKeys, f.fieldKeyErr
+		{{- end }}
 		conditions = append(conditions, f.AllOf[i].sqliteConditions(args)...)
 	}
 	if len(f.AnyOf) > 0 {
@@ -157,6 +192,9 @@ func (f *{{ .TypeName }}Filter) sqliteConditions(args *[]any) []string {
 		for i := range f.AnyOf {
 			{{- if $.HeldByAccess }}
 			f.AnyOf[i].scope = f.scope
+			{{- end }}
+			{{- if $.SchemaHasBlindIndexFields }}
+			f.AnyOf[i].fieldKeys, f.AnyOf[i].fieldKeyErr = f.fieldKeys, f.fieldKeyErr
 			{{- end }}
 			branch := f.AnyOf[i].sqliteConditions(args)
 			if len(branch) == 0 {
@@ -209,7 +247,8 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Key }}, key: true{{ end }}
 		{{- if .Auto }}, auto: true{{ end }}
 		{{- if .ZeroUnset }}, zeroUnset: true{{ end }}
-		{{- if .EnumDefault }}, enumDefault: {{ printf "%q" .EnumDefault }}{{ end }}},
+		{{- if .EnumDefault }}, enumDefault: {{ printf "%q" .EnumDefault }}{{ end }}
+		{{- if .Encrypted }}, encrypted: true{{ if .TypeTag }}, typeTag: {{ printf "%q" .TypeTag }}{{ end }}{{ if .BlindIndex }}, bidx: {{ goRawString .BlindIndex }}{{ end }}{{ end }}},
 		{{- end }}
 	},
 	st: sqliteStatements{
@@ -347,13 +386,39 @@ func (r *{{ $repo }}) decode(ctx context.Context, records []sqliteRecord, fields
 	if selected {
 		keep = {{ $v }}Members(fields)
 	}
+	{{- if .HasTypedEncryptedFields }}
+	// A typed Encrypted<T> field's envelope is text, no value of T: each
+	// record gives it up before its row is read, and open decodes the value
+	// it seals, when the read keeps the field (#661).
+	type envelopes struct {
+		{{- range .EncryptedFields }}
+		{{- if .IsTypedEncrypted }}
+		{{ toGoName .Name }} *string
+		{{- end }}
+		{{- end }}
+	}
+	held := make([]envelopes, len(records))
+	for i, record := range records {
+		{{- range .EncryptedFields }}
+		{{- if .IsTypedEncrypted }}
+		enc{{ toGoName .Name }}, err := sqliteTakeText(record, {{ printf "%q" .Name }})
+		if err != nil {
+			return nil, fmt.Errorf("read {{ $.TypeName }}: %w", err)
+		}
+		if keep == nil || keep[{{ printf "%q" .Name }}] {
+			held[i].{{ toGoName .Name }} = enc{{ toGoName .Name }}
+		}
+		{{- end }}
+		{{- end }}
+	}
+	{{- end }}
 	rows, err := sqliteDecodeAll[types.{{ .TypeName }}](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read {{ .TypeName }}: %w", err)
 	}
 	{{- if .EncryptedFields }}
-	for _, row := range rows {
-		if err := r.open(row); err != nil {
+	for {{ if .HasTypedEncryptedFields }}i{{ else }}_{{ end }}, row := range rows {
+		if err := r.open(row{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, held[i].{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 			return nil, err
 		}
 	}
@@ -635,10 +700,63 @@ func (r *{{ $repo }}) keyring() *fieldcrypt.Keyring {
 	return nil
 }
 
-func (r *{{ $repo }}) open(row *types.{{ .TypeName }}) error {
-	return open{{ .TypeName }}(r.keyring(), row)
+func (r *{{ $repo }}) open(row *types.{{ .TypeName }}{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, enc{{ toGoName .Name }} *string{{ end }}{{ end }}{{ end }}) error {
+	return open{{ .TypeName }}(r.keyring(), row{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, enc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }})
 }
 {{- if not .Released }}
+
+{{- if .UseSealedValues }}
+
+// record is input's members, with its key, generated when unset, and each
+// encrypted member's envelope, sealed under it{{ if .HasBlindIndexFields }}, and its @blindIndex token
+// beside it{{ end }}: the typed Encrypted<T> fields' envelopes and the tokens are
+// carried beside the row, as on Postgres (D85, #661).
+func (r *{{ $repo }}) record(input *types.{{ .TypeName }}) (sqliteRecord, error) {
+	sealed, vals, err := seal{{ .TypeName }}Values(r.keyring(), input)
+	if err != nil {
+		return nil, err
+	}
+	record, err := sqliteMembersOf(sealed)
+	if err != nil {
+		return nil, err
+	}
+	{{- range .EncryptedFields }}
+	if vals.{{ toGoName .Name }}Set {
+		record[{{ printf "%q" .Name }}] = sqliteTextMember(vals.{{ toGoName .Name }})
+		{{- if .HasBlindIndex }}
+		record[sqliteBlindIndexMember({{ printf "%q" .Name }})] = sqliteTextMember(vals.{{ toGoName .Name }}Bidx)
+		{{- end }}
+	} else {
+		delete(record, {{ printf "%q" .Name }})
+	}
+	{{- end }}
+	return record, nil
+}
+
+// sealedSets appends to sets the assignment of each encrypted member update
+// sets to a value, sealed under the row whose key is id{{ if .HasBlindIndexFields }}, with its
+// @blindIndex token's{{ end }}, each value appended to args (D85, #661);
+// sets assigns the null of one.
+func (r *{{ $repo }}) sealedSets(id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, sets *[]string, args *[]any) error {
+	vals, err := seal{{ .TypeName }}UpdateValues(r.keyring(), id, update)
+	if err != nil {
+		return err
+	}
+	{{- range .SQLite.Updates }}
+	{{- if .Encrypted }}
+	if vals.{{ toGoName .FieldName }}Set {
+		*args = append(*args, vals.{{ toGoName .FieldName }})
+		*sets = append(*sets, fmt.Sprintf({{ goRawString (printf "%s = ?%%d" .Quoted) }}, len(*args)))
+		{{- if .BlindIndex }}
+		*args = append(*args, vals.{{ toGoName .FieldName }}Bidx)
+		*sets = append(*sets, fmt.Sprintf({{ goRawString (printf "%s = ?%%d" .BlindIndex) }}, len(*args)))
+		{{- end }}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- else }}
 
 func (r *{{ $repo }}) seal(input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, error) {
 	return seal{{ .TypeName }}(r.keyring(), input)
@@ -648,97 +766,38 @@ func (r *{{ $repo }}) sealUpdate(id any, update *{{ .TypeName }}Update) (*{{ .Ty
 	return seal{{ .TypeName }}Update(r.keyring(), id, update)
 }
 
+// record is input's members, with its key, generated when unset, and each
+// encrypted member's envelope, sealed under it (D85).
+func (r *{{ $repo }}) record(input *types.{{ .TypeName }}) (sqliteRecord, error) {
+	sealed, err := r.seal(input)
+	if err != nil {
+		return nil, err
+	}
+	return sqliteMembersOf(sealed)
+}
+{{- end }}
+
 // Reencrypt reseals under the current field key every envelope of
-// {{ .TypeName }} another key of the keyring sealed, batch rows at a time,
-// deleted rows among them, and returns how many rows it resealed (D85).
+// {{ .TypeName }} another key of the keyring sealed{{ if .HasBlindIndexFields }}, and every @blindIndex token
+// another key made{{ end }}, batch rows at a time, deleted rows among them, and
+// returns how many rows it resealed (D85).
 func (r *{{ $repo }}) Reencrypt(ctx context.Context, batch int) (int, error) {
-	{{- if .TenantScoped }}
-	ctx = r.db.tenantCtx(ctx)
-	if _, _, err := {{ $v }}.requireTenant(ctx, false); err != nil {
-		return 0, err
-	}
-	{{- end }}
-	keys := r.keyring()
-	if keys == nil {
-		return 0, &fieldcrypt.Error{Table: {{ printf "%q" .TypeName }}, Field: {{ printf "%q" (index .EncryptedFields 0).Name }}, Err: fieldcrypt.ErrNoKeys}
-	}
 	if batch <= 0 {
 		batch = {{ .DefaultLimit }}
 	}
-	type stale struct {
-		key  {{ if .PrimaryKeyIsUUID }}string{{ else }}{{ .PrimaryKeyType }}{{ end }}
-		held [{{ len .EncryptedFields }}]sql.NullString
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return 0, err
 	}
-	resealed := 0
-	for {
-		var found []stale
-		if err := func() error {
-			rows, err := r.q().QueryContext(ctx, {{ $v }}.st.stale, keys.CurrentPrefix(), batch)
-			if err != nil {
-				return fmt.Errorf("failed to read the stale rows: %w", sqliteFailure(err))
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var s stale
-				if err := rows.Scan(&s.key{{ range $i, $f := .EncryptedFields }}, &s.held[{{ $i }}]{{ end }}); err != nil {
-					return fmt.Errorf("failed to scan a stale row: %w", err)
-				}
-				found = append(found, s)
-			}
-			return rows.Err()
-		}(); err != nil {
-			return resealed, err
-		}
-		if len(found) == 0 {
-			return resealed, nil
-		}
-		for _, s := range found {
-			{{- if .PrimaryKeyIsUUID }}
-			row := s.key
-			{{- else }}
-			row, _ := {{ lowerFirst .TypeName }}KeyText(s.key)
-			{{- end }}
-			args := make([]any, 0, {{ len .EncryptedFields }}*2+1)
-			for i, field := range [...]string{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ printf "%q" $f.Name }}{{ end -}} } {
-				held := s.held[i]
-				if !held.Valid {
-					args = append(args, nil)
-					continue
-				}
-				if keys.Current(held.String) {
-					args = append(args, held.String)
-					continue
-				}
-				cell := {{ lowerFirst .TypeName }}Cell(field, row)
-				plain, err := keys.Open(cell, held.String)
-				if err != nil {
-					return resealed, err
-				}
-				envelope, err := keys.Seal(cell, plain)
-				if err != nil {
-					return resealed, err
-				}
-				args = append(args, envelope)
-			}
-			args = append(args, s.key)
-			for i := range s.held {
-				if s.held[i].Valid {
-					args = append(args, s.held[i].String)
-				} else {
-					args = append(args, nil)
-				}
-			}
-			res, err := r.q().ExecContext(ctx, {{ $v }}.st.reseal, args...)
-			if err != nil {
-				return resealed, fmt.Errorf("failed to reseal a row: %w", sqliteFailure(err))
-			}
-			changed, err := res.RowsAffected()
-			if err != nil {
-				return resealed, err
-			}
-			resealed += int(changed)
-		}
+	if hasTenant {
+		// The stale rows of the caller's tenant alone, as Postgres's
+		// row-level security keeps them.
+		return {{ $v }}.reencrypt(ctx, r.q(), r.keyring(), {{ goRawString .SQLite.StaleTenant }}, batch, tenantID)
 	}
+	{{- end }}
+	return {{ $v }}.reencrypt(ctx, r.q(), r.keyring(), {{ $v }}.st.stale, batch)
 }
 {{- end }}
 {{- end }}
@@ -1023,6 +1082,9 @@ func (r *{{ $repo }}) orderByPlan(orderBy []{{ .TypeName }}OrderBy) (string, str
 
 // FindOne retrieves the first {{ .TypeName }} matching the filter
 func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) (*types.{{ .TypeName }}, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	if opts == nil {
 		opts = &{{ .TypeName }}FindOptions{}
 	}
@@ -1043,6 +1105,11 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
 	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return nil, *keyErr
+	}
+	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	record, err := {{ $v }}.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
@@ -1061,6 +1128,9 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 // WithTotal it counts first and returns how many it matches in all; without
 // it, it sends one statement and returns the number of rows it reads.
 func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
@@ -1092,6 +1162,11 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if refuseOverDefault {
 		queryLimit = limit + 1
 	}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return nil, 0, *keyErr
+	}
+	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, queryLimit, opts.Offset, !opts.WithTotal)
 	if err != nil {
@@ -1124,6 +1199,9 @@ func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 // FindMany retrieves multiple {{ .TypeName }} records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
 func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, int, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
@@ -1143,6 +1221,11 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	{{- else }}
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return nil, 0, *keyErr
+	}
 	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
@@ -1171,6 +1254,9 @@ func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 // FindPage reads a page of the {{ .TypeName }} rows filter finds, in the
 // sort's order, after the key of the page before (D60, amended).
 func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, fmt.Errorf("fields must be specified in PageOptions for performance")
 	}
@@ -1243,6 +1329,11 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return nil, *keyErr
+	}
+	{{- end }}
 	pageKeyTenant := ""
 	{{- if .TenantScoped }}
 	if hasTenant {
@@ -1692,14 +1783,7 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) 
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	{{- if .EncryptedFields }}
-	sealedInput, err := r.seal(input)
-	if err != nil {
-		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
-	}
-	input = sealedInput
-	{{- end }}
-	record, err := sqliteMembersOf(input)
+	record, err := {{ if .EncryptedFields }}r.record(input){{ else }}sqliteMembersOf(input){{ end }}
 	if err != nil {
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
 	}
@@ -1787,14 +1871,7 @@ func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput 
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		{{- if .EncryptedFields }}
-		sealedInput, err := r.seal(input)
-		if err != nil {
-			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
-		}
-		input = sealedInput
-		{{- end }}
-		record, err := sqliteMembersOf(input)
+		record, err := {{ if .EncryptedFields }}r.record(input){{ else }}sqliteMembersOf(input){{ end }}
 		if err != nil {
 			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
 		}
@@ -1844,7 +1921,22 @@ func (r *{{ $repo }}) sets(update *{{ .TypeName }}Update, args *[]any) (sets, co
 		return nil, nil, nil, fmt.Errorf("{{ .Name }} cannot be updated with both replacement and Add/Remove list operations")
 	}
 	{{- end }}
+	{{- if and .Encrypted $.UseSealedValues }}
+	// {{ .FieldName }} is Encrypted<T>: sealedSets seals its value under its row's
+	// key (#661), and its null is cleared here.
 	{{- if .Nullable }}
+	if update.{{ .GoField }} != nil && update.{{ .GoField }}SetNull {
+		return nil, nil, nil, fmt.Errorf("{{ .Name }} cannot be updated with both value and null assignment")
+	}
+	if update.{{ .GoField }}SetNull {
+		sets = append(sets, {{ goRawString (printf "%s = NULL" .Quoted) }})
+		compare, next = append(compare, {{ goRawString .Qualified }}), append(next, `NULL`)
+		{{- if .BlindIndex }}
+		sets = append(sets, {{ goRawString (printf "%s = NULL" .BlindIndex) }})
+		{{- end }}
+	}
+	{{- end }}
+	{{- else if .Nullable }}
 	if update.{{ .GoField }} != nil && update.{{ .GoField }}SetNull {
 		return nil, nil, nil, fmt.Errorf("{{ .Name }} cannot be updated with both value and null assignment")
 	}
@@ -1855,6 +1947,7 @@ func (r *{{ $repo }}) sets(update *{{ .TypeName }}Update, args *[]any) (sets, co
 	{{- else }}
 	if update.{{ .GoField }} != nil {
 	{{- end }}
+	{{- if not (and .Encrypted $.UseSealedValues) }}
 		value, err := {{ $v }}.arg(*update.{{ .GoField }}, {{ .Column }})
 		if err != nil {
 			return nil, nil, nil, err
@@ -1863,6 +1956,7 @@ func (r *{{ $repo }}) sets(update *{{ .TypeName }}Update, args *[]any) (sets, co
 		sets = append(sets, fmt.Sprintf({{ goRawString (printf "%s = ?%%d" .Quoted) }}, len(*args)))
 		compare, next = append(compare, {{ goRawString .Qualified }}), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
+	{{- end }}
 	{{- end }}
 	return sets, compare, next, nil
 }
@@ -2018,7 +2112,7 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
-	{{- if .EncryptedFields }}
+	{{- if and .EncryptedFields (not .UseSealedValues) }}
 	var err error
 	if update, err = r.sealUpdate(id, update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
@@ -2029,6 +2123,13 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 	if err != nil {
 		return nil, err
 	}
+	{{- if .UseSealedValues }}
+	// Each encrypted value update sets is sealed under the row's key
+	// beside the row, with its @blindIndex token (#661).
+	if err := r.sealedSets(id, update, &sets, &args); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	{{- if .SQLite.HasUpdatableIDLists }}
 	hasOrdinary := len(sets) > 0
 	ops := r.listOps(update, &sets, &args)
@@ -2102,7 +2203,7 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
-	{{- if .EncryptedFields }}
+	{{- if and .EncryptedFields (not .UseSealedValues) }}
 	var err error
 	if update, err = r.sealUpdate(id, update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
@@ -2113,6 +2214,13 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	if err != nil {
 		return nil, err
 	}
+	{{- if .UseSealedValues }}
+	// Each encrypted value update sets is sealed under the row's key
+	// beside the row, with its @blindIndex token (#661).
+	if err := r.sealedSets(id, update, &sets, &args); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	{{- if .SQLite.HasUpdatableIDLists }}
 	hasOrdinary := len(sets) > 0
 	ops := r.listOps(update, &sets, &args)
@@ -2179,6 +2287,9 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	{{- if .EncryptedFields }}
 	if field := {{ lowerFirst .TypeName }}SetsEncrypted(update); field != "" {
 		return 0, &EncryptedWriteError{Table: {{ printf "%q" .TypeName }}, Field: field, Write: "UpdateMany"}
@@ -2220,6 +2331,11 @@ func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	where := {{ $v }}.where(conditions, false)
 	{{- else }}
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, false, true){{ else }}r.where(filter, &args, false){{ end }}
+	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if keyErr != nil && *keyErr != nil {
+		return 0, *keyErr
+	}
 	{{- end }}
 	n, err := {{ $v }}.exec(ctx, r.q(), fmt.Sprintf({{ $v }}.st.updateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
@@ -2297,6 +2413,9 @@ func (r *{{ $repo }}) deleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, v
 // DeleteMany deletes the live rows filter finds{{ if .HasSoftDelete }}, stamping them deleted{{ end }}, and
 // answers how many.
 func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Filter) (int, error) {
+	{{- if $.SchemaHasBlindIndexFields }}
+	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2310,6 +2429,13 @@ func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- else }}
 	n, err := {{ $v }}.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
 	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	// A @blindIndex condition with no keys is FALSE, so the delete
+	// deleted nothing.
+	if keyErr != nil && *keyErr != nil {
+		return 0, *keyErr
+	}
+	{{- end }}
 	if err != nil {
 		return 0, err
 	}
@@ -2322,6 +2448,18 @@ func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		{{- end }}
 	}
 	return n, nil
+	{{- else if $.SchemaHasBlindIndexFields }}
+	{{- if $.HeldByAccess }}
+	n, err := {{ $v }}.deleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
+	{{- else }}
+	n, err := {{ $v }}.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	{{- end }}
+	// A @blindIndex condition with no keys is FALSE, so the delete
+	// deleted nothing.
+	if keyErr != nil && *keyErr != nil {
+		return 0, *keyErr
+	}
+	return n, err
 	{{- else }}
 	{{- if $.HeldByAccess }}
 	return {{ $v }}.deleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
@@ -2395,7 +2533,7 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 			return err
 		}
 		{{- if .EncryptedFields }}
-		sealedInput, err := r.seal(input)
+		record, err := r.record(input)
 		if err != nil {
 			return fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 		}
@@ -2408,7 +2546,6 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 			{{- end }}
 			plainUpdate = &copied
 		}
-		record, err := sqliteMembersOf(sealedInput)
 		{{- else }}
 		plainUpdate := update
 		record, err := sqliteMembersOf(input)
@@ -2443,11 +2580,11 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 			if sealing.{{ toGoName .Name }} != nil {
 				encUpdate.{{ toGoName .Name }} = sealing.{{ toGoName .Name }}
 				{{- if .DerefValue }}
-				if row.{{ toGoName .Name }} == nil || *row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }} {
+				if row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*row.{{ toGoName .Name }}, *sealing.{{ toGoName .Name }}){{ else }}*row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }}{{ end }} {
 					changed = true
 				}
 				{{- else }}
-				if row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }} {
+				if {{ if .IsTypedEncrypted }}!encryptedValuesEqual(row.{{ toGoName .Name }}, *sealing.{{ toGoName .Name }}){{ else }}row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }}{{ end }} {
 					changed = true
 				}
 				{{- end }}
@@ -2535,11 +2672,7 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 				return err
 			}
 			{{- if .EncryptedFields }}
-			sealedInput, err := r.seal(input)
-			if err != nil {
-				return fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
-			}
-			record, err := sqliteMembersOf(sealedInput)
+			record, err := r.record(input)
 			{{- else }}
 			record, err := sqliteMembersOf(input)
 			{{- end }}
@@ -2590,14 +2723,14 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 					} else {
 						val := *inputs[i].{{ toGoName .Name }}
 						encUpdate.{{ toGoName .Name }} = &val
-						if row.{{ toGoName .Name }} == nil || *row.{{ toGoName .Name }} != val {
+						if row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*row.{{ toGoName .Name }}, val){{ else }}*row.{{ toGoName .Name }} != val{{ end }} {
 							changed = true
 						}
 					}
 					{{- else }}
 					val := inputs[i].{{ toGoName .Name }}
 					encUpdate.{{ toGoName .Name }} = &val
-					if row.{{ toGoName .Name }} != val {
+					if {{ if .IsTypedEncrypted }}!encryptedValuesEqual(row.{{ toGoName .Name }}, val){{ else }}row.{{ toGoName .Name }} != val{{ end }} {
 						changed = true
 					}
 					{{- end }}

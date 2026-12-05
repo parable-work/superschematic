@@ -8,7 +8,8 @@ package orm
 // set. An audience private, named and inherited from a folder keeps each
 // read, a condition through a relation and each write; a grant reaches
 // the rows its role's paths lead to and nothing else, and is refused at
-// the next call once it has expired or been revoked; a reveal writes a
+// the next call once it has expired or been revoked; a reveal opens a
+// contract's Encrypted<T> terms for the party its grant names, and writes a
 // row of the access log.
 
 import (
@@ -65,14 +66,17 @@ func accessAnswer(value any, err error) any {
 }
 
 // accessFixture is what the script runs on: a database of either dialect,
-// its grant authority, and a raw insert of a contract, whose repository
-// SQLite refuses (its terms are an Encrypted<T> field).
+// opened with the keys of a contract's terms, an Encrypted<T> field, and
+// its grant and team authorities.
 type accessFixture struct {
 	db        DatabaseInterface
 	authority access.GrantAuthority
 	teams     access.TeamAuthority
-	contract  func(ctx context.Context, id, name string) error
 }
+
+// accessFieldKeys is the key secret both dialects seal a contract's terms
+// under (runtime/schema/testdata/fieldcrypt_parity.json's).
+const accessFieldKeys = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
 
 // The script's principals, fixed so both dialects answer alike.
 var (
@@ -306,11 +310,18 @@ func accessScript(t *testing.T, f accessFixture) []accessCall {
 	// grant names, through its role's paths, and nothing else.
 	c1, c2 := uuid.MustParse("00000000-0000-4000-8000-0000000000e1"), uuid.MustParse("00000000-0000-4000-8000-0000000000e2")
 	for _, c := range []struct {
-		id   uuid.UUID
-		name string
-	}{{c1, "first"}, {c2, "second"}} {
-		if err := f.contract(ctx, c.id.String(), c.name); err != nil {
-			t.Fatalf("insert the contract %s: %v", c.name, err)
+		id    uuid.UUID
+		name  string
+		terms string
+	}{{c1, "first", "Pay on the first"}, {c2, "second", "Pay on the second"}} {
+		// The repository seals each contract's terms under its row's key,
+		// on SQLite as on Postgres (D85, D180).
+		created, err := db.GetContractRepository().CreateOne(ctx, &types.Contract{Id: ptrOf(accessID(t, c.id)), Name: c.name, Terms: c.terms})
+		if err != nil {
+			t.Fatalf("create the contract %s: %v", c.name, err)
+		}
+		if created.Terms != c.terms {
+			t.Errorf("the contract %s's terms: %q, want %q", c.name, created.Terms, c.terms)
 		}
 	}
 	if _, err := db.GetRoleRepository().CreateOne(ctx, &types.Role{Name: "tenant", Permissions: []string{"Request.read"}, Reaches: []string{"Request:unit.contract", "Unit:contract"}}); err != nil {
@@ -399,6 +410,25 @@ func accessScript(t *testing.T, f accessFixture) []accessCall {
 	_, err = f.authority.AuthenticateGrant(ctx, "no such token", now)
 	record("an unknown token", nil, err)
 
+	// A reveal: the party reads the terms of the contract its grant names,
+	// opened under the row's key, and of no other.
+	contract, err := db.GetContractRepository().GetOne(held, accessID(t, c1), nil)
+	if err == nil {
+		record("the party reveals the terms of its grant's contract", contract.Terms, nil)
+	} else {
+		record("the party reveals the terms of its grant's contract", nil, err)
+	}
+	_, err = db.GetContractRepository().GetOne(held, accessID(t, c2), nil)
+	record("the party reveals the terms of another contract", nil, err)
+	contracts, _, err := db.GetContractRepository().FindMany(ctx, nil, &ContractFindOptions{Fields: ContractFields{Name: true, Terms: true}, OrderBy: []ContractOrderBy{{Field: ContractOrderByName}}})
+	var terms []string
+	for _, row := range contracts {
+		if row.Terms != "" {
+			terms = append(terms, row.Name+": "+row.Terms)
+		}
+	}
+	record("every contract's terms, as a job reads them", terms, err)
+
 	// The access log: a reveal writes one row, as the system actor.
 	reveal := access.RevealEntry(authenticated.Principal, "getContract", "Contract", c1.String(), "terms")
 	err = RecordAccess(held, db, reveal)
@@ -433,15 +463,12 @@ func TestAccessOnSQLiteAndPostgres(t *testing.T) {
 	if _, err := raw.ExecContext(ctx, string(sqliteDDL)); err != nil {
 		t.Fatalf("the SQLite DDL: %v", err)
 	}
-	lite, err := OpenSQLite(ctx, raw)
+	lite, err := OpenSQLite(ctx, raw, WithFieldKeys(accessFieldKeys))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lite.Close()
-	onSQLite := accessScript(t, accessFixture{db: lite, authority: lite, teams: lite, contract: func(ctx context.Context, id, name string) error {
-		_, err := lite.ExecContext(ctx, `INSERT INTO contract (id, "name") VALUES (?1, ?2)`, id, name)
-		return err
-	}})
+	onSQLite := accessScript(t, accessFixture{db: lite, authority: lite, teams: lite})
 	for _, call := range onSQLite {
 		data, _ := json.Marshal(call.answer)
 		t.Logf("%s: %s", call.name, data)
@@ -484,7 +511,10 @@ func TestAccessOnSQLiteAndPostgres(t *testing.T) {
 		"alpha members after user delete":                                  1,
 		"alpha members after beta delete":                                  0,
 		"beta members after beta delete":                                   0,
-		"the access log":                                                   []string{"agentRead listDocuments <nil> <nil>", "reveal getContract Contract terms"},
+		"the party reveals the terms of its grant's contract":              "Pay on the first",
+		"the party reveals the terms of another contract":                  "not found",
+		"every contract's terms, as a job reads them":                      []string{"first: Pay on the first", "second: Pay on the second"},
+		"the access log": []string{"agentRead listDocuments <nil> <nil>", "reveal getContract Contract terms"},
 	}
 	for _, call := range onSQLite {
 		if w, ok := want[call.name]; ok && !reflect.DeepEqual(call.answer, w) {
@@ -524,16 +554,13 @@ func TestAccessOnSQLiteAndPostgres(t *testing.T) {
 		pool.Close()
 		t.Fatalf("apply create.sql: %v", err)
 	}
-	postgres, err := ConnectWithPool(pool)
+	postgres, err := ConnectWithPool(pool, WithFieldKeys(accessFieldKeys))
 	if err != nil {
 		pool.Close()
 		t.Fatal(err)
 	}
 	defer postgres.Close()
-	onPostgres := accessScript(t, accessFixture{db: postgres, authority: postgres, teams: postgres, contract: func(ctx context.Context, id, name string) error {
-		_, err := pool.Exec(ctx, `INSERT INTO contract (id, "name") VALUES ($1, $2)`, id, name)
-		return err
-	}})
+	onPostgres := accessScript(t, accessFixture{db: postgres, authority: postgres, teams: postgres})
 	if len(onPostgres) != len(onSQLite) {
 		t.Fatalf("Postgres answered %d calls and SQLite %d", len(onPostgres), len(onSQLite))
 	}

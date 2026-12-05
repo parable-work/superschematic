@@ -26,7 +26,8 @@ var sqliteAccessResultsTest string
 // access_results_test.go over a SQLite file: an audience private, named and
 // inherited, a filter through a relation, an agent run's readOnly rows, a
 // party's grants and the rows their role's paths reach, an expired and a
-// revoked grant refused on the next call, and a reveal's row of the access
+// revoked grant refused on the next call, and a reveal of a contract's
+// sealed terms for the party its grant names, and its row of the access
 // log; with the Postgres at SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL, the same
 // script on Postgres answers alike.
 func TestTheGoRepositoriesOnSQLiteServePerRecordAccess(t *testing.T) {

@@ -2779,6 +2779,23 @@ repositories refuse its `upsertMany` there.
 A filter reaches through a one-to-many relation by its name, as on
 Postgres (D180), so a row rule's path through one holds on SQLite too.
 
+An `Encrypted<T>` field is sealed and opened on SQLite as on Postgres
+(D85, D180). `OpenSQLite` takes `Connect`'s options, so
+`orm.OpenSQLite(ctx, raw, orm.WithFieldKeys(secret))` gives the
+repositories the keyring, and the generated server opens the file with
+the key secret its config holds. A write seals with the same functions
+as the Postgres repository, a string in a `v1` envelope and any other
+type in a typed `v2` one (#661), so a file holds the envelopes Postgres
+would. A `@blindIndex` field's token goes in its `_bidx` column, and its
+`eq` and `in` match the tokens of every key in the keyring, so a lookup
+holds across a rotation; one without the keys fails with
+`fieldcrypt.ErrNoKeys`. An upsert sets an encrypted field by a second
+statement under the key of the row it finds, `UpdateMany` of one is
+refused with `EncryptedWriteError`, and `Reencrypt` reseals the envelopes
+and tokens of an older key, on a `@tenantScoped` table the caller's
+tenant's alone. A table that composes behaviors and has a typed
+`Encrypted<T>` or a `@blindIndex` field is still refused on SQLite.
+
 Per-record access holds on SQLite as on Postgres (#611). In a database
 with an `@audience` or an `@accessGrants` table, each repository keeps its
 reads and writes to the caller `WithPrincipal` binds. The conditions are
@@ -2856,9 +2873,10 @@ worker, the app's `@worker`, a table's behavior worker and the runtime's
 own, claims its queue on the SQLite file.
 
 A table SQLite does not hold has a repository that refuses every call with
-`ErrSQLiteUnsupported`, naming why: a vector, a `POINT`, bytes, a
-`@versioned` table whose history is kept for some days, an `Encrypted<T>`
-field, a `Mergeable` table, and a version graph's released rows. The
+`ErrSQLiteUnsupported`, naming why: a vector, a `POINT`, a `@versioned`
+table whose history is kept for some days, a typed `Encrypted<T>` or
+`@blindIndex` field of a table that composes behaviors, and a version
+graph's released rows. The
 SQLite DDL refuses a vector for the whole service, and a `@versioned`
 history kept for some days, pinned or partitioned. A timestamp is held to the millisecond, so two rows written in one
 millisecond tie in an order by it, and their keys break the tie.
