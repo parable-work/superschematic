@@ -579,7 +579,7 @@ func (r *{{ $repo }}) hydrate(ctx context.Context, rows []*types.{{ .TypeName }}
 			related := map[{{ $.UUIDGoType }}]*types.{{ .Target }}{}
 			if ctx, allowed := enterRelationHydration(ctx, "{{ $.TypeName }}", "{{ .Field }}", "{{ .Target }}", childDefault); allowed && readsTarget {
 				target := &{{ .Target }}SQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &{{ .Target }}Filter{Id: &UUIDFilter{In: ids}}, &{{ .Target }}FindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &{{ .Target }}Filter{Id: &UUIDFilter{In: ids}}, &{{ .Target }}FindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.{{ .GoField }}IncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch {{ .Field }}: %w", err)
 				}

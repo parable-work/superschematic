@@ -124,6 +124,22 @@ export async function dashboard(): Promise<void> {
   await orm.lineItem.findMany({ allOf: [{ slug: { eq: 'food' } }] });
   // @ts-expect-error Category has no search fields, so its filter has no searchText.
   await orm.category.findMany({ searchText: 'food' });
+
+  // #664: per-include includeDeleted, and one-to-many orderBy and limit.
+  const withOpts = await orm.account.findMany(null, {
+    include: {
+      owner: { includeDeleted: true },
+      lineItems: { select: ['id', 'amount'], includeDeleted: true, orderBy: [{ field: 'amount', desc: true }], limit: 2 },
+    },
+    count: false,
+  });
+  void withOpts.rows[0]?.owner?.name;
+  void withOpts.rows[0]?.lineItems[0]?.amount;
+  await orm.account.getOne(ids[0] as never, { includeDeleted: true });
+  // @ts-expect-error To-one include does not accept limit.
+  await orm.lineItem.findMany(null, { include: { category: { limit: 1 } } });
+  // @ts-expect-error To-one include does not accept orderBy.
+  await orm.lineItem.findMany(null, { include: { category: { orderBy: [{ field: 'name' }] } } });
   const searched = await orm.transactionListRow.findMany(
     { searchText: 'coffee', allOf: [{ anyOf: [{ categoryId: { in: ids as never } }, { parentCategoryId: { in: ids as never } }] }, { amount: { lt: '0' as never } }] },
     { select: ['id', 'name'] }

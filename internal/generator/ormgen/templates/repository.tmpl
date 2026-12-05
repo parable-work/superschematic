@@ -1860,8 +1860,9 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 			{{- end }}
 
 			relMap, err := r.batch{{ toGoName $rel.FieldName }}ByIDs(ctx, []{{ $.UUIDGoType }}{*tempRel{{ toGoName $rel.FieldName }}}, &{{ $rel.TargetType }}FindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.{{ toGoName $rel.FieldName }}IncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", err)
@@ -2309,8 +2310,9 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 			{{- end }}
 
 			relMap, err := r.batch{{ toGoName $member.Relationship.FieldName }}ByIDs(ctx, []{{ $.UUIDGoType }}{*tempRel{{ toGoName $member.Relationship.FieldName }}}, &{{ $member.Relationship.TargetType }}FindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.{{ toGoName $member.Relationship.FieldName }}IncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch {{ $member.Relationship.FieldName }}: %w", err)
@@ -2570,6 +2572,75 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
 }
 
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}FindOptions) ([]*types.{{ .TypeName }}, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for {{ .TypeName }} must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.{{ .TypeName }}{}, nil
+	}
+	{{- if .TenantScoped }}
+	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
+	if r.tx == nil {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) ([]*types.{{ .TypeName }}, error) {
+			return (&{{ .Name }}{tx: tx, txDB: r.database()}).findRelatedPerParent(ctx, partitionBy, perParentLimit, filter, opts)
+		})
+	}
+	{{- end }}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := {{ lowerFirst .TypeName }}FieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, {{ .TypeName }}AllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "{{ .TableName }}")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	{{- if .TenantScoped }}
+	if hasTenant {
+		args = append(args, tenantID)
+		tc := fmt.Sprintf({{ goRawString .SQL.TenantCondition }}, len(args))
+		if whereClause == "" {
+			whereClause = " WHERE " + tc
+		} else {
+			whereClause += " AND " + tc
+		}
+	}
+	{{- end }}
+	{{- if .ReadsLive }}
+	if !opts.IncludeDeleted {
+		if whereClause == "" {
+			whereClause = {{ printf "%q" .SQL.LiveWhere }}
+		} else {
+			whereClause += {{ printf "%q" .SQL.Live }}
+		}
+	}
+	{{- end }}
+	orderByClause := build{{ .TypeName }}OrderByClause(opts.OrderBy, `{{ .QuotedTableName }}`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + {{ goRawString .PrimaryKeySortField.SQL.Qualified }} + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf({{ goRawString .SQL.FindMany }}, innerSelect, whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
+}
+
 // {{ lowerFirst .TypeName }}FieldStrings are the columns fields selects, in OrderedMembers
 // order so FK columns match scan order, and the primary key when fields
 // hydrates a hasMany relation, which maps the children by it.
@@ -2773,8 +2844,9 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 		{{- end }}
 
 		{{ $rel.FieldName }}Map, err := r.batch{{ toGoName $rel.FieldName }}ByIDs(ctx, {{ $rel.FieldName }}IDs, &{{ $rel.TargetType }}FindOptions{
-			Fields: childFields,
-			Limit:  len({{ $rel.FieldName }}IDs),
+			Fields:         childFields,
+			Limit:          len({{ $rel.FieldName }}IDs),
+			IncludeDeleted: fields.{{ toGoName $rel.FieldName }}IncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch {{ $rel.FieldName }}: %w", err)
@@ -3044,14 +3116,29 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 				return fmt.Errorf("no database connection available for {{ $rel.FieldName }} hydration")
 			}
 
+			if fields.{{ toGoName $rel.FieldName }}Limit < 0 {
+				return fmt.Errorf("orm: include limit for {{ $.TypeName }}.{{ $rel.FieldName }} must be non-negative, not %d", fields.{{ toGoName $rel.FieldName }}Limit)
+			}
 			// The other recursion point: these children hydrate their own relations.
 			// This block only runs on an explicit nested selection, so the cycle half
 			// of the guard does not apply and only the depth cap can refuse it.
 			if hydrationCtx, allowed := enterRelationHydration(ctx, "{{ $.TypeName }}", "{{ $rel.FieldName }}", "{{ $rel.TargetType }}", false); allowed {
-				children, err := repo.findRelated(hydrationCtx, &{{ $rel.TargetType }}Filter{ {{- .FilterField }}: &UUIDFilter{In: parentIDs}}, &{{ $rel.TargetType }}FindOptions{
-					Fields: childFields,
-					Limit:  1000000,
-				})
+				childFilter := &{{ $rel.TargetType }}Filter{ {{- .FilterField }}: &UUIDFilter{In: parentIDs}}
+				childOpts := &{{ $rel.TargetType }}FindOptions{
+					Fields:         childFields,
+					OrderBy:        fields.{{ toGoName $rel.FieldName }}OrderBy,
+					IncludeDeleted: fields.{{ toGoName $rel.FieldName }}IncludeDeleted,
+					Limit:          1000000,
+				}
+				var (
+					children []*types.{{ $rel.TargetType }}
+					err      error
+				)
+				if fields.{{ toGoName $rel.FieldName }}Limit > 0 {
+					children, err = repo.findRelatedPerParent(hydrationCtx, {{ goRawString .QualifiedColumn }}, fields.{{ toGoName $rel.FieldName }}Limit, childFilter, childOpts)
+				} else {
+					children, err = repo.findRelated(hydrationCtx, childFilter, childOpts)
+				}
 				if err != nil {
 					return fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", err)
 				}
@@ -4533,7 +4620,7 @@ func (r *{{ .Name }}) UpsertMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.{{ .TypeName }}]{}, nil
 	}
-	if {{ if .TenantScoped }}r.tx != nil && {{ end }}key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged{{ range .EncryptedFields }} && !update.{{ toGoName .Name }}{{ end }} && update != ({{ .TypeName }}Fields{}) {
+	if {{ if .TenantScoped }}r.tx != nil && {{ end }}key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged{{ range .EncryptedFields }} && !update.{{ toGoName .Name }}{{ end }} && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.{{ .TypeName }}], error) {

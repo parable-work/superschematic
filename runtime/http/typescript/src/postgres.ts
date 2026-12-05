@@ -837,6 +837,7 @@ export type {
   PageOptions,
   PageSortOf,
   PointFilter,
+  ManyIncludeOptions,
   ReadOptions,
   AuditChainDefinition,
   AuditChainRepository,

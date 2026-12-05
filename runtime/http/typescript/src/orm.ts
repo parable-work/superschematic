@@ -1294,7 +1294,11 @@ export interface Related<Row, Relations, Kind extends 'one' | 'optional' | 'many
 
 /** What a read includes: each relation by its member, true for its rows, or what to read of them. */
 export type IncludeOf<R> = {
-  readonly [K in keyof R]?: R[K] extends Related<infer Row, infer Nested, 'one' | 'optional' | 'many'> ? boolean | ReadOptions<Row, Nested> : never;
+  readonly [K in keyof R]?: R[K] extends Related<infer Row, infer Nested, infer Kind>
+    ? Kind extends 'many'
+      ? boolean | ManyIncludeOptions<Row, Nested>
+      : boolean | ReadOptions<Row, Nested>
+    : never;
 };
 
 /** What a read selects and includes (D90): the members its rows hold, every one unless set, and the relations it loads. */
@@ -1303,6 +1307,16 @@ export interface ReadOptions<Row = unknown, R = unknown> {
   readonly select?: readonly (keyof Row & string)[];
   /** The relations each row holds, loaded with one statement per relation for all of the read's rows. */
   readonly include?: IncludeOf<R>;
+  /** Reads soft-deleted rows too (#664). */
+  readonly includeDeleted?: boolean;
+}
+
+/** Options for including a one-to-many relation: select, nested include, includeDeleted, orderBy, and per-parent limit (#664). */
+export interface ManyIncludeOptions<Row = unknown, R = unknown> extends ReadOptions<Row, R> {
+  /** Order of the related rows for each parent (#664). */
+  readonly orderBy?: readonly OrderBy<keyof Row & string>[];
+  /** Maximum number of related rows returned per parent (#664). */
+  readonly limit?: number;
 }
 
 /** The row a read with options O resolves to: the members it selects, and the relations it includes. */
@@ -1336,9 +1350,11 @@ export type Checked<O, T, R> = O &
 
 type CheckedInclude<I, R> = {
   readonly [K in keyof I]: K extends keyof R
-    ? R[K] extends Related<infer Row, infer Nested, 'one' | 'optional' | 'many'>
+    ? R[K] extends Related<infer Row, infer Nested, infer Kind>
       ? I[K] extends object
-        ? Checked<I[K], ReadOptions<Row, Nested>, Nested>
+        ? Kind extends 'many'
+          ? Checked<I[K], ManyIncludeOptions<Row, Nested>, Nested>
+          : Checked<I[K], ReadOptions<Row, Nested>, Nested>
         : I[K]
       : never
     : never;
@@ -2067,6 +2083,9 @@ function keyText(columns: readonly TableColumn[], values: readonly unknown[]): s
 interface ReadSpec {
   readonly select?: readonly string[];
   readonly include?: Readonly<Record<string, unknown>>;
+  readonly includeDeleted?: boolean;
+  readonly orderBy?: readonly OrderBy<string>[];
+  readonly limit?: number;
 }
 
 /** The columns a read selects, in order, and the members the caller selected, which every other column member leaves the rows for. */
@@ -2562,15 +2581,42 @@ class TableRepository implements PlainRepository<Values> {
   /**
    * The rows filter finds, as findMany reads them with no count, at most
    * limit, with the relations spec includes and need's members besides
-   * what it selects: an include's read of a relation's rows (D90). The
-   * caller strips them once it has mapped them.
+   * what it selects: an include's read of a relation's rows (D90). When
+   * partitionBy and spec.limit are both set (one-to-many include with limit,
+   * #664), rows are capped per parent with ROW_NUMBER() OVER (PARTITION BY fk
+   * ORDER BY ...) <= spec.limit instead of a single outer LIMIT across all
+   * parents. The caller strips them once it has mapped them.
    */
-  private async related(filter: Values, spec: ReadSpec, need: readonly string[], limit: number): Promise<{ rows: Values[]; selection: Selection }> {
+  private async related(
+    filter: Values,
+    spec: ReadSpec,
+    need: readonly string[],
+    limit: number,
+    partitionBy?: string
+  ): Promise<{ rows: Values[]; selection: Selection }> {
     const selection = this.selection(spec, need, false);
     const args: unknown[] = [];
-    const where = this.liveWhere(this.whereOf(this.conditions(filter, args, 0)), false);
+    const where = this.liveWhere(this.whereOf(this.conditions(filter, args, 0)), spec.includeDeleted);
+    const order = this.orderBy(spec.orderBy);
     const s = this.def.statements;
-    const { rows } = await run(this.runner, fill(s.findMany, this.selectText(selection), where, '', fill(this.clauses.limit, limit)), args);
+    let rows: Record<string, unknown>[];
+    if (partitionBy !== undefined && spec.limit !== undefined) {
+      if (!Number.isInteger(spec.limit) || spec.limit < 0) {
+        throw new Error(`orm: include limit for ${this.def.name} must be a non-negative integer, not ${String(spec.limit)}`);
+      }
+      if (spec.limit === 0) {
+        return { rows: [], selection };
+      }
+      const fkCol = this.column(partitionBy);
+      const windowOrder = order !== '' ? order : this.clauses.orderBy + fill(this.clauses.orderTerm, this.keyColumn().qualified, 'ASC');
+      const innerSelect = `${this.selectText(selection)}, ROW_NUMBER() OVER (PARTITION BY ${fkCol.qualified}${windowOrder}) AS _rn`;
+      const innerSql = fill(s.findMany, innerSelect, where, '', '');
+      const outerCols = selection.columns.map(c => `_w."${columnKey(c.column)}"`).join(', ');
+      const sql = `SELECT ${outerCols} FROM (${innerSql}) AS _w WHERE _w._rn <= ${spec.limit} ORDER BY _w._rn ASC`;
+      ({ rows } = await run(this.runner, sql, args));
+    } else {
+      ({ rows } = await run(this.runner, fill(s.findMany, this.selectText(selection), where, order, fill(this.clauses.limit, limit)), args));
+    }
     const decoded = await Promise.all(rows.map(row => this.decode(row)));
     await this.hydrate(decoded, spec.include);
     return { rows: decoded, selection };
@@ -2628,7 +2674,7 @@ class TableRepository implements PlainRepository<Values> {
           }
         } else {
           const column = many.column!;
-          const read = await child.related({ [column]: { in: keys } }, specOf(include[many.name]), [column], this.orm.manyLimit ?? 1000000);
+          const read = await child.related({ [column]: { in: keys } }, specOf(include[many.name]), [column], this.orm.manyLimit ?? 1000000, column);
           for (const row of read.rows) {
             const group = groups.get(row[column]);
             if (group) group.push(row);
@@ -3143,7 +3189,7 @@ class TableRepository implements PlainRepository<Values> {
         text = fill(s.getOneFields, repo.selectText(selection));
       }
       const args: unknown[] = [repo.encode(id, repo.keyColumn(), 'key')];
-      let sql = text + s.live;
+      let sql = options.includeDeleted ? text : text + s.live;
       if (tenant) {
         args.push(tenant.tenantId);
         sql += repo.tenantAndSql(args.length);

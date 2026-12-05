@@ -1403,3 +1403,170 @@ describe('materialized projection refresh (#664)', () => {
     await expect(orm.plain.refresh()).rejects.toThrow(/not a materialized projection/);
   });
 });
+
+describe('per-include includeDeleted, orderBy and per-parent limit (#664)', () => {
+  test('applies includeDeleted on to-one/to-many includes, orderBy on to-many, and ROW_NUMBER per-parent limit across multiple parents on SQLite', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      db.exec('CREATE TABLE parent (id TEXT PRIMARY KEY, name TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, title TEXT NOT NULL, rank INTEGER NOT NULL, deleted_at TEXT);');
+      const sqliteClauses: Clauses = {
+        eq: '%s = ?',
+        gt: '%s > ?',
+        gte: '%s >= ?',
+        lt: '%s < ?',
+        lte: '%s <= ?',
+        ilike: '%s LIKE ?',
+        in: '%s IN (%s)',
+        isNull: '%s IS NULL',
+        isNotNull: '%s IS NOT NULL',
+        search: "%s LIKE ? ESCAPE '\\'",
+        exists: 'EXISTS (%s)',
+        notExists: 'NOT EXISTS (%s)',
+        set: '%s = ?',
+        setNull: '%s = NULL',
+        pageKey: 'page_key.%s',
+        placeholder: '?',
+        default: 'DEFAULT',
+        where: ' WHERE ',
+        and: ' AND ',
+        orderBy: ' ORDER BY ',
+        orderTerm: '%s %s',
+        limit: ' LIMIT %d',
+        offset: ' OFFSET %d',
+        setExcluded: '%s = excluded.%s',
+        excluded: 'excluded.%s',
+        changed: '(%s) IS NOT (%s)',
+        never: '0',
+        null: 'NULL',
+        notIn: '%s NOT IN (%s)',
+        or: ' OR ',
+        group: '(%s)',
+      };
+      const def: OrmDefinition = {
+        dialect: 'sqlite',
+        clauses: sqliteClauses,
+        defaultLimit: 100,
+        historyActorCTE: '',
+        clearHistoryActor: '',
+        tables: {
+          parent: {
+            name: 'Parent',
+            table: '"parent"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"parent"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'name', column: 'name', field: 'name', qualified: '"parent"."name"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"parent"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "name", "deleted_at"',
+              qualifiedColumns: '"parent"."id", "parent"."name", "parent"."deleted_at"',
+              selectColumn: '"parent"."%s"',
+              getOne: 'SELECT "id", "name", "deleted_at" FROM "parent" WHERE "id" = ?',
+              getOneFields: 'SELECT %s FROM "parent" WHERE "id" = ?',
+              live: ' AND "parent"."deleted_at" IS NULL',
+              liveWhere: ' WHERE "parent"."deleted_at" IS NULL',
+              liveCondition: '"parent"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "parent"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "parent"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "parent"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            many: [{ name: 'children', target: 'child', column: 'parentId' }],
+          },
+          child: {
+            name: 'Child',
+            table: '"child"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"child"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'parentId', column: 'parent_id', field: 'parent', qualified: '"child"."parent_id"', required: true, relation: 'parent', filter: ['eq', 'in'] },
+              { name: 'title', column: 'title', field: 'title', qualified: '"child"."title"', required: true, filter: ['eq'] },
+              { name: 'rank', column: 'rank', field: 'rank', qualified: '"child"."rank"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"child"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "parent_id", "title", "rank", "deleted_at"',
+              qualifiedColumns: '"child"."id", "child"."parent_id", "child"."title", "child"."rank", "child"."deleted_at"',
+              selectColumn: '"child"."%s"',
+              getOne: 'SELECT "id", "parent_id", "title", "rank", "deleted_at" FROM "child" WHERE "id" = ?',
+              getOneFields: 'SELECT %s FROM "child" WHERE "id" = ?',
+              live: ' AND "child"."deleted_at" IS NULL',
+              liveWhere: ' WHERE "child"."deleted_at" IS NULL',
+              liveCondition: '"child"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "child"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "child"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "child"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'parent', column: 'parentId', target: 'parent', probe: '' }],
+          },
+        },
+      };
+      db.exec("INSERT INTO parent (id, name, deleted_at) VALUES ('p1', 'Alpha', NULL), ('p2', 'Beta', NULL), ('p3', 'DeletedParent', '2026-01-01T00:00:00Z');");
+      db.exec("INSERT INTO child (id, parent_id, title, rank, deleted_at) VALUES ('c1', 'p1', 'a-1', 10, NULL), ('c2', 'p1', 'a-2', 30, NULL), ('c3', 'p1', 'a-3', 20, NULL), ('c4', 'p1', 'a-del', 99, '2026-01-01T00:00:00Z'), ('c5', 'p2', 'b-1', 5, NULL), ('c6', 'p2', 'b-2', 25, NULL), ('c7', 'p2', 'b-3', 15, NULL), ('c8', 'p3', 'orphan', 1, NULL);");
+      const orm = sqliteOrm<{
+        parent: {
+          getOne(id: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>>;
+          findMany(filter: null, opts?: Record<string, unknown>): Promise<{ rows: Record<string, unknown>[] }>;
+        };
+        child: {
+          findOne(filter: Record<string, unknown>, opts?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+        };
+      }>(db, def);
+
+      // 1. Multi-parent one-to-many include with orderBy + limit caps EACH parent to 2 rows (NOT 2 total).
+      const limited = await orm.parent.findMany(null, {
+        orderBy: [{ field: 'name' }],
+        include: {
+          children: {
+            select: ['title'],
+            orderBy: [{ field: 'rank', desc: true }],
+            limit: 2,
+          },
+        },
+        count: false,
+      });
+      expect(limited.rows.map(r => r.name)).toEqual(['Alpha', 'Beta']);
+      expect((limited.rows[0]!.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['a-2', 'a-3']);
+      expect((limited.rows[1]!.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['b-2', 'b-3']);
+
+      // 2. One-to-many includeDeleted includes soft-deleted child row (rank 99 comes first!).
+      const withDelChildren = await orm.parent.getOne('p1', {
+        include: {
+          children: {
+            includeDeleted: true,
+            orderBy: [{ field: 'rank', desc: true }],
+            limit: 2,
+          },
+        },
+      });
+      expect((withDelChildren.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['a-del', 'a-2']);
+
+      // 3. One-to-many limit: 0 returns empty arrays.
+      const zeroLimit = await orm.parent.findMany(null, {
+        include: { children: { limit: 0 } },
+        count: false,
+      });
+      expect(zeroLimit.rows.every(r => (r.children as unknown[]).length === 0)).toBe(true);
+
+      // 4. Negative limit throws.
+      await expect(orm.parent.findMany(null, { include: { children: { limit: -1 } }, count: false })).rejects.toThrow(/non-negative integer/);
+
+      // 5. To-one includeDeleted: default hides soft-deleted parent, includeDeleted: true loads it.
+      const hiddenParent = await orm.child.findOne({ id: { eq: 'c8' } }, { include: { parent: true } });
+      expect(hiddenParent!.parent).toBeNull();
+      const shownParent = await orm.child.findOne({ id: { eq: 'c8' } }, { include: { parent: { includeDeleted: true } } });
+      expect((shownParent!.parent as Record<string, unknown>).name).toBe('DeletedParent');
+
+      // 6. getOne with includeDeleted: true loads soft-deleted row directly.
+      const deletedDirect = await orm.parent.getOne('p3', { includeDeleted: true });
+      expect(deletedDirect.name).toBe('DeletedParent');
+    } finally {
+      db.close();
+    }
+  });
+});

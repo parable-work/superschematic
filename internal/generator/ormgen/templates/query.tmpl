@@ -535,9 +535,17 @@ type {{ $typeName }}Fields struct {
 	{{ toGoName .FieldName }} bool
 	// {{ toGoName .FieldName }}Nested selects fields for the related {{ .TargetType }}
 	{{ toGoName .FieldName }}Nested {{ if .NestedByPointer }}*{{ end }}{{ .TargetType }}Fields
+	// {{ toGoName .FieldName }}IncludeDeleted includes soft-deleted {{ .TargetType }} rows when hydrating {{ .FieldName }} (#664)
+	{{ toGoName .FieldName }}IncludeDeleted bool
 	{{- else }}
 	// {{ toGoName .FieldName }}Nested selects fields for related {{ .TargetType }} records
 	{{ toGoName .FieldName }}Nested *{{ .TargetType }}Fields
+	// {{ toGoName .FieldName }}IncludeDeleted includes soft-deleted {{ .TargetType }} rows when hydrating {{ .FieldName }} (#664)
+	{{ toGoName .FieldName }}IncludeDeleted bool
+	// {{ toGoName .FieldName }}OrderBy orders the hydrated {{ .TargetType }} rows per parent (#664)
+	{{ toGoName .FieldName }}OrderBy []{{ .TargetType }}OrderBy
+	// {{ toGoName .FieldName }}Limit caps the hydrated {{ .TargetType }} rows per parent when > 0 (#664)
+	{{ toGoName .FieldName }}Limit int
 	{{- end }}
 	{{- end }}
 }

@@ -2493,9 +2493,10 @@ func targetPrimaryKeyIsPointer(targetType string, schema *ir.Schema, scalars map
 // FilterField the filter of its foreign key, and Pointer marks an optional
 // relation, a pointer on the target's struct.
 type HasManyBack struct {
-	GoField     string
-	FilterField string
-	Pointer     bool
+	GoField         string
+	FilterField     string
+	QualifiedColumn string
+	Pointer         bool
 }
 
 // attachSeats gives each repository whose table implements Seats the seat
@@ -2623,7 +2624,12 @@ func attachHasManyBacks(repositories []Repository) {
 					continue
 				}
 				goField := codegen.ToPascalCase(back.FieldName)
-				rel.Back = &HasManyBack{GoField: goField, FilterField: goField + "ID", Pointer: !back.IsRequired}
+				rel.Back = &HasManyBack{
+					GoField:         goField,
+					FilterField:     goField + "ID",
+					QualifiedColumn: sqlutil.Qualify(target.TableName, back.DBColumnName),
+					Pointer:         !back.IsRequired,
+				}
 				break
 			}
 		}
