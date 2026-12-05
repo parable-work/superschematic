@@ -2,7 +2,7 @@
 //! browser (the same exports built for `wasm32-unknown-unknown`).
 //!
 //! Each operation (`compose`, `merge`, `diff`, `content_hash`, `validate`,
-//! `order_keys`, `arrange`) is `vg_<op>(in_ptr, in_len, out_ptr, out_len) -> i32`: the
+//! `order_keys`, `arrange`, `upgrade`) is `vg_<op>(in_ptr, in_len, out_ptr, out_len) -> i32`: the
 //! input is `in_len` bytes of JSON at `in_ptr`, and the core writes a pointer
 //! to its output document and the document's length through `out_ptr` and
 //! `out_len`. It returns [`VG_OK`] with the operation's output, [`VG_ERROR`]
@@ -186,6 +186,20 @@ pub unsafe extern "C" fn vg_arrange(
     call(Op::Arrange, in_ptr, in_len, out_ptr, out_len)
 }
 
+/// `upgrade`: `{"descriptor", "epochs", "from", "to", "tree"}`.
+///
+/// # Safety
+/// As [`vg_compose`].
+#[no_mangle]
+pub unsafe extern "C" fn vg_upgrade(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    call(Op::Upgrade, in_ptr, in_len, out_ptr, out_len)
+}
+
 /// Release an output document.
 ///
 /// # Safety
@@ -247,7 +261,7 @@ mod tests {
     #[test]
     fn every_export_returns_its_document() {
         let tree = r#"{"step":[{"id":"r1","entity_key":"k1","ref":"a","deleted_on_ref":false,"_version":1,"title":"Boil"}]}"#;
-        let cases: [(Export, String); 7] = [
+        let cases: [(Export, String); 8] = [
             (
                 vg_compose,
                 format!(r#"{{"descriptor":{DESCRIPTOR},"base":{tree},"overlay":{{}}}}"#),
@@ -277,6 +291,10 @@ mod tests {
                     r#"{{"descriptor":{ORDERED},"tree":{{}},"kind":"step","keys":[]}}"#,
                     ORDERED = DESCRIPTOR.replace(r#""history""#, r#""order":"title","history""#)
                 ),
+            ),
+            (
+                vg_upgrade,
+                format!(r#"{{"descriptor":{DESCRIPTOR},"epochs":[],"from":0,"to":1,"tree":{{}}}}"#),
             ),
         ];
         for (export, input) in cases {

@@ -92,6 +92,7 @@ type step struct {
 	Resolutions   []versiongraph.Resolution `json:"resolutions"`
 	WalkCeiling   int                       `json:"walkCeiling"`
 	SchemaEpoch   *int64                    `json:"schemaEpoch"`
+	Epochs        json.RawMessage           `json:"epochs"`
 	SnapshotEvery int                       `json:"snapshotEvery"`
 	Sweep         *sweepOptions             `json:"sweep"`
 	Kind          string                    `json:"kind"`
@@ -585,12 +586,12 @@ func (r *runner) trackRef(ref storage.Ref) {
 }
 
 // engineFor is the scenario's engine, at the step's walk ceiling, schema
-// epoch and snapshot interval when it names them.
+// epoch, epoch steps and snapshot interval when it names them.
 func (r *runner) engineFor(t *testing.T, st step) *engine.Engine {
 	t.Helper()
 	eng := r.engine
-	if st.SchemaEpoch != nil || st.SnapshotEvery != 0 {
-		opts := engine.Options{SchemaEpoch: fixtureSchemaEpoch, SnapshotEvery: fixtureSnapshotEvery}
+	if st.SchemaEpoch != nil || st.SnapshotEvery != 0 || st.Epochs != nil {
+		opts := engine.Options{SchemaEpoch: fixtureSchemaEpoch, SnapshotEvery: fixtureSnapshotEvery, Epochs: st.Epochs}
 		if st.SchemaEpoch != nil {
 			opts.SchemaEpoch = *st.SchemaEpoch
 		}

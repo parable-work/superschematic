@@ -1,6 +1,7 @@
 //! The version-graph core: compose, merge, diff, hash and validate trees of
 //! versioned rows, and make the order keys that place a row among its
-//! siblings.
+//! siblings, and read a tree written at an older schema epoch as a newer
+//! epoch reads it.
 //!
 //! Every operation takes one JSON document and returns one. A graph
 //! descriptor says, per entity kind, which row columns are the entity key,
@@ -27,6 +28,7 @@ mod hash;
 mod merge;
 mod order;
 mod tree;
+mod upgrade;
 mod validate;
 
 use serde_json::{Map, Value};
@@ -44,10 +46,11 @@ pub enum Op {
     Validate,
     OrderKeys,
     Arrange,
+    Upgrade,
 }
 
 impl Op {
-    pub const ALL: [Op; 7] = [
+    pub const ALL: [Op; 8] = [
         Op::Compose,
         Op::Merge,
         Op::Diff,
@@ -55,6 +58,7 @@ impl Op {
         Op::Validate,
         Op::OrderKeys,
         Op::Arrange,
+        Op::Upgrade,
     ];
 
     /// The operation's name, as the vectors spell it.
@@ -67,6 +71,7 @@ impl Op {
             Op::Validate => "validate",
             Op::OrderKeys => "order_keys",
             Op::Arrange => "arrange",
+            Op::Upgrade => "upgrade",
         }
     }
 
@@ -138,6 +143,24 @@ pub fn run(op: Op, input: &[u8]) -> Result<Value, Error> {
             let graph = descriptor::Graph::from_value(take(&mut m, "descriptor"))?;
             let tree = checked(&graph, "tree", take(&mut m, "tree"))?;
             order::arrange(&graph, &tree, &m["kind"], m.get("parent"), &m["keys"])
+        }
+        Op::Upgrade => {
+            let mut m = members(
+                op,
+                input,
+                &["descriptor", "epochs", "from", "to", "tree"],
+                &[],
+            )?;
+            let graph = descriptor::Graph::from_value(take(&mut m, "descriptor"))?;
+            let from = upgrade::epoch("from", &m["from"])?;
+            let to = upgrade::epoch("to", &m["to"])?;
+            if from > to {
+                return Err(Error::request(format!(
+                    "upgrade: from {from} is above to {to}; a tree is read forward, from an older epoch to a newer one"
+                )));
+            }
+            let steps = upgrade::parse_steps(&graph, take(&mut m, "epochs"), to)?;
+            upgrade::upgrade(&graph, &steps, from, to, take(&mut m, "tree"))
         }
     }
 }

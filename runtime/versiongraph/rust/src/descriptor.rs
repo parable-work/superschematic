@@ -282,7 +282,7 @@ impl Kind {
         &self.content
     }
 
-    fn is_role(&self, column: &str) -> bool {
+    pub(crate) fn is_role(&self, column: &str) -> bool {
         column == self.key
             || column == self.id
             || column == self.ref_column
