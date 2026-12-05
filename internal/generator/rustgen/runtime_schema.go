@@ -3,6 +3,7 @@ package rustgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,7 +21,8 @@ import (
 // contract the serde structs were generated from without mirroring it.
 func runtimeSchemas(schema *ir.Schema, dependencies map[string]*ir.Schema) (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for name, def := range schema.Types {
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		def := schema.Types[name]
 		if !def.JsonField {
 			continue
 		}
@@ -128,8 +130,8 @@ func writeRuntimeSchemas(schemas map[string][]byte, outputDir string) error {
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return err
 	}
-	for name, data := range schemas {
-		if err := os.WriteFile(filepath.Join(directory, name+".json"), data, 0o644); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(schemas)) {
+		if err := os.WriteFile(filepath.Join(directory, name+".json"), schemas[name], 0o644); err != nil {
 			return err
 		}
 	}

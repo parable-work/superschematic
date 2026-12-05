@@ -1037,7 +1037,8 @@ func (r *Registry) RegisterConnector(spec ConnectorSpec) error {
 	if spec.Connect == nil {
 		return fmt.Errorf("registry: connector %q has no Connect function", spec.Name)
 	}
-	for _, other := range r.stack.connectors {
+	for _, name := range slices.Sorted(maps.Keys(r.stack.connectors)) {
+		other := r.stack.connectors[name]
 		if spec.Generic && other.Generic && other.Edge == spec.Edge {
 			return fmt.Errorf("registry: generic connectors %q and %q both serve %s edges", other.Name, spec.Name, spec.Edge)
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,7 +182,8 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 		return nil, err
 	}
 	out := &ormRules{layout: layout, uses: map[string][]ORMUse{}, types: map[string]map[string]string{}, preconditions: map[string][]ORMPrecondition{}, createBehaviors: map[string][]ORMCreateBehavior{}}
-	for name, table := range layout.Types {
+	for _, name := range slices.Sorted(maps.Keys(layout.Types)) {
+		table := layout.Types[name]
 		td := schema.Types[name]
 		out.types[name] = map[string]string{}
 		for _, use := range table.Uses {

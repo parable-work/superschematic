@@ -101,12 +101,22 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			In     string `json:"in"`
 		}
 		var receipts *ir.DecisionReceiptsConfig
-		for member, into := range map[string]any{
-			"from": &from, "resetOn": &resetOn, "pinOn": &pinOn, "excludeSubjectsIn": &excluded,
-			"excludeCreator": &excludeCreator, "excludeCreatorPerson": &excludeCreatorPerson,
-			"when": &when, "requirementsFrom": &rows, "floorFrom": &floor, "receipts": &receipts,
+		for _, m := range []struct {
+			name string
+			into any
+		}{
+			{"from", &from},
+			{"resetOn", &resetOn},
+			{"pinOn", &pinOn},
+			{"excludeSubjectsIn", &excluded},
+			{"excludeCreator", &excludeCreator},
+			{"excludeCreatorPerson", &excludeCreatorPerson},
+			{"when", &when},
+			{"requirementsFrom", &rows},
+			{"floorFrom", &floor},
+			{"receipts", &receipts},
 		} {
-			if raw, ok := gate[member]; ok && json.Unmarshal(raw, into) != nil {
+			if raw, ok := gate[m.name]; ok && json.Unmarshal(raw, m.into) != nil {
 				return
 			}
 		}

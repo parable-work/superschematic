@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -194,8 +195,8 @@ func substitute(value any, values map[string]any, declared []string) (out any, a
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for key, member := range v {
-			replaced, absent, err := substitute(member, values, declared)
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			replaced, absent, err := substitute(v[key], values, declared)
 			if err != nil {
 				return nil, false, err
 			}

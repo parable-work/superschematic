@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -435,7 +436,8 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 			vin.ExternalEnums = resolved
 			return nil
 		}
-		for name, enum := range resolved {
+		for _, name := range slices.Sorted(maps.Keys(resolved)) {
+			enum := resolved[name]
 			if existing, exists := vin.ExternalEnums[name]; exists {
 				if existing.Owner != enum.Owner {
 					return fmt.Errorf("%s: external enum %q is declared by both %s and %s; dependency enum names must be unique", schema.Name, name, existing.Owner, enum.Owner)

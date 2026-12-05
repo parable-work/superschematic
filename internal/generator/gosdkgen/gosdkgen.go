@@ -5,9 +5,11 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -733,7 +735,8 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 
 	// Each namespace's behavior uses become its members (D103), checked
 	// against its own operations.
-	for nsName, endpoints := range apiEndpoints {
+	for _, nsName := range slices.Sorted(maps.Keys(apiEndpoints)) {
+		endpoints := apiEndpoints[nsName]
 		members, err := toolsutil.BehaviorMembers(nsName, endpoints)
 		if err != nil {
 			return nil, err

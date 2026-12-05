@@ -27,6 +27,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -119,7 +121,8 @@ func readPackages(fsys fs.FS) (map[string][]export, error) {
 		return nil, fmt.Errorf("no authoring package sources to read declarations from")
 	}
 	decls := map[string][]export{}
-	for pkg, dir := range packageDirs {
+	for _, pkg := range packageOrder {
+		dir := packageDirs[pkg]
 		exports, err := readPackage(fsys, dir)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pkg, err)
@@ -475,10 +478,7 @@ func declarationsOf(decls map[string][]export, packages []string, name string) [
 // refs names, and those their declarations name in turn, in file order,
 // leaving out those printed holds.
 func namedTypes(exports []export, refs, printed map[string]bool) []export {
-	roots := make([]string, 0, len(refs))
-	for name := range refs {
-		roots = append(roots, name)
-	}
+	roots := slices.Sorted(maps.Keys(refs))
 	include := closure(exports, roots)
 	var out []export
 	for _, d := range typeDecls(exports) {

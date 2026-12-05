@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -53,7 +54,7 @@ func (r Run) Check() error {
 			return fmt.Errorf("parameter %s of environment %s is %q; a value is letters, digits, hyphens, underscores and dots", param, env.Environment, value)
 		}
 	}
-	for param := range r.Parameters {
+	for _, param := range slices.Sorted(maps.Keys(r.Parameters)) {
 		if !containsString(env.Parameters, param) {
 			return fmt.Errorf("environment %s has no parameter %s (its parameters: %v)", env.Environment, param, env.Parameters)
 		}

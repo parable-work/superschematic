@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/registry"
@@ -177,7 +179,8 @@ type Catalog struct {
 
 func generateCatalog(c registry.GenerateContext) error {
 	out := Catalog{Service: c.Config.Name, Shelves: map[string]Shelf{}}
-	for tname, td := range c.Schema.Types {
+	for _, tname := range slices.Sorted(maps.Keys(c.Schema.Types)) {
+		td := c.Schema.Types[tname]
 		if t, ok, err := ir.GetExtension[TypeExt](td, "acme"); err != nil {
 			return fmt.Errorf("type %s: %w", tname, err)
 		} else if ok && t.Tagged {

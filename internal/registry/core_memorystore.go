@@ -3,6 +3,8 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -176,7 +178,7 @@ func checkMemoryStorePartField(class string, f *ir.FieldDef) error {
 
 // channelOf reads @channel({ payload, name }) on td.
 func channelOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, error) {
-	for key := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
 		case "payload", "name":
 		case "ttlSeconds", "maxTtlSeconds":
@@ -204,7 +206,7 @@ func keyOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, erro
 	if obj == nil {
 		return nil, ArgErrorf(0, "@key takes { use, ttlSeconds } or { use, maxTtlSeconds }")
 	}
-	for key := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
 		case "use", "ttlSeconds", "maxTtlSeconds", "name":
 		case "payload":
@@ -226,16 +228,22 @@ func keyOf(td *ir.TypeDef, obj map[string]any) (*ir.MemoryStoreDeclaration, erro
 	if err != nil {
 		return nil, err
 	}
-	for key, dst := range map[string]*int{"ttlSeconds": &decl.TTLSeconds, "maxTtlSeconds": &decl.MaxTTLSeconds} {
-		value, ok := obj[key]
+	for _, entry := range []struct {
+		key string
+		dst *int
+	}{
+		{"ttlSeconds", &decl.TTLSeconds},
+		{"maxTtlSeconds", &decl.MaxTTLSeconds},
+	} {
+		value, ok := obj[entry.key]
 		if !ok {
 			continue
 		}
 		n, ok := value.(float64)
 		if !ok || n != float64(int(n)) {
-			return nil, ArgErrorf(0, "@key %s %s is %v; it is a whole number of seconds", td.Name, key, value)
+			return nil, ArgErrorf(0, "@key %s %s is %v; it is a whole number of seconds", td.Name, entry.key, value)
 		}
-		*dst = int(n)
+		*entry.dst = int(n)
 	}
 	if err := checkMemoryStoreTTL(decl); err != nil {
 		return nil, ArgErrorf(0, "@key %s: %v", td.Name, err)

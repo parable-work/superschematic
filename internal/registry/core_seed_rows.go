@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -45,8 +47,8 @@ func seedRowsOf(args []any) (*ir.SeedRows, error) {
 		if !ok || len(row) == 0 {
 			return nil, ArgErrorf(0, "@seedRows row %d is %v; write an object of the row's fields, { field: value }", i, item)
 		}
-		for field, value := range row {
-			if err := seedValue(value, 0); err != nil {
+		for _, field := range slices.Sorted(maps.Keys(row)) {
+			if err := seedValue(row[field], 0); err != nil {
 				return nil, ArgErrorf(0, "@seedRows row %d's %s: %v", i, field, err)
 			}
 		}
@@ -57,7 +59,8 @@ func seedRowsOf(args []any) (*ir.SeedRows, error) {
 		if !ok {
 			return nil, ArgErrorf(1, "@seedRows's options are %v; write { key: [\"field\"] }", args[1])
 		}
-		for name, value := range options {
+		for _, name := range slices.Sorted(maps.Keys(options)) {
+			value := options[name]
 			switch name {
 			case "key":
 				key, err := stringList(value)
@@ -94,8 +97,8 @@ func seedValue(value any, depth int) error {
 		if _, isClass := v["class"]; isClass && len(v) == 1 {
 			return fmt.Errorf("names a class; a seeded field holds a value")
 		}
-		for _, item := range v {
-			if err := seedValue(item, depth+1); err != nil {
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if err := seedValue(v[key], depth+1); err != nil {
 				return err
 			}
 		}

@@ -2,6 +2,7 @@ package tsreader
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -393,7 +394,8 @@ func (w *walker) versionedConfigFromDecorator(d decoratorRef) (*ir.VersionedConf
 	}
 
 	out := &ir.VersionedConfig{}
-	for key, value := range cfg {
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		value := cfg[key]
 		switch key {
 		case "retentionDays":
 			f, ok := value.(float64)
@@ -425,8 +427,8 @@ func (w *walker) versionedConfigFromDecorator(d decoratorRef) (*ir.VersionedConf
 					return nil, errorAtNode(d.node, "@versioned pruneKeepReferencedBy must be an object literal or an array of them")
 				}
 				pin := &ir.PruneReference{}
-				for refKey, refValue := range ref {
-					s, ok := refValue.(string)
+				for _, refKey := range slices.Sorted(maps.Keys(ref)) {
+					s, ok := ref[refKey].(string)
 					if !ok {
 						return nil, errorAtNode(d.node, "@versioned pruneKeepReferencedBy %s must be a string literal", refKey)
 					}
@@ -522,7 +524,8 @@ func (w *walker) versionGraphFromDecorator(d decoratorRef) (*ir.VersionGraphConf
 // versionGraphScalars reads the members of a @versionGraph config that are
 // plain values into out.
 func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig, cfg map[string]any) *SchemaError {
-	for key, value := range cfg {
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		value := cfg[key]
 		switch key {
 		case "name":
 			s, ok := value.(string)
@@ -551,7 +554,8 @@ func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig,
 				return errorAtNode(d.node, "@versionGraph receipts must be an object literal")
 			}
 			rc := &ir.DecisionReceiptsConfig{}
-			for rk, rv := range obj {
+			for _, rk := range slices.Sorted(maps.Keys(obj)) {
+				rv := obj[rk]
 				switch rk {
 				case "table":
 					s, ok := rv.(string)

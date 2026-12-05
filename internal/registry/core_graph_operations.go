@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 
@@ -78,8 +79,8 @@ func applyGraphOperations(args []any, set *ir.OperationSet) error {
 					return ArgErrorf(1, "@graphOperations: permissions names a permission list per operation, { release: [\"recipes.release\"] }")
 				}
 				cfg.Permissions = map[string][]string{}
-				for operation, list := range byOperation {
-					permissions, err := graphOperationsStrings(list, fmt.Sprintf("permissions.%s lists the permissions the operation needs, at least one", operation))
+				for _, operation := range slices.Sorted(maps.Keys(byOperation)) {
+					permissions, err := graphOperationsStrings(byOperation[operation], fmt.Sprintf("permissions.%s lists the permissions the operation needs, at least one", operation))
 					if err != nil {
 						return err
 					}

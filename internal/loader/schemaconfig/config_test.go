@@ -367,6 +367,44 @@ outputs: {}
 	}
 }
 
+// TestValidateMemoryStoresDeterministicError verifies that when a MemoryStore
+// config has multiple invalid outputs or target languages, validateMemoryStores
+// always reports the lexicographically first key (D94, #671).
+func TestValidateMemoryStoresDeterministicError(t *testing.T) {
+	kinds := append(kindList{}, coreKinds...)
+	kinds = append(kinds, string(ir.SchemaKindMemoryStore))
+	multiOutputs := &SchemaConfig{
+		Name: "shop-cache",
+		Kind: ir.SchemaKindMemoryStore,
+		Outputs: map[string]any{
+			"sql": map[string]any{"enabled": true},
+			"api": map[string]any{"enabled": true},
+			"sdk": map[string]any{"enabled": true},
+		},
+	}
+	wantOutput := "schema config for shop-cache sets outputs.api; a MemoryStore service's outputs are its definitions, outputs.types, in go, typescript or rust"
+	multiLangs := &SchemaConfig{
+		Name: "shop-cache",
+		Kind: ir.SchemaKindMemoryStore,
+		Outputs: map[string]any{
+			"types": map[string]any{
+				"zig":    map[string]any{"enabled": true},
+				"java":   map[string]any{"enabled": true},
+				"python": map[string]any{"enabled": true},
+			},
+		},
+	}
+	wantLang := "schema config for shop-cache sets outputs.types.java; a MemoryStore service's definitions are written in go, typescript or rust"
+	for range 50 {
+		if _, err := ValidateShapeWith(multiOutputs, kinds); err == nil || err.Error() != wantOutput {
+			t.Fatalf("multiOutputs error = %v, want %q", err, wantOutput)
+		}
+		if _, err := ValidateShapeWith(multiLangs, kinds); err == nil || err.Error() != wantLang {
+			t.Fatalf("multiLangs error = %v, want %q", err, wantLang)
+		}
+	}
+}
+
 // TestValidateShapeTakesCIOnAStackOnly: outputs.ci writes a stack's
 // workflow (D47), so a config of another kind that sets it is refused.
 func TestValidateShapeTakesCIOnAStackOnly(t *testing.T) {

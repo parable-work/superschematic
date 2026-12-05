@@ -631,7 +631,8 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 
 	// Each namespace's behavior uses become its members (D103), checked
 	// against its own operations.
-	for name, endpoints := range apiEndpoints {
+	for _, name := range slices.Sorted(maps.Keys(apiEndpoints)) {
+		endpoints := apiEndpoints[name]
 		members, err := toolsutil.BehaviorMembers(name, endpoints)
 		if err != nil {
 			return nil, err

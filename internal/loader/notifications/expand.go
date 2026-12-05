@@ -10,6 +10,9 @@
 package notifications
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -338,14 +341,5 @@ func dispatchFields() []*ir.FieldDef {
 }
 
 func sortedTypes(schema *ir.Schema) []string {
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	for i := 1; i < len(names); i++ {
-		for j := i; j > 0 && names[j] < names[j-1]; j-- {
-			names[j], names[j-1] = names[j-1], names[j]
-		}
-	}
-	return names
+	return slices.Sorted(maps.Keys(schema.Types))
 }

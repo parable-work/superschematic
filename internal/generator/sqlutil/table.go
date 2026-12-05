@@ -2,6 +2,8 @@ package sqlutil
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -880,8 +882,8 @@ func importedSchema(pkg string) string {
 func TablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]TableModel, error) {
 	tables, refused := tablesOf(schema, dependencies, true)
 	// It stops at the first table it cannot model, so refused holds one.
-	for _, err := range refused {
-		return nil, err
+	for _, name := range slices.Sorted(maps.Keys(refused)) {
+		return nil, refused[name]
 	}
 	return tables, nil
 }

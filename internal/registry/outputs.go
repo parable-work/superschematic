@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -373,7 +375,7 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 		return nil, ErrEngineOutputs
 	}
 	known := reg.OutputKeys()
-	for key := range raw {
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
 		if !containsString(known, key) {
 			return nil, fmt.Errorf("outputs block has unknown key %q (expected %s)", key, strings.Join(known, ", "))
 		}
@@ -400,12 +402,12 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 		}
 	}
 
-	for lang := range outputs.Types {
+	for _, lang := range slices.Sorted(maps.Keys(outputs.Types)) {
 		if !knownTargetLanguages[lang] {
 			return nil, fmt.Errorf("outputs.types has unknown target language %q", lang)
 		}
 	}
-	for lang := range outputs.SDK {
+	for _, lang := range slices.Sorted(maps.Keys(outputs.SDK)) {
 		if !knownTargetLanguages[lang] {
 			return nil, fmt.Errorf("outputs.sdk has unknown target language %q", lang)
 		}

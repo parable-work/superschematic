@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -78,8 +80,8 @@ func applyRowFeatureOperations(args []any, set *ir.OperationSet) error {
 					return ArgErrorf(1, "@rowFeatureOperations: permissions names a permission list per operation, { beginUpload: [\"issues.upload\"] }")
 				}
 				cfg.Permissions = map[string][]string{}
-				for operation, list := range byOperation {
-					permissions, err := rowFeatureStrings(list, fmt.Sprintf("permissions.%s lists the permissions the operation needs, at least one", operation))
+				for _, operation := range slices.Sorted(maps.Keys(byOperation)) {
+					permissions, err := rowFeatureStrings(byOperation[operation], fmt.Sprintf("permissions.%s lists the permissions the operation needs, at least one", operation))
 					if err != nil {
 						return err
 					}

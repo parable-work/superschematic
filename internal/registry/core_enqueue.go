@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -49,7 +50,8 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 		return nil, ArgErrorf(1, "@enqueueOnChange takes an options object: { on, fields, when, message }")
 	}
 	def := &ir.EnqueueOnChange{Queue: queue}
-	for key, value := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		value := obj[key]
 		switch key {
 		case "on":
 			if def.On, err = stringList(value); err != nil {
@@ -71,7 +73,8 @@ func enqueueOnChangeOf(args []any) (*ir.EnqueueOnChange, error) {
 				return nil, ArgErrorf(1, "@enqueueOnChange message maps each field of the message to a field of the table, as { lineItemId: \"id\" }")
 			}
 			def.Message = map[string]string{}
-			for field, from := range m {
+			for _, field := range slices.Sorted(maps.Keys(m)) {
+				from := m[field]
 				s, ok := from.(string)
 				if !ok {
 					return nil, ArgErrorf(1, "@enqueueOnChange message field %s maps to %v; name a field of the table, as \"id\"", field, from)
@@ -164,7 +167,8 @@ func CheckEnqueueOnChange(def *ir.EnqueueOnChange) error {
 	if len(def.Message) == 0 {
 		return fmt.Errorf("message maps no field; map each field of the message to a field of the table, as message: { lineItemId: \"id\" }")
 	}
-	for field, from := range def.Message {
+	for _, field := range slices.Sorted(maps.Keys(def.Message)) {
+		from := def.Message[field]
 		if field == "" || from == "" {
 			return fmt.Errorf("message maps %q to %q; both name a field", field, from)
 		}
@@ -298,7 +302,8 @@ func enqueueConditions(value any) ([]*ir.EnqueueCondition, error) {
 			return nil, fmt.Errorf("condition %d is %v; write a condition object with field and one operator", i, item)
 		}
 		c := &ir.EnqueueCondition{}
-		for key, v := range obj {
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			v := obj[key]
 			switch key {
 			case "field":
 				s, ok := v.(string)

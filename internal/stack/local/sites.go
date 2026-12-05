@@ -133,8 +133,8 @@ func siteOf(res *ir.Resource) (*Site, error) {
 	if raw, set := res.Properties["origin"]; set {
 		origin, _ := raw.(map[string]any)
 		s.Origin = map[string]string{}
-		for service, upstream := range origin {
-			if s.Origin[service], ok = upstream.(string); !ok {
+		for _, service := range slices.Sorted(maps.Keys(origin)) {
+			if s.Origin[service], ok = origin[service].(string); !ok {
 				return nil, fmt.Errorf("its origin's upstream of %s is not a string", service)
 			}
 		}
@@ -148,8 +148,8 @@ func siteOf(res *ir.Resource) (*Site, error) {
 func (s *Site) apis() (map[string]*url.URL, error) {
 	apis, _ := s.Config["apis"].(map[string]any)
 	out := make(map[string]*url.URL, len(apis))
-	for service, raw := range apis {
-		api, _ := raw.(map[string]any)
+	for _, service := range slices.Sorted(maps.Keys(apis)) {
+		api, _ := apis[service].(map[string]any)
 		text, _ := api["url"].(string)
 		u, err := url.Parse(text)
 		if err != nil || u.Scheme == "" || u.Host == "" {
@@ -174,7 +174,8 @@ func (s *Site) routes() (proxied map[string]*url.URL, direct map[string]string, 
 		return apis, nil, nil
 	}
 	proxied, direct = map[string]*url.URL{}, map[string]string{}
-	for service, api := range apis {
+	for _, service := range slices.Sorted(maps.Keys(apis)) {
+		api := apis[service]
 		upstream, ok := s.Origin[service]
 		if !ok {
 			direct[service] = api.String()

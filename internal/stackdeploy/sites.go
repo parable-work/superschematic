@@ -318,7 +318,7 @@ func (s *session) planSites(ctx context.Context, prev *Manifest, given map[strin
 			sites = append(sites, d)
 		}
 	}
-	for site := range given {
+	for _, site := range slices.Sorted(maps.Keys(given)) {
 		if d := s.env.Deployable(site); d == nil || d.Kind != ir.DeployableSite {
 			return nil, fmt.Errorf("--site names %s, which is no site of environment %s", site, s.env.Environment)
 		}

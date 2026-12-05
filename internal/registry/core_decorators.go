@@ -597,7 +597,8 @@ func indexDef(args []any) (ir.IndexDef, error) {
 		case bool:
 			idx.Unique = v
 		case map[string]any:
-			for key, value := range v {
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				value := v[key]
 				switch key {
 				case "unique":
 					b, ok := value.(bool)
@@ -703,7 +704,8 @@ func rawSQLDef(args []any) (ir.RawSQLDef, error) {
 		return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql takes one options object: { id, up, down?, after?, dialects?, reads? }")
 	}
 	var raw ir.RawSQLDef
-	for key, value := range opts {
+	for _, key := range slices.Sorted(maps.Keys(opts)) {
+		value := opts[key]
 		switch key {
 		case "id", "up", "down", "after":
 			s, ok := value.(string)
@@ -832,7 +834,7 @@ func applyServiceCallers(name string, mode ir.ServiceCallersMode, args []any, ta
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return ArgErrorf(0, "@%s config must be an object literal", name)
 		}
-		for key := range cfg {
+		for _, key := range slices.Sorted(maps.Keys(cfg)) {
 			if key != "from" {
 				return ArgErrorf(0, "@%s config has unknown key %q", name, key)
 			}
@@ -913,7 +915,8 @@ func idempotentConfig(args []any) (*ir.IdempotentConfig, error) {
 	if !ok {
 		return nil, fmt.Errorf("@idempotent config must be an object literal")
 	}
-	for key, value := range cfg {
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		value := cfg[key]
 		switch key {
 		case "ttl":
 			text, ok := value.(string)

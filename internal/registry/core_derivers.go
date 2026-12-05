@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -50,7 +52,8 @@ func deriverOf(td *ir.TypeDef, args []any) (*ir.Deriver, error) {
 	if !ok {
 		return nil, ArgErrorf(0, "@deriver takes an options object: { schemas, concurrency, batchSize }")
 	}
-	for key, value := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		value := obj[key]
 		switch key {
 		case "schemas":
 			list, ok := value.([]any)

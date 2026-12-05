@@ -155,8 +155,15 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 			return nil, nil, err
 		}
 		source := rustCommentsSource{Table: table, Row: row, UUID: uuidKey(td.BehaviorTable.Row)}
-		for field, into := range map[string]*string{"blocks": &source.Blocks, "state": &source.State, "message": &source.ID} {
-			if *into, err = column(name, field); err != nil {
+		for _, col := range []struct {
+			field string
+			into  *string
+		}{
+			{"blocks", &source.Blocks},
+			{"state", &source.State},
+			{"message", &source.ID},
+		} {
+			if *col.into, err = column(name, col.field); err != nil {
 				return nil, nil, err
 			}
 		}

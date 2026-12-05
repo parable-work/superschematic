@@ -5,9 +5,11 @@ package sdktest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -267,12 +269,12 @@ func FlattenFieldErrors(raw json.RawMessage) (FieldErrors, error) {
 		if err := json.Unmarshal(value, &nested); err != nil {
 			return fmt.Errorf("field errors at %q: %w", prefix, err)
 		}
-		for key, inner := range nested {
+		for _, key := range slices.Sorted(maps.Keys(nested)) {
 			path := key
 			if prefix != "" {
 				path = prefix + "." + key
 			}
-			if err := walk(path, inner); err != nil {
+			if err := walk(path, nested[key]); err != nil {
 				return err
 			}
 		}

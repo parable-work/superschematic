@@ -386,6 +386,7 @@ func readWorkspacePackage(dir string) (workspacePackage, error) {
 			}
 		}
 	}
+	slices.Sort(pkg.needs)
 	return pkg, nil
 }
 

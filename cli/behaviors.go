@@ -128,7 +128,7 @@ func runBehaviors(cmd *cobra.Command, a *app, flags *behaviorsFlags) error {
 			return err
 		}
 	}
-	for name := range have {
+	for _, name := range slices.Sorted(maps.Keys(have)) {
 		if _, keep := want[name]; !keep {
 			if err := os.Remove(filepath.Join(flags.out, name)); err != nil {
 				return err

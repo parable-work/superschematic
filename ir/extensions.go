@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // ExtensionHolder is an IR node that carries an Extensions map: *Schema,
@@ -102,8 +104,8 @@ func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 // [CanonicalJSON] and drops entries that canonicalize to `{}`, the rule
 // [SetExtension] applies.
 func CanonicalizeExtensions(m map[string]json.RawMessage) error {
-	for key, value := range m {
-		canonical, err := CanonicalJSON(value)
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		canonical, err := CanonicalJSON(m[key])
 		if err != nil {
 			return fmt.Errorf("extension %q: %w", key, err)
 		}
@@ -119,8 +121,8 @@ func CanonicalizeExtensions(m map[string]json.RawMessage) error {
 // CanonicalizeDocuments rewrites every value of a Documents map with
 // [CanonicalJSON]. Empty objects stay, as in [SetDocument].
 func CanonicalizeDocuments(m map[string]json.RawMessage) error {
-	for key, value := range m {
-		canonical, err := CanonicalJSON(value)
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		canonical, err := CanonicalJSON(m[key])
 		if err != nil {
 			return fmt.Errorf("document %q: %w", key, err)
 		}
