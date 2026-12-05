@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// The runtime interfaces (D159).
+/// The runtime interfaces (D159, #930).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum RuntimeInterface {
     /// A credential provider ([`CredentialProvider`](super::CredentialProvider)).
     Credentials,
@@ -17,21 +17,24 @@ pub enum RuntimeInterface {
     Files,
     /// A search provider ([`SearchProvider`](super::SearchProvider)).
     Search,
+    /// A one-way remote agent launcher ([`RemoteAgentLauncher`](super::RemoteAgentLauncher)).
+    RemoteLauncher,
 }
 
 impl RuntimeInterface {
     /// The interfaces, in the contracts' order.
-    pub const ALL: [RuntimeInterface; 6] = [
+    pub const ALL: [RuntimeInterface; 7] = [
         RuntimeInterface::Credentials,
         RuntimeInterface::Channel,
         RuntimeInterface::Sandbox,
         RuntimeInterface::Model,
         RuntimeInterface::Files,
         RuntimeInterface::Search,
+        RuntimeInterface::RemoteLauncher,
     ];
 
     /// The interface's name: `credentials`, `channel`, `sandbox`, `model`,
-    /// `files` or `search`.
+    /// `files`, `search` or `remote-launcher`.
     pub fn as_str(self) -> &'static str {
         match self {
             RuntimeInterface::Credentials => "credentials",
@@ -40,6 +43,7 @@ impl RuntimeInterface {
             RuntimeInterface::Model => "model",
             RuntimeInterface::Files => "files",
             RuntimeInterface::Search => "search",
+            RuntimeInterface::RemoteLauncher => "remote-launcher",
         }
     }
 
@@ -79,8 +83,8 @@ pub struct RuntimeContract {
     pub optional: &'static [&'static str],
 }
 
-/// The six contracts, in the Go runtime's order.
-pub const RUNTIME_CONTRACTS: [RuntimeContract; 6] = [
+/// The seven contracts, in the Go runtime's order.
+pub const RUNTIME_CONTRACTS: [RuntimeContract; 7] = [
     RuntimeContract {
         interface: RuntimeInterface::Credentials,
         title: "credential provider",
@@ -116,6 +120,12 @@ pub const RUNTIME_CONTRACTS: [RuntimeContract; 6] = [
         title: "search provider",
         required: &["search"],
         optional: &["places"],
+    },
+    RuntimeContract {
+        interface: RuntimeInterface::RemoteLauncher,
+        title: "remote agent launcher",
+        required: &["launch"],
+        optional: &[],
     },
 ];
 

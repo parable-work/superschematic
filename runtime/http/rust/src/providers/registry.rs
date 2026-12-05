@@ -22,7 +22,7 @@ use super::define::{check_provider_manifest, extension_principal, ConfigValue, E
 use super::{
     provider_config_field, ChannelAdapter, CredentialProvider, FileProcessor, ModelProvider,
     ProviderContext, ProviderContractError, ProviderDefinition, ProviderInstance, ProviderSettings,
-    RuntimeInterface, SandboxProvider, SearchProvider, CALLER_KEY,
+    RemoteAgentLauncher, RuntimeInterface, SandboxProvider, SearchProvider, CALLER_KEY,
 };
 use crate::auth::Principal;
 use crate::BoxError;
@@ -344,6 +344,14 @@ impl Providers {
     pub fn search(&self, slot: &str) -> Result<Arc<dyn SearchProvider>, BoxError> {
         match self.get(slot, RuntimeInterface::Search)? {
             ProviderInstance::Search(provider) => Ok(provider),
+            _ => unreachable!("get holds the instance to its interface"),
+        }
+    }
+
+    /// The one-way remote agent launcher of `slot` (#930).
+    pub fn remote_launcher(&self, slot: &str) -> Result<Arc<dyn RemoteAgentLauncher>, BoxError> {
+        match self.get(slot, RuntimeInterface::RemoteLauncher)? {
+            ProviderInstance::RemoteLauncher(provider) => Ok(provider),
             _ => unreachable!("get holds the instance to its interface"),
         }
     }

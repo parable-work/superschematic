@@ -381,6 +381,15 @@ func (p *Providers) Search(ctx context.Context, slot string) (SearchProvider, er
 	return got.(SearchProvider), nil
 }
 
+// RemoteLauncher is the one-way remote agent launcher of slot (#930).
+func (p *Providers) RemoteLauncher(ctx context.Context, slot string) (RemoteAgentLauncher, error) {
+	got, err := p.Get(ctx, slot, RemoteLauncher)
+	if err != nil {
+		return nil, err
+	}
+	return got.(RemoteAgentLauncher), nil
+}
+
 // IsNotConfigured reports whether err is a slot the environment leaves
 // unset.
 func IsNotConfigured(err error) bool {
@@ -427,6 +436,8 @@ func bound(iface Interface, made any, within func(context.Context) context.Conte
 			return &searchWithPlaces{base, pl}
 		}
 		return &base
+	case RemoteLauncher:
+		return &remoteLauncherAs{made.(RemoteAgentLauncher), within}
 	}
 	return made
 }
@@ -565,4 +576,17 @@ type searchWithPlaces struct {
 
 func (s searchWithPlaces) Places(ctx context.Context, query PlacesQuery) ([]PlaceResult, error) {
 	return s.places.Places(s.within(ctx), query)
+}
+
+type remoteLauncherAs struct {
+	inner  RemoteAgentLauncher
+	within func(context.Context) context.Context
+}
+
+func (r remoteLauncherAs) ProtocolVersion() int {
+	return r.inner.ProtocolVersion()
+}
+
+func (r remoteLauncherAs) Launch(ctx context.Context, spec RemoteAgentLaunchSpec) (RemoteAgentLaunchResult, error) {
+	return r.inner.Launch(r.within(ctx), spec)
 }

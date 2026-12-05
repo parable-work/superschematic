@@ -15,7 +15,7 @@ import {
 } from './define.js';
 import type { FileProcessor } from './files.js';
 import type { ModelProvider } from './model.js';
-import type { SandboxProvider } from './sandbox.js';
+import type { RemoteAgentLauncher, SandboxProvider } from './sandbox.js';
 import type { SearchProvider } from './search.js';
 
 /*
@@ -83,6 +83,7 @@ export interface Providers {
   model(slot: string): Promise<ModelProvider>;
   files(slot: string): Promise<FileProcessor>;
   search(slot: string): Promise<SearchProvider>;
+  remoteLauncher(slot: string): Promise<RemoteAgentLauncher>;
   /** The principal of the provider slot names. */
   principalOf(slot: string): Principal;
 }
@@ -196,6 +197,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
     model: slot => get(slot, 'model'),
     files: slot => get(slot, 'files'),
     search: slot => get(slot, 'search'),
+    remoteLauncher: slot => get(slot, 'remote-launcher'),
     principalOf: slot => entryOf(slot).principal,
   };
 }

@@ -38,8 +38,8 @@ func TestAgentsFixtureLoads(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	want := map[string][]string{
-		ir.AgentDefinitions: {"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound"},
-		ir.AgentRuns:        {"id", "status", "agent", "definitionVersion", "trigger", "triggerTable", "triggerKey", "trust", "targets", "grants", "instance", "outcome", "reads", "writes", "messagesSent", "approvals", "untrusted", "cost", "credentialUses", "transcriptObject", "parentRunId", "rootRunId", "depth"},
+		ir.AgentDefinitions: {"id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound"},
+		ir.AgentRuns:        {"id", "status", "agent", "definitionVersion", "trigger", "triggerTable", "triggerKey", "trust", "targets", "grants", "instance", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "reads", "writes", "messagesSent", "approvals", "untrusted", "cost", "credentialUses", "transcriptObject", "parentRunId", "rootRunId", "depth"},
 		ir.AgentRequests:    {"step", "agent", "trigger", "subjectTable", "subjectKey", "party", "message", "grant", "run", "ask"},
 		ir.AgentPolicies:    {"agent", "operation", "operationClass", "mode", "permission", "confirmation"},
 		ir.AgentApprovals:   {"agent", "run", "operation", "params", "paramsHash", "summary", "permission", "state", "decidedBy", "decidedVia"},
@@ -384,5 +384,28 @@ func TestAgentsOptionalMemoryTableLoads(t *testing.T) {
 	}
 	if _, err := loader.LoadService(dir, loader.WithRegistry(registry.New(naming.Default()))); err == nil || !strings.Contains(err.Error(), "marks AgentMemory and SecondMemory") {
 		t.Fatalf("duplicate memory load = %v, want duplicate part refusal", err)
+	}
+}
+
+func TestAgentsExecutionModeValidation(t *testing.T) {
+	if err := ir.ValidateAgentExecutionConfig(ir.AgentExecutionRemoteBody, nil); err == nil || !strings.Contains(err.Error(), "maxLifetimeSeconds") {
+		t.Fatalf("expected remote-body without maxLifetimeSeconds to be refused, got %v", err)
+	}
+	zero := int64(0)
+	if err := ir.ValidateAgentExecutionConfig(ir.AgentExecutionRemoteBody, &zero); err == nil {
+		t.Fatal("expected remote-body with 0 maxLifetimeSeconds to be refused")
+	}
+	if err := ir.ValidateAgentExecutionConfig("unknown-mode", nil); err == nil {
+		t.Fatal("expected unknown executionMode to be refused")
+	}
+	ttl := int64(3600)
+	if err := ir.ValidateAgentExecutionConfig(ir.AgentExecutionRemoteBody, &ttl); err != nil {
+		t.Fatalf("valid remote-body refused: %v", err)
+	}
+	if err := ir.ValidateAgentExecutionConfig(ir.AgentExecutionACPSession, nil); err != nil {
+		t.Fatalf("valid acp-session refused: %v", err)
+	}
+	if err := ir.ValidateAgentExecutionConfig("", nil); err != nil {
+		t.Fatalf("default turn-loop refused: %v", err)
 	}
 }

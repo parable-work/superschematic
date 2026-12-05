@@ -58,6 +58,13 @@
       "optional": [
         "places"
       ]
+    },
+    {
+      "interface": "remote-launcher",
+      "title": "remote agent launcher",
+      "required": [
+        "launch"
+      ]
     }
   ]
 }

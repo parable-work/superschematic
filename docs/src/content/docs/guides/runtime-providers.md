@@ -19,6 +19,8 @@ depends on none of them.
 | `sandbox` | `start`, `cancel`, `status` and `cost` of a run's instance | `SandboxProvider` |
 | `model` | `complete` a turn with tools, with its usage, and the `providerState` each completion keeps for the turns after it ([agent runs](/superschematic/guides/agent-runs/#each-turn)) | `ModelProvider` |
 | `files` | `extractText`, `preview`, and optional `sanitize` and `inspect` (#933) | `FileProcessor` |
+| `search` | `search` and optional `places` | `SearchProvider` |
+| `remote-launcher` | one-way `launch` handoff for `remote-body` agents (#930) | `RemoteAgentLauncher` |
 
 | Built | Not built yet |
 | --- | --- |
@@ -816,3 +818,30 @@ The agent runs' end-to-end tests run the dispatcher over the stubs:
 A channel adapter's end-to-end proof is the notifier's: name it in one
 environment and send a notice there, as `examples/notifications` does over
 its relays.
+
+## Validate a sandbox provider or remote launcher (#930)
+
+Custom `SandboxProvider` and `RemoteAgentLauncher` implementations can be
+validated against the safety contract with the black-box conformance CLI:
+
+```sh
+superschematic provider test sandbox --provider ./my-k8s-provider --timeout 120s
+# Or validate the built-in hardened local-process reference provider:
+superschematic provider test sandbox --provider builtin
+```
+
+The suite verifies seven mandatory invariants:
+
+1. **Protocol negotiation fail-closed**: unknown `protocolVersion` is rejected without launching compute.
+2. **Secret containment**: secret values never appear in status, stdout/stderr logs, or persisted metadata.
+3. **Process-tree containment**: grandchildren spawned by a payload are reaped on timeout and cancel.
+4. **Output cap enforcement**: a 100 MiB stdout/stderr flood is truncated or terminated within bounds.
+5. **Single-instance convergence**: 5 concurrent `launch` calls for one `agentId` converge to 1 running body.
+6. **Idle self-reaping**: a remote body exits cleanly after `idleShutdownSeconds` and releases `Presence` and `Lease`.
+7. **Substrate TTL backstop**: a wedged payload ignoring `SIGTERM` is killed by the substrate at `maxLifetimeSeconds`.
+
+See `examples/runtime-providers/providers/k8s-remote-launcher` for a reference
+zero-backchannel Kubernetes `RemoteAgentLauncher` enforcing digest-pinned
+images, immutable per-attempt `Secret`s, `automountServiceAccountToken: false`,
+`activeDeadlineSeconds = maxLifetimeSeconds`, and label-based single-instance
+convergence.
