@@ -1,10 +1,16 @@
 package tsgen
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 )
 
 // includeCheck is a file of fixture-finances-db's package that tsc checks
@@ -141,4 +147,130 @@ func TestIncludeAndSelectTypeTheRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildTSPackages(t, []tsPackageCase{{name: "fixture-finances-db", schema: schema, extra: map[string]string{"include.check.ts": includeCheck}}})
+}
+
+const manyToManyIncludeCheck = `import type { FixtureMergeSqliteDbOrm, LabelRow } from './orm';
+
+declare const orm: FixtureMergeSqliteDbOrm;
+declare const id: string;
+
+export async function manyToManyTypes(): Promise<void> {
+  const board = await orm.board.getOne(id as never, { include: { labels: true } });
+  const labels: LabelRow[] = board.labels;
+  const picked = await orm.board.findMany(
+    { labels: { name: { eq: 'urgent' } } },
+    { select: ['id', 'title'], include: { labels: { select: ['id', 'name'] } } }
+  );
+  const firstLabelName: string | undefined = picked.rows[0]?.labels[0]?.name;
+  // @ts-expect-error select leaves parentId out of the included label rows.
+  void picked.rows[0]?.labels[0]?.parentId;
+  void [labels, firstLabelName];
+}
+`
+
+const manyToManySQLiteRuntimeTest = `import { expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { openSqlite } from '@superschematic/http-runtime/sqlite';
+import { uuidToDb } from '@superschematic/http-runtime/postgres';
+import { createOrm } from './orm-sqlite';
+
+test('@manyToMany include and filter work on SQLite with soft-delete filtering', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ts-orm-m2m-sqlite-'));
+  const file = join(dir, 'm2m.db');
+  const ddl = new Database(file, { create: true });
+  ddl.exec(readFileSync('./create.sqlite.sql', 'utf8'));
+  ddl.close();
+  const db = openSqlite(file);
+  try {
+    const orm = createOrm(db, 'TKbHsHDO6x9RCjbs5c2u4');
+
+    const boardA = await orm.board.createOne({ title: 'Alpha' });
+    const boardB = await orm.board.createOne({ title: 'Beta' });
+    const boardC = await orm.board.createOne({ title: 'Empty' });
+    const urgent = await orm.label.createOne({ name: 'urgent' });
+    const backlog = await orm.label.createOne({ name: 'backlog' });
+    const gone = await orm.label.createOne({ name: 'gone' });
+
+    await db.prepare('INSERT INTO board_label (board_id, label_id) VALUES (?1, ?2), (?1, ?3), (?4, ?2), (?4, ?5)')
+      .bind(uuidToDb(boardA.id), uuidToDb(urgent.id), uuidToDb(backlog.id), uuidToDb(boardB.id), uuidToDb(gone.id))
+      .run();
+    await orm.label.deleteOne(gone.id);
+
+    const gotA = await orm.board.getOne(boardA.id, { select: ['id', 'title'], include: { labels: { select: ['id', 'name'] } } });
+    expect(gotA.labels.map(l => l.name).sort()).toEqual(['backlog', 'urgent']);
+
+    const gotB = await orm.board.getOne(boardB.id, { include: { labels: true } });
+    expect(gotB.labels.map(l => l.name)).toEqual(['urgent']);
+
+    const gotC = await orm.board.getOne(boardC.id, { include: { labels: true } });
+    expect(gotC.labels).toEqual([]);
+
+    const all = await orm.board.findMany(null, {
+      select: ['id', 'title'],
+      include: { labels: { select: ['id', 'name'] } },
+      orderBy: [{ field: 'title' }],
+    });
+    expect(all.rows.map(b => b.title + ':' + b.labels.map(l => l.name).sort().join('+'))).toEqual([
+      'Alpha:backlog+urgent',
+      'Beta:urgent',
+      'Empty:',
+    ]);
+
+    const byUrgent = await orm.board.findMany({ labels: { name: { eq: 'urgent' } } }, { orderBy: [{ field: 'title' }] });
+    expect(byUrgent.rows.map(b => b.title)).toEqual(['Alpha', 'Beta']);
+
+    const byGone = await orm.board.findMany({ labels: { name: { eq: 'gone' } } });
+    expect(byGone.rows).toEqual([]);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+`
+
+// TestManyToManyIncludeAndFilterTypeCheckAndSQLite type-checks @manyToMany
+// include and filter types on fixture-merge-db and executes them against live
+// SQLite (D107).
+func TestManyToManyIncludeAndFilterTypeCheckAndSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compile and runtime check in -short mode")
+	}
+	const fixture = "fixture-merge-sqlite-db"
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", fixture, err)
+	}
+	model, err := sqlmigrate.BuildModel(schema, sqlgen.Options{SchemaName: fixture}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatalf("SQLite model: %v", err)
+	}
+	sqliteDDL, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typesRoot, bunPath := buildTSPackages(t, []tsPackageCase{{
+		name:     fixture,
+		schema:   schema,
+		registry: reg,
+		sqlite:   true,
+		extra: map[string]string{
+			"many_to_many.check.ts": manyToManyIncludeCheck,
+		},
+	}})
+	dir := filepath.Join(typesRoot, fixture)
+	if err := os.WriteFile(filepath.Join(dir, "create.sqlite.sql"), []byte(sqliteDDL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "many_to_many_sqlite.test.ts"), []byte(manyToManySQLiteRuntimeTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bunPath, "test", "./many_to_many_sqlite.test.ts")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bun test many_to_many_sqlite.test.ts failed: %v\n%s", err, out)
+	}
 }

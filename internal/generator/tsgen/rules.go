@@ -56,7 +56,7 @@ var repositoryMembers = []string{
 	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
-	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "clauses", "column",
+	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
 	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "insertOne",

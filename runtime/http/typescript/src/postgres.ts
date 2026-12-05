@@ -815,6 +815,7 @@ export type {
   ListFilter,
   Loaded,
   ManyDefinition,
+  ManyJoinDefinition,
   NearestDefinition,
   NearestOptions,
   NearestSettingDefinition,

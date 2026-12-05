@@ -3,7 +3,7 @@
 //! them. The SQLite client answers at once, and its repository polls each
 //! method once; the Postgres one awaits its server.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 #[cfg(feature = "sqlite")]
 use std::pin::pin;
@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use serde_json::Value;
 
-use super::plan::{row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
+use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
     Column, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
     CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
@@ -390,6 +390,143 @@ impl<C: Client> Runner<'_, C> {
         let rows = self.query(&read).await?;
         self.record_conformance_read(&rows);
         Ok(Found { rows, total })
+    }
+
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for each key in `keys`, grouped by canonical owner key text (D107).
+    /// Soft-deleted targets, tenant scoping, access control, and decryption
+    /// are enforced through the target table's repository; join-table reads
+    /// are bounded by `definition.many_limit` (`sqlutil.ManyLimit`).
+    pub(crate) async fn read_many(
+        &self,
+        relation: &str,
+        keys: &[Value],
+    ) -> Result<BTreeMap<String, Vec<Values>>, Error> {
+        let many = self
+            .table
+            .many
+            .iter()
+            .find(|entry| entry.name == relation)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "{} has no one-to-many or many-to-many relation {relation}",
+                    self.table.name
+                ))
+            })?;
+        let target = self.plan.definition.table(&many.target)?;
+        let owner_key_col = self.table.key_column();
+        let target_key_col = target.key_column();
+
+        let mut grouped: BTreeMap<String, Vec<Values>> = BTreeMap::new();
+        let mut unique_keys: Vec<Value> = Vec::new();
+        for key in keys {
+            let Some(text) = key_text(owner_key_col, key) else {
+                continue;
+            };
+            if grouped.contains_key(&text) {
+                continue;
+            }
+            grouped.insert(text, Vec::new());
+            unique_keys.push(key.clone());
+        }
+        if unique_keys.is_empty() {
+            return Ok(grouped);
+        }
+
+        let target_runner = Runner {
+            plan: Plan {
+                definition: self.plan.definition,
+                table: target,
+                session: self.plan.session,
+            },
+            table: target,
+            client: self.client,
+        };
+
+        if let Some(join) = &many.join {
+            let stmt = self.plan.join_pairs(join, target, &unique_keys)?;
+            let raw_pairs = self
+                .client
+                .cells(self.table, &stmt, &[owner_key_col, target_key_col])
+                .await?;
+            let mut pairs: Vec<(String, String)> = Vec::with_capacity(raw_pairs.len());
+            let mut seen_targets: HashSet<String> = HashSet::new();
+            let mut target_keys: Vec<Value> = Vec::new();
+            for pair in raw_pairs {
+                if pair.len() < 2 {
+                    continue;
+                }
+                let Some(owner_text) = key_text(owner_key_col, &pair[0]) else {
+                    continue;
+                };
+                let Some(target_text) = key_text(target_key_col, &pair[1]) else {
+                    continue;
+                };
+                if seen_targets.insert(target_text.clone()) {
+                    target_keys.push(pair[1].clone());
+                }
+                pairs.push((owner_text, target_text));
+            }
+            if target_keys.is_empty() {
+                return Ok(grouped);
+            }
+            let mut in_op = serde_json::Map::new();
+            in_op.insert("in".to_owned(), Value::Array(target_keys.clone()));
+            let mut filter = Values::new();
+            filter.insert(target.key.clone(), Value::Object(in_op));
+            let limit = u32::try_from(target_keys.len()).unwrap_or(u32::MAX);
+            let found = target_runner
+                .find_many(
+                    Some(&filter),
+                    &FindOptions {
+                        limit: Some(limit),
+                        skip_count: true,
+                        ..FindOptions::default()
+                    },
+                )
+                .await?;
+            let mut by_id: HashMap<String, Values> = HashMap::with_capacity(found.rows.len());
+            for row in found.rows {
+                if let Some(id_text) = row_key_text(&[target_key_col], &row) {
+                    by_id.insert(id_text, row);
+                }
+            }
+            for (owner_text, target_text) in pairs {
+                if let Some(row) = by_id.get(&target_text) {
+                    grouped.entry(owner_text).or_default().push(row.clone());
+                }
+            }
+            return Ok(grouped);
+        }
+
+        let fk_col = target.column(&many.column).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s relation {} reads {}, which {} has no column of",
+                self.table.name, many.name, many.column, target.name
+            ))
+        })?;
+        let mut in_op = serde_json::Map::new();
+        in_op.insert("in".to_owned(), Value::Array(unique_keys));
+        let mut filter = Values::new();
+        filter.insert(many.column.clone(), Value::Object(in_op));
+        let limit =
+            u32::try_from(self.plan.definition.many_limit.unwrap_or(1_000_000)).unwrap_or(u32::MAX);
+        let found = target_runner
+            .find_many(
+                Some(&filter),
+                &FindOptions {
+                    limit: Some(limit),
+                    skip_count: true,
+                    ..FindOptions::default()
+                },
+            )
+            .await?;
+        for row in found.rows {
+            if let Some(owner_text) = row_key_text(&[fk_col], &row) {
+                grouped.entry(owner_text).or_default().push(row);
+            }
+        }
+        Ok(grouped)
     }
 
     /// How many live rows `filter` finds, read with no row's value: what a

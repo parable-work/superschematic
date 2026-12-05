@@ -773,14 +773,32 @@ export interface RelationDefinition {
   readonly probe: string;
 }
 
-/** A one-to-many relation of a table (D90): the rows of another table whose foreign key holds a row's key. */
+/** Join-table metadata for a @manyToMany relation (D107). */
+export interface ManyJoinDefinition {
+  /** The join table, quoted where needed. */
+  readonly table: string;
+  /** The join table's owner key column, unquoted. */
+  readonly ownerColumn: string;
+  /** The join table's target key column, unquoted. */
+  readonly targetColumn: string;
+  /** Whether the join table carries a tenant_id column. */
+  readonly tenantScoped?: boolean;
+  /** Reads (owner_id, target_id) pairs for owner keys in IN (%s), with optional extra WHERE suffix %s, bounded by manyLimit. */
+  readonly pairs: string;
+  /** A filter through the @manyToMany relation: owner.key IN (SELECT join.owner_col FROM join INNER JOIN target ON ...%s). */
+  readonly probe: string;
+}
+
+/** A one-to-many or many-to-many relation of a table (D90, D107). */
 export interface ManyDefinition {
   /** The member a read includes the rows under. */
   readonly name: string;
   /** The member of the ORM that holds the other table's repository. */
   readonly target: string;
-  /** The other table's member that holds the foreign key, <field>Id. */
-  readonly column: string;
+  /** The other table's member that holds the foreign key, <field>Id; absent for a @manyToMany join relation. */
+  readonly column?: string;
+  /** Join-table metadata for a @manyToMany relation (D107). */
+  readonly join?: ManyJoinDefinition;
 }
 
 /** How nearest orders rows, on a database with a vector column (D84). */
@@ -2570,16 +2588,65 @@ class TableRepository implements PlainRepository<Values> {
       const groups = new Map<unknown, Values[]>();
       if (keys.length > 0) {
         const child = this.peer(many.target);
-        const read = await child.related({ [many.column]: { in: keys } }, specOf(include[many.name]), [many.column], this.orm.manyLimit ?? 1000000);
-        for (const row of read.rows) {
-          const group = groups.get(row[many.column]);
-          if (group) group.push(row);
-          else groups.set(row[many.column], [row]);
+        if (many.join) {
+          const pairs = await this.joinPairs(many.join, keys, child);
+          const targetIds = distinct(pairs.map(([, targetId]) => targetId));
+          const byId = new Map<unknown, Values>();
+          if (targetIds.length > 0) {
+            const childKey = child.def.key;
+            const read = await child.related({ [childKey]: { in: targetIds } }, specOf(include[many.name]), [childKey], targetIds.length);
+            for (const row of read.rows) byId.set(row[childKey], row);
+            child.strip(read.rows, read.selection);
+          }
+          for (const [ownerId, targetId] of pairs) {
+            const row = byId.get(targetId);
+            if (!row) continue;
+            const group = groups.get(ownerId);
+            if (group) group.push(row);
+            else groups.set(ownerId, [row]);
+          }
+        } else {
+          const column = many.column!;
+          const read = await child.related({ [column]: { in: keys } }, specOf(include[many.name]), [column], this.orm.manyLimit ?? 1000000);
+          for (const row of read.rows) {
+            const group = groups.get(row[column]);
+            if (group) group.push(row);
+            else groups.set(row[column], [row]);
+          }
+          child.strip(read.rows, read.selection);
         }
-        child.strip(read.rows, read.selection);
       }
       for (const row of rows) row[many.name] = groups.get(row[this.def.key]) ?? [];
     }
+  }
+
+  /**
+   * Reads (ownerId, targetId) pairs from a @manyToMany join table for owner
+   * keys, applying tenant scoping when the join table is tenant-scoped (D107).
+   */
+  private async joinPairs(join: ManyJoinDefinition, keys: readonly unknown[], child: TableRepository): Promise<readonly [unknown, unknown][]> {
+    const ownerKey = this.keyColumn();
+    const targetKey = child.keyColumn();
+    const args: unknown[] = [];
+    let n = 0;
+    const placeholders = keys.map(key => {
+      args.push(this.encode(key, ownerKey, 'in'));
+      return fill(this.clauses.placeholder, ++n);
+    });
+    let extra = '';
+    if (join.tenantScoped) {
+      const tenant = this.def.tenantScoped
+        ? this.resolveTenantForReadOrModify()
+        : child.def.tenantScoped
+          ? child.resolveTenantForReadOrModify()
+          : undefined;
+      if (tenant) {
+        args.push(tenant.tenantId);
+        extra = ` AND ${join.table}."tenant_id" = ${fill(this.clauses.placeholder, ++n)}`;
+      }
+    }
+    const { rows } = await run(this.runner, fill(join.pairs, placeholders.join(', '), extra), args);
+    return rows.map(row => [decodeValue(row[join.ownerColumn], ownerKey), decodeValue(row[join.targetColumn], targetKey)]);
   }
 
   private get clauses(): Clauses {
@@ -2892,8 +2959,6 @@ class TableRepository implements PlainRepository<Values> {
       const through = filter[many.name] as Values | null | undefined;
       if (through === undefined || through === null) continue;
       const source = this.peer(many.target);
-      const foreign = source.def.columns.find(column => column.name === many.column);
-      if (!foreign) throw new Error(`orm: ${this.def.name}'s relation ${many.name} reads ${many.column}, which ${source.def.name} has no column of`);
       const before = args.length;
       const inner = access ? source.conditions(through, args, n) : source.filterConditions(through, args, n, false);
       n += args.length - before;
@@ -2905,7 +2970,13 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
       if (source.def.softDelete) inner.push(source.def.statements.liveCondition);
-      conditions.push(`${this.keyColumn().qualified} IN (SELECT ${foreign.qualified} FROM ${source.def.table}${source.whereOf(inner)})`);
+      if (many.join) {
+        conditions.push(fill(many.join.probe, source.whereOf(inner)));
+      } else {
+        const foreign = source.def.columns.find(column => column.name === many.column);
+        if (!foreign) throw new Error(`orm: ${this.def.name}'s relation ${many.name} reads ${many.column}, which ${source.def.name} has no column of`);
+        conditions.push(`${this.keyColumn().qualified} IN (SELECT ${foreign.qualified} FROM ${source.def.table}${source.whereOf(inner)})`);
+      }
     }
     for (const ref of this.def.referencedBy ?? []) {
       const probe = filter[ref.filter] as { exists?: boolean; includeDeleted?: boolean } | null | undefined;

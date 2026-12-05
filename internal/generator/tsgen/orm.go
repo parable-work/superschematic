@@ -381,15 +381,26 @@ type ORMRelation struct {
 	TargetSoftDelete bool
 }
 
-// ORMMany is a one-to-many relation as orm.ts writes it: Name, the member
-// a read includes the rows under, the Source type and the ORM's member of
-// its repository, and Column, the source row's member that holds the
-// foreign key.
+// ORMJoin describes the join table backing a @manyToMany relation in orm.ts.
+type ORMJoin struct {
+	Table        string
+	OwnerColumn  string
+	TargetColumn string
+	TenantScoped bool
+	Pairs        string
+	Probe        string
+}
+
+// ORMMany is a one-to-many or many-to-many relation as orm.ts writes it:
+// Name, the member a read includes the rows under, the Source type and the
+// ORM's member of its repository, and Column (for one-to-many) or Join (for
+// @manyToMany).
 type ORMMany struct {
 	Name         string
 	Source       string
 	SourceMember string
 	Column       string
+	Join         *ORMJoin
 }
 
 // ORMColumn is a column of a table as orm.ts writes it.
@@ -979,12 +990,24 @@ func ormRelations(table *ORMTable, t *sqlutil.TableModel, owned map[string]bool)
 		if members[many.Name] {
 			return fmt.Errorf("tsgen: table %s: the relation %s would include its rows as the member %s, which a column holds", t.Type, many.Name, many.Name)
 		}
-		table.Many = append(table.Many, ORMMany{
+		entry := ORMMany{
 			Name:         many.Name,
 			Source:       many.Source,
 			SourceMember: lowerFirst(many.Source),
-			Column:       many.Field + "Id",
-		})
+		}
+		if many.Join != nil {
+			entry.Join = &ORMJoin{
+				Table:        many.Join.QuotedTable,
+				OwnerColumn:  many.Join.OwnerColumn,
+				TargetColumn: many.Join.TargetColumn,
+				TenantScoped: many.Join.TenantScoped,
+				Pairs:        many.Join.Pairs,
+				Probe:        many.Join.Probe,
+			}
+		} else {
+			entry.Column = many.Field + "Id"
+		}
+		table.Many = append(table.Many, entry)
 	}
 	return nil
 }
