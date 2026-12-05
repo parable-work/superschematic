@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", feature = "server"))]
+#![cfg(all(feature = "sqlite", feature = "server", feature = "identity"))]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
