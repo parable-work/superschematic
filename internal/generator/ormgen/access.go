@@ -45,7 +45,8 @@ type AccessModel struct {
 	Roles  string
 
 	// Log is the @accessLog table's type; empty without one.
-	Log string
+	Log        string
+	LogChained bool
 
 	// Held reports whether the repositories keep their reads to a caller:
 	// a database with an @audience table or grants. A database with an
@@ -126,6 +127,7 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 	}
 	if log != nil {
 		model.Log = log.Name
+		model.LogChained = log.AccessLog != nil && log.AccessLog.Chained
 	}
 	if members != nil {
 		for i := range tables {
@@ -227,7 +229,7 @@ func sourceLive(table *sqlutil.TableModel) string {
 // Encrypted<T> fields (D85), or its access package, which holds the
 // principal a database with per-record access keeps its reads to (D180).
 func (o *ORMOutput) RequiresSchemaRuntime() bool {
-	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil
+	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0
 }
 
 // IDList is a table's list of ids a row rule may name (#735): its field,

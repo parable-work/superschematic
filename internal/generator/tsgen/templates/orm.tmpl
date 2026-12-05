@@ -269,6 +269,10 @@ export interface {{.Type}}Fences {
 /** The repository of {{.Type}}, with reads alone: its rows are the released rows of {{.ReleasedOf}}, which the graph's release owns and rewrites (D139).{{if .LiveRoot}} Its reads leave out the rows of a soft-deleted root, unless they include deleted rows, and a restore of the root sees them again.{{end}} */
 export type {{.Type}}Repository = ReadRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey, {{.Type}}Relations>{{if .VectorFields}} &
   VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}>{{end}};
+{{- else if .AuditChain}}
+
+/** The append-only hash-chained repository of {{.Type}} (#925): reads plus append, verifyChain, and exportChain. */
+export type {{.Type}}Repository = AuditChainRepository<{{.Type}}Row, {{.Type}}Create, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey, {{.Type}}Relations>;
 {{- else}}
 
 /** The repository of {{.Type}}{{if .NoUpserts}}, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103){{end}}. */
@@ -311,6 +315,22 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
 {{- if .ReadOnly}}
   readOnly: true,
+{{- end}}
+{{- with .AuditChain}}
+  auditChain: {
+{{- if .ScopeField}}
+    scopeField: {{jsonString .ScopeField}},
+{{- end}}
+{{- if .ScopeColumn}}
+    scopeColumn: {{jsonString .ScopeColumn}},
+{{- end}}
+{{- if .SigningKeyEnv}}
+    signingKeyEnv: {{jsonString .SigningKeyEnv}},
+{{- end}}
+{{- if .RetentionDays}}
+    retentionDays: {{.RetentionDays}},
+{{- end}}
+  },
 {{- end}}
 {{- if .HistoryActor}}
   historyActor: true,
