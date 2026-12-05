@@ -284,6 +284,30 @@ const filtered = await sdk.{{$filteredNamespace}}.{{$filtered}}({
 ```
 {{- end}}
 {{- end}}
+{{- with .Live}}
+
+### Live Results
+
+`live.ts` is the SDK's live client: it reads each `@subscribable` operation
+through one store, so two readers of an operation with the same arguments
+share one stream and one result. A reader gets a state: `loading`, a
+`success` with its `data`, or an `error`. The stream opens with the first
+reader and closes a short time after the last one leaves (`closeDelayMs`).
+`store.ts` is the store, which knows no UI library, and `react.ts` is
+React's binding: a hook per `@subscribable` operation and one per write.
+
+```tsx
+import { {{.ClassName}} } from '{{$.PackageName}}/live';
+import { {{.ProviderName}} } from '{{$.PackageName}}/react';
+
+const live = new {{.ClassName}}(sdk);
+root.render(<{{.ProviderName}} client={live}><App /></{{.ProviderName}}>);
+```
+
+In a component, a read's hook returns its state, and a write's hook returns
+`send`, which resolves to the state the write settles in, and the state of
+the last write sent.
+{{- end}}
 
 ### Error Handling
 
@@ -420,8 +444,16 @@ try {
 - `client.ts` - HTTP client with authentication
 - `types.ts` - SDK configuration and error types
 - `namespaces/` - Namespace-specific API methods
+{{- if .Live}}
+- `store.ts` - The live client's store: a state and a shared stream per operation and arguments
+- `live.ts` - The live client: a query per `@subscribable` operation
+- `react.ts` - React's binding of the live client: a hook per `@subscribable` operation and per write
+{{- end}}
 
 ## Dependencies
 
 - Native `fetch` - HTTP client (override via `config.fetch`)
 - `{{.TypesPackage}}` - TypeScript types (peer dependency, generated from schema)
+{{- if .Live}}
+- `react` - React 18 or later, for `react.ts` alone (optional peer dependency)
+{{- end}}

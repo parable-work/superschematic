@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-01-02T03:04:05Z",
+  "apiId": "fixture-sub-api",
+  "sdkClassName": "FixtureSubApiSDK",
+  "tools": [
+    {
+      "toolName": "orders.orderFeed",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "orderFeed",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "status",
+          "required": false,
+          "kind": "query",
+          "target": "query.status"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "query",
+          "target": "query",
+          "sources": ["status"]
+        }
+      ]
+    },
+    {
+      "toolName": "orders.listOrders",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "listOrders",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
+      ]
+    },
+    {
+      "toolName": "orders.placeOrder",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "placeOrder",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "total",
+          "required": true,
+          "kind": "scalar",
+          "target": "input.total"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "scalar",
+          "target": "input",
+          "sources": ["total"]
+        }
+      ]
+    },
+    {
+      "toolName": "orders.getOrder",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "getOrder",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "orders.updateOrderStatus",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "updateOrderStatus",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "status",
+          "required": true,
+          "kind": "scalar",
+          "target": "input.status"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "scalar",
+          "target": "input",
+          "sources": ["status"]
+        }
+      ]
+    }
+  ]
+}

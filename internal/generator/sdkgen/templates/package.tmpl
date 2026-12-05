@@ -21,6 +21,18 @@
     "./permissions": {
       "types": "./permissions.ts",
       "import": "./permissions.ts"
+    }{{end}}{{if .Live}},
+    "./store": {
+      "types": "./store.ts",
+      "import": "./store.ts"
+    },
+    "./live": {
+      "types": "./live.ts",
+      "import": "./live.ts"
+    },
+    "./react": {
+      "types": "./react.ts",
+      "import": "./react.ts"
     }{{end}}
   },
   "scripts": {
@@ -40,15 +52,20 @@
   "private": true,
   "dependencies": {},
   "peerDependencies": {
-    "{{.TypesPackage}}": "*"
+    "{{.TypesPackage}}": "*"{{if .Live}},
+    "react": ">=18"{{end}}
   },
   "peerDependenciesMeta": {
     "{{.TypesPackage}}": {
       "optional": true
-    }
+    }{{if .Live}},
+    "react": {
+      "optional": true
+    }{{end}}
   },
   "devDependencies": {
-    "@types/node": "20.0.0",
+    "@types/node": "20.0.0",{{if .Live}}
+    "@types/react": "{{reactTypesVersion}}",{{end}}
     "prettier": "3.8.0",
     "typescript": "{{typescriptVersion}}"
   }
