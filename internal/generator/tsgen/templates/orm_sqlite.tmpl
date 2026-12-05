@@ -89,6 +89,22 @@ export const {{.Const}}: TableDefinition = {
 {{- if .ReadOnly}}
   readOnly: true,
 {{- end}}
+{{- with .AuditChain}}
+  auditChain: {
+{{- if .ScopeField}}
+    scopeField: {{jsonString .ScopeField}},
+{{- end}}
+{{- if .ScopeColumn}}
+    scopeColumn: {{jsonString .ScopeColumn}},
+{{- end}}
+{{- if .SigningKeyEnv}}
+    signingKeyEnv: {{jsonString .SigningKeyEnv}},
+{{- end}}
+{{- if .RetentionDays}}
+    retentionDays: {{.RetentionDays}},
+{{- end}}
+  },
+{{- end}}
 {{- if .HistoryActor}}
   historyActor: true,
 {{- end}}

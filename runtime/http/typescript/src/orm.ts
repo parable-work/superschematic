@@ -1,5 +1,23 @@
 import { accessCallerOf, currentAccess, currentCaller, type AccessCaller, type Caller } from './caller.js';
 import { currentConformance, recordConformanceAction } from './conformance.js';
+import {
+  AUDIT_HASH_VERSION,
+  AuditSigner,
+  GENESIS_HASH,
+  GLOBAL_SCOPE_ID,
+  canonicalJson,
+  computeCheckpointDigest,
+  computeEntryHash,
+  formatUtcMicros,
+  parseUtcMicros,
+  toStoragePrecision,
+  verifyChain,
+  type ChainEntry,
+  type ChainExportBundle,
+  type ChainVerificationResult,
+  type SignedChainCheckpoint,
+  type VerifyChainOptions,
+} from './audit.js';
 import { NoTenantError, currentTenant, isSystemBypass, isTenantContext, type TenantContext } from './tenancy.js';
 import type { GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
@@ -528,6 +546,16 @@ export interface TableDefinition {
   readonly stateMachines?: readonly string[];
   /** The SQL column holding the tenant identifier on @tenantScoped tables; defaults to 'tenant_id' (#923). */
   readonly tenantColumn?: string;
+  /** Tamper-evident hash-chained audit log metadata (#925). */
+  readonly auditChain?: AuditChainDefinition;
+}
+
+/** Descriptor for an @auditChain or chained @accessLog table (#925). */
+export interface AuditChainDefinition {
+  readonly scopeField?: string;
+  readonly scopeColumn?: string;
+  readonly signingKeyEnv?: string;
+  readonly retentionDays?: number;
 }
 
 /** One declared seat of a table's Seats behavior (D104, D108). */
@@ -1488,6 +1516,35 @@ export interface Repository<
   deleteOne(id: Key, options?: WriteOptions<Preconditions>): Promise<void>;
   /** Deletes the rows filter finds, stamping them on a soft-deletable table, and resolves to how many. */
   deleteMany(filter: Filter | null): Promise<number>;
+}
+
+/** Options for exportChain on an @auditChain repository (#925). */
+export interface AuditExportOptions {
+  readonly signer?: AuditSigner;
+  readonly now?: Date;
+}
+
+/**
+ * Append-only repository for an @auditChain or chained @accessLog table (#925).
+ * Provides reads plus append, verifyChain, and exportChain while omitting
+ * mutating update/delete/upsert methods.
+ */
+export interface AuditChainRepository<
+  Row,
+  Create,
+  Filter,
+  OrderField extends string,
+  SortField extends string,
+  Key,
+  PageKey,
+  Relations = unknown,
+> extends ReadRepository<Row, Filter, OrderField, SortField, Key, PageKey, Relations> {
+  /** Acquires a per-scope lock, reads the latest (seq, entry_hash), computes seq+1 and entry_hash, and inserts. */
+  append(input: Create): Promise<Row>;
+  /** Reads rows for scopeId in sequence order and verifies the SHA-256 hash chain. */
+  verifyChain(scopeId?: string, opts?: VerifyChainOptions): Promise<ChainVerificationResult>;
+  /** Verifies and exports the scope's chain with an optionally signed head checkpoint. */
+  exportChain(scopeId?: string, opts?: AuditExportOptions): Promise<ChainExportBundle>;
 }
 
 /** What the repository of a table with an Encrypted<T> column adds (D85). */
@@ -5424,6 +5481,140 @@ class TableRepository implements PlainRepository<Values> {
    * whose member is one the repository has throws, which the build refuses
    * first.
    */
+  async append(input: Values): Promise<Values> {
+    const chain = this.def.auditChain;
+    if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
+    const scopeField = chain.scopeField;
+    let scopeId = GLOBAL_SCOPE_ID;
+    if (scopeField) {
+      const raw = input[scopeField];
+      if (raw !== undefined && raw !== null && String(raw) !== '') {
+        scopeId = String(raw);
+      } else if (this.def.tenantScoped && scopeField === 'tenantId') {
+        const tc = this.boundTenant ?? currentTenant();
+        if (tc) scopeId = tc.tenantId;
+      }
+    }
+    const rawTable = this.def.table.replaceAll('"', '');
+    const runAppend = async (repo: TableRepository): Promise<Values> => {
+      if (this.orm.dialect !== 'sqlite') {
+        await run(repo.runner, 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${rawTable}:${scopeId}`]);
+      }
+      let prevSeq = 0;
+      let prevHash = GENESIS_HASH;
+      const scopeCol = chain.scopeColumn;
+      const headRes = scopeCol
+        ? await run(
+            repo.runner,
+            this.orm.dialect === 'sqlite'
+              ? `SELECT "seq", "entry_hash" FROM ${this.def.table} WHERE "${scopeCol}" = ?1 ORDER BY "seq" DESC LIMIT 1`
+              : `SELECT "seq", "entry_hash" FROM ${this.def.table} WHERE "${scopeCol}"::text = $1 ORDER BY "seq" DESC LIMIT 1`,
+            [scopeId],
+          )
+        : await run(repo.runner, `SELECT "seq", "entry_hash" FROM ${this.def.table} ORDER BY "seq" DESC LIMIT 1`, []);
+      if (headRes.rows.length > 0) {
+        prevSeq = Number(headRes.rows[0]!.seq);
+        prevHash = String(headRes.rows[0]!.entry_hash).trim();
+      }
+      const nextSeq = prevSeq + 1;
+      const micros = toStoragePrecision(new Date());
+      const createdAt = this.orm.dialect === 'sqlite' ? formatUtcMicros(micros) : new Date(Math.trunc(micros / 1000));
+      const payloadObj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(input)) {
+        if (k === 'id' || k === 'seq' || k === 'prevHash' || k === 'entryHash' || k === 'createdAt' || k === scopeField) {
+          continue;
+        }
+        payloadObj[k] = v;
+      }
+      const canon = canonicalJson(payloadObj);
+      const entryHash = computeEntryHash(scopeId, nextSeq, prevHash, micros, canon);
+      return repo.createOne({
+        ...input,
+        seq: nextSeq,
+        prevHash,
+        entryHash,
+        createdAt,
+      });
+    };
+    return this.withTenantTransaction(runAppend);
+  }
+
+  async verifyChain(scopeId?: string, opts: VerifyChainOptions = {}): Promise<ChainVerificationResult> {
+    const chain = this.def.auditChain;
+    if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
+    const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
+    const entries = await this.readChainEntries(effectiveScope);
+    return verifyChain(entries, {
+      ...opts,
+      expectedScopeId: opts.expectedScopeId ?? effectiveScope,
+    });
+  }
+
+  async exportChain(scopeId?: string, opts: AuditExportOptions = {}): Promise<ChainExportBundle> {
+    const chain = this.def.auditChain;
+    if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
+    const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
+    const entries = await this.readChainEntries(effectiveScope);
+    const verified = verifyChain(entries, { expectedScopeId: effectiveScope });
+    const rawTable = this.def.table.replaceAll('"', '');
+    const cpBody = {
+      table: rawTable,
+      scopeId: effectiveScope,
+      headSeq: verified.headSeq,
+      headHash: verified.headHash,
+      entryCount: verified.entryCount,
+      exportedAtMicros: toStoragePrecision(opts.now ?? new Date()),
+    };
+    let checkpoint: SignedChainCheckpoint;
+    if (opts.signer) {
+      checkpoint = await opts.signer.signCheckpoint(cpBody);
+    } else {
+      checkpoint = { ...cpBody, checkpointDigest: computeCheckpointDigest(cpBody) };
+    }
+    return {
+      kind: 'auditChainExport',
+      version: AUDIT_HASH_VERSION,
+      table: rawTable,
+      scopeId: effectiveScope,
+      entries,
+      checkpoint,
+    };
+  }
+
+  private async readChainEntries(scopeId: string): Promise<ChainEntry[]> {
+    const chain = this.def.auditChain!;
+    const scopeField = chain.scopeField;
+    const filter = scopeField && scopeId !== GLOBAL_SCOPE_ID ? { [scopeField]: scopeId } : null;
+    const found = await this.findMany(filter, { orderBy: [{ field: 'seq', desc: false }], limit: 100_000, count: false });
+    const entries: ChainEntry[] = [];
+    for (const row of found.rows) {
+      const rowScope =
+        scopeField && row[scopeField] !== undefined && row[scopeField] !== null && String(row[scopeField]) !== ''
+          ? String(row[scopeField])
+          : GLOBAL_SCOPE_ID;
+      if (scopeField && scopeId !== GLOBAL_SCOPE_ID && rowScope !== scopeId) continue;
+      const createdRaw = row.createdAt;
+      const createdAtMicros =
+        createdRaw instanceof Date ? toStoragePrecision(createdRaw) : parseUtcMicros(String(createdRaw));
+      const payloadObj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row)) {
+        if (k === 'id' || k === 'seq' || k === 'prevHash' || k === 'entryHash' || k === 'createdAt' || k === scopeField) {
+          continue;
+        }
+        payloadObj[k] = v instanceof Date ? formatUtcMicros(toStoragePrecision(v)) : v;
+      }
+      entries.push({
+        scopeId: rowScope,
+        seq: Number(row.seq),
+        prevHash: String(row.prevHash).trim(),
+        entryHash: String(row.entryHash).trim(),
+        createdAtMicros,
+        payload: payloadObj,
+      });
+    }
+    return entries;
+  }
+
   bindUses(): void {
     for (const use of this.behaviors?.uses ?? []) {
       if (use.operations.length === 0 && !use.view?.length) continue;
@@ -5609,6 +5800,16 @@ function readsOf(repository: TableRepository): Readonly<Record<(typeof READ_METH
   return Object.freeze(reads as Record<(typeof READ_METHODS)[number], unknown>);
 }
 
+/** The repository of an @auditChain table (#925): reads plus append, verifyChain, and exportChain. */
+function auditChainOf(repository: TableRepository): Readonly<Record<string, unknown>> {
+  const methods: Record<string, unknown> = {};
+  for (const method of READ_METHODS) methods[method] = repository[method].bind(repository);
+  methods.append = repository.append.bind(repository);
+  methods.verifyChain = repository.verifyChain.bind(repository);
+  methods.exportChain = repository.exportChain.bind(repository);
+  return Object.freeze(methods);
+}
+
 function repositories(
   orm: OrmDefinition,
   runner: Runner,
@@ -5632,7 +5833,13 @@ function repositories(
   // A readOnly table's repository is its reads alone (D139): the graph's
   // release owns its rows, so the object carries no write to call.
   const out: Record<string, unknown> = {};
-  for (const [member, repository] of Object.entries(tables)) out[member] = repository.def.readOnly ? readsOf(repository) : repository;
+  for (const [member, repository] of Object.entries(tables)) {
+    out[member] = repository.def.readOnly
+      ? readsOf(repository)
+      : repository.def.auditChain
+        ? auditChainOf(repository)
+        : repository;
+  }
   return out;
 }
 

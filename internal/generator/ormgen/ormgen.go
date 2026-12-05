@@ -290,6 +290,9 @@ type ORMOutput struct {
 	// runtime Go module, relative to the output directory. Empty omits it;
 	// written when HasTenancy or ConformanceTrace is true.
 	HTTPRuntimeReplacePath string
+
+	// AuditChains lists the @auditChain and chained @accessLog repositories (#925).
+	AuditChains []AuditChainRepo
 }
 
 // SearchQueueOf returns the SearchQueue of the repository for typeName, or ""
@@ -1556,6 +1559,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	auditChains := auditChainsOf(schema, tables, repositories)
 	rowFeatures, err := rowFeaturesOf(schema, tables, repositories)
 	if err != nil {
 		return nil, err
@@ -1757,6 +1761,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		FindWithTotal:            opts.Naming.Go.CountsOnlyWithTotal(),
 		HasTenancy:               schema.HasTenancy(),
 		ConformanceTrace:         opts.ConformanceTrace,
+		AuditChains:              auditChains,
 	}
 	if opts.SQLite {
 		// Each table's repository on SQLite (D116), whose relations name

@@ -85,6 +85,57 @@ export type {
   SeamGuard,
 } from './conformance.js';
 export {
+  AUDIT_HASH_VERSION,
+  AuditSigner,
+  AuditTamperError,
+  CHECKPOINT_DOMAIN_PREFIX,
+  GENESIS_HASH,
+  GLOBAL_SCOPE_ID,
+  RECEIPT_DOMAIN_PREFIX,
+  buildVersionGraphReleaseReceipt,
+  canonicalJson as auditCanonicalJson,
+  computeCheckpointDigest,
+  computeEntryHash,
+  computeEntryHashValue,
+  computeReceiptDigest,
+  ed25519KeyId,
+  formatUtcMicros,
+  parseEd25519PublicKey,
+  parseUtcMicros,
+  toStoragePrecision,
+  verifyChain,
+  verifyDigestSignature,
+  verifyExport,
+  verifyReceipt,
+} from './audit.js';
+export type {
+  ChainCheckpointBody,
+  ChainEntry,
+  ChainExportBundle,
+  ChainVerificationResult,
+  DecisionReceipt,
+  DecisionReceiptBody,
+  SignedChainCheckpoint,
+  VersionGraphReleaseReceiptInput,
+  VerifyChainOptions,
+} from './audit.js';
+export { extractRefusalReceipt } from './rules.js';
+export type { CoreDecisionReceipt } from './rules.js';
+export {
+  appendAuditChainEntry,
+  exportAuditChain,
+  persistDecisionReceipt,
+  readAuditChainEntries,
+  verifyAuditChain,
+} from './audit-store.js';
+export type {
+  AppendAuditResult,
+  AuditChainTableSpec,
+  AuditColumnBinding,
+  AuditSqlDialect,
+  AuditSqlExecutor,
+} from './audit-store.js';
+export {
   badRequest,
   conflict,
   forbidden,

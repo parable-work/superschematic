@@ -356,6 +356,9 @@ type ORMTable struct {
 	// StateMachines lists schema field names governed by @stateMachine when
 	// outputs.sql.conformanceTrace is enabled (#928).
 	StateMachines []string
+
+	// AuditChain is set on @auditChain and chained @accessLog tables (#925).
+	AuditChain *sqlutil.AuditChainModel
 }
 
 // ORMRelation is a to-one relation as orm.ts writes it: Field, the
@@ -676,6 +679,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			Access:       t.Access,
 			TenantScoped: t.TenantScoped,
 			TenantColumn: t.TenantColumn,
+			AuditChain:   t.AuditChain,
 		}
 		if t.TenantScoped {
 			out.HasTenancy = true
@@ -1214,6 +1218,8 @@ func (o *ORMInfo) RuntimeTypes() []string {
 		switch {
 		case t.View, t.ReadOnly:
 			used["ReadRepository"] = true
+		case t.AuditChain != nil:
+			used["AuditChainRepository"] = true
 		case t.SoftDelete:
 			used["SoftDeleteRepository"] = true
 		default:

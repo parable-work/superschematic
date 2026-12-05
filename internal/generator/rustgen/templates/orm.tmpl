@@ -581,6 +581,88 @@ pub mod postgres {
             self.0.find_page(filter, options).await
         }
     }
+{{- else if .AuditChain}}
+    /// Append-only hash-chained audit repository of `{{.Type}}` on Postgres (#925).
+    pub struct {{.Type}}Repository<'a, C>(
+        orm::postgres::Typed<'a, C, {{.Type}}Row, {{.Type}}Create, (), {{.Type}}Filter, {{.KeyType}}>,
+    );
+
+    impl<C: {{if $.BindsRules}}CoreClient{{else}}GenericClient + Sync{{end}}> {{.Type}}Repository<'_, C> {
+        pub async fn get_one(&self, key: &{{.KeyType}}) -> Result<{{.Type}}Row, orm::Error> {
+            self.0.get_one(key).await
+        }
+
+        pub async fn find_one(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &FindOptions,
+        ) -> Result<Option<{{.Type}}Row>, orm::Error> {
+            self.0.find_one(filter, options).await
+        }
+
+        pub async fn find_many(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &FindOptions,
+        ) -> Result<Found<{{.Type}}Row>, orm::Error> {
+            self.0.find_many(filter, options).await
+        }
+
+        pub async fn find_page(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &PageOptions,
+        ) -> Result<RowPage<{{.Type}}Row>, orm::Error> {
+            self.0.find_page(filter, options).await
+        }
+
+        /// Appends a hash-chained audit entry inside `tx` using a per-scope Postgres advisory lock (#925).
+        pub async fn append(
+            tx: &tokio_postgres::Transaction<'_>,
+            scope_id: Option<&str>,
+            payload: &serde_json::Value,
+        ) -> Result<{{$.Naming.HTTPRuntimeRustCrate}}::audit_store::AppendAuditResult, String> {
+            {{$.Naming.HTTPRuntimeRustCrate}}::audit_store::postgres::append_audit_chain_tx(
+                tx,
+                {{rustString .TableName}},
+                {{if .AuditChain.ScopeColumn}}Some({{rustString .AuditChain.ScopeColumn}}){{else}}None{{end}},
+                scope_id,
+                payload,
+                None,
+            )
+            .await
+        }
+
+        /// Verifies the stored hash chain for `scope_id` (#925).
+        pub async fn verify_chain(
+            client: &tokio_postgres::Client,
+            scope_id: Option<&str>,
+        ) -> Result<{{$.Naming.HTTPRuntimeRustCrate}}::audit::ChainVerificationResult, {{$.Naming.HTTPRuntimeRustCrate}}::audit::AuditError> {
+            {{$.Naming.HTTPRuntimeRustCrate}}::audit_store::postgres::verify_audit_chain(
+                client,
+                {{rustString .TableName}},
+                {{if .AuditChain.ScopeColumn}}Some({{rustString .AuditChain.ScopeColumn}}){{else}}None{{end}},
+                scope_id,
+            )
+            .await
+        }
+
+        /// Verifies and exports the scope's hash chain with an optionally signed head checkpoint (#925).
+        pub async fn export_chain(
+            client: &tokio_postgres::Client,
+            scope_id: Option<&str>,
+            signer: Option<&{{$.Naming.HTTPRuntimeRustCrate}}::audit::AuditSigner>,
+        ) -> Result<{{$.Naming.HTTPRuntimeRustCrate}}::audit::ChainExportBundle, {{$.Naming.HTTPRuntimeRustCrate}}::audit::AuditError> {
+            {{$.Naming.HTTPRuntimeRustCrate}}::audit_store::postgres::export_audit_chain(
+                client,
+                {{rustString .TableName}},
+                {{if .AuditChain.ScopeColumn}}Some({{rustString .AuditChain.ScopeColumn}}){{else}}None{{end}},
+                scope_id,
+                signer,
+            )
+            .await
+        }
+    }
 {{- else}}
     /// The repository of `{{.Type}}` on a Postgres client.
     pub type {{.Type}}Repository<'a, C> =
@@ -1206,6 +1288,70 @@ pub mod sqlite {
             options: &PageOptions,
         ) -> Result<RowPage<{{.Type}}Row>, orm::Error> {
             self.0.find_page(filter, options)
+        }
+    }
+{{- else if .AuditChain}}
+    /// Append-only hash-chained audit repository of `{{.Type}}` on SQLite (#925).
+    pub struct {{.Type}}Repository<'a>(
+        orm::sqlite::Typed<'a, {{.Type}}Row, {{.Type}}Create, (), {{.Type}}Filter, {{.KeyType}}>,
+    );
+
+    impl {{.Type}}Repository<'_> {
+        pub fn get_one(&self, key: &{{.KeyType}}) -> Result<{{.Type}}Row, orm::Error> {
+            self.0.get_one(key)
+        }
+
+        pub fn find_one(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &FindOptions,
+        ) -> Result<Option<{{.Type}}Row>, orm::Error> {
+            self.0.find_one(filter, options)
+        }
+
+        pub fn find_many(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &FindOptions,
+        ) -> Result<Found<{{.Type}}Row>, orm::Error> {
+            self.0.find_many(filter, options)
+        }
+
+        pub fn find_page(
+            &self,
+            filter: Option<&{{.Type}}Filter>,
+            options: &PageOptions,
+        ) -> Result<RowPage<{{.Type}}Row>, orm::Error> {
+            self.0.find_page(filter, options)
+        }
+
+        /// Appends a hash-chained audit entry on SQLite inside a BEGIN IMMEDIATE transaction (#925).
+        pub fn append(
+            conn: &mut rusqlite::Connection,
+            scope_id: Option<&str>,
+            payload: &serde_json::Value,
+        ) -> Result<{{$.Naming.HTTPRuntimeRustCrate}}::audit_store::AppendAuditResult, String> {
+            {{$.Naming.HTTPRuntimeRustCrate}}::audit_store::sqlite::append_audit_chain(
+                conn,
+                {{rustString .TableName}},
+                {{if .AuditChain.ScopeColumn}}Some({{rustString .AuditChain.ScopeColumn}}){{else}}None{{end}},
+                scope_id,
+                payload,
+                None,
+            )
+        }
+
+        /// Verifies the stored hash chain for `scope_id` on SQLite (#925).
+        pub fn verify_chain(
+            conn: &rusqlite::Connection,
+            scope_id: Option<&str>,
+        ) -> Result<{{$.Naming.HTTPRuntimeRustCrate}}::audit::ChainVerificationResult, {{$.Naming.HTTPRuntimeRustCrate}}::audit::AuditError> {
+            {{$.Naming.HTTPRuntimeRustCrate}}::audit_store::sqlite::verify_audit_chain(
+                conn,
+                {{rustString .TableName}},
+                {{if .AuditChain.ScopeColumn}}Some({{rustString .AuditChain.ScopeColumn}}){{else}}None{{end}},
+                scope_id,
+            )
         }
     }
 {{- else}}

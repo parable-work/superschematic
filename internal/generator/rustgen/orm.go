@@ -217,6 +217,10 @@ type ORMTable struct {
 	// TenantScoped reports whether the table or projection is row-level
 	// tenant-scoped (#923).
 	TenantScoped bool
+
+	// AuditChain is set on @auditChain and chained @accessLog tables (#925).
+	AuditChain *sqlutil.AuditChainModel
+	TableName  string
 }
 
 // IsRowVariant reports whether field is one of the row's variant fields.
@@ -713,6 +717,8 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			Fn:           codegen.ToSnakeCase(t.Type),
 			KeyType:      keyTypes[t.Type],
 			TenantScoped: t.TenantScoped,
+			AuditChain:   t.AuditChain,
+			TableName:    t.Name,
 		}
 		if t.TenantScoped {
 			info.HasTenancy = true
