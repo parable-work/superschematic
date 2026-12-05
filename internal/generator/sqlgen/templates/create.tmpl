@@ -254,6 +254,18 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $fence.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .ErasureFenceHelper }}
+
+-- Create the erasure fenced-root check helper and fence triggers (#926):
+-- writes and serving-write leases against a fenced root fail closed (SSE01)
+{{ .ErasureFenceHelper.FunctionSQL }};
+{{- range $ef := .ErasureFenceTriggers }}
+
+{{ $ef.FunctionSQL }};
+
+{{ $ef.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if .AudienceTriggers }}
 
 -- Create the functions and triggers that keep an @audience table's
