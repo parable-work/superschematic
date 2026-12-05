@@ -155,8 +155,12 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if hazards := o.Gate.unallowed(plans); len(hazards) > 0 {
-		return nil, &HazardsError{Hazards: hazards}
+	hazards, err := o.Gate.check(plans)
+	if err != nil {
+		return nil, err
+	}
+	if len(hazards) > 0 {
+		return nil, &HazardsError{Hazards: hazards, File: o.Gate.File}
 	}
 	if err := checkExpected(plans, o.Expected); err != nil {
 		return nil, err

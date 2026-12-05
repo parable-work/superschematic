@@ -629,3 +629,60 @@ func TestRunQueue(t *testing.T) {
 		t.Errorf("RunQueue on a target with no queue runner = %v", err)
 	}
 }
+
+// TestDeployAcknowledged deploys a change whose hazard the repository
+// acknowledges (#636): the acknowledgment of the move lets it
+// through, stays harmless once the run holds the model, and is refused,
+// by a deploy and in a plan, once the schema moves on.
+func TestDeployAcknowledged(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(t, "Staging")
+	f.ready(t, env)
+	ctx := context.Background()
+	if _, err := stackdeploy.Deploy(ctx, deployOptions(f, t, env, nil, &planner{to: 1}, images(1))); err != nil {
+		t.Fatal(err)
+	}
+	drop := "destructive:table/product/column/name"
+	gate := stackdeploy.Gate{
+		Acknowledged: []stackdeploy.Acknowledgment{{Service: "shop-db", Hazard: drop, To: modelHash(t, 2), Reason: "title replaces name"}},
+		File:         "shop-stack/acknowledgments/Staging.json",
+	}
+	deploy := func(to int) (*stackdeploy.Manifest, error) {
+		o := deployOptions(f, t, env, nil, &planner{to: to}, images(1))
+		o.Gate = gate
+		return stackdeploy.Deploy(ctx, o)
+	}
+	m, err := deploy(2)
+	if err != nil {
+		t.Fatalf("the acknowledged deploy: %v", err)
+	}
+	if got := m.Databases["shop-db"]["shop-db"].Hash; got != modelHash(t, 2) {
+		t.Errorf("shop-db holds %s, want v2", got)
+	}
+	// Spent: the run holds v2, and the plan has no step.
+	if _, err := deploy(2); err != nil {
+		t.Fatalf("a deploy with a spent acknowledgment: %v", err)
+	}
+
+	// v3 drops title: the acknowledgment of the move to v2 acknowledges
+	// nothing, and is refused before anything runs.
+	n := len(f.ext.Provisioner.Calls())
+	_, err = deploy(3)
+	var acks *stackdeploy.AcknowledgmentsError
+	if !errors.As(err, &acks) || !strings.Contains(err.Error(), "shop-stack/acknowledgments/Staging.json") || !strings.Contains(err.Error(), "the schema changed since it was acknowledged") {
+		t.Fatalf("deploy of v3 = %v, want the stale acknowledgment refused", err)
+	}
+	if got := f.calls(n); len(got) > 0 {
+		t.Errorf("a refused deploy ran %v", got)
+	}
+	out, err := stackdeploy.Plan(ctx, stackdeploy.PlanOptions{Options: f.options(t, env, nil), Planner: (&planner{to: 3}).plan, Gate: gate})
+	if err != nil {
+		t.Fatalf("a plan with a stale acknowledgment fails rather than printing it: %v", err)
+	}
+	if len(out.Unmatched) != 1 || !strings.Contains(out.Unmatched[0], drop) {
+		t.Errorf("plan's unmatched acknowledgments %v", out.Unmatched)
+	}
+	if len(out.Unallowed) != 1 || out.Unallowed[0].ID != "destructive:table/product/column/title" || out.Unallowed[0].Service != "shop-db" || out.Unallowed[0].To != modelHash(t, 3) {
+		t.Errorf("plan's unallowed hazards %+v", out.Unallowed)
+	}
+}

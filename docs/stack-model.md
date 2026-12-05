@@ -2195,7 +2195,13 @@ them: `superschematic migrate plan` and the `superschematic-migrate` runner
   SQL without a database;
 - hazards on each step: destructive, rewriting or locking, or incompatible
   with the server version that is running. The deploy gate refuses a
-  hazard the pull request has not acknowledged;
+  hazard the pull request has not acknowledged. A pull request commits
+  its acknowledgments in the Stack service's
+  `acknowledgments/<environment>.json`, each bound to the DB service, the
+  hazard's id and the hash of the model the plan moves the service to,
+  with why it is safe; the generated CI's plan and deploy jobs read it
+  with `--acknowledgments`, and an acknowledgment of another move, or of a
+  hazard the plan lacks, is refused (#636);
 - an apply step a job can run: a Cloud Run job on GCP, the container
   locally;
 - a check that a plan does not drop or retype a column that an `@source`
@@ -5102,7 +5108,8 @@ pull request's plan and the hazard gate review what it deploys.
 2. plans each database's migration from the model the manifest records
    (D27), with the readers of the schemas root as the readers after the
    rollout, refuses a hazard of a `--fail-on` class (every class by
-   default) that no `--allow` acknowledges, and with `--expect` refuses
+   default) that no `--allow` nor `--acknowledgments` file (section 8.4)
+   acknowledges, and with `--expect` refuses
    plans other than the ones `stack plan --out` wrote; when a migration
    phase is to run, the target's migration runner then readies what the
    phases need, on gcp the runner's image (section 8.4), or refuses the

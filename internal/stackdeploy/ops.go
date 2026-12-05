@@ -47,6 +47,11 @@ type PlanResult struct {
 	// Unallowed are the plans' hazards the gate would stop the deploy on.
 	Unallowed []Hazard `json:"unallowed,omitempty"`
 
+	// Unmatched are the gate's acknowledgments that match no hazard of
+	// the plans, which the deploy refuses (AcknowledgmentsError), each as
+	// the problem with it.
+	Unmatched []string `json:"unmatched,omitempty"`
+
 	// Unpinned are the servers and jobs with no image yet, planned at their
 	// repository with no digest.
 	Unpinned []string `json:"unpinned,omitempty"`
@@ -166,7 +171,15 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: o.Gate.unallowed(plans), Jobs: deployJobs(s.env), Lock: held}
+	unallowed, err := o.Gate.check(plans)
+	var acks *AcknowledgmentsError
+	if err != nil && !errors.As(err, &acks) {
+		return nil, err
+	}
+	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), Lock: held}
+	if acks != nil {
+		out.Unmatched = acks.Problems
+	}
 	for _, database := range slices.Sorted(maps.Keys(pending)) {
 		for _, p := range pending[database] {
 			out.Pending = append(out.Pending, PendingNote{Database: database, Service: p.Plan.Service, Phase: p.Phase, Plan: p.Plan.Hash})
