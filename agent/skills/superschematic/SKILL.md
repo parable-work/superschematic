@@ -245,6 +245,20 @@ path for when the store is unavailable.
   (verified by `check` and `queries verify`). Adding or removing
   `@tenantScoped` emits `data-dependent` / `destructive` RLS migration
   hazards requiring `--allow` (`guides/multi-tenancy/`).
+- **Tamper-evident audit logs and signed decision receipts are declared.**
+  Mark append-only audit tables `@auditChain<T>({ scopeField?, signingKeyEnv?,
+  retentionDays? })` or `@accessLog({ chained: true, ... })` (#925). The build
+  adds `seq`, `prevHash`, `entryHash`, `createdAt`, per-scope unique `(scope,
+  seq)` index, Postgres and SQLite `BEFORE UPDATE OR DELETE` immutability
+  triggers, and append-only `append`/`verifyChain`/`exportChain` repositories
+  (serialized per scope via `pg_advisory_xact_lock` on Postgres and `BEGIN
+  IMMEDIATE` on SQLite). On `Approvals` gates, use `floorFrom` for
+  non-overridable higher-scope policy floors evaluated conjunctively alongside
+  `requirementsFrom`, and `receipts: { table, recordRefusals?, signingKeyEnv? }`
+  (also supported on `@versionGraph`) for Ed25519-signed decision receipts
+  persisted atomically on accept and in an independent audit tx on refusal.
+  Verify exports and receipts offline with `superschematic audit verify
+  <export.json> --pubkey <key>` (`guides/audit-chain/`).
 - **Who may see a row is declared on its table.** A private folder, a
   shared page, a document that inherits its folder's readers:
   `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents:
