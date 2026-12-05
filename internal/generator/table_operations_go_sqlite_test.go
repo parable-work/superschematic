@@ -118,14 +118,6 @@ func TestTableOperationsGoServerOnSQLite(t *testing.T) {
 	}
 	t.Logf("generated API tests on SQLite:\n%s", out)
 	for _, name := range tableOperationCases {
-		// The Go repositories merge on Postgres alone (D147): a merge's
-		// case skips on SQLite.
-		if strings.HasPrefix(name, "a merge ") {
-			if want := "--- SKIP: TestTableOperations/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(string(out), want) {
-				t.Errorf("the generated module's test on SQLite did not skip %q", name)
-			}
-			continue
-		}
 		if want := "--- PASS: TestTableOperations/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(string(out), want) {
 			t.Errorf("the generated module's test on SQLite did not pass %q", name)
 		}

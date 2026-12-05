@@ -1585,7 +1585,6 @@ func TestTableOperations(t *testing.T) {
 	// {into}, through the repositories' merge, answering the one that stays.
 	labeler := as(alice + ":labels.write")
 	t.Run("a merge folds one label into another and answers the label that stays", func(t *testing.T) {
-		skipMergeOnSQLite(t)
 		from := labeler.post("/labels", map[string]any{"name": "defect"}).data(t)
 		into := labeler.post("/labels", map[string]any{"name": "bug"}).data(t)
 		stayed := labeler.post("/labels/"+fmt.Sprint(from["id"])+"/merge/"+fmt.Sprint(into["id"]), nil).data(t)
@@ -1602,7 +1601,6 @@ func TestTableOperations(t *testing.T) {
 	})
 
 	t.Run("a merge of a label that is not there, or into one, is not found, and one into itself is a conflict", func(t *testing.T) {
-		skipMergeOnSQLite(t)
 		kept := labeler.post("/labels", map[string]any{"name": "triage"}).data(t)
 		id := fmt.Sprint(kept["id"])
 		refused(t, "a merge of a label no row holds", labeler.post("/labels/"+missing+"/merge/"+id, nil), 404, "not_found", "Label not found")
@@ -1626,16 +1624,6 @@ func TestTableOperations(t *testing.T) {
 			t.Errorf("the summary = %v, want two open issues", got)
 		}
 	})
-}
-
-// skipMergeOnSQLite skips a merge's case over the Go repositories on
-// SQLite, which hold no Mergeable table: they merge on Postgres alone
-// (D147).
-func skipMergeOnSQLite(t *testing.T) {
-	t.Helper()
-	if openSQLite != nil {
-		t.Skip("the Go repositories merge on Postgres alone (D147), and a Mergeable table has no repository on SQLite")
-	}
 }
 
 // maps is a copy of query.

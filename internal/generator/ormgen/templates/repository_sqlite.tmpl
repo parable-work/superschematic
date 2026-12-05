@@ -3229,7 +3229,7 @@ func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 					return fmt.Errorf("merge {{ .TypeName }}: read %s.%s: %w", step.source, step.field, err)
 				}
 				if references {
-					return fmt.Errorf("merge {{ .TypeName }}: %v references %v through %s, and would reference itself: %w", into, from, step.field, ErrMergeSelfReference)
+					return fmt.Errorf("merge {{ .TypeName }}: %v sits under %v through %s, and would sit under itself: %w", into, from, step.field, ErrMergeSelfReference)
 				}
 			}
 			for _, before := range step.before {

@@ -1538,15 +1538,16 @@ table: a commit made before a merge would still reference the row merged
 away. And a unique `@index` that lists no `keys` on a table that
 references it: the merge could not tell whether the index holds the
 relation's column, so list the fields its `expression` reads. The repositories run it on
-Postgres in Go and in TypeScript, and the Rust repositories on Postgres
-and on SQLite (`merge_into(&from, &into)`, answering the `MergeResult` a
-types crate's `orm` names), each in a savepoint of the
+Postgres and on a SQLite file, in Go (`MergeInto`), in TypeScript
+(`mergeInto`) and in Rust (`merge_into(&from, &into)`, answering the
+`MergeResult` a types crate's `orm` names), each in a savepoint of the
 caller's transaction. On Postgres a Rust client outside a transaction is
 refused; on SQLite the savepoint is the merge's own transaction when the
 caller opened none, and the lock is SQLite's one writer, which holds the
-database once the merge writes. A merge whose relations delete rows of a
-`@versioned` table has no SQLite form. The TypeScript and Go
-repositories run on Postgres alone, so D1 has no merge.
+database once the merge writes (D186). A merge whose relations delete rows
+of a `@versioned` table has no SQLite form: the TypeScript and Rust builds
+refuse it, and the merged table's Go repository on SQLite refuses every
+call. D1, which holds no transaction open, has no merge.
 
 ### A merge and who may write the rows
 

@@ -1485,11 +1485,10 @@ repoint or delete a row of another table its caller may not write is 403
 (`out_of_reach`), naming the table and nothing of the row. It takes no row rule
 and no parent in its path, since it reaches both rows by their keys. The
 TypeScript, Go and Rust servers each serve it, over their repositories'
-`mergeInto`, `MergeInto` and `merge_into`; the Go repositories merge on
-Postgres alone, so a Go server over SQLite has no Mergeable table to
-merge. A TypeScript server whose database
-lists sqlite first opens it on SQLite, where its repositories merge no
-rows yet, so the build refuses the merge there (D182). The route reads
+`mergeInto`, `MergeInto` and `merge_into`. A server whose database lists
+sqlite first opens it on SQLite, where its repositories merge as on
+Postgres (D186); on Cloudflare Workers, whose D1 holds no transaction open,
+the build refuses the merge (D182). The route reads
 both rows as its caller, and the TypeScript, Go and Rust repositories'
 merges find only the two rows their caller may write, and write no row of
 another table their caller may not
