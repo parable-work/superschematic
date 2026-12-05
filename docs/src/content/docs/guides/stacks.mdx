@@ -480,6 +480,7 @@ declare module "@superschematic/stack" {
         telemetry?: {
           endpoint?: string;
           sampleRatio?: number;
+          headersSecret?: string;
         };
       };
       server: {
@@ -2315,7 +2316,11 @@ digest as `service.version`, and the sampler, as plain text bindings.
 `fetch.ts` makes each request a server span and each call a client span
 that carries `traceparent`, and sends the spans a request ended after its
 response, through `waitUntil`: an isolate runs no I/O between requests.
-A collector that needs a header from a secret is not built yet.
+A collector that takes a key in a header takes it from a secret:
+`telemetry.headersSecret` names a stack secret, `<Type>.<FIELD>`, whose
+value is the headers (`x-api-key=<key>`), which `stack secrets set` asks
+for and each Worker binds from the Secrets Store as
+`OTEL_EXPORTER_OTLP_HEADERS` ([Traces](/superschematic/guides/traces/#a-collectors-headers-from-a-secret)).
 
 `examples/acme-shop`'s `storefront-stack` runs the storefront this way:
 

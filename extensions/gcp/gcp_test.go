@@ -173,6 +173,24 @@ func TestServiceAuthGolden(t *testing.T) {
 	}
 }
 
+// TestTelemetryHeadersGolden resolves CollectorShop, the shop whose
+// Staging, and so Preview's members, export traces to a collector whose
+// headers come from the stack secret Telemetry.OTLP_HEADERS (#644): each
+// server's, job's and worker's OTEL_EXPORTER_OTLP_HEADERS references the
+// secret's latest version in Secret Manager, each account holds an
+// accessor grant to it, and the environment's secrets list it with its
+// readers, so no value is in environment.json.
+func TestTelemetryHeadersGolden(t *testing.T) {
+	reg := assemble(t)
+	s := collectorShop("Telemetry.OTLP_HEADERS")
+	s.Name = "CollectorShop"
+	for _, env := range []string{"Staging", "Preview"} {
+		t.Run(env, func(t *testing.T) {
+			checkGolden(t, reg, s, stacktest.AcmeShop(), env)
+		})
+	}
+}
+
 // TestRustGolden resolves RustShop, the shop with shop-api written in Rust
 // (rustShop, D57), in Staging and Preview: shop-api's server is a Rust
 // Cloud Run service with the sql edge, the database user, the Cloud SQL

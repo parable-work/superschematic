@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -20,7 +21,11 @@ import (
 //     the deployable's own account, which each runtime gets from the
 //     metadata server; `{ "endpoint": "<url>" }` sends to an OTLP/HTTP
 //     collector there instead, with no token; `sampleRatio` samples that
-//     share of the traces that start in the deployable;
+//     share of the traces that start in the deployable; `headersSecret`,
+//     beside an endpoint, names a stack secret, `<Type>.<FIELD>` as a
+//     `Secret<T>` field's identity is (section 4.2), whose value is the
+//     headers the collector takes, in OTEL_EXPORTER_OTLP_HEADERS' form
+//     (`key=value,...`), such as its token (#644);
 //   - a deployable's settings take `telemetry: false`, which turns export
 //     off for it in an environment that turns it on, or `telemetry: true`,
 //     which turns it on, to the environment's endpoint or Cloud Trace's,
@@ -32,7 +37,18 @@ import (
 // its parameters), the project, which Cloud Trace's endpoint reads the
 // spans' project from, the provider and region, and the image, as the
 // deploy pins it to its digest, as service.version; with a sample ratio,
-// OTEL_TRACES_SAMPLER and its argument too. One that exports to Cloud
+// OTEL_TRACES_SAMPLER and its argument too; with a headers secret,
+// OTEL_EXPORTER_OTLP_HEADERS from that secret in Secret Manager, as a
+// `Secret<T>` field's variable is (secretNodes): the secret node, which a
+// field of the same identity shares, an accessor grant for the
+// deployable's account, and the variable's reference to its latest
+// version, so no value reaches the graph, the program or a file. The
+// deployable reads the secret (registry.Lowered.Secrets), so `stack secrets
+// set` asks for it and the deploy needs its value before the rollout, as it
+// does a field's. Go's, TypeScript's and Rust's runtimes read the variable
+// as OpenTelemetry's own, so none changes; a headers secret that names an
+// authorization header keeps a runtime from sending the account's token
+// (D67, amended). One that exports to Cloud
 // Trace gets the trace agent role on the project for its account, which
 // holds telemetry.traces.write, and only then; and the bootstrap enables
 // the Telemetry and Cloud Trace APIs for an environment with such a grant.
@@ -55,6 +71,10 @@ var telemetryVariables = []string{
 	"OTEL_TRACES_SAMPLER_ARG",
 }
 
+// headersVariable is the variable a collector's headers reach each runtime
+// in, from the environment's headers secret.
+const headersVariable = "OTEL_EXPORTER_OTLP_HEADERS"
+
 // telemetrySettings is how a deployable exports its traces, when it does.
 type telemetrySettings struct {
 	// endpoint is the OTLP/HTTP endpoint it exports to.
@@ -64,6 +84,10 @@ type telemetrySettings struct {
 	// sampled is false for every trace.
 	sampleRatio float64
 	sampled     bool
+
+	// headersSecret is the ID of the stack secret whose value is the
+	// collector's headers, or empty for none.
+	headersSecret string
 }
 
 // cloudTrace reports whether the endpoint is Google's, an https URL under
@@ -95,11 +119,18 @@ func telemetryOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (*telem
 		return nil, nil
 	}
 	t := &telemetrySettings{endpoint: CloudTraceEndpoint}
-	if endpoint, ok := envTelemetry["endpoint"].(string); ok && endpoint != "" {
+	endpoint, _ := envTelemetry["endpoint"].(string)
+	if endpoint != "" {
 		t.endpoint = endpoint
 	}
 	if ratio, ok := envTelemetry["sampleRatio"].(float64); ok {
 		t.sampleRatio, t.sampled = ratio, true
+	}
+	if secret, ok := envTelemetry["headersSecret"].(string); ok && secret != "" {
+		if endpoint == "" {
+			return nil, fmt.Errorf("environment %s's telemetry names headersSecret %s and no endpoint: the headers are a collector's, so name it in telemetry.endpoint; Cloud Trace takes the account's own token", env.Name, secret)
+		}
+		t.headersSecret = secret
 	}
 	if u, err := url.Parse(t.endpoint); err == nil && u.Scheme != "https" && googleHost(u.Hostname()) {
 		return nil, fmt.Errorf("telemetry endpoint %s: Google's OTLP endpoint takes https alone, over which each runtime sends the account's access token; use https://%s", t.endpoint, u.Host)
@@ -108,12 +139,17 @@ func telemetryOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (*telem
 }
 
 // telemetryEnv returns the container's environment variables for t, and
-// refuses a binding of d that names one of them.
-func telemetryEnv(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, t *telemetrySettings) ([]any, error) {
+// the nodes its headers secret needs, read by the account member, and
+// refuses a binding of d that names one of the variables.
+func telemetryEnv(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, t *telemetrySettings, member ir.Output) ([]any, []*ir.Resource, error) {
+	names := telemetryVariables
+	if t.headersSecret != "" {
+		names = append(slices.Clone(names), headersVariable)
+	}
 	for _, b := range d.Bindings {
-		for _, name := range telemetryVariables {
+		for _, name := range names {
 			if b.Field == name {
-				return nil, fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, amended)", b.Field, name)
+				return nil, nil, fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, amended)", b.Field, name)
 			}
 		}
 	}
@@ -139,5 +175,13 @@ func telemetryEnv(env registry.StackEnvironment, v values, d ir.ResolvedDeployab
 			map[string]any{"name": "OTEL_TRACES_SAMPLER_ARG", "value": fmt.Sprint(t.sampleRatio)},
 		)
 	}
-	return vars, nil
+	var nodes []*ir.Resource
+	if t.headersSecret != "" {
+		var ref ir.Output
+		nodes, ref = secretNodes(env, v, d.Name, t.headersSecret, member)
+		vars = append(vars, map[string]any{"name": headersVariable, "valueSource": map[string]any{
+			"secretKeyRef": map[string]any{"secret": ref, "version": "latest"},
+		}})
+	}
+	return vars, nodes, nil
 }

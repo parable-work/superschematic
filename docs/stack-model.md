@@ -1486,10 +1486,12 @@ bucket (D57).
   lives in the environment's project unless `project` names another;
 - `telemetry`, which is optional and turns trace export on for every
   server, job and worker (section 8.11, D67, amended): `{}` exports to
-  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead, and
+  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead,
   `sampleRatio` samples that share of the traces that start in a
-  deployable. A server's, job's or worker's `telemetry: false` or `true`
-  turns its own export off or on;
+  deployable, and `headersSecret`, beside an `endpoint`, names a stack
+  secret (`<Type>.<FIELD>`) whose value is the collector's headers
+  (section 8.11, #644). A server's, job's or worker's `telemetry: false`
+  or `true` turns its own export off or on;
 - secret values, through `stack secrets set`.
 
 Bootstrap reads the GitHub repository from the git remote.
@@ -4078,7 +4080,28 @@ container:
   `cloud.provider` and `cloud.region`; and `service.version`, the image,
   which the deploy pins to its digest as it pins the container's;
 - with `telemetry.sampleRatio`, `OTEL_TRACES_SAMPLER=parentbased_traceidratio`
-  and the ratio as its argument.
+  and the ratio as its argument;
+- with `telemetry.headersSecret`, `OTEL_EXPORTER_OTLP_HEADERS` from that
+  secret (#644).
+
+A collector that takes a credential, such as a vendor's API key, takes it
+in a header, and the header's value is a secret: `telemetry.headersSecret`
+names a stack secret, `<Type>.<FIELD>` as a `Secret<T>` field's identity
+is (section 4.2), whose value is the headers in
+`OTEL_EXPORTER_OTLP_HEADERS`' own form, `key=value` pairs joined with
+commas, each part percent-encoded. It needs an `endpoint`, since the
+headers are a collector's. The secret is one of the environment's like
+any other: a deployable that exports reads it, so `stack secrets set`
+asks for it, `stack plan` names it while it has no value, and the deploy
+needs its value before the rollout; a `Secret<T>` field of the same
+identity is that secret. On gcp the variable references the secret's
+latest version in Secret Manager, as a field's does, with an accessor
+grant for each account that exports; the Go, TypeScript and Rust runtimes
+read it as OpenTelemetry's own variable, so none changes. A headers
+secret that names an `authorization` header keeps a runtime from sending
+the account's token, as any headers variable does. No value reaches the
+graph, `environment.json`, the program or a log: a header without `=` is
+refused naming the variable alone.
 
 Cloud Trace's endpoint takes an OAuth access token, which expires within
 the hour, so no fixed `OTEL_EXPORTER_OTLP_HEADERS` carries it. Each
@@ -4097,12 +4120,22 @@ trace role, so code that calls Cloud Trace itself turns its deployable's
 Metrics and logs are not exported.
 
 On cloudflare an environment's `telemetry` value, `{ endpoint,
-sampleRatio? }`, turns export on for each server and job, to that
-collector, and a server's or a job's `telemetry` setting turns its own off
-or on; the target sets the same variables as `plain_text` bindings, with
-`cloud.provider=cloudflare`, `cloud.platform=cloudflare_workers`,
-`cloud.account.id` and the bundle's digest as `service.version`, and the
-runtime's `./workers-telemetry` reads them (section 18.5, D64, amended).
+sampleRatio?, headersSecret? }`, turns export on for each server and job,
+to that collector, and a server's or a job's `telemetry` setting turns its
+own off or on; the target sets the same variables as `plain_text`
+bindings, with `cloud.provider=cloudflare`,
+`cloud.platform=cloudflare_workers`, `cloud.account.id` and the bundle's
+digest as `service.version`, and the runtime's `./workers-telemetry` reads
+them (section 18.5, D64, amended). A headers secret is a
+`secrets_store_secret` binding, `OTEL_EXPORTER_OTLP_HEADERS`, naming the
+environment's secret in its Secrets Store as a `Secret<T>` field's binding
+does (section 18.4): `./workers-telemetry` awaits it at the first flush,
+once per isolate, since a Worker runs no I/O at module scope, and drops
+that flush's spans with a warning when the read fails or the value holds a
+member without `=`; a Cloudflare Container's proxy awaits it with the
+container's other variables, which now include the `OTEL_` bindings, for
+the Go or Rust process (#644). A collector the target runs is not built
+on either target.
 
 ### 8.12 Memory stores
 
@@ -5649,7 +5682,9 @@ export abstract class Staging {}
   each server and job, to that OTLP/HTTP collector, with `sampleRatio`
   the share of traces sampled (section 18.5). The endpoint is an `https`
   URL with no userinfo, query or fragment, or `http` to loopback, since
-  the bindings are plain text.
+  the bindings are plain text. `headersSecret` names a stack secret,
+  `<Type>.<FIELD>`, whose value is the collector's headers, bound from
+  the Secrets Store (section 8.11, #644).
 - **`domain`** is optional. With a domain, `dns` must be `cloudflare`, the
   target's default DNS platform, and its zone must be in the same account.
 - **Secrets** come through `stack secrets set`.
@@ -5669,7 +5704,7 @@ account when no gcp one is added. Every line is built:
 declare module "@superschematic/stack" {
   interface Targets {
     cloudflare: {
-      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number }; drainerTick?: string };
+      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number; headersSecret?: string }; drainerTick?: string };
       server: { logs?: boolean; compatibilityDate?: string; cpuMs?: number; placement?: "smart"; telemetry?: boolean };
       database: { locationHint?: "wnam" | "enam" | "weur" | "eeur" | "apac" | "oc"; jurisdiction?: "eu" | "fedramp" | "us" } | { hyperdrive?: string; caching?: boolean };
       job: { cpuMs?: number; logs?: boolean; telemetry?: boolean };
@@ -6128,8 +6163,13 @@ sets (section 18.1); off, every hook only calls through. On:
 
 The bindings follow OpenTelemetry's variables as on Bun, with the same
 refusals, and a member of `OTEL_RESOURCE_ATTRIBUTES` or of a headers
-variable without `=` is refused too. A collector that needs a header from
-a secret is not built, as on gcp.
+variable without `=` is refused too, naming the variable but not a
+headers variable's member. A headers variable may be a Secrets Store
+secret binding, as the environment's `telemetry.headersSecret` binds
+`OTEL_EXPORTER_OTLP_HEADERS` (section 8.11, #644): it is read at the
+first flush, once per isolate and again after a read that failed, and a
+read that fails, or a value with a member without `=`, drops that flush's
+spans with a warning.
 There is no drain: Cloudflare finishes requests in flight on a new
 deployment.
 

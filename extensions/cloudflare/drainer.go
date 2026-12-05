@@ -300,5 +300,6 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 			out.Resources = append(out.Resources, relay...)
 		}
 	}
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }

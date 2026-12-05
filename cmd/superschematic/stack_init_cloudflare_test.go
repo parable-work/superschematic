@@ -55,7 +55,7 @@ func TestStackInitWritesACloudflareEnvironment(t *testing.T) {
 	}
 	for _, want := range []string{
 		"declare module \"@superschematic/stack\" {\n  interface Targets {\n    cloudflare: {\n",
-		"      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number }; drainerTick?: string };\n",
+		"      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number; headersSecret?: string }; drainerTick?: string };\n",
 		// A database's settings are D1's or Hyperdrive's, by its first
 		// dialect, and a worker's the drainer's (D92).
 		"      database: { locationHint?: \"wnam\" | \"enam\" | \"weur\" | \"eeur\" | \"apac\" | \"oc\"; jurisdiction?: \"eu\" | \"fedramp\" | \"us\" } | { hyperdrive?: string; hyperdriveByAPI?: { [key: string]: string }; caching?: boolean };\n",
